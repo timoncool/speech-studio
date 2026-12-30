@@ -15,6 +15,8 @@ use serde_json::Value;
 
 #[cfg(test)]
 mod device_tests;
+#[cfg(test)]
+mod generation_tests;
 
 use dub_llm::openrouter::Capability;
 use dub_llm::{ChatClient, LlamaServer, ServerOpts};
@@ -190,13 +192,23 @@ fn local_placement(selection: &Value) -> Result<Placement, String> {
     Placement::resolve(&inventory, &card.id)
 }
 
+const LLAMA_EXE: &str = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+
 fn external_binary(o: &LlmOpen) -> Option<PathBuf> {
     std::env::var_os("SPEECH_STUDIO_LLAMA_BIN").or_else(|| std::env::var_os("DUB_STUDIO_LLAMA_BIN"))
         .map(PathBuf::from).or_else(|| {
             let setup_path = [Build::Cpu, Build::Cuda12, Build::Cuda13, Build::Vulkan].iter()
-                .any(|build| o.llama_bin == dub_llm::resolve_llama_bin(&crate::setup::llama_dir(o.repo_root, *build)));
+                .any(|build| o.llama_bin == crate::setup::llama_dir(o.repo_root, *build).join(LLAMA_EXE));
             (!setup_path).then(|| o.llama_bin.to_owned())
         })
+}
+
+fn selected_binary(snapshot: &JobSnapshot, unit: &str, member: &str) -> anyhow::Result<Option<PathBuf>> {
+    match snapshot.acquire(unit) {
+        Ok(lease) => lease.lookup(member).map(Some),
+        Err(error) if error.to_string() == "not_selected" => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn start_gemma(o: &LlmOpen, mode: LlmMode) -> Result<LlmProvider, String> {
@@ -220,9 +232,6 @@ fn start_gemma(o: &LlmOpen, mode: LlmMode) -> Result<LlmProvider, String> {
     let placement = if let Some(model) = model {
         let route = profiles::route_id(&gemma_route(model, mode.stage(), true));
         if let Some(plan) = snapshot.audio_assignment(&route).map_err(|e| e.to_string())? {
-            if external.is_none() {
-                return Err("missing_release".into());
-            }
             if plan.request.unit != model.unit || plan.candidate.abi != model.abi {
                 return Err("incompatible_abi".into());
             }
@@ -236,7 +245,7 @@ fn start_gemma(o: &LlmOpen, mode: LlmMode) -> Result<LlmProvider, String> {
         local_placement(&selection)?
     };
     let plan = GemmaLaunch { snapshot: &snapshot, device: device.as_ref(), model, selection: &selection,
-        placement, external, visibility: Visibility::inherited() };
+        placement, external, lookup: &selected_binary, visibility: Visibility::inherited() };
     let (server, client) = launch(o, mode, plan, |opts, target| {
         let server = LlamaServer::start_on(opts, target).map_err(|e| e.code().to_string())?;
         let client = ChatClient::new(server.base_url()).map_err(|e| t!("llm-chat-client", error = e.localize()))?;
@@ -252,6 +261,7 @@ struct GemmaLaunch<'a> {
     selection: &'a Value,
     placement: Placement,
     external: Option<PathBuf>,
+    lookup: &'a dyn Fn(&JobSnapshot, &str, &str) -> anyhow::Result<Option<PathBuf>>,
     visibility: Visibility,
 }
 
@@ -259,10 +269,23 @@ fn launch<T>(
     o: &LlmOpen, mode: LlmMode, plan: GemmaLaunch<'_>,
     start: impl FnOnce(&ServerOpts, ChildTarget<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let GemmaLaunch { snapshot, device, model, selection, placement, external, visibility } = plan;
+    let GemmaLaunch { snapshot, device, model, selection, placement, external, lookup, visibility } = plan;
     let (build, target) = placement.address(crate::setup::glibc_version())?;
     target.validate(&visibility).map_err(|_| "visibility_changed")?;
-    let binary = external.unwrap_or_else(|| dub_llm::resolve_llama_bin(&crate::setup::llama_dir(o.repo_root, build)));
+    let binary = if let Some(path) = external {
+        path
+    } else {
+        if crate::setup::llama_parts(build).files.is_empty() {
+            return Err("backend_unavailable".into());
+        }
+        let unit = crate::setup::llama_unit(build);
+        let member = format!("tools/{unit}/{LLAMA_EXE}");
+        match lookup(snapshot, unit, &member).map_err(|error| format!("llama-server: {error:#}"))? {
+            Some(path) => path,
+            None if device.is_some() => return Err("missing_release".into()),
+            None => o.repo_root.join(member),
+        }
+    };
     if !binary.is_file() {
         return Err(t!("llm-llama-server-missing", path = binary.display().to_string()));
     }

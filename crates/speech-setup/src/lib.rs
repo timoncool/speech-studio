@@ -183,13 +183,17 @@ fn parse_glibc(text: &str) -> Option<(u32, u32)> {
 
 /// The folder of a llama.cpp build: CUDA 13 in tools/llama, where former versions put it, the others beside it.
 pub fn llama_dir(repo_root: &Path, build: acpp_server::asset::Build) -> PathBuf {
-    let folder = match build {
+    repo_root.join("tools").join(llama_unit(build))
+}
+
+/// Stable application-owned slot for this backend, not a provider/release ID.
+pub fn llama_unit(build: acpp_server::asset::Build) -> &'static str {
+    match build {
         acpp_server::asset::Build::Cuda13 => "llama",
         acpp_server::asset::Build::Cuda12 => "llama-cuda12",
         acpp_server::asset::Build::Vulkan => "llama-vulkan",
         acpp_server::asset::Build::Cpu | acpp_server::asset::Build::Metal => "llama-cpu",
-    };
-    repo_root.join("tools").join(folder)
+    }
 }
 
 /// Windows x64: zip-релизы, PyPI-колёса win_amd64, redist NVIDIA windows-x86_64.

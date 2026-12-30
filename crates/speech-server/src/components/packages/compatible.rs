@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use speech_setup::package_catalogue::{self as pkg, Extract, FileRule, Kind, Root};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod llama;
+
 const WEIGHTS: &str = "portable-q8_0";
 const MODULES: &str = "modules/{unit_id}/{release_id}";
 
@@ -74,6 +76,7 @@ fn server_layout(file: &pkg::FileEntry, os: &str) -> bool {
 }
 
 pub(super) fn register(registry: &mut Registry, doc: &pkg::Catalogue, build: Build) {
+    llama::register(registry, doc, build);
     // The environment override is a developer's explicit choice, not a managed server.
     if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
         let os = registry.host.os.clone();
@@ -108,8 +111,12 @@ pub(super) fn register(registry: &mut Registry, doc: &pkg::Catalogue, build: Bui
 }
 
 pub(super) fn check(plan: &pkg::Plan<'_>, host: &pkg::Host, build: Build) -> Result<()> {
+    llama::check(plan, host, build)?;
     for entry in &plan.units {
         let b = &entry.build;
+        if llama::reserved(entry.unit_id) && entry.protocol != "llama-server" {
+            anyhow::bail!("unsupported_family");
+        }
         let server = entry.family == "audio" && entry.protocol == "audiocpp" && b.variant.starts_with("bundle-");
         let model = entry.family == "audio" && entry.protocol == "audio8" && b.variant == WEIGHTS;
         if !server && !model { continue; }
@@ -128,6 +135,17 @@ pub(super) fn check(plan: &pkg::Plan<'_>, host: &pkg::Host, build: Build) -> Res
 }
 
 pub(crate) fn binding(choice: &Choice, build: Build) -> Option<Binding> {
+    if choice.family == "analysis" && choice.kind == Kind::Engine && choice.protocol == "llama-server"
+        && choice.abi == "openai-v1" && choice.variant.starts_with("bundle-") {
+        let slot = speech_setup::llama_unit(build);
+        let os = std::env::consts::OS;
+        let suffix = format!("{slot}/{}", llama::program(os));
+        return Some(Binding {
+            slot: slot.into(), logical: format!("tools/{suffix}"),
+            member: format!("tools/modules/{}/{}/{os}-{}/{suffix}",
+                choice.unit_id, choice.release_id, std::env::consts::ARCH),
+        });
+    }
     if choice.family != "audio" { return None; }
     let (slot, root, suffix, platform) = match (choice.kind, choice.protocol.as_str(), choice.abi.as_str()) {
         (Kind::Engine, "audiocpp", "v1") if choice.variant.starts_with("bundle-") => (

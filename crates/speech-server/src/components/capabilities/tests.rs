@@ -23,7 +23,9 @@ fn split_discovery_distinguishes_session_keys_from_request_options() {
 #[test]
 fn inventory_matches_the_source_snapshot_not_the_host() {
     let root = tempfile::tempdir().unwrap();
-    let caps = collect(root.path(), root.path(), &json!({}));
+    let library = root.path().join("models");
+    std::fs::create_dir_all(&library).unwrap();
+    let caps = collect(root.path(), &library, &json!({}));
     for (key, count) in [("audio_cpp_families", 192), ("transcribe_cpp_variants", 85)] {
         let ids = caps["inventory"][key].as_array().unwrap();
         assert_eq!(ids.len(), count);

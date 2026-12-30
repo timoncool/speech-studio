@@ -6,9 +6,9 @@ use std::fs;
 const A: &str = "GPU-aaaaaaaa-1111-2222-3333-444444444444";
 const B: &str = "GPU-bbbbbbbb-1111-2222-3333-444444444444";
 
-fn plan<'a>(snapshot: &'a JobSnapshot, external: &Path, selection: &'a Value) -> GemmaLaunch<'a> {
+pub(super) fn plan<'a>(snapshot: &'a JobSnapshot, external: &Path, selection: &'a Value) -> GemmaLaunch<'a> {
     GemmaLaunch {
-        snapshot, external: Some(external.into()), selection, device: None, model: None,
+        snapshot, external: Some(external.into()), selection, device: None, model: None, lookup: &selected_binary,
         placement: Placement::Cpu, visibility: Visibility { cuda: None, vulkan: None },
     }
 }

@@ -558,7 +558,8 @@ function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
         }
         return $false
     }
-    if ($Unit.family -ceq 'audio' -and $Release.protocol -cin 'audio8','audiocpp') {
+    $llama = $Unit.family -ceq 'analysis' -and $Release.protocol -ceq 'llama-server'
+    if ($llama -or ($Unit.family -ceq 'audio' -and $Release.protocol -cin 'audio8','audiocpp')) {
         if ($Build.needs.Count -or $Unit.unit_id -cin 'deno','ytdlp','dpdfnet','silero-vad','smart-turn',
             'voice-gate','wespeaker','sortformer','wake-word','langid','parakeet','qwen3-tts-cuda',
             'qwen3-tts-cuda12','qwen3-tts-cuda13','official-voices','ffmpeg','onnxruntime','higgs-engine',
@@ -570,13 +571,26 @@ function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
             return !$slot -and $hostKey -ceq 'any:any:any' -and $File.marker -ceq $weights -and
                 $layout -ceq "weights:models:$weights`:none" -and !$members
         }
-        if ($contract -cne "engine:audio:audiocpp:v1:bundle-$($Build.backend)" -or
-            $Unit.unit_id -ceq 'audio8' -or ($slot -and $Unit.unit_id -cne "audiocpp-$($Build.backend)") -or
-            $hostKey -cnotmatch '^((windows|linux):x86_64:(cpu|cuda12|cuda13|vulkan)|macos:aarch64:metal)\z') { return $false }
         $folder = if ($Build.backend -ceq 'cuda13') { 'audiocpp' } else { "audiocpp-$($Build.backend)" }
+        $expected = "engine:audio:audiocpp:v1:bundle-$($Build.backend)"
+        $bin = 'audiocpp_server'
+        $llamaSlot = $Unit.unit_id -cmatch '^llama(-cpu|-vulkan|-cuda12|-cuda13|-metal)?\z'
+        if ($llama) {
+            $expected = "engine:analysis:llama-server:openai-v1:bundle-$($Build.backend)"
+            $folder = switch ($Build.backend) {
+                'cuda13' { 'llama' }
+                'metal' { 'llama-cpu' }
+                default { "llama-$($Build.backend)" }
+            }
+            $bin = 'llama-server'
+            if ($Unit.unit_id -clike 'audiocpp-*' -or ($llamaSlot -and $Unit.unit_id -cne $folder)) { return $false }
+        } elseif ($llamaSlot) { return $false }
+        if ($contract -cne $expected -or $Unit.unit_id -ceq 'audio8' -or
+            ($slot -and $Unit.unit_id -cne "audiocpp-$($Build.backend)") -or
+            $hostKey -cnotmatch '^((windows|linux):x86_64:(cpu|cuda12|cuda13|vulkan)|macos:aarch64:metal)\z') { return $false }
         $directory = "$base/$($Build.os)-$($Build.arch)/$folder"
         $archive = if ($Build.os -ceq 'windows') { '_server.zip' } else { '_server.tar.gz' }
-        $program = if ($Build.os -ceq 'windows') { 'audiocpp_server.exe' } else { 'audiocpp_server' }
+        $program = if ($Build.os -ceq 'windows') { "$bin.exe" } else { $bin }
         if ($layout -cne "server:tools:$directory/$archive`:flat" -or $File.marker -cne "$directory/$program" -or
             $program -cnotin $File.contents.path) { return $false }
         foreach ($member in $File.contents) {
@@ -587,6 +601,13 @@ function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
             $leaf = $member.path.ToLowerInvariant()
             if ($leaf.Contains('/') -or $member.role -cne $leaf) { return $false }
             if ($member.path -ceq 'LICENSE') { continue }
+            if ($llama) {
+                if ($member.path -ceq 'LICENSE-LLVM-OpenMP') { continue }
+                $tool = if ($Build.os -ceq 'windows') {
+                    if ($leaf.EndsWith('.exe')) { $member.path.Substring(0,$leaf.Length - 4) }
+                } else { $member.path }
+                if ($tool -cmatch '^(llama(-(batched-bench|bench|cli|completion|connect|cvector-generator|export-lora|fit-params|gemma3-cli|gguf-split|imatrix|llava-cli|minicpmv-cli|mtmd-cli|mtmd-debug|perplexity|quantize|qwen2vl-cli|results|tokenize|tts))?|ggml-(rpc-server|metal-tuning|vulkan-test-shaderc))\z') { continue }
+            }
             if (!(($Build.os -ceq 'windows' -and $leaf.EndsWith('.dll')) -or
                   ($Build.os -ceq 'macos' -and $leaf.EndsWith('.dylib')) -or
                   ($Build.os -ceq 'linux' -and ($leaf.EndsWith('.so') -or
@@ -729,6 +750,7 @@ function Read-Unit($Unit, $Catalogue, $Provider, $Extension) {
                 }
                 if ($Extension -or $Unit.unit_id -ceq 'voxcpm-runner' -or $pin.path -match '^voxcpm-runner/' -or
                     ($Unit.family -ceq 'audio' -and ($build.variant -ceq 'portable-q8_0' -or $build.variant -clike 'bundle-*')) -or
+                $release.protocol -ceq 'llama-server' -or
                     $Unit.unit_id -clike 'tinyasr-*' -or $release.protocol -ceq 'tinyasr' -or
                     $pin.extract -cin 'tree','pick' -or $pin.root -ceq 'voice' -or
                     $Provider -cin 'voices.json','tools.json' -or $Unit.family -cin 'voices','tools' -or

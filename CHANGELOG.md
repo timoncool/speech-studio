@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Load llama-server from the verified, versioned provider selected for the target device. Running local assistants retain their own version through completion; explicit external paths still take priority.
+
 - Share the same component transfer across Speech windows. One window can pause or leave while another continues, and sees its own progress state.
 - Keep final word timings from the live recognizer, including overlapping GigaAM token intervals, without assigning times to typed text.
 - Activate a newly installed recognition or diarization profile on the chosen device without first starting a job. Routine discovery no longer opens a launch lease on every installed GGUF.

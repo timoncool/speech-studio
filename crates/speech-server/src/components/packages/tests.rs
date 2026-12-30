@@ -54,7 +54,14 @@ fn profile_fragment_slot_policy_is_unique_and_scoped() {
         previous = name;
         count += 1;
     }
-    assert_eq!(count, 44);
+    // The former standalone GigaAM and Nemotron diarization slots have
+    // merged with the corresponding audio.cpp implementations.
+    assert_eq!(count, 42);
+    for line in ["delta_giga_asr\taudio\tasr,live", "delta_nemo_diar\tanalysis\tasr",
+        "tcpp_turn\tanalysis\tlive", "tcpp_vocab\tanalysis\tasr"] {
+        assert!(table.lines().any(|entry| entry == line), "{line}");
+    }
+    assert!(!table.lines().any(|s| s.starts_with("tcpp_giga\t") || s.starts_with("tcpp_diar\t")));
 }
 
 const PROFILE_BYTES: &[u8] = include_bytes!("../../../tests/fixtures/components/profiles-roundtrip.json");

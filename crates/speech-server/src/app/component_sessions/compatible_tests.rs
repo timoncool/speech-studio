@@ -243,6 +243,65 @@ fn new_provider_does_not_authorize_another_layout_abi_or_platform() {
 /// An actual compatible CPU provider installed into a fresh library. The fixture
 /// substitutes only the catalogue trust root; the installer, executable, weights,
 /// hardware enumeration, route discovery and both HTTP calls are production code.
+#[cfg(all(target_arch = "x86_64", any(target_os = "windows", target_os = "linux")))]
+#[test]
+fn llama_provider_has_its_own_binary_lease_and_never_aliases_an_audio_engine() {
+    let root = tempfile::tempdir().unwrap();
+    let input = tempfile::tempdir().unwrap();
+    let sessions = Sessions::open(root.path());
+    let mut doc = catalogue();
+    let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+    let logical = format!("tools/llama-cpu/{name}");
+    let provider = &mut doc["units"][1];
+    provider["family"] = "analysis".into();
+    for release in provider["releases"].as_array_mut().unwrap() {
+        release["protocol"] = "llama-server".into();
+        release["abi"] = "openai-v1".into();
+    }
+    for file in &mut doc["files"].as_array_mut().unwrap()[2..4] {
+        file["path"] = file["path"].as_str().unwrap().replace(Build::Cpu.folder(), "llama-cpu").into();
+        file["marker"] = format!("{}/{name}", file["path"].as_str().unwrap().rsplit_once('/').unwrap().0).into();
+        file["contents"][0]["path"] = name.into();
+    }
+    let plan = |release, action| prepare(&sessions, "different-host", release, action);
+    for bad in ["wrong_abi", "other_program", "path_conflict", "backend"] {
+        let mut rejected = doc.clone();
+        match bad {
+            "wrong_abi" => rejected["units"][1]["releases"][0]["abi"] = "openai-v2".into(),
+            "other_program" => rejected["files"][2]["contents"][1]["path"] = "another.exe".into(),
+            "path_conflict" => rejected["files"][2]["contents"][1]["role"] = "arbitrary".into(),
+            _ => rejected["units"][1]["releases"][0]["builds"][0]["backend"] = "vulkan".into(),
+        }
+        sessions.set_fixture(fixture(&rejected));
+        assert!(plan("initial", Action::Update).is_err(), "{bad}");
+    }
+    sessions.set_fixture(fixture(&doc));
+    let a = plan("initial", Action::Update).unwrap();
+    let audio = prepare(&sessions, "example-tts", "initial", Action::Update).unwrap();
+    for candidate in [&a, &audio] {
+        stage(input.path(), candidate);
+        candidate.import_from_dir(input.path()).unwrap();
+    }
+    let current = || sessions.pin().unwrap().acquire("llama-cpu").unwrap();
+    let lease = current();
+    assert_eq!(fs::read(lease.lookup(&logical).unwrap()).unwrap(), b"different-host-initial");
+    assert!(lease.lookup("tools/llama-cpu/other.exe").is_err());
+    let b = plan("successor", Action::Update).unwrap();
+    stage(input.path(), &b);
+    b.import_from_dir(input.path()).unwrap();
+    assert_eq!(b.status().unwrap().pending.as_deref(), Some(b.generation()));
+    assert_eq!(lease.generation(), current().generation());
+    drop(lease);
+    sessions.drain(false).unwrap();
+    assert_eq!(current().generation(), b.generation());
+    plan("initial", Action::Rollback).unwrap().execute(&crate::app::Downloads::open(root.path())).unwrap();
+    assert_eq!(current().generation(), a.generation());
+    assert_eq!(sessions.pin().unwrap().acquire(acpp::server_unit(Build::Cpu)).unwrap().generation(), audio.generation());
+    let path = current().lookup(&logical).unwrap();
+    fs::write(&path, b"different-host-INITIAL").unwrap();
+    assert!(sessions.pin().unwrap().acquire("llama-cpu").is_err());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires a local audio.cpp CPU executable + its flat archive and Nemotron 3 Diarization GGUF"]
 async fn installed_analysis_cold_select_and_probe() {
