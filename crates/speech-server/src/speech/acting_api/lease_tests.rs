@@ -6,13 +6,15 @@ use lease::Ticket;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
 
+const PRIVATE_MARKER: &str = "Private-lease-secret";
+
 fn fixture() -> (tempfile::TempDir, AppState, Owner) {
     let root = tempfile::tempdir().unwrap();
     let workspace = root.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
     std::fs::write(workspace.join("acting.json"), br#"{"m1":true,"m2":false}"#).unwrap();
     let state = AppState::new(root.path());
-    let book = speech::from_text("Private", "Private text.", "A");
+    let book = speech::from_text(PRIVATE_MARKER, &format!("{PRIVATE_MARKER} text."), "A");
     speech::save(&workspace, "book", &book).unwrap();
     let owner = Owner { window: "main".into(), editor: "one".into(), pid: "book".into() };
     (root, state, owner)
@@ -42,7 +44,8 @@ async fn discovery() {
     assert_eq!(body["ttl_seconds"], 600);
     let mut book = speech::load(&state.workspace, "book").unwrap();
     assert_eq!(body["blocks"][0]["id"], book.chapters[0].blocks[0].id);
-    assert!(!body.to_string().contains("Private") && !body.to_string().contains(&nonce));
+    assert_eq!(body["linePrivateAuditionEnabled"], false);
+    assert!(!body.to_string().contains(PRIVATE_MARKER) && !body.to_string().contains(&nonce));
     assert_eq!(send(request("missing", "one", None, None, false)).await.unwrap().status(), StatusCode::NOT_FOUND);
     let refresh = || request("book", "one", Some(&nonce), None, false);
     for case in ["forged", "agent", "live", "duplicate", "editor", "project", "context"] {
@@ -82,6 +85,23 @@ async fn discovery() {
     std::fs::write(state.workspace.join("acting.json"), br#"{"m1":false,"m2":false}"#).unwrap();
     let disabled = crate::build_router(AppState::new(root.path()));
     assert_eq!(disabled.oneshot(refresh()).await.unwrap().status(), StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn late_discovery_cannot_restore_stale_access() {
+    let leases = Leases::default();
+    let owner = Owner { window: "main".into(), editor: "one".into(), pid: "book".into() };
+    let start = Instant::now();
+    leases.set_time(start);
+    let nonce = leases.open(owner.clone(), None).unwrap();
+    leases.discovery(nonce, 2, false, false).unwrap();
+    assert_eq!(leases.discovery(nonce, 1, true, true).unwrap_err().status(), StatusCode::CONFLICT);
+    assert_eq!(leases.with_editor(&owner, nonce, 2, |batch, private| Ok((batch, private))).unwrap(), (false, false));
+    leases.close(&owner, nonce).unwrap();
+    assert_eq!(leases.discovery(nonce, 2, true, true).unwrap_err().status(), StatusCode::FORBIDDEN);
+    let fresh = leases.open(owner.clone(), None).unwrap();
+    leases.set_time(start + lease::TTL);
+    assert_eq!(leases.discovery(fresh, 2, true, true).unwrap_err().status(), StatusCode::FORBIDDEN);
 }
 
 #[test]
@@ -133,6 +153,25 @@ async fn exact_once() {
 }
 
 #[tokio::test]
+async fn stale_ticket_never_enters_private_publication() {
+    let (_root, state, owner) = fixture();
+    let leases = &state.acting_leases;
+    let nonce = leases.open(owner.clone(), None).unwrap();
+    app::RequestContext::new("window:main".into(), None).run(async {
+        let ticket = Ticket::begin(&state, owner.clone(), nonce, 1, "private", Uuid::new_v4(), b"x").unwrap().unwrap();
+        let mut book = speech::load(&state.workspace, "book").unwrap();
+        book.name = "New revision".into();
+        speech::save(&state.workspace, "book", &book).unwrap();
+        let error = speech::storage::with_write_snapshot(&state.workspace, "book", |_| {
+            ticket.commit_locked(&state, || panic!("stale private publication"))
+        }).unwrap_err();
+        assert!(error.starts_with(app::PROJECT_CHANGED));
+        leases.verify(&owner, nonce).unwrap();
+        assert_eq!(app::project_revision_at(&state.workspace.join("book")).unwrap(), 2);
+    }).await;
+}
+
+#[tokio::test]
 async fn late_job() {
     let (_root, state, owner) = fixture();
     let leases = &state.acting_leases;
@@ -150,6 +189,51 @@ async fn late_job() {
     }).await;
     release.send(()).unwrap();
     assert_eq!(state.jobs.wait(&unrelated, 5).await.unwrap()["status"], "done");
+}
+
+#[tokio::test]
+async fn expired_before_job_id_never_starts_work() {
+    let (_root, state, owner) = fixture();
+    let leases = &state.acting_leases;
+    let start = Instant::now();
+    leases.set_time(start);
+    let nonce = leases.open(owner.clone(), None).unwrap();
+    app::RequestContext::new("window:main".into(), None).run(async {
+        let ticket = Ticket::begin(&state, owner, nonce, 1, "a", Uuid::new_v4(), b"x").unwrap().unwrap();
+        leases.set_time(start + lease::TTL);
+        let job = ticket.enqueue(&state, JobKind::VoiceTransfer, |_, _| panic!("expired work ran")).await.unwrap();
+        assert_eq!(state.jobs.wait(&job, 5).await.unwrap()["status"], "cancelled");
+    }).await;
+}
+
+#[tokio::test]
+async fn running_cancel_blocks_late_commit_and_replay() {
+    let (_root, state, owner) = fixture();
+    let leases = &state.acting_leases;
+    let nonce = leases.open(owner.clone(), None).unwrap();
+    let id = Uuid::new_v4();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let (running, started) = tokio::sync::oneshot::channel();
+    let worker = state.clone();
+    app::RequestContext::new("window:main".into(), None).run(async {
+        let begin = || Ticket::begin(&state, owner.clone(), nonce, 1, "a", id, b"x");
+        let ticket = begin().unwrap().unwrap();
+        let job = ticket.enqueue(&state, JobKind::VoiceTransfer, move |ticket, _| {
+            let mut book = speech::load(&worker.workspace, "book")?;
+            book.name = "Late".into();
+            running.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            ticket.commit(&worker, &book)?;
+            Ok(json!({}))
+        }).await.unwrap();
+        started.await.unwrap();
+        assert_eq!(state.jobs.cancel(&job).await.unwrap()["status"], "cancelling");
+        release.send(()).unwrap();
+        assert_eq!(state.jobs.wait(&job, 5).await.unwrap()["status"], "cancelled");
+        assert!(begin().unwrap().is_none());
+        assert_eq!(speech::load(&state.workspace, "book").unwrap().name, PRIVATE_MARKER);
+        assert_eq!(app::project_revision_at(&state.workspace.join("book")).unwrap(), 1);
+    }).await;
 }
 
 #[tokio::test]

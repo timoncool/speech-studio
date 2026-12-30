@@ -62,7 +62,13 @@ pub(crate) struct Leases(Arc<Mutex<Registry>>);
 impl Leases {
     pub(super) fn discovery(&self, nonce: Uuid, rev: u64, batch: bool, private: bool) -> Result<(), Response> {
         let mut registry = self.0.lock().map_err(|_| denied())?;
-        registry.sessions.get_mut(&nonce).ok_or_else(denied)?.discovery = Some((rev, batch, private));
+        let now = registry.now();
+        let session = registry.sessions.get_mut(&nonce)
+            .filter(|session| session.active.is_some() && now < session.expires).ok_or_else(denied)?;
+        if session.discovery.is_some_and(|(current, _, _)| current > rev) {
+            return Err(super::changed());
+        }
+        session.discovery = Some((rev, batch, private));
         Ok(())
     }
 
@@ -253,16 +259,42 @@ impl Ticket {
         let queue = state.jobs.clone();
         let mut revoked = self.revoked.clone();
         let expires = self.expires;
-        let job = queue.enqueue(meta, Box::new(move |progress| work(self, progress))).await.map_err(|error| {
+        let owner = self.owner.clone();
+        let nonce = self.nonce;
+        // Even an idle queue can start its worker before enqueue returns the cancellation ID.
+        let (waiting, mut worker) = tokio::sync::oneshot::channel();
+        let (start, ready) = tokio::sync::oneshot::channel();
+        let job = queue.enqueue(meta, Box::new(move |progress| {
+            waiting.send(()).map_err(|_| jobs::CANCELLED.to_string())?;
+            ready.blocking_recv().map_err(|_| jobs::CANCELLED.to_string())?;
+            jobs::check_cancelled()?;
+            work(self, progress)
+        })).await.map_err(|error| {
             leases.0.lock().expect("acting registry").requests.remove(&key);
             error
         })?;
         let id = job.clone();
         // Subscribe before submission: a close can win even before enqueue returns an ID.
         tokio::spawn(async move {
+            let expiry = tokio::time::sleep_until(expires.into());
+            tokio::pin!(expiry);
             tokio::select! {
                 _ = revoked.changed() => (),
-                _ = tokio::time::sleep_until(expires.into()) => (),
+                _ = &mut expiry => (),
+                result = &mut worker => {
+                    if result.is_err() {
+                        return;
+                    }
+                    if leases.verify(&owner, nonce).is_ok() {
+                        if start.send(()).is_err() {
+                            return;
+                        }
+                        tokio::select! {
+                            _ = revoked.changed() => (),
+                            _ = &mut expiry => (),
+                        }
+                    }
+                }
             }
             let committed = leases.0.lock().is_ok_and(|registry| {
                 registry.requests.get(&key).is_some_and(|entry| entry.committed)
@@ -294,15 +326,20 @@ impl Ticket {
         }
         let entry = registry.requests.get_mut(&self.key)
             .filter(|entry| entry.nonce == self.nonce && !entry.committed).ok_or("request_conflict")?;
-        let save = || app::with_exact_project_revision(self.revision, publish);
-        // Close and publication share the lease lock; queue cancellation uses its own publication lock.
-        if let Some(control) = jobs::current() {
-            let mut result = Err("acting_unavailable".into());
-            control.commit_preview(|| result = save())?;
-            result?;
-        } else {
-            save()?;
-        }
+        // Private publications need the same check even when they never call save_with_revision.
+        let observed = app::project_revision_at(&state.workspace.join(&self.owner.pid))?;
+        app::with_exact_project_revision(self.revision, || {
+            app::with_exact_project_revision(observed, || {
+                // Close and publication share the lease lock; queue cancellation uses its own publication lock.
+                if let Some(control) = jobs::current() {
+                    let mut result = Err("acting_unavailable".into());
+                    control.commit_preview(|| result = publish())?;
+                    result
+                } else {
+                    publish()
+                }
+            })
+        })?;
         entry.committed = true;
         Ok(())
     }

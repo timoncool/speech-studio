@@ -114,26 +114,28 @@ async fn routed_proposals_are_private_replay_safe_and_not_jobs() {
         json!({"window":first,"expected_revision":1,"proposal":proposal}));
     decide(bind()).await.unwrap();
     let tool = "project_performance_request";
+    let poll = "project_performance_request_status";
+    let cancel = "project_performance_request_cancel";
     let client = Uuid::new_v4();
     let other = Uuid::new_v4();
-    let args = |mut action: Value| {
-        action["pid"] = json!("book");
-        action["expected_revision"] = json!(1);
-        action
-    };
-    let call = |client, action| rpc(&api, "full", client, tool, args(action));
-    let caps = rpc(&api, "full", client, "project_performance_status", args(json!({}))).await;
+    let proposal = || json!({"pid":"book","expected_revision":1,"target":{"mode":"style","bid":"line"},
+        "request_id":Uuid::new_v4().to_string()});
+    let call = |client, args| rpc(&api, "full", client, tool, args);
+    let current = rpc(&api, "full", client, "project_performance_status", json!({"pid":"book"})).await;
+    assert_eq!(current["result"]["structuredContent"], json!({"available":true,"revision":1}));
+    let caps = rpc(&api, "full", client, "project_performance_capabilities", json!({"pid":"book","expected_revision":1})).await;
     assert_eq!(caps["result"]["structuredContent"]["modes"]["style"]["available"], true, "{caps}");
     for secret in ["Private", "transcript", "recording", "path", "token", nonce.as_str()] {
         assert!(!caps.to_string().contains(secret));
     }
-    let intent = submit(Uuid::new_v4());
-    assert!(rpc(&api, "live", client, tool, args(intent.clone())).await["error"].is_object());
+    let intent = proposal();
+    assert!(rpc(&api, "live", client, tool, intent.clone()).await["error"].is_object());
     let mut invalid = intent.clone();
     invalid["request_id"] = json!("00000000-0000-1000-8000-000000000000");
     assert_eq!(call(client, invalid).await["result"]["isError"], true);
-    let preview = json!({"action":"preview","target":intent["target"]});
-    assert_eq!(call(client, preview).await["result"]["structuredContent"]["preview"], intent["target"]);
+    let preview = json!({"pid":"book","expected_revision":1,"target":intent["target"]});
+    let checked = rpc(&api, "full", client, "project_performance_preview", preview).await;
+    assert_eq!(checked["result"]["structuredContent"]["preview"], intent["target"]);
     assert!(bridge().lock().unwrap().requests.is_empty());
     let request = call(client, intent.clone()).await;
     let receipt = &request["result"]["structuredContent"];
@@ -151,22 +153,22 @@ async fn routed_proposals_are_private_replay_safe_and_not_jobs() {
     let mut conflict = intent.clone();
     conflict["target"]["mode"] = json!("role");
     assert_eq!(call(client, conflict).await["result"]["isError"], true);
-    let cancel = json!({"action":"cancel","proposal_id":id});
-    let status = json!({"action":"status","proposal_id":id});
-    for action in [&status, &cancel] {
-        assert_eq!(call(other, action.clone()).await["result"]["isError"], true);
-        let mut wrong_book = args(action.clone());
+    let query = json!({"pid":"book","proposal_id":id});
+    for name in [poll, cancel] {
+        assert_eq!(rpc(&api, "full", other, name, query.clone()).await["result"]["isError"], true);
+        let mut wrong_book = query.clone();
         wrong_book["pid"] = json!("another");
-        assert_eq!(rpc(&api, "full", client, tool, wrong_book).await["result"]["isError"], true);
+        assert_eq!(rpc(&api, "full", client, name, wrong_book).await["result"]["isError"], true);
     }
-    let batch = json!({"calls":[{"name":tool,"arguments":args(cancel)}]});
+    let batch = json!({"calls":[{"name":cancel,"arguments":query}]});
     let withdrawn = rpc(&api,"full",client,"studio_batch",batch).await;
     assert_eq!(withdrawn["result"]["structuredContent"]["calls"][0]["result"]["status"], "cancelled", "{withdrawn}");
     assert!(decide(json!({"deliver":{"proposal_id":id}})).await.is_err());
     assert_eq!(call(client, intent).await["result"]["structuredContent"]["status"], "cancelled");
     for decision in ["open","reject","cancel","switch"] {
-        let result = call(client, submit(Uuid::new_v4())).await;
+        let result = call(client, proposal()).await;
         let id = &result["result"]["structuredContent"]["proposal_id"];
+        let query = json!({"pid":"book","proposal_id":id});
         decide(json!({"deliver":{"proposal_id":id}})).await.unwrap();
         if decision == "switch" {
             let (second, _second_stream) = open_window().await;
@@ -177,17 +179,17 @@ async fn routed_proposals_are_private_replay_safe_and_not_jobs() {
             assert!(AppState::author_style_plan("book","second",&another,1,
                 json!({"window":second,"expected_revision":1,"proposal":{"open":{"proposal_id":id}}})).await.is_err());
         } else if decision == "cancel" {
-            let withdrawn = call(client, json!({"action":"cancel","proposal_id":id})).await;
+            let withdrawn = rpc(&api, "full", client, cancel, query).await;
             assert_eq!(withdrawn["result"]["structuredContent"]["status"], "cancelled");
             assert!(decide(json!({"open":{"proposal_id":id}})).await.is_err());
             continue;
         } else {
             decide(json!({(decision):{"proposal_id":id}})).await.unwrap();
         }
-        let result = call(client, json!({"action":"status","proposal_id":id})).await;
+        let result = rpc(&api, "full", client, poll, query.clone()).await;
         let expected = match decision { "open" => "opened", "reject" => "rejected", _ => "expired" };
         assert_eq!(result["result"]["structuredContent"]["status"], expected);
-        assert_eq!(call(client, json!({"action":"cancel","proposal_id":id})).await["result"]["isError"], true);
+        assert_eq!(rpc(&api, "full", client, cancel, query).await["result"]["isError"], true);
     }
     assert_eq!(app::project_revision_at(&state.workspace.join("book")).unwrap(), 1);
 }
