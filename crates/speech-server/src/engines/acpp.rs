@@ -428,6 +428,39 @@ fn launch(repo: &Path, config: ServerConfig, build: Build, model: &str, snapshot
     launch_bound(repo, config, build, model, snapshot, None, None)
 }
 
+pub(crate) const SILERO_MEMBER: &str = "models/silero-vad/silero-vad-v6.2-F32.gguf";
+
+pub(crate) fn giga_entry(snapshot: &JobSnapshot, settings: &super::profiles::GigaSettings)
+    -> Result<ModelEntry, String>
+{
+    let id = settings.model.as_str();
+    let base = [GIGAAM, GIGAAM_MULTILINGUAL].into_iter()
+        .find(|base| *base == id || live_id(base) == Some(id)).ok_or("unsupported_model")?;
+    let (unit, member) = super::tcpp_asr::recognition_member(base)?;
+    let lease = snapshot.acquire(unit).map_err(|e| e.to_string())?;
+    if lease.generation() != settings.generation { return Err("generation_changed".into()); }
+    let weights = lease.lookup(&member).map_err(|e| e.to_string())?;
+    let vad = settings.silero.as_ref().map(|generation| -> Result<PathBuf, String> {
+        let lease = snapshot.acquire("silero-vad").map_err(|e| e.to_string())?;
+        if lease.generation() != generation { return Err("generation_changed".into()); }
+        lease.lookup(SILERO_MEMBER).map_err(|e| e.to_string())
+    }).transpose()?;
+    if id != base {
+        return Ok(giga_live(id, &weights, vad.as_deref(), settings.future)?);
+    }
+    let mut entry = ModelEntry::gigaam_asr(id, &weights);
+    if let Some(path) = vad {
+        entry.session_options.insert("gigaam_asr.vad_model_path".into(),
+            Value::String(path.to_str().ok_or("invalid_layout")?.into()));
+    }
+    Ok(entry)
+}
+
+// DeviceSession::recognition owns the addressed gate and builds the catalogue synchronously.
+tokio::task_local! {
+    pub(super) static GIGA_ENTRY: ModelEntry;
+}
+
 fn server_unit(build: Build) -> &'static str {
     match build {
         Build::Cuda13 => "audiocpp-cuda13",
@@ -441,6 +474,11 @@ fn server_unit(build: Build) -> &'static str {
 fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str, snapshot: &JobSnapshot,
     profile: Option<&super::profiles::synthesis::Session>, call: Option<&placement::Call<'_>>) -> Result<Arc<Server>, String>
 {
+    if let Ok(entry) = GIGA_ENTRY.try_with(Clone::clone) {
+        if entry.id != model { return Err("selection_changed".into()); }
+        config.models.retain(|old| old.id != model);
+        config.models.push(entry);
+    }
     let placement = placement::resolve(&config, model, snapshot, call)?;
     placement::Placement::verify_voice(placement.as_ref(), build, snapshot)?;
     let build = placement.as_ref().map_or(build, |p| p.build);
@@ -478,6 +516,16 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
             let path = lease.lookup(&format!("models/{member}")).map_err(|e| e.to_string())?;
             bind_model(&mut config, model, &path)?;
             leases.push(lease);
+            if let Some(vad) = config.models.iter().find(|m| m.id == model && m.family == "gigaam_asr")
+                .and_then(|m| m.session_options.get("gigaam_asr.vad_model_path"))
+            {
+                let lease = snapshot.acquire("silero-vad").map_err(|e| e.to_string())?;
+                let member = lease.lookup(SILERO_MEMBER).map_err(|e| e.to_string())?;
+                if member.to_str().is_none() || member.to_str() != vad.as_str() {
+                    return Err("generation_changed".into());
+                }
+                leases.push(lease);
+            }
         }
     }
     if let Some(profile) = profile {
@@ -551,7 +599,11 @@ fn voice_lease<L>(entry: &ModelEntry, acquire: impl FnOnce(&str) -> Result<Optio
 
 pub(crate) fn bind_model(config: &mut ServerConfig, model: &str, path: &Path) -> Result<(), String> {
     let root = path.parent().and_then(Path::parent).ok_or_else(|| t!("render-model-changed"))?;
-    let entries = speech_engines::acpp::server_models(root, (model == HIGGS).then_some(path), None);
+    let mut entries = speech_engines::acpp::server_models(root, (model == HIGGS).then_some(path), None);
+    if let Some(bound) = config.models.iter().find(|m| m.id == model && m.family == "gigaam_asr" && m.path == path) {
+        let entry = entries.iter_mut().find(|m| m.id == model).ok_or("model_missing")?;
+        entry.session_options = bound.session_options.clone();
+    }
     let pair = SERVER_ASR.iter().find(|&&id| live_id(id) == Some(model) || id == model);
     let wanted = |id: &str| id == model || pair.is_some_and(|&base| base == id || live_id(base) == Some(id));
     if !path.is_file() || !entries.iter().any(|entry| entry.id == model) {

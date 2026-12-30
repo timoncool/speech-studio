@@ -232,6 +232,16 @@ impl AsrChoice {
     }
 }
 
+pub(crate) fn giga_language(id: &str, language: &str) -> Result<(), &'static str> {
+    let model = tcpp_asr::model(id).ok_or("unsupported_model")?;
+    if matches!(language, "" | "auto") || (id == acpp::GIGAAM && language == "ru")
+        || (id == acpp::GIGAAM_MULTILINGUAL && language.split('-')
+            .all(|code| !code.is_empty() && code != "auto" && tcpp_asr::knows(model, code))) {
+        return Ok(());
+    }
+    Err("unsupported_language")
+}
+
 /// A transcribe.cpp recogniser that unloads the process's model when its holder lets it go: a Listening job or a take
 /// check at its end, Live when it is switched off (it holds one recogniser for the whole conversation).
 struct Unloading(dub_asr::tcpp::TcppEngine, JobSnapshot);
@@ -273,6 +283,7 @@ pub(crate) struct ServerPlan {
     target: Option<String>,
     binding: serde_json::Value,
     live: Option<Arc<LiveInstance>>,
+    giga: Option<acpp_server::ModelEntry>,
 }
 
 struct LiveInstance {
@@ -308,19 +319,35 @@ impl ServerPlan {
         };
         let binding = snapshot.audio_stage_binding(stage).map_err(|e| e.to_string())?;
         let target = acpp::DeviceSession::recognition_target(repo, build, id, &snapshot)?;
-        Ok(Self { repo_root: repo.into(), models_root: root.into(), build, id, snapshot, target, binding, live: None })
+        Ok(Self { repo_root: repo.into(), models_root: root.into(), build, id, snapshot, target, binding,
+            live: None, giga: None })
+    }
+
+    pub(crate) fn with_giga(mut self, settings: Option<&super::profiles::GigaSettings>) -> Result<Self, String> {
+        if let Some(settings) = settings {
+            if settings.model != self.id || settings.backend != acpp::backend_key(self.build.backend())
+                || !self.snapshot.belongs_to(&self.repo_root, &self.models_root) {
+                return Err("selection_changed".into());
+            }
+            self.giga = Some(acpp::giga_entry(&self.snapshot, settings)?);
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn has_giga_profile(&self) -> bool {
+        self.giga.is_some()
     }
 
     pub(crate) fn activate_live(mut self, stop: &LiveStop, current: Option<&Self>) -> Result<Self, String> {
         if let Some(old) = current.filter(|old| old.id == self.id && old.key() == self.key() && old.build == self.build) {
             let same = self.snapshot.same_live_plan(&old.snapshot, self.id, acpp::backend_key(self.build.backend()))
                 .map_err(|e| e.to_string())?;
-            if same {
+            if !same { return Err("busy".into()); }
+            if old.giga == self.giga {
                 self.live = old.live.clone();
                 self.instance()?;
                 return Ok(self);
             }
-            return Err("busy".into());
         }
         if stop.stopped.load(Ordering::Acquire) { return Err(crate::jobs::CANCELLED.into()); }
         let held = acpp::try_one_at_a_time(self.key()).ok_or("busy")?;
@@ -387,8 +414,14 @@ impl ServerPlan {
         let running = AtomicBool::new(false);
         if self.live.is_some() { return self.instance(); }
         let cancel = stop.filter(|s| !s.finishing.load(Ordering::Acquire)).map_or(&running, |s| &s.stopped);
-        self.dispatch(|plan| acpp::DeviceSession::recognition(&plan.repo_root, &plan.models_root, plan.build, plan.id,
-            &plan.snapshot, &plan.target, cancel, held))
+        self.dispatch(|plan| {
+            let open = || acpp::DeviceSession::recognition(&plan.repo_root, &plan.models_root, plan.build, plan.id,
+                &plan.snapshot, &plan.target, cancel, held);
+            match &plan.giga {
+                Some(entry) => acpp::GIGA_ENTRY.sync_scope(entry.clone(), open),
+                None => open(),
+            }
+        })
     }
 }
 

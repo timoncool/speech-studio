@@ -77,7 +77,9 @@ fn read_parameters(path: &Path, row: &Value) -> Check<Option<Parameters>> {
         Err(_) => return Err("profile_read_failed"),
     };
     let params: Parameters = serde_json::from_slice(&bytes).map_err(|_| "selection_invalid")?;
-    let rules = super::parameter_rules(row, |_, _| true);
+    let mut saved = row.clone();
+    saved["running"] = false.into();
+    let rules = super::parameter_rules(&saved, |_, _| true);
     super::validate(&params.session, &rules["session"], "unknown_session_parameter")?;
     super::validate(&params.request, &rules["request"], "unknown_request_parameter")?;
     Ok(Some(params))
@@ -227,7 +229,7 @@ fn plans(sessions: &Arc<Sessions>, snapshot: &Snapshot, id: &str, row: &Value,
 
 pub(super) fn legacy_family(id: &str) -> &'static str {
     match id {
-        "smart-turn" | "sortformer" | "parakeet" => "analysis",
+        "smart-turn" | "sortformer" | "parakeet" | "silero-vad" => "analysis",
         "qwen3-tts" | "qwen3-tts-q8_0" | "supertonic3" => "tts",
         _ => "audio",
     }
@@ -282,6 +284,9 @@ fn describe(row: &Value, sessions: &Arc<Sessions>, snapshot: &Snapshot, models_r
             "package":(!installed).then(|| json!({"unitId":id,"releaseId":choice.release_id,
                 "variant":choice.variant,"digest":digest,"action":"install","offline":local == selection.bytes()}))
         });
+        if row["family"] == "gigaam_asr" {
+            package["unitSelected"] = json!(installed && status["selected"] == plan.generation());
+        }
         if let Some(params) = params {
             package["session"] = json!(params.session);
             package["request"] = json!(params.request);
@@ -296,7 +301,8 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
     let snapshot = sessions.catalogue();
     let settings = models::try_load_selection(models_root).map_err(|_| "selection_invalid");
     let Some(routes) = caps["routes"].as_array_mut() else { return };
-    for row in routes {
+    let silero = std::cell::OnceCell::new();
+    for row in routes.iter_mut() {
         let result = if snapshot.units().is_none() { Err("packages_absent") } else {
             settings.as_ref().map_err(|e| *e).and_then(|s| describe(row, &sessions, &snapshot, models_root, s))
         };
@@ -335,6 +341,45 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
                 row["packageReason"] = reason.into();
             }
         }
+        if row["engine"] == "audio.cpp" && row["family"] == "gigaam_asr" {
+            row["batchReason"] = json!("missing_contract");
+            let receipt = silero.get_or_init(|| -> Check<String> {
+                let job = sessions.pin().map_err(|_| "verification_failed")?;
+                let lease = job.acquire("silero-vad").map_err(|_| "resource_unverified")?;
+                let plans = plans(&sessions, &snapshot, "silero-vad", row,
+                    Some("a9b2d61c20ae4ddf3644edb34969e8185a485448"))?;
+                let plan = plans.iter().find(|p| p.generation() == lease.generation()).ok_or("generation_changed")?;
+                let [choice] = plan.selection().choices() else { return Err("package_conflict") };
+                if choice.protocol != "silero-v6.2" || choice.abi != "gguf" || choice.variant != "f32" {
+                    return Err("resource_unverified");
+                }
+                lease.lookup(acpp::SILERO_MEMBER).map_err(|_| "resource_unverified")?;
+                Ok(lease.generation().into())
+            });
+            let verified = json!(receipt.as_ref().ok());
+            if !row["silero_generation"].is_null() && row["silero_generation"] != verified {
+                row["packageReason"] = json!("generation_changed");
+            }
+            row["silero_generation"] = verified;
+            row["silero_reason"] = json!(receipt.as_ref().err());
+            let mut selected = row["packages"].as_array().unwrap().iter()
+                .filter(|p| p["installed"] == true && p["unitSelected"] == true && p["restartRequired"] != true);
+            if let Some(pkg) = selected.next().filter(|_| selected.next().is_none()).cloned() {
+                let keys = ["release_id", "protocol", "abi", "generation", "files"];
+                if keys.iter().all(|key| row[*key].is_null() || row[*key] == pkg[*key]) {
+                    for key in keys { row[key] = pkg[key].clone(); }
+                } else {
+                    row["packageReason"] = json!("generation_changed");
+                }
+            }
+        }
+    }
+    let mut giga: Vec<_> = routes.iter().filter(|r| r["family"] == "gigaam_asr").cloned().collect();
+    if !giga.is_empty() {
+        super::describe(giga.as_mut_slice());
+        for (row, described) in routes.iter_mut().filter(|r| r["family"] == "gigaam_asr").zip(giga) {
+            *row = described;
+        }
     }
 }
 
@@ -361,7 +406,16 @@ fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_
         route_id: request.route_id.clone(), session: request.session.clone(), request: request.request.clone(),
         resource: None, target_id,
     };
-    let profile = super::resolve(routes, &selection, None).map_err(|reason| match reason {
+    let first_selection = row["family"] == "gigaam_asr" && selection.session.is_empty()
+        && selection.request.is_empty() && row["profile_slug"].is_null() && row["selectable"] == true
+        && row["packages"].as_array().is_some_and(|pkgs| pkgs.iter().any(|p| p["unitSelected"] == true
+            && p["generation"] == plan.generation() && p["selected"] == false));
+    let profile = if first_selection {
+        super::resolve_with(routes, &selection, None, super::registered)
+    } else {
+        super::resolve(routes, &selection, None)
+    }.map_err(|reason| match reason {
+        "missing_contract" => "missing_contract",
         "target_missing" => "target_missing",
         "target_conflict" => "target_conflict",
         "busy" => "busy",
@@ -443,8 +497,12 @@ pub(crate) async fn select(st: crate::AppState, request: Route) -> Check<Value> 
     if snapshot.units().is_none() { return Err("packages_absent"); }
     let settings = models::try_load_selection(&st.models_root).map_err(|_| "selection_invalid")?;
     let inventory = tokio::task::spawn_blocking(hw::refresh_local_inventory).await.map_err(|_| "device_unknown")?;
-    let caps = crate::components::capabilities::snapshot(&st, settings.clone()).await;
+    let mut caps = crate::components::capabilities::snapshot(&st, settings.clone()).await;
     tokio::task::spawn_blocking(move || {
+        if caps["routes"].as_array().is_some_and(|routes| routes.iter().any(|r|
+            r["route_id"] == request.route_id && r["family"] == "gigaam_asr")) {
+            publish(&st.repo_root, &st.models_root, &mut caps);
+        }
         activate(&sessions, &st.downloads, &st.models_root, caps["routes"].as_array().ok_or("route_missing")?,
             &request, &settings, &snapshot, Some(inventory))
     }).await.map_err(|_| "verification_failed")?

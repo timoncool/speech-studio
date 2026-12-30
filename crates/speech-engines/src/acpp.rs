@@ -40,6 +40,14 @@ pub fn live_id(id: &str) -> Option<&'static str> {
 /// How far ahead GigaAM's live encoder looks, ms: the first words come about a chunk after they are said.
 pub const LIVE_FUTURE_MS: u32 = 320;
 
+pub fn giga_live(id: &str, gguf: &Path, vad: Option<&Path>, future_ms: u32) -> Result<ModelEntry, &'static str> {
+    if ![GIGAAM, GIGAAM_MULTILINGUAL].iter().any(|model| live_id(model) == Some(id))
+        || !matches!(future_ms, 160 | 320 | 640) {
+        return Err("invalid_parameter");
+    }
+    Ok(ModelEntry::gigaam_asr_live(id, gguf, vad, future_ms))
+}
+
 /// The CrisperWhisper folder under the models root (the Hugging Face repository as it is; audio.cpp reads the folder).
 pub const CRISPERWHISPER_DIR: &str = "crisperwhisper2-turbo";
 

@@ -2,9 +2,10 @@ import { ApiError, postCoded, type SetupStatus } from "./api";
 import type { Release } from "./componentUpdates";
 import type { FunctionComponent } from "react";
 
-export type Fields = Record<string, boolean | number>;
+export type Fields = Record<string, boolean | number | string>;
 export type ProfileSelection = { route_id: string; session: Fields; request: Fields };
-export type Rule = { type: "boolean" } | { type: "integer"; enum?: number[]; minimum?: number; maximum?: number };
+export type Rule = { type: "boolean" } | { type: "string"; enum: string[] }
+  | { type: "integer" | "number"; enum?: number[]; minimum?: number; maximum?: number };
 export type Scope = "session" | "request";
 export type Target = {
   targetId: string; kind: string; backend: string; capability: string; state: string; reason: string | null;
@@ -41,14 +42,16 @@ export const parameters = {
   incremental_streaming: "modelSettings.incremental", stream_chunk_frames: "modelSettings.frames",
   seed: "modelSettings.seed", "gigaam_asr.future_context_ms": "modelSettings.context",
   return_timestamps: "modelSettings.timestamps",
+  audio_chunk_mode: "gigaProfile.chunk", audio_chunk_duration_sec: "gigaProfile.duration",
+  endpoint_silence_ms: "gigaProfile.silence",
 } as const;
 type Parameter = keyof typeof parameters;
 export type ProfileProps = Readonly<{
   route_id: string; release_id: string; stage: ProfileStage; allowed: boolean;
-  session: Readonly<Partial<Record<Parameter, boolean | number>>>;
-  request: Readonly<Partial<Record<Parameter, boolean | number>>>;
+  session: Readonly<Partial<Record<Parameter, Fields[string]>>>;
+  request: Readonly<Partial<Record<Parameter, Fields[string]>>>;
   rules: Readonly<Record<Scope, Readonly<Partial<Record<Parameter, Rule>>>>>;
-  onChange: (scope: Scope, key: Parameter, value: boolean | number | undefined) => boolean;
+  onChange: (scope: Scope, key: Parameter, value: Fields[string] | undefined) => boolean;
 }>;
 export type ProfileModule = {
   readonly identity: Readonly<{ slug: string; stages: readonly ProfileStage[] }>;
@@ -91,6 +94,13 @@ function profileRules(route: ModelRoute) {
   }
   if (task === "asr" && stage === "live" && mode === "streaming") include("session", "gigaam_asr.future_context_ms", "integer");
   if (task === "asr" && stage === "asr" && mode !== "streaming") include("request", "return_timestamps", "boolean");
+  if (route.profile_slug === "delta_giga_asr") {
+    if (stage === "live") include("request", "endpoint_silence_ms", "integer");
+    if (stage === "asr") {
+      include("request", "audio_chunk_mode", "string");
+      include("request", "audio_chunk_duration_sec", "number");
+    }
+  }
   return rules;
 }
 
@@ -103,6 +113,26 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
   registry = profileRegistry): ProfileBinding | null {
   const { profile_slug: slug, task, mode } = route;
   const beat = slug === "beat";
+  const giga = slug === "delta_giga_asr";
+  if (giga) {
+    const base = mode === "streaming" ? route.model.replace(/-live$/, "") : route.model;
+    const multi = base === "gigaam-multilingual";
+    const context = route.profile_params?.session?.["gigaam_asr.future_context_ms"];
+    const silence = route.profile_params?.request?.endpoint_silence_ms;
+    if (task !== "asr" || route.family !== "gigaam_asr" || route.engine !== "audio.cpp"
+      || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
+      || (mode === "streaming" && (context?.type !== "integer" || !Array.isArray(context.enum)
+        || !context.enum.length || context.enum.some(ms => ![160, 320, 640].includes(ms))))
+      || (silence && (silence.type !== "integer" || silence.minimum !== 0 || silence.maximum !== 10000 || silence.enum))
+      || (!multi && base !== "gigaam-v4") || (mode === "streaming" && base === route.model)
+      || pkg.unitId !== `asr-gguf-${base}` || pkg.variant !== (multi ? "q4_k_m" : "q6_k")
+      || !Array.isArray(pkg.files) || pkg.files.length !== 1 || pkg.files[0]?.fileId !== `${pkg.unitId}-weights`
+      || pkg.files[0].missing !== false || pkg.files[0].bytes !== (multi ? 465101952 : 198385536)
+      || pkg.release_id !== (multi ? "900498822f139362454a97a487a9e9778ca57b01" : "442d9ac7b0e71f6db48ad8021600a51bf48509c8")
+      || !pkg.selected || pkg.restartRequired || route.restartRequired
+      || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
+      || (pkg.revision ?? null) !== (route.revision ?? null)) return null;
+  }
   if (beat && (task !== "midi" || mode !== "offline" || route.engine !== "audio.cpp"
     || route.family !== "beat_this" || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
     || !["final0", "small0"].includes(pkg.variant)
@@ -125,7 +155,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || routes.filter(r => r.route_id === route.route_id).length !== 1
     || route.packages.filter(p => p.release_id === pkg.release_id).length !== 1
     || routes.filter(r => r.profile_slug === slug && r.profile_stage === stage
-      && (!listening || r.task === task) && (!beat || r.model === route.model)).length !== 1
+      && (!listening || r.task === task) && (!(beat || giga) || r.model === route.model)).length !== 1
     || route.selectable !== true || route.running !== true || route.usable !== true
     || !id(route.backend) || route.backend !== route.planned_backend || route.selection_reason
     || route.reason || route.packageReason || route.identity_reason || targetProblem(route)
@@ -188,15 +218,21 @@ export function matchRelease(r: ModelRoute, p: Package, releases?: Release[]) {
 }
 
 export function validRule(rule: Rule) {
+  if (rule?.type === "string") return Array.isArray(rule.enum) && rule.enum.length > 0
+    && rule.enum.every(value => value === "auto" || value === "vad");
+  if (rule?.type === "number") return !rule.enum && Number.isFinite(rule.minimum) && Number.isFinite(rule.maximum)
+    && rule.minimum! >= 0.02 && rule.maximum! <= 25 && rule.minimum! <= rule.maximum!;
   return rule?.type === "boolean" || (rule?.type === "integer" && (rule.enum !== undefined
     ? Array.isArray(rule.enum) && rule.enum.length > 0 && rule.enum.every(size)
     : rule.minimum !== undefined && size(rule.minimum) && rule.maximum !== undefined
       && Number.isInteger(rule.maximum) && rule.maximum >= rule.minimum));
 }
 
-export function validValue(rule: Rule, v: number | boolean) {
+export function validValue(rule: Rule, v: Fields[string]) {
   if (!validRule(rule)) return false;
   if (rule.type === "boolean") return typeof v === "boolean";
+  if (rule.type === "string") return typeof v === "string" && rule.enum.includes(v);
+  if (rule.type === "number") return typeof v === "number" && v >= rule.minimum! && v <= rule.maximum!;
   return typeof v === "number" && size(v) && (rule.enum ? rule.enum.includes(v) : v >= rule.minimum! && v <= rule.maximum!);
 }
 

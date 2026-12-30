@@ -1,0 +1,74 @@
+{
+  "en": {
+    "gigaProfile": {
+      "chunk": "Audio splitting",
+      "duration": "Maximum chunk length (s)",
+      "silence": "End after silence (ms, 0 disables)",
+      "delay": "Less lookahead reduces Live latency.",
+      "explain": "Automatic splitting does not use voice detection.",
+      "auto": "Automatic",
+      "vad": "Speech pauses (Silero)",
+      "unavailable": "Voice detection requires a verified Silero model and engine support."
+    }
+  },
+  "ru": {
+    "gigaProfile": {
+      "chunk": "Разбиение аудио",
+      "duration": "Максимальная длина фрагмента (с)",
+      "silence": "Пауза до конца фразы (мс, 0 — выкл.)",
+      "delay": "Меньший контекст сокращает задержку в прямом эфире.",
+      "explain": "Автоматическая нарезка не использует детектор речи.",
+      "auto": "Автоматически",
+      "vad": "По паузам (Silero)",
+      "unavailable": "Для определения речи нужны проверенная модель Silero и поддержка движка."
+    }
+  },
+  "fr": {
+    "gigaProfile": {
+      "chunk": "Découpage audio",
+      "duration": "Durée maximale du fragment (s)",
+      "silence": "Silence de fin (ms, 0 désactive)",
+      "delay": "Un contexte plus court réduit la latence en direct.",
+      "explain": "Le découpage automatique ne détecte pas la parole.",
+      "auto": "Automatique",
+      "vad": "Pauses de parole (Silero)",
+      "unavailable": "La détection de parole nécessite un modèle Silero vérifié et un moteur compatible."
+    }
+  },
+  "es": {
+    "gigaProfile": {
+      "chunk": "División del audio",
+      "duration": "Duración máxima del fragmento (s)",
+      "silence": "Silencio final (ms, 0 desactiva)",
+      "delay": "Un contexto menor reduce la latencia en directo.",
+      "explain": "La división automática no detecta la voz.",
+      "auto": "Automática",
+      "vad": "Pausas del habla (Silero)",
+      "unavailable": "La detección de voz requiere un modelo Silero verificado y un motor compatible."
+    }
+  },
+  "pt": {
+    "gigaProfile": {
+      "chunk": "Divisão do áudio",
+      "duration": "Duração máxima do trecho (s)",
+      "silence": "Silêncio final (ms, 0 desativa)",
+      "delay": "Um contexto menor reduz o atraso ao vivo.",
+      "explain": "A divisão automática não usa detecção de fala.",
+      "auto": "Automática",
+      "vad": "Pausas na fala (Silero)",
+      "unavailable": "A detecção de fala requer um modelo Silero verificado e um motor compatível."
+    }
+  },
+  "zh": {
+    "gigaProfile": {
+      "chunk": "音频分段",
+      "duration": "最长片段时长（秒）",
+      "silence": "结束静音时长（毫秒，0 表示禁用）",
+      "delay": "缩短前瞻时间可降低实时延迟。",
+      "explain": "自动分段不使用语音检测。",
+      "auto": "自动分段",
+      "vad": "按停顿分段（Silero）",
+      "unavailable": "语音检测需要已验证的 Silero 模型和引擎支持。"
+    }
+  }
+}

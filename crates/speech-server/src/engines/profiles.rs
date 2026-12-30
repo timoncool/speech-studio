@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 pub(crate) mod packages;
 pub(crate) mod slots;
+pub(crate) use delta_giga_asr::GigaSettings;
 #[cfg(speech_profile = "beat")]
 pub(crate) use beat::{beat_route, Marker};
 
@@ -89,6 +90,10 @@ impl LiveProfile {
             return Err("route_changed".into());
         }
         selection.target_id = row["requestedTargetId"].as_str().map(String::from);
+        if row["family"] == "gigaam_asr" && row["packages"].is_array()
+            && (row["profile_slug"] != "delta_giga_asr" || row["profile_stage"] != "live") {
+            return Err("missing_contract".into());
+        }
         if row["profile_stage"] == "live" || !registered(row) {
             let (snapshot, plan) = slots::live_handler(routes, row, &selection)?;
             return Ok((row, snapshot, plan));
@@ -194,7 +199,7 @@ pub(crate) enum Parameter {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Choice { Cpu, Same, Embedding, Reference, V2Vc, Default, Manthos, Chocola, Fraise, Rmvpe }
+pub(crate) enum Choice { Cpu, Same, Embedding, Reference, V2Vc, Default, Manthos, Chocola, Fraise, Rmvpe, Auto, Vad }
 
 type Fields = BTreeMap<String, Parameter>;
 
@@ -209,10 +214,11 @@ fn profile_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::E
         let valid = match value {
             Parameter::Decimal(_) => matches!(key.as_str(), "speaking_rate_bps" | "headroom_db"
                 | "intelligibility_guidance_scale" | "similarity_guidance_scale"
-                | "unvoiced_protection" | "retrieval_blend"),
+                | "unvoiced_protection" | "retrieval_blend" | "audio_chunk_duration_sec"),
             Parameter::Signed(_) => key == "semitone_shift",
             Parameter::Choice(Choice::Default | Choice::Manthos | Choice::Chocola | Choice::Fraise) => key == "voice_id",
             Parameter::Choice(Choice::Rmvpe) => key == "pitch_extractor",
+            Parameter::Choice(Choice::Auto | Choice::Vad) => key == "audio_chunk_mode",
             Parameter::Choice(Choice::V2Vc) => key == "route",
             Parameter::Choice(_) => matches!(key.as_str(), "encoder_backend" | "speaker_mode"),
             _ => true,
@@ -314,9 +320,23 @@ fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
         }
     }
     if row["family"] == "gigaam_asr" && row["task"] == "asr" {
+        let verified = row["running"] != true || row["packages"].as_array().is_some_and(|packages|
+            packages.iter().any(|p| p["selected"] == true && p["installed"] == true && p["generation"] == row["generation"]));
+        let vad = has("session_params", "gigaam_asr.vad_model_path")
+            && (row["silero_generation"].is_string() || row["running"] != true);
         if streaming && has("session_params", "gigaam_asr.future_context_ms") {
             schema["session"]["gigaam_asr.future_context_ms"] =
-                json!({"type":"integer","enum":[speech_engines::acpp::LIVE_FUTURE_MS]});
+                json!({"type":"integer","enum":if verified { vec![160,320,640] } else { vec![320] }});
+        }
+        if verified && streaming && vad && has("request_params", "endpoint_silence_ms") {
+            schema["request"]["endpoint_silence_ms"] = json!({"type":"integer","minimum":0,"maximum":10000});
+        }
+        if verified && !streaming && has("request_params", "audio_chunk_mode") {
+            schema["request"]["audio_chunk_mode"] =
+                json!({"type":"string","enum":if vad { vec!["auto","vad"] } else { vec!["auto"] }});
+        }
+        if verified && !streaming && has("request_params", "audio_chunk_duration_sec") {
+            schema["request"]["audio_chunk_duration_sec"] = json!({"type":"number","minimum":0.02,"maximum":25});
         }
         if !streaming && has("request_params", "return_timestamps") {
             schema["request"]["return_timestamps"] = json!({"type":"boolean"});
@@ -384,6 +404,9 @@ impl ProfileSelection {
             if digest.len() != 64 || !digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
                 return Err("target_missing");
             }
+        }
+        if row["family"] == "gigaam_asr" && self.request.contains_key("batch") {
+            return Err("missing_contract");
         }
         self.check_fields(&row["profile_params"])?;
         #[cfg(speech_profile = "zonos_mini")]
@@ -531,8 +554,17 @@ fn resolve_with<'a>(
         }
         _ => return Err(row["targetReason"].as_str().unwrap_or("target_missing")),
     };
-    let binding = json!([row["release_id"], row["protocol"], row["abi"], row["generation"],
+    let mut binding = json!([row["release_id"], row["protocol"], row["abi"], row["generation"],
         row["files"], row["requested_backend"], row["requested_device"], target]);
+    if row["family"] == "gigaam_asr" {
+        if selection.request.contains_key("batch") { return Err("missing_contract"); }
+        let needs_vad = matches!(selection.request.get("audio_chunk_mode"), Some(Parameter::Choice(Choice::Vad)))
+            || matches!(selection.request.get("endpoint_silence_ms"), Some(Parameter::Integer(1..)));
+        binding.as_array_mut().unwrap().push(json!({
+            "model":row["model"], "backend":row["planned_backend"],
+            "silero":needs_vad.then_some(&row["silero_generation"])
+        }));
+    }
     if let Some(old) = previous {
         if old.selection != *selection || old.binding != binding
             || (!old.actual_device.is_null() && old.actual_device != row["actual_device"])
@@ -599,6 +631,16 @@ pub(crate) fn describe(routes: &mut (impl RouteInventory + ?Sized)) {
     }
     slots::describe(routes);
     for row in routes {
+        if row["family"] == "gigaam_asr" && row["selection_reason"] == "package_not_selected"
+            && row["packages"].as_array().is_some_and(|pkgs| pkgs.iter().any(|p| p["unitSelected"] == true))
+        {
+            row["selectable"] = true.into();
+            row["selection_reason"] = Value::Null;
+            row["profile_params"] = json!({"session":{}, "request":{}});
+            row["live_reason"] = json!("package_not_selected");
+            row["live_stage"] = Value::Null;
+            continue;
+        }
         let stage = match row["task"].as_str() {
             #[cfg(speech_profile = "meanvc2")]
             Some("vc") if meanvc2::matches(row) && row["mode"] == "streaming" => "conversion",

@@ -195,7 +195,10 @@ fn parameters(entry: &ModelEntry, observation: &Observation) -> Check<(Vec<Strin
         let group = match (entry.family.as_str(), name) {
             ("audio8_tts", "incremental_streaming") | ("qwen3_tts", "qwen3_tts.perf_mode"
                 | "qwen3_tts.voice_prompt_cache_slots")
-            | ("gigaam_asr", "gigaam_asr.future_context_ms") | ("parakeet_tdt", "parakeet_tdt.offline_mode") => &mut session,
+            | ("gigaam_asr", "gigaam_asr.future_context_ms" | "gigaam_asr.vad_model_path")
+            | ("parakeet_tdt", "parakeet_tdt.offline_mode") => &mut session,
+            ("gigaam_asr", "endpoint_silence_ms") if entry.mode == Mode::Streaming => &mut request,
+            ("gigaam_asr", "audio_chunk_mode" | "audio_chunk_duration_sec") if entry.mode == Mode::Offline => &mut request,
             ("audio8_tts", "stream_chunk_frames" | "seed") | ("qwen3_tts", "text_conditioning_mode")
             | ("crisperwhisper", "transcription_mode" | "return_timestamps")
             | ("gigaam_asr", "return_timestamps") => &mut request,
@@ -396,7 +399,7 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
     let asr = resolve("asr_backend");
     let diarization = resolve("diar_backend");
     let speech = resolve("tts_backend");
-    let mut observations = Vec::<(Build, Check<Observation>)>::new();
+    let mut observations = Vec::<(Build, bool, Check<Observation>)>::new();
     let stage = |task: &str| match task {
         "asr" => asr,
         "diar" => diarization,
@@ -418,7 +421,23 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
             let build = build?;
             row["planned_backend"] = json!(backend_key(build.backend()));
             package?;
-            let entry = planned.or_else(|| entries.iter().find(|m| m.id == id)).ok_or("artifact_missing")?;
+            let bound;
+            let entry = if family == "gigaam_asr" {
+                let job = crate::model_storage::sessions(root).pin().map_err(|_| "verification_failed")?;
+                let base = [GIGAAM, GIGAAM_MULTILINGUAL].into_iter()
+                    .find(|base| *base == id || live_id(base) == Some(id)).ok_or("unsupported_model")?;
+                let (unit, member) = tcpp_asr::recognition_member(base).map_err(|_| "unsupported_model")?;
+                let lease = job.acquire(unit).map_err(|_| "package_not_selected")?;
+                let path = lease.lookup(&member).map_err(|_| "artifact_missing")?;
+                if planned.is_some_and(|p| p.path != path) { return Err("generation_changed"); }
+                row["generation"] = json!(lease.generation());
+                bound = if mode == Mode::Streaming {
+                    giga_live(id, &path, None, LIVE_FUTURE_MS)?
+                } else { ModelEntry::gigaam_asr(id, &path) };
+                &bound
+            } else {
+                planned.or_else(|| entries.iter().find(|m| m.id == id)).ok_or("artifact_missing")?
+            };
             if entry.family != family || entry.task != task || entry.mode != mode {
                 return Err("unsupported_mode");
             }
@@ -433,14 +452,34 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
             // configuration under the speech gate, not the one being replaced.
             let recognition_probe = planned.is_some() && matches!(task, "asr" | "diar");
             if planned.is_some() && !recognition_probe { return Err("not_running"); }
-            let observation = match observations.iter().position(|(key, _)| *key == build) {
-                Some(index) => &observations[index].1,
+            let probe = recognition_probe || family == "gigaam_asr";
+            let observation = match observations.iter().position(|(key, active, _)| *key == build && *active == probe) {
+                Some(index) => &observations[index].2,
                 None => {
-                    observations.push((build, observe(root, build, recognition_probe)));
-                    &observations.last().unwrap().1
+                    observations.push((build, probe, observe(root, build, probe)));
+                    &observations.last().unwrap().2
                 }
             };
-            inspect(&mut row, entry, build, observation.as_ref().map_err(|reason| *reason))
+            let observation = observation.as_ref().map_err(|reason| *reason)?;
+            if family == "gigaam_asr" {
+                let current = observation.config.models.iter().find(|m| m.id == id).ok_or("model_missing")?;
+                let mut expected = entry.clone();
+                if mode == Mode::Streaming {
+                    let ms = current.session_options.get("gigaam_asr.future_context_ms")
+                        .and_then(Value::as_str).and_then(|v| v.parse().ok()).ok_or("invalid_parameter")?;
+                    expected = giga_live(id, &entry.path, None, ms)?;
+                }
+                let key = "gigaam_asr.vad_model_path";
+                if current.session_options.contains_key(key) {
+                    let job = crate::model_storage::sessions(root).pin().map_err(|_| "verification_failed")?;
+                    let lease = job.acquire("silero-vad").map_err(|_| "resource_unverified")?;
+                    row["silero_generation"] = json!(lease.generation());
+                    let path = lease.lookup(SILERO_MEMBER).map_err(|_| "resource_unverified")?;
+                    expected.session_options.insert(key.into(), json!(path));
+                }
+                return inspect(&mut row, &expected, build, Ok(observation));
+            }
+            inspect(&mut row, entry, build, Ok(observation))
         })();
         row["usable"] = result.is_ok().into();
         if matches!(result, Err("unsupported_mode" | "backend_conflict")) {
