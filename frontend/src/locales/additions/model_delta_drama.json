@@ -1,0 +1,50 @@
+{
+  "en": {
+    "deltaDrama": {
+      "duration": "Target duration (seconds)",
+      "durationHint": "Leave blank for natural timing. The engine rejects compression beyond 4×.",
+      "postprocess": "Trim silence and fade edges",
+      "postprocessHint": "The engine applies this once to the completed take."
+    }
+  },
+  "ru": {
+    "deltaDrama": {
+      "duration": "Целевая длительность (секунды)",
+      "durationHint": "Оставьте поле пустым для естественного темпа. Движок отклонит сжатие более чем в 4 раза.",
+      "postprocess": "Убрать тишину и сгладить края",
+      "postprocessHint": "Движок обработает готовый дубль один раз."
+    }
+  },
+  "fr": {
+    "deltaDrama": {
+      "duration": "Durée cible (secondes)",
+      "durationHint": "Laissez ce champ vide pour conserver le rythme naturel. Le moteur refuse toute compression au-delà de 4×.",
+      "postprocess": "Couper les silences et adoucir les extrémités",
+      "postprocessHint": "Le moteur traite la prise terminée une seule fois."
+    }
+  },
+  "es": {
+    "deltaDrama": {
+      "duration": "Duración objetivo (segundos)",
+      "durationHint": "Deja el campo vacío para mantener el ritmo natural. El motor rechaza la compresión superior a 4×.",
+      "postprocess": "Recortar silencios y suavizar los extremos",
+      "postprocessHint": "El motor procesa la toma terminada una sola vez."
+    }
+  },
+  "pt": {
+    "deltaDrama": {
+      "duration": "Duração desejada (segundos)",
+      "durationHint": "Deixe em branco para manter o ritmo natural. O mecanismo rejeita compressão superior a 4×.",
+      "postprocess": "Cortar silêncios e suavizar as extremidades",
+      "postprocessHint": "O mecanismo processa a tomada concluída uma única vez."
+    }
+  },
+  "zh": {
+    "deltaDrama": {
+      "duration": "目标时长（秒）",
+      "durationHint": "留空以保持自然语速。引擎会拒绝超过 4 倍的时间压缩。",
+      "postprocess": "裁剪首尾静音并淡入淡出",
+      "postprocessHint": "引擎只对生成完毕的录音处理一次。"
+    }
+  }
+}

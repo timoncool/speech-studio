@@ -212,7 +212,7 @@ fn profile_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::E
             }
         }
         let valid = match value {
-            Parameter::Decimal(_) => matches!(key.as_str(), "speaking_rate_bps" | "headroom_db"
+            Parameter::Decimal(_) => matches!(key.as_str(), "duration_sec" | "speaking_rate_bps" | "headroom_db"
                 | "intelligibility_guidance_scale" | "similarity_guidance_scale"
                 | "unvoiced_protection" | "retrieval_blend" | "audio_chunk_duration_sec"),
             Parameter::Signed(_) => key == "semitone_shift",
@@ -275,6 +275,8 @@ fn schema(row: &Value) -> Value {
     let mut supported = registered(row) || rvc::matches(row);
     #[cfg(speech_profile = "meanvc2")]
     { supported |= meanvc2::matches(row); }
+    #[cfg(speech_profile = "delta_drama")]
+    { supported |= slots::speech_slug(row) == Ok("delta_drama"); }
     #[cfg(speech_profile = "seed_vc")]
     { supported |= seed_vc::matches(row); }
     #[cfg(speech_profile = "zonos_mini")]
@@ -294,6 +296,10 @@ fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
         return json!({"session":{}, "request":{"seed":{"type":"integer","minimum":0,"maximum":meanvc2::MAX_SEED}}});
     }
     if rvc::matches(row) { return rvc::rules(has); }
+    #[cfg(speech_profile = "delta_drama")]
+    if slots::speech_slug(row) == Ok("delta_drama") {
+        return delta_drama::rules(has);
+    }
     #[cfg(speech_profile = "seed_vc")]
     if seed_vc::matches(row) {
         return seed_vc::rules(has);
@@ -369,6 +375,12 @@ impl ProfileSelection {
                 let mut row = index_tail::route();
                 row["planned_backend"] = super::acpp::backend_key(backend).into();
                 row["profile_params"] = parameter_rules(&row, |_, _| true);
+                routes.insert(route_id(&row), row);
+            }
+            #[cfg(speech_profile = "delta_drama")]
+            for backend in [None, Some(Backend::Cpu), Some(Backend::Cuda), Some(Backend::Vulkan), Some(Backend::Metal)] {
+                let mut row = delta_drama::candidate();
+                row["planned_backend"] = json!(backend.map(super::acpp::backend_key));
                 routes.insert(route_id(&row), row);
             }
             for route in slots::listening_routes() {
@@ -608,6 +620,15 @@ impl RouteInventory for Vec<Value> {
         if self.iter().any(|row| row["engine"] == "audio.cpp" && row["model"] == super::acpp::CRISPERWHISPER) {
             slots::add_unavailable_listening(self);
         }
+        #[cfg(speech_profile = "delta_drama")]
+        if crate::components::capabilities::audio_specs().into_iter().any(|(model, family, task, mode)|
+            task == "tts" && mode == acpp_server::Mode::Offline && self.iter().any(|row|
+                row["engine"] == "audio.cpp" && row["task"] == task && row["mode"] == json!(mode)
+                    && row["model"] == model && row["family"] == family))
+            && !self.iter().any(|row| slots::speech_slug(row) == Ok("delta_drama"))
+        {
+            self.push(delta_drama::candidate());
+        }
         #[cfg(speech_profile = "pocket")]
         if self.iter().any(|row| row["engine"] == "audio.cpp" && row["task"] == "tts")
             && !self.iter().any(pocket::matches)
@@ -652,6 +673,12 @@ pub(crate) fn describe(routes: &mut (impl RouteInventory + ?Sized)) {
             row["live_reason"] = json!("package_not_selected");
             row["live_stage"] = Value::Null;
             continue;
+        }
+        #[cfg(speech_profile = "delta_drama")]
+        if slots::speech_slug(row) == Ok("delta_drama") && row["selection_reason"] == "missing_release" {
+            row["profile_slug"] = "delta_drama".into();
+            row["profile_stage"] = "tts".into();
+            row["profile_params"] = delta_drama::rules(|_, _| true);
         }
         let stage = match row["task"].as_str() {
             #[cfg(speech_profile = "meanvc2")]

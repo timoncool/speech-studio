@@ -44,6 +44,14 @@ impl Session {
     pub(crate) fn capture(root: &Path, library: &Path, engine: &str, selection: &ProfileSelection) -> Result<Self, String> {
         crate::jobs::check_cancelled()?;
         let route = selection.checked(Some(engine))?;
+        #[cfg(speech_profile = "delta_drama")]
+        if slots::speech_slug(route) == Ok("delta_drama") {
+            let catalogue = crate::model_storage::sessions(root).catalogue();
+            let released = catalogue.units().is_some_and(|units| units.iter().any(|unit|
+                unit.unit_id == super::delta_drama::PACKAGE && unit.releases.iter().any(|release|
+                    release.release_id == super::delta_drama::REVISION && !release.builds.is_empty())));
+            return Err(if released { "missing_contract" } else { "missing_release" }.into());
+        }
         #[cfg(speech_profile = "pocket")]
         if super::pocket::matches(route) {
             return Err(super::pocket::reason(route).into());

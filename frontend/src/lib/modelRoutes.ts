@@ -39,6 +39,7 @@ const size = (n: number) => Number.isSafeInteger(n) && n >= 0;
 const stages = ["tts", "asr", "live", "ops", "vc", "duplex"] as const;
 export type ProfileStage = typeof stages[number];
 export const parameters = {
+  duration_sec: "deltaDrama.duration", postprocess_output: "deltaDrama.postprocess",
   incremental_streaming: "modelSettings.incremental", stream_chunk_frames: "modelSettings.frames",
   seed: "modelSettings.seed", "gigaam_asr.future_context_ms": "modelSettings.context",
   return_timestamps: "modelSettings.timestamps",
@@ -85,7 +86,12 @@ function profileRules(route: ModelRoute) {
   const { profile_stage: stage, task, mode } = route;
   function include(scope: Scope, key: Parameter, type: Rule["type"]) {
     const rule = route.profile_params?.[scope]?.[key];
+    if (rule?.type === "number" && (key === "duration_sec") !== (rule.minimum === 0)) return;
     if (rule?.type === type && validRule(rule)) rules[scope][key] = rule;
+  }
+  if (route.profile_slug === "delta_drama" && stage === "tts" && task === "tts" && mode === "offline") {
+    include("request", "duration_sec", "number");
+    include("request", "postprocess_output", "boolean");
   }
   if (task === "tts" && stage === "tts" && mode === "streaming") {
     include("session", "incremental_streaming", "boolean");
@@ -112,6 +118,15 @@ export type ProfileBinding = Readonly<{
 export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Package, stage: ProfileStage | undefined,
   registry = profileRegistry): ProfileBinding | null {
   const { profile_slug: slug, task, mode } = route;
+  if (slug === "delta_drama" && (task !== "tts" || mode !== "offline" || route.engine !== "audio.cpp"
+    || route.family !== "fish_drama3" || route.model !== "fish_drama3" || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
+    || pkg.unitId !== "fish_drama3_q4_experts_q8_backbone" || pkg.variant !== "q4_k"
+    || pkg.release_id !== "060acc8e5d9e5d16baf647c775dfe1a1438f5f35" || route.runningReleaseId !== pkg.release_id
+    || !pkg.selected || pkg.busy || pkg.restartRequired || route.restartRequired
+    || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
+    || (route.runningTargetId ?? null) !== (route.plannedTargetId ?? null)
+    || (pkg.revision ?? null) !== (route.revision ?? null)
+    || route.profile_params?.request?.postprocess_output?.type !== "boolean")) return null;
   const beat = slug === "beat";
   const giga = slug === "delta_giga_asr";
   if (giga) {
@@ -220,6 +235,8 @@ export function matchRelease(r: ModelRoute, p: Package, releases?: Release[]) {
 export function validRule(rule: Rule) {
   if (rule?.type === "string") return Array.isArray(rule.enum) && rule.enum.length > 0
     && rule.enum.every(value => value === "auto" || value === "vad");
+  if (rule?.type === "number" && rule.minimum === 0) return rule.enum === undefined
+    && (rule.maximum === undefined || (Number.isFinite(rule.maximum) && rule.maximum >= 0));
   if (rule?.type === "number") return !rule.enum && Number.isFinite(rule.minimum) && Number.isFinite(rule.maximum)
     && rule.minimum! >= 0.02 && rule.maximum! <= 25 && rule.minimum! <= rule.maximum!;
   return rule?.type === "boolean" || (rule?.type === "integer" && (rule.enum !== undefined
@@ -232,7 +249,8 @@ export function validValue(rule: Rule, v: Fields[string]) {
   if (!validRule(rule)) return false;
   if (rule.type === "boolean") return typeof v === "boolean";
   if (rule.type === "string") return typeof v === "string" && rule.enum.includes(v);
-  if (rule.type === "number") return typeof v === "number" && v >= rule.minimum! && v <= rule.maximum!;
+  if (rule.type === "number") return typeof v === "number" && Number.isFinite(v) && v >= rule.minimum!
+    && (rule.maximum === undefined || v <= rule.maximum);
   return typeof v === "number" && size(v) && (rule.enum ? rule.enum.includes(v) : v >= rule.minimum! && v <= rule.maximum!);
 }
 
