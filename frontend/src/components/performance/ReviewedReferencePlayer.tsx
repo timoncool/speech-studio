@@ -52,7 +52,7 @@ export default function ReviewedReferencePlayer({ driver, target, onPlan, onRese
     setFailed(failure);
     setMode("auto");
     onReset();
-  }, [release, onReset]);
+  }, [release, onReset, setRecording, setComplete, setFailed, setMode]);
 
   const source = JSON.stringify([available, voice?.revision, voice?.audio_revision, voice?.card.consent, voice?.transcript]);
   useLayoutEffect(() => {
