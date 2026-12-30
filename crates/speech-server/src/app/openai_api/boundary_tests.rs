@@ -5,6 +5,76 @@ use axum::http::Request;
 use axum::{routing::post, Router};
 use tower::ServiceExt;
 
+#[tokio::test]
+async fn speech_ranges_reject_bad_json_before_dispatch() {
+    for (field, value, bounds) in [
+        ("seed", json!(-1), "0..=2147483647"),
+        ("seed", json!(2147483648u64), "0..=2147483647"),
+        ("seed", json!(u64::MAX), "0..=2147483647"),
+        ("top_k", json!(0), "1..=500"),
+        ("top_k", json!(1.5), "1..=500"),
+        ("max_tokens", json!(-1), "0..=4096"),
+        ("steps", json!(false), "1..=32"),
+        ("temperature", json!("1"), "0.05..=2"),
+        ("top_p", json!(1.01), "0.05..=1"),
+        ("speed", json!("1"), "0.25..=4"),
+    ] {
+        let body = json!({"input":"Hello","model":"tts-1",(field):value});
+        let error = speak_with(&HeaderMap::new(), &body, |_| async { panic!("dispatched {body}") })
+            .await.err().unwrap();
+        assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        assert_eq!(error.kind, "invalid_request_error");
+        assert!(error.message.contains(field) && error.message.contains(bounds), "{}", error.message);
+    }
+}
+
+#[tokio::test]
+async fn speech_route_preserves_both_higgs_limits_and_rejects_drama_overflow() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new(root.path());
+    let api = crate::build_router(state.clone());
+    let file = root.path().join("test.wav");
+    std::fs::write(&file, b"spoken").unwrap();
+    let inner = Router::new()
+        .route("/projects/{pid}/synth", post(|| async { Json(json!({})) }))
+        .route("/projects/{pid}/export", post(move || async move { Json(json!({"path":file})) }))
+        .fallback_service(api.clone());
+    profile_tests::TOKEN.scope("test", crate::listening::TEST_LISTEN_API.scope(inner, async {
+        for body in [
+            json!({"input":"Hello","model":"drama3","max_tokens":2049}),
+            json!({"input":"Hello","model":"higgs","seed":0,"temperature":0.05,"top_k":1,"top_p":0.05,"max_tokens":0,"steps":1}),
+            json!({"input":"Hello","model":"tts-1","seed":2147483647,"temperature":2.0,"top_k":500,"top_p":1.0,"max_tokens":4096,"steps":32}),
+        ] {
+            let request = Request::post("/v1/audio/speech")
+                .header(header::HOST, "127.0.0.1")
+                .header(header::AUTHORIZATION, "Bearer test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string())).unwrap();
+            let response = api.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            assert!(state.jobs.list(None).await.is_empty());
+            if body["model"] == "drama3" {
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                let error: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(error["error"]["type"], "invalid_request_error");
+                let message = error["error"]["message"].as_str().unwrap();
+                assert!(message.contains("max_tokens") && message.contains("2048"));
+                continue;
+            }
+            assert_eq!(status, StatusCode::OK, "{bytes:?}");
+            assert_eq!(bytes.as_ref(), b"spoken");
+            assert!(std::fs::read_dir(&state.workspace).unwrap().any(|entry| {
+                let pid = entry.unwrap().file_name();
+                let Ok(project) = crate::speech::load(&state.workspace, pid.to_str().unwrap()) else { return false };
+                let params = json!(project.settings.params);
+                params["seed_mode"] == "fixed" && ["seed","temperature","top_k","top_p","max_tokens","steps"]
+                    .iter().all(|key| params[*key] == body[*key])
+            }));
+        }
+    })).await;
+}
+
 #[test]
 fn bearer_authorisation_keeps_the_exact_prefix_and_openai_error_shape() {
     assert!(authorised_token(&HeaderMap::new(), None).is_ok());

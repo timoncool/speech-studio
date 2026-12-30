@@ -1,6 +1,6 @@
 use std::{collections::HashMap, ops::Range, path::Path, time::Instant};
 
-use crate::audio::wavio;
+use crate::audio::{media, wavio};
 use crate::engines::{self, qwen_tts};
 use crate::voices::{library as lib, ref_pick, snapshot, VoicePaths};
 
@@ -90,7 +90,20 @@ impl Reviews {
         let voice = snapshot::capture(p, name, source)?;
         let _parent = voice.parent.as_ref().map(|parent| lib::read_lock(&p.voices_dir, &parent.name)).transpose()?;
         let frozen = voice.freeze_audio()?;
-        let (audio, rate) = wavio::read_mono_f32(&frozen.path)?;
+        let (audio, rate) = match wavio::take_audio(&frozen.path)? {
+            wavio::TakeAudio::Wav(_) => wavio::read_mono_f32(&frozen.path)?,
+            wavio::TakeAudio::Flac(_) | wavio::TakeAudio::Unknown => {
+                let native_rate = media::audio_rate(&frozen.path)?;
+                let work = tempfile::tempdir().map_err(|e| e.to_string())?;
+                let decoded = work.path().join("reference.wav");
+                media::extract_audio(&frozen.path, &decoded, native_rate, 1)?;
+                let (samples, rate) = wavio::read_mono_f32(&decoded)?;
+                if rate != native_rate {
+                    return Err(t!("voice-ref-invalid"));
+                }
+                (samples, rate)
+            }
+        };
         frozen.verify()?;
         if rate == 0 || span.end > audio.len() || audio[span.clone()].iter().any(|x| !x.is_finite()) {
             return Err(t!("voice-ref-invalid"));
@@ -181,6 +194,45 @@ mod tests {
             }).unwrap();
         }
         assert_eq!(lib::voice_revision(&p.voices_dir, "A").unwrap(), before);
+    }
+
+    #[test]
+    fn flac_review_keeps_native_sample_boundaries_and_whole_words() {
+        let (tmp, p) = fixture();
+        let wav = tmp.path().join("A.wav");
+        let flac = tmp.path().join("A.flac");
+        let mut samples = vec![0.0; 72_000];
+        let span = 6_000..54_000;
+        samples[span.clone()].fill(0.25);
+        samples[span.start] = -0.5;
+        samples[span.end - 1] = 0.75;
+        wavio::write_mono_f32(&wav, &samples, 24_000).unwrap();
+        media::encode_audio(&wav, &flac, "flac", false).unwrap();
+        fs::remove_file(wav).unwrap();
+        assert_eq!(wavio::take_audio(&flac).unwrap(), wavio::TakeAudio::Flac(1));
+
+        let mut reviews = Reviews::default();
+        let id = reviews.register(&p, "one", "A", "current", span.clone()).unwrap();
+        assert!(reviews.with_review(&p, "two", &id, |_| Ok(())).is_err());
+        reviews.with_review(&p, "one", &id, |review| {
+            assert_eq!(review.rate, 24_000);
+            assert_eq!(review.span, span);
+            assert_eq!(review.samples, &samples[span.clone()]);
+            assert_eq!(review.inherited, Some("你好。"));
+            Ok(())
+        }).unwrap();
+        fs::remove_file(flac).unwrap();
+        assert!(reviews.with_review(&p, "one", &id, |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn corrupt_compressed_source_never_registers_a_review() {
+        let (tmp, p) = fixture();
+        fs::remove_file(tmp.path().join("A.wav")).unwrap();
+        fs::write(tmp.path().join("A.mp3"), b"not an audio stream").unwrap();
+        let mut reviews = Reviews::default();
+        assert!(reviews.register(&p, "one", "A", "current", 0..1).is_err());
+        assert!(reviews.entries.is_empty());
     }
 
     #[test]

@@ -70,7 +70,7 @@ function translation(data: typeof bundles, lang: Lang, key: Key) {
 }
 
 it("requires each editor label in French even with English fallback and strict typing", () => {
-  expect(LANGS).toEqual(["en", "ru", "zh", "es", "pt", "fr"]);
+  expect(LANGS).toEqual(["en", "ru", "zh", "es", "pt", "fr", "tr"]);
   expectTypeOf<TypeOptions["strictKeyChecks"]>().toEqualTypeOf<true>();
   expectTypeOf<Key>().toExtend<ParseKeys>();
   expectTypeOf<"book.missingEditorPhase">().not.toExtend<ParseKeys>();

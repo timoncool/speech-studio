@@ -3,7 +3,7 @@ import type { ConversionRequest, RvcRequest, SeedVCRequest, TransferBinding } fr
 import ConversionProfile from "./ConversionProfile";
 import ConfirmDialog from "../ConfirmDialog";
 import FieldDictation from "../FieldDictation";
-import type { ClipDraft, TransferDrafts, Trial } from "./transferDraft";
+import type { ClipDraft, DraftMode, TransferDrafts, Trial } from "./transferDraft";
 import { useTranslation } from "react-i18next";
 import { Languages, Loader2, Save, X } from "lucide-react";
 import samples from "../../data/voiceTransferSamples.json";
@@ -118,13 +118,11 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
   const [positions] = useState(() => saved?.positions ?? new Map<string, number>());
   const [editingClip, setEditingClip] = useState(saved?.editingClip ?? false);
   const [fragment, setFragment] = useState<ClipDraft | null>(saved?.fragment ?? null);
-  const [modeIndex, setModeIndex] = useState<number>();
-  const [automatic, setAutomatic] = useState(false);
+  const [chosenMode, setChosenMode] = useState<DraftMode | null>(saved?.mode ?? null);
+  const [automatic, setAutomatic] = useState(saved?.automatic ?? false);
   const reference = fragment?.reference;
   const binding = conversion ? receipt : reference && { reference_id: reference.reference_id, generation: reference.generation };
-  const preferred = reference?.modes.findIndex(item => item.mode === "ref_text");
-  const index = modeIndex ?? Math.max(0, preferred ?? -1);
-  const mode = reference?.modes[index];
+  const mode = reference?.modes.find(item => item.engine === chosenMode?.engine && item.mode === chosenMode.mode);
   const [clip, setClip] = useState<Blob>();
   const [restoring, setRestoring] = useState(!!saved && (!!saved.trials.length || !!saved.fragment?.reference));
   const trial = trials.find(item => item.id === selected);
@@ -205,14 +203,14 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
     }
   }, [busy, confirm, blind, restoring, comparing]);
   const initialLang = source.card.lang === "zh" ? "en" : "zh";
-  const edited = !!fragment || lang !== initialLang || text !== samples[lang] ||
+  const edited = !!fragment || !!chosenMode || automatic || lang !== initialLang || text !== samples[lang] ||
     name !== suggestedName(label, lang) || linked || !!variant;
   const dirty = edited || !!trials.length;
   useLayoutEffect(() => {
     if (restoring || conversion) return;
-    if (dirty) drafts.set(identity, { lang, text, name, linked, variant, fragment, editingClip, trials, selected, positions });
+    if (dirty) drafts.set(identity, { lang, text, name, linked, variant, fragment, editingClip, mode: chosenMode, automatic, trials, selected, positions });
     else drafts.delete(identity);
-  }, [conversion, dirty, drafts, identity, restoring, lang, text, name, linked, variant, fragment, editingClip, trials, selected, positions]);
+  }, [conversion, dirty, drafts, identity, restoring, lang, text, name, linked, variant, fragment, editingClip, chosenMode, automatic, trials, selected, positions]);
   const clearTrials = useCallback(() => {
     setComparing(false);
     setTrials([]);
@@ -238,6 +236,8 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
   }
 
   const changeLang = (next: TransferLanguage) => {
+    setChosenMode(null);
+    setAutomatic(false);
     setClip(undefined);
     setFragment(null);
     setEditingClip(false);
@@ -328,7 +328,8 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
             setReceipt({ reference_id: recipe.reference_id, generation: recipe.generation });
           }
           setSounds(previous => new Map(previous).set(result.id, blob));
-          const next = { id: result.id, recipe: recipe?.mode === "conversion" ? undefined : recipe, sampleFirst: Math.random() < 0.5, revealed: false };
+          const sampleFirst = crypto.getRandomValues(new Uint8Array(1))[0] < 128;
+          const next = { id: result.id, recipe: recipe?.mode === "conversion" ? undefined : recipe, sampleFirst, revealed: false };
           setTrials(previous => [...previous.filter(item => item.id !== result.id), next]);
           setSelected(result.id);
         }
@@ -477,19 +478,41 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
           setError(null);
           setStatus("");
           setClip(undefined);
+          setChosenMode(null);
+          setAutomatic(false);
           setFragment(fragment ? null : { kind: "current", start: "0", end: "" });
           setEditingClip(!fragment);
         }}>{t(editingClip || clip ? "clipCompare.remove" : "clipCompare.add")}</button>
         {editingClip && fragment && <TransferDialog key={lang} source={source} lang={lang} field={field} secondary={secondary}
-          fragment={fragment} onChange={(value, blob) => { setFragment(value); setClip(blob); }}
-          onReady={() => { setModeIndex(undefined); setAutomatic(false); setEditingClip(false); }} />}
+          fragment={fragment} onChange={(value, blob) => {
+            if (value.kind !== fragment.kind) {
+              setChosenMode(null);
+              setAutomatic(false);
+            }
+            if (!value.reference) clearTrials();
+            setFragment(value);
+            setClip(blob);
+          }}
+          onReady={() => {
+            setError(null);
+            if (!chosenMode && reference) {
+              const initial = reference.modes.find(item => item.mode === "ref_text") ?? reference.modes[0];
+              if (initial) setChosenMode({ engine: initial.engine, mode: initial.mode });
+            }
+            setEditingClip(false);
+          }} />}
         {!editingClip && reference && <label className="block">{t("clipCompare.modes")}
-          <select className={field} disabled={!!busy} value={index} onChange={e => setModeIndex(Number(e.target.value))}>
+          <select className={field} disabled={!!busy} value={mode ? reference.modes.indexOf(mode) : ""} onChange={e => {
+            if (!e.target.value) return;
+            const next = reference.modes[Number(e.target.value)];
+            setChosenMode({ engine: next.engine, mode: next.mode });
+          }}>
+            {!mode && <option disabled value="">{t("voices.chooseTransferMode")}</option>}
             {reference.modes.map((item, i) => <option key={item.engine + item.mode} value={i}>
               {item.engine} · {t(item.mode === "timbre" ? "clipCompare.timbre" : "clipCompare.refText")}
             </option>)}
           </select>
-          {!mode && t("clipCompare.none")}
+          {!mode && <span role="alert">{t(reference.modes.length ? "voices.transferModeUnavailable" : "clipCompare.none")}</span>}
         </label>}
         {!editingClip && mode?.engine === "qwen3-tts-ru" && <label>
           <input type="checkbox" disabled={!!busy} checked={automatic} onChange={e => setAutomatic(e.target.checked)} />

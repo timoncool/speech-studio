@@ -1,5 +1,7 @@
 import type samples from "../../data/voiceTransferSamples.json";
-import type { TransferReference } from "../../lib/api";
+import type { TransferChoice, TransferReference } from "../../lib/api";
+
+export type DraftMode = Pick<TransferChoice, "engine" | "mode">;
 
 export type ClipDraft = {
   kind: TransferReference["source"];
@@ -19,6 +21,8 @@ export type TransferDraft = {
   variant: string;
   fragment: ClipDraft | null;
   editingClip: boolean;
+  mode: DraftMode | null;
+  automatic: boolean;
   trials: Trial[];
   selected: string | null;
   positions: Map<string, number>;

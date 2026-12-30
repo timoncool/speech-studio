@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { mount } from "./support/mounted";
-import type { VoiceEntry } from "../src/lib/api";
+import type { TransferReference, VoiceEntry } from "../src/lib/api";
 import type { TransferDrafts } from "../src/components/voices/transferDraft";
 
 vi.mock("../src/lib/sfx", () => ({ playSfx: vi.fn() }));
@@ -25,7 +25,7 @@ async function setup() {
   const drafts: TransferDrafts = new Map();
   const onClose = vi.fn();
   const screen = (name = "A", revision = "1", windowDrafts = drafts) => createElement(VoiceTransfer, {
-    source: { name, revision, card: { lang: "zh", variant_of: "" } } as VoiceEntry,
+    source: { name, revision, original: true, card: { lang: "zh", variant_of: "" } } as VoiceEntry,
     drafts: windowDrafts, onClose, onKept: vi.fn(),
   });
   const view = await mount(screen());
@@ -125,4 +125,81 @@ it("rechecks IDs without substituting a neighbour, stops detached players and ne
   expect(audio.mock.calls.at(-1)![2].aborted).toBe(true);
   await act(async () => finish(new Blob(["late"])));
   expect(play).not.toHaveBeenCalled();
+});
+
+it("restores the engine, mode and stress after rechecking a clip without substituting a missing pair", async () => {
+  const { container, drafts, screen, rerender, change, click, button, generate, audio, api, ApiError, t } = await setup();
+  const other = { engine: "other", mode: "ref_text", max_samples: 32000 } as const;
+  const chosen = { engine: "qwen3-tts-ru", mode: "timbre", max_samples: 32000 } as const;
+  let modes: TransferReference["modes"] = [other, chosen];
+  let revision = 0;
+  vi.spyOn(api, "voiceTransferReference").mockImplementation(async request => ({
+    ...request, draft: "transcript", modes, rate: 16000, max_samples: 32000, expires_in_s: 60,
+    reference_id: "clip" + ++revision, generation: "generation" + revision,
+  }));
+  const prepare = async () => {
+    await click(t("clipCompare.prepare"));
+    await click(t("clipCompare.use"));
+  };
+  const select = () => [...container.querySelectorAll("select")].find(field =>
+    field.getAttribute("aria-label") === t("clipCompare.source") ||
+    field.closest("label")?.textContent?.includes(t("clipCompare.modes")))!;
+  const choose = (value: string) => act(() => {
+    select().value = value;
+    select().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const stress = () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  const expire = async () => {
+    await rerender(null);
+    audio.mockRejectedValueOnce(new ApiError("transfer_gone", "Expired"));
+    await rerender(screen());
+    expect(container.querySelectorAll("textarea")[1].value).toBe("transcript");
+  };
+  await click(t("clipCompare.add"));
+  await change(container.querySelectorAll<HTMLInputElement>('input[type="number"]')[1], "16000");
+  await prepare();
+  choose("1");
+  act(() => stress().click());
+  await rerender(null);
+  await rerender(screen());
+  expect(select().value).toBe("1");
+  expect(stress().checked).toBe(true);
+
+  await expire();
+  modes = [chosen, other];
+  await prepare();
+  expect(select().value).toBe("0");
+  expect(stress().checked).toBe(true);
+
+  await expire();
+  modes = [other, { ...chosen, mode: "ref_text" }, { ...other, mode: "timbre" }];
+  await prepare();
+  await rerender(null);
+  await rerender(screen());
+  expect(select().value).toBe("");
+  expect(container.textContent).toContain(t("voices.transferModeUnavailable"));
+  expect(button(t("voices.transferGenerate")).disabled).toBe(true);
+  await click(t("voices.transferGenerate"));
+  expect(generate).not.toHaveBeenCalled();
+  choose("1");
+  expect(button(t("voices.transferGenerate")).disabled).toBe(false);
+  await expire();
+  choose("original");
+  modes = [other, chosen];
+  await prepare();
+  expect(select().value).toBe("0");
+  choose("1");
+  expect(stress().checked).toBe(false);
+  act(() => stress().click());
+  await rerender(null);
+  await rerender(screen());
+  const recipe = { reference_id: "clip4", generation: "generation4", engine: chosen.engine, mode: chosen.mode, automatic_stress: true };
+  vi.mocked(api.watchJob).mockReset().mockResolvedValue({ id: "sample", recipe });
+  await click(t("voices.transferGenerate"));
+  expect(generate).toHaveBeenCalledWith("A", "en", expect.any(String), expect.objectContaining(recipe));
+  await click(t("clipCompare.reveal"));
+  await click(t("voices.resetTransfer"));
+  await click(t("voices.resetTransfer"));
+  expect(drafts.size).toBe(0);
+  expect(select()).toBeUndefined();
 });

@@ -118,6 +118,12 @@ fn conversation(silence: bool) {
         native.stream(root.path(), from, 24000, tx, rx, || {
             ticks += 1;
             assert!(ticks < 100);
+            if !silence {
+                if let Some(n) = floor::pending() {
+                    assert!(native.next_output()?.is_none());
+                    assert_eq!(floor::agent_decides("stop"), Some(n));
+                }
+            }
             if let Some((block, item)) = native.next_output()? {
                 match item {
                     NativeOutput::Pcm48 { from, samples } => {
@@ -173,12 +179,138 @@ fn conversation(silence: bool) {
 #[test]
 fn two_cuts_before_eof() {
     let _floor = floor::TEST_SLOT.blocking_lock();
+    floor::clear_for_test();
     conversation(false);
     floor::clear_for_test();
 }
 
 #[test]
 fn silence_control() { conversation(true); }
+
+fn overlap(mode: floor::Mode) -> (Native, NativeBlock) {
+    let native = Native::default();
+    let mut peer = Peer { marker: 2000, ..Peer::default() };
+    peer.answer();
+    {
+        let mut state = native.active().unwrap();
+        state.haru = Some(Turn::new(mode, Duration::from_secs(10)));
+        state.event(DuplexEvent::SessionStarted(peer.reply().session)).unwrap();
+        for event in peer.events {
+            let LiveSpeechEvent::Duplex(event) = event else { panic!() };
+            state.event(event).unwrap();
+        }
+    }
+    let (block, NativeOutput::Start) = native.next_output().unwrap().unwrap() else { panic!() };
+    assert!(matches!(native.next_output().unwrap(), Some((_, NativeOutput::Pcm48 { .. }))));
+    let mut state = native.active().unwrap();
+    state.heard(&[0; 4800]).unwrap();
+    state.heard(&[900; 1440]).unwrap();
+    drop(state);
+    (native, block)
+}
+
+#[test]
+fn agent_continues_without_losing_output_or_cutting_later() {
+    let _slot = floor::TEST_SLOT.blocking_lock();
+    floor::clear_for_test();
+    let (native, block) = overlap(floor::Mode::Agent);
+    let n = floor::pending().unwrap();
+    assert!(native.next_output().unwrap().is_none());
+    assert!(native.cut_receipt(&block, 1).is_err());
+    let audio = |from| DuplexEvent::Reply {
+        reply: block.reply.clone(), seq: 3, input_frame: 6240, opening: false, sample_rate: 24000,
+        event: ReplyEvent::AudioDelta { frame_index: from, samples: vec![1000; 3200] },
+    };
+    native.active().unwrap().event(audio(3200)).unwrap();
+    let (_, NativeOutput::Pcm48 { samples, .. }) = native.next_output().unwrap().unwrap() else { panic!() };
+    assert_eq!(samples, vec![126; 3200]);
+    assert_eq!(floor::agent_decides("continue"), Some(n));
+    {
+        let mut state = native.active().unwrap();
+        state.current.as_mut().unwrap().floor.as_mut().unwrap().deadline = Instant::now();
+        state.poll_floor().unwrap();
+        assert!(state.command().is_none());
+        state.event(audio(6400)).unwrap();
+    }
+    assert_eq!(floor::decision(n), Some("continue"));
+    let (_, NativeOutput::Pcm48 { samples, .. }) = native.next_output().unwrap().unwrap() else { panic!() };
+    assert_eq!(samples, vec![1000; 3200]);
+    floor::clear_for_test();
+}
+
+#[test]
+fn agent_stop_or_deadline_without_more_input_requires_receipt() {
+    let _slot = floor::TEST_SLOT.blocking_lock();
+    floor::clear_for_test();
+    for timeout in [false, true] {
+        let (native, block) = overlap(floor::Mode::Agent);
+        let n = floor::pending().unwrap();
+        native.control(&block, DuplexCommand::PlayedFrames(700)).unwrap();
+        let mut state = native.active().unwrap();
+        state.poll_floor().unwrap();
+        assert!(state.haru.as_ref().unwrap().waiting.is_none());
+        if timeout {
+            state.current.as_mut().unwrap().floor.as_mut().unwrap().deadline = Instant::now();
+        } else {
+            assert_eq!(floor::agent_decides("stop"), Some(n));
+        }
+        state.poll_floor().unwrap();
+        assert_eq!(floor::decision(n), Some("stop"));
+        assert_eq!(floor::agent_decides("continue"), None);
+        assert!(state.command().is_none());
+        drop(state);
+        assert!(matches!(native.next_output().unwrap(), Some((_, NativeOutput::Cut { played: 700 }))));
+        native.cut_receipt(&block, 875).unwrap();
+        assert_eq!(native.active().unwrap().command(), Some((block.reply, DuplexCommand::InterruptOutput(875))));
+    }
+    floor::clear_for_test();
+}
+
+#[test]
+fn expired_floor_cannot_cut_another_reply() {
+    let _slot = floor::TEST_SLOT.blocking_lock();
+    floor::clear_for_test();
+    for action in ["end", "finish", "cancel", "reset"] {
+        let (native, block) = overlap(floor::Mode::Agent);
+        let n = floor::pending().unwrap();
+        match action {
+            "end" => native.active().unwrap().event(DuplexEvent::Reply {
+                reply: block.reply, seq: 3, input_frame: 6240, opening: false, sample_rate: 24000,
+                event: ReplyEvent::AudioEnd { frames: 3200 },
+            }).unwrap(),
+            "finish" => native.finish_input(),
+            "cancel" => native.cancel(),
+            "reset" => floor::new_conversation(),
+            _ => unreachable!(),
+        }
+        assert_eq!(floor::decision(n), Some("ended"));
+        let (next, _) = overlap(floor::Mode::Agent);
+        assert!(!floor::decide(n, "stop", true));
+        assert_ne!(floor::pending().unwrap(), n);
+        next.active().unwrap().poll_floor().unwrap();
+        assert!(next.next_output().unwrap().is_none());
+        next.cancel();
+        if action != "cancel" {
+            native.active().unwrap().poll_floor().unwrap();
+            assert!(native.next_output().unwrap().is_none());
+        }
+    }
+    floor::clear_for_test();
+}
+
+#[test]
+fn always_cuts_and_never_only_notifies() {
+    let _slot = floor::TEST_SLOT.blocking_lock();
+    floor::clear_for_test();
+    let (native, _) = overlap(floor::Mode::Never);
+    assert_eq!(floor::decision(1), Some("none"));
+    assert!(native.next_output().unwrap().is_none());
+    let (native, _) = overlap(floor::Mode::Always);
+    assert_eq!(floor::decision(2), Some("stop"));
+    assert!(matches!(native.next_output().unwrap(), Some((_, NativeOutput::Cut { played: 0 }))));
+    assert_eq!(floor::pending(), None);
+    floor::clear_for_test();
+}
 
 #[test]
 fn fractional_echo_mute_stop() {
@@ -244,7 +376,7 @@ fn cancel_open_and_reject_wrong_rate() {
     }, |_, _| -> Result<(), String> { panic!("cancelled during open") });
     assert!(result.is_err());
     assert_eq!(peer.lock().unwrap().cancelled, 1);
-    let mut state = State { haru: Some(Turn::new(floor::Mode::Always)), ..State::default() };
+    let mut state = State { haru: Some(Turn::new(floor::Mode::Always, Duration::ZERO)), ..State::default() };
     let reply = peer.lock().unwrap().reply();
     state.event(DuplexEvent::SessionStarted(reply.session.clone())).unwrap();
     let emit = |state: &mut State, sample_rate, event| state.event(DuplexEvent::Reply {

@@ -427,8 +427,11 @@ it("new pid", async () => {
   filter("next");
   pointer(field("b"), "pointerdown");
   act(() => field("b").focus());
+  const previousEditor = field("b").closest("main")!;
   await rerender(ui("other"));
   expect(studio.calls.map(call => call.pid)).toEqual(["book", "other"]);
+  expect(previousEditor.isConnected).toBe(false);
+  expect(document.querySelectorAll("main[data-mcp-page]")).toHaveLength(1);
   expect(row("a")).toBeNull();
   expect(side().firstElementChild).toBeNull();
   filter("");

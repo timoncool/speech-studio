@@ -244,6 +244,13 @@ pub fn pending() -> Option<u64> {
     floors().iter().rev().find(|f| f.decided.is_none()).map(|f| f.n)
 }
 
+pub(super) fn decision(n: u64) -> Option<&'static str> {
+    let all = floors();
+    // A conversation reset retires outstanding waits without reusing their numbers.
+    let Some(event) = all.iter().rev().find(|f| f.n == n) else { return Some("ended") };
+    event.decided.map(|(how, _)| how)
+}
+
 /// Decides event `n` as `how`; false when it was decided already, so only the first word counts.
 pub fn decide(n: u64, how: &'static str, auto: bool) -> bool {
     let mut all = floors();

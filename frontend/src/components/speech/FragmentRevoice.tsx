@@ -8,20 +8,39 @@ import { useEscapeLayer } from "../../lib/escape";
 import { textareaText } from "../../lib/textareaSource";
 import FieldDictation from "../FieldDictation";
 
+function secondsRange(value: unknown): value is [number, number] {
+  return Array.isArray(value) && value.length === 2 && Number.isFinite(value[0]) &&
+    Number.isFinite(value[1]) && value[0] >= 0 && value[1] > value[0];
+}
+
 function fragmentOrigin(pid: string, block: Block, engine: string) {
   const take = activeTake(block);
+  const ref = block.own_ref;
+  const original = take?.source === "own-fragment" ? block.takes.find(candidate =>
+    candidate.source === "own" && candidate.file?.trim() && candidate.file !== take.file &&
+    candidate.text === ref?.text) : null;
+  const timed = take && (take.source === "own" || original) && take.file?.trim() && take.key?.trim() &&
+    ref?.file?.trim() && ref.text?.trim() && typeof ref.whole === "boolean" &&
+    (take.cut == null || secondsRange(take.cut)) && !CLOUD_ENGINE_NAMES[engine.split(":")[0]]
+    ? {
+      keep_timing: true as const, expect_file: take.file, expect_ref_file: ref.file, expect_key: take.key,
+      expect_cut: take.cut ? [take.cut[0], take.cut[1]] as [number, number] : null,
+    } : null;
   return {
-    pid, id: block.id, engine, text: block.text, active: block.active,
+    pid, id: block.id, engine, text: block.text, active: block.active, timed,
+    original: original && { ...original },
     take: take && { ...take }, start: take?.cut?.[0], end: take?.cut?.[1],
     ref: block.own_ref && { ...block.own_ref },
   };
 }
 
 function matchesOrigin(origin: ReturnType<typeof fragmentOrigin>, pid: string, block: Block, engine: string) {
-  const take = activeTake(block);
+  const { take, original, timed } = fragmentOrigin(pid, block, engine);
   return pid === origin.pid && block.id === origin.id && engine === origin.engine &&
     block.text === origin.text && block.active === origin.active &&
     (block.active === null || sameRecording(origin.take, take)) &&
+    take?.source === origin.take?.source && !!timed === !!origin.timed &&
+    (!origin.original || sameRecording(origin.original, original)) &&
     take?.cut?.[0] === origin.start && take?.cut?.[1] === origin.end &&
     block.own_ref?.file === origin.ref?.file && block.own_ref?.text === origin.ref?.text &&
     block.own_ref?.whole === origin.ref?.whole;
@@ -45,6 +64,7 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
   const { t } = useTranslation();
   const [range, setRange] = useState<[number, number] | null>(null);
   const [phrase, setPhrase] = useState("");
+  const [keepTiming, setKeepTiming] = useState(false);
   /** The text and take the range's char offsets were measured on: another window's edit moves them. */
   const [origin, setOrigin] = useState(() => fragmentOrigin(pid, block, engine));
   const [busy, setBusy] = useState(false);
@@ -55,7 +75,7 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
   const tool = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40";
   useEscapeLayer(() => { if (!busy) onClose(); });
   // the block was edited meanwhile (another window, an agent): the offsets no longer mean the selected words
-  const stale = !busy && !matchesOrigin(origin, pid, block, engine);
+  const stale = !busy && (!matchesOrigin(origin, pid, block, engine) || (keepTiming && !origin.timed));
   const running = useRef(false);
   const live = useRef<{ pid: string; block: Block; engine: string; range: typeof range; phrase: string } | null>(null);
   useLayoutEffect(() => {
@@ -92,18 +112,42 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
     setError(null);
     try {
       const provider = CLOUD_ENGINE_NAMES[engine.split(":")[0]];
-      if (provider && !(await askCloud("speech", provider))) return;
-      const current = live.current;
-      if (!current) return;
-      if (current.range !== range || current.phrase !== phrase ||
-          !matchesOrigin(origin, current.pid, current.block, current.engine)) {
+      const timing = keepTiming ? origin.timed : null;
+      if (keepTiming && (!timing || provider)) {
         setError(t("speech.fragmentRevoiceChanged"));
         return;
       }
-      const { job_id } = await speechApi.fragmentVoice(pid, block.id, { from: charOffset(origin.text, range[0]), to: charOffset(origin.text, range[1]), text: phrase, expect_text: origin.text, expect_take: origin.active });
-      const result = (await follow(job_id)) as { take?: number; active?: number | null; adopted?: boolean; passed?: boolean } | null;
+      if (provider && !(await askCloud("speech", provider))) return;
+      const stillCurrent = () => {
+        const current = live.current;
+        if (!current) return false;
+        if (current.range !== range || current.phrase !== phrase ||
+            !matchesOrigin(origin, current.pid, current.block, current.engine)) {
+          setError(t("speech.fragmentRevoiceChanged"));
+          return false;
+        }
+        return true;
+      };
+      if (!stillCurrent()) return;
+      const body = {
+        from: charOffset(origin.text, range[0]), to: charOffset(origin.text, range[1]),
+        text: phrase, expect_text: origin.text, expect_take: origin.active,
+      };
+      const { job_id } = await speechApi.fragmentVoice(pid, origin.id,
+        timing ? { ...body, ...timing } : body);
+      if (!stillCurrent()) return;
+      const result = (await follow(job_id)) as {
+        take?: number; active?: number | null; adopted?: boolean; passed?: boolean;
+        kept_timing?: boolean; range_seconds?: unknown;
+      } | null;
+      if (!stillCurrent()) return;
       if (result?.adopted === false) {
         setError(t("speech.fragmentRevoiceKept"));
+        return;
+      }
+      if (keepTiming && (result?.adopted !== true || result.kept_timing !== true ||
+          !secondsRange(result.range_seconds) || (result.take !== undefined && result.active !== undefined && result.active !== result.take))) {
+        setError(t("speech.repairUnconfirmed"));
         return;
       }
       if (result?.passed === false) onWarn(t("speech.fragmentRevoiceFailed"));
@@ -131,6 +175,13 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
         <p className="text-[11px] text-[var(--color-muted)] break-words">
           {range ? t("speech.fragmentRevoiceChosen", { words: selected }) : t("speech.fragmentRevoiceSelect")}
         </p>
+        {(origin.timed || keepTiming) && (
+          <label className="flex items-center gap-2 text-[12px]">
+            <input type="checkbox" checked={keepTiming} disabled={busy}
+              onChange={event => { setKeepTiming(event.target.checked); setError(null); }} />
+            {t("speech.repairKeepTiming")}
+          </label>
+        )}
         {(stale || error) && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{stale ? t("speech.fragmentRevoiceChanged") : error}</p>}
         <div className="flex items-center justify-end gap-2">
           <button onClick={onClose} disabled={busy} className={tool}>{t("a11y.close")}</button>

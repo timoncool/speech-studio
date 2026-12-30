@@ -33,11 +33,11 @@ pub(super) fn tools() -> Vec<Tool> {
                 "engine":{"type":"string","enum":crate::engines::all().iter().map(|e| e.id).collect::<Vec<_>>()},
                 "lang":{"type":"string"}, "format":{"type":"string","enum":["wav","flac","mp3","ogg","m4a"]},
                 "direction":{"type":"string","description":"how it should sound (tone, pace), for the engines that take it"},
-                "seed":{"type":"integer","minimum":0,"description":"a fixed seed: another seed gives another take of the same text"},
-                "temperature":{"type":"number","description":"sampling temperature of the engine (Higgs, Drama 3, Qwen3-TTS); the engine's default when left out"},
-                "top_k":{"type":"integer","minimum":0}, "top_p":{"type":"number"},
-                "max_tokens":{"type":"integer","minimum":0,"description":"ceiling of the engine's answer in tokens; 0 sets it by the text's length"},
-                "steps":{"type":"integer","minimum":1,"description":"flow steps of Supertonic"},
+                "seed":{"type":"integer","minimum":0,"maximum":crate::engines::tts_host::SEED_RANGE - 1,"description":"a fixed seed from 0 to 2147483647 inclusive; another seed gives another take of the same text"},
+                "temperature":{"type":"number","minimum":0.05,"maximum":2.0,"description":"sampling temperature of the engine (Higgs, Drama 3, Qwen3-TTS); the engine's default when left out"},
+                "top_k":{"type":"integer","minimum":1,"maximum":500}, "top_p":{"type":"number","minimum":0.05,"maximum":1.0},
+                "max_tokens":{"type":"integer","minimum":0,"maximum":crate::engines::MAX_TOKENS_LIMIT,"description":"token ceiling (at most 2048 for Drama 3 and Qwen3-TTS); 0 sets it by the text's length"},
+                "steps":{"type":"integer","minimum":1,"maximum":32,"description":"flow steps of Supertonic"},
                 "loudness":{"type":"string","enum":["off","video","podcast","acx"],"description":"loudness preset of the export (default video)"},
                 "seconds":seconds_arg()
             }), &["text"]),
@@ -108,7 +108,11 @@ pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
 /// The same work with a deadline of the caller's own (the OpenAI-compatible routes wait for the whole result).
 pub(crate) async fn run_until(name: &str, args: &Value, until: Instant) -> Result<Value, String> {
     let task = match name {
-        "speak_text" => "tts",
+        "speak_text" => {
+            let engine = args.get("engine").and_then(Value::as_str).map(str::trim);
+            crate::engines::tts_host::Params::checked_sampling(args, engine)?;
+            "tts"
+        }
         "transcribe_file" => "asr",
         "verify_speech" => return verify(args, until).await,
         "separate_file" => return separate(args, until).await,
@@ -258,12 +262,8 @@ async fn speak(args: &Value, until: Instant, model: Option<&LocalModel>) -> Resu
         return Err(format!("format is wav, flac, mp3, ogg or m4a, not {format}"));
     }
     let field = |n: &str| args.get(n).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
-    let seed = args.get("seed").and_then(Value::as_u64);
     let mut keyed = json!({ "text": said, "voice": field("voice"), "engine": field("engine"), "lang": field("lang"), "direction": field("direction") });
-    if let Some(seed) = seed {
-        keyed["seed"] = json!(seed);
-    }
-    for setting in ENGINE_SETTINGS {
+    for setting in std::iter::once(&"seed").chain(ENGINE_SETTINGS) {
         if let Some(v) = args.get(*setting).filter(|v| !v.is_null()) {
             keyed[*setting] = v.clone();
         }
@@ -274,7 +274,7 @@ async fn speak(args: &Value, until: Instant, model: Option<&LocalModel>) -> Resu
     }
     let key = blake3::hash(keyed.to_string().as_bytes()).to_hex()[..16].to_string();
     let name: String = said.chars().take(40).collect();
-    let mut asked = json!({ "name": name, "text": said, "voice": field("voice"), "engine": field("engine"), "lang": field("lang"), "direction": field("direction"), "seed": seed, "key": key });
+    let mut asked = json!({ "name": name, "text": said, "voice": field("voice"), "engine": field("engine"), "lang": field("lang"), "direction": field("direction"), "seed": keyed["seed"], "key": key });
     for setting in ENGINE_SETTINGS {
         asked[*setting] = keyed[*setting].clone();
     }
@@ -528,6 +528,45 @@ mod tests {
 
     use super::*;
     use crate::app::tools::LIMIT;
+
+    #[tokio::test]
+    async fn speak_text_checks_sampling_before_project_lookup_and_reuse() {
+        use axum::{routing::{get, post}, Json, Router};
+        let tool = crate::app::tools::tools().iter().find(|tool| tool.name == "speak_text").unwrap();
+        let schema = (tool.schema)();
+        let seed = &schema["properties"]["seed"];
+        assert_eq!(seed["minimum"], 0);
+        assert_eq!(seed["maximum"], 2147483647);
+        assert!(seed["description"].as_str().unwrap().contains("2147483647"));
+
+        let router = Router::new()
+            .route("/projects", post(|Json(body): Json<Value>| async move {
+                assert_eq!(body["seed"], 2147483647);
+                assert_eq!(body["max_tokens"], 2048);
+                Json(json!({"existing":true,"project_id":"p42"}))
+            }))
+            .route("/projects/p42/exports", get(|| async {
+                Json(json!({"dir":"exports","files":[{"file":"take.flac"}]}))
+            }));
+        crate::listening::TEST_LISTEN_API.scope(router, async {
+            for (field, bad, max) in [
+                ("seed", json!(-1), "2147483647"),
+                ("seed", json!(2147483648u64), "2147483647"),
+                ("temperature", json!(false), "2"),
+                ("top_k", json!(-2), "500"),
+                ("top_p", json!("0.9"), "1"),
+                ("steps", json!(1.5), "32"),
+                ("max_tokens", json!(2049), "2048"),
+            ] {
+                let args = json!({"text":"Hello","engine":"drama3",(field):bad});
+                let error = crate::app::tools::run_for_agent(tool, &args).await.err().unwrap();
+                assert!(error.contains(field) && error.contains(max), "{error}");
+            }
+            let args = json!({"text":"Hello","engine":"drama3","seed":2147483647,"max_tokens":2048});
+            let result = crate::app::tools::run_for_agent(tool, &args).await.unwrap();
+            assert!(matches!(result, crate::app::tools::Answer::Json(v) if v["reused"] == true));
+        }).await;
+    }
 
     #[cfg(speech_profile = "zonos_small")]
     #[test]

@@ -1,0 +1,44 @@
+{
+  "en": {
+    "voices": {
+      "chooseTransferMode": "Choose a mode",
+      "transferModeUnavailable": "The saved engine and mode are no longer available together. Choose another combination."
+    }
+  },
+  "ru": {
+    "voices": {
+      "chooseTransferMode": "Выберите режим",
+      "transferModeUnavailable": "Сохранённая комбинация движка и режима недоступна. Выберите другую."
+    }
+  },
+  "zh": {
+    "voices": {
+      "chooseTransferMode": "选择模式",
+      "transferModeUnavailable": "已保存的引擎与模式组合不可用。请选择其他组合。"
+    }
+  },
+  "es": {
+    "voices": {
+      "chooseTransferMode": "Elige un modo",
+      "transferModeUnavailable": "La combinación guardada de motor y modo ya no está disponible. Elige otra."
+    }
+  },
+  "pt": {
+    "voices": {
+      "chooseTransferMode": "Escolha um modo",
+      "transferModeUnavailable": "A combinação salva de mecanismo e modo não está mais disponível. Escolha outra."
+    }
+  },
+  "fr": {
+    "voices": {
+      "chooseTransferMode": "Choisissez un mode",
+      "transferModeUnavailable": "La combinaison de moteur et de mode enregistrée n’est plus disponible. Choisissez-en une autre."
+    }
+  },
+  "tr": {
+    "voices": {
+      "chooseTransferMode": "Bir mod seçin",
+      "transferModeUnavailable": "Kayıtlı motor ve mod birleşimi artık kullanılamıyor. Başka bir birleşim seçin."
+    }
+  }
+}

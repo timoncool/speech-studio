@@ -286,10 +286,11 @@ where
             )))
         }
     };
-    let speed = body.get("speed").and_then(Value::as_f64).unwrap_or(1.0);
-    if !(0.25..=4.0).contains(&speed) {
-        return Err(invalid("speed is between 0.25 and 4.0."));
-    }
+    let speed = match body.get("speed") {
+        None | Some(Value::Null) => 1.0,
+        Some(value) => value.as_f64().filter(|s| (0.25..=4.0).contains(s))
+            .ok_or_else(|| invalid("speed must be a number in 0.25..=4.0"))?,
+    };
     let text = if (speed - 1.0).abs() > 1e-3 {
         format!("[rate:{speed:.2}] {input}")
     } else {
@@ -302,6 +303,7 @@ where
         explicit(model, "tts")?;
         args["model"] = json!(model);
     }
+    crate::engines::tts_host::Params::checked_sampling(body, args["engine"].as_str()).map_err(invalid)?;
     if let Some(voice) = body.get("voice").and_then(Value::as_str).filter(|v| !v.is_empty()) {
         args["voice"] = json!(voice);
     }

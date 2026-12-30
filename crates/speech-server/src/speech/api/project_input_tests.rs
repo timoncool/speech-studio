@@ -32,6 +32,57 @@ fn request(method: &str, uri: &str) -> axum::http::request::Builder {
     Request::builder().method(method).uri(uri).header(header::HOST, "127.0.0.1:8797")
 }
 
+#[tokio::test]
+async fn sampling_rejected_before_creation_or_key_replay() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new(root.path());
+    let app = crate::build_router(state.clone());
+    let post = |body: Value| request("POST", "/projects")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string())).unwrap();
+    let defaults = json!({"text":"Hello","key":"saved","engine":"higgs","seed":null,
+        "temperature":null,"top_k":null,"top_p":null,"max_tokens":null,"steps":null});
+    let (status, _, made) = send(&app, post(defaults)).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let params = &made["project"]["settings"]["params"];
+    assert_eq!(params["temperature"], 0.8);
+    assert_eq!(params["seed_mode"], "random");
+    let pid = made["project_id"].as_str().unwrap();
+    let before = get(&app, pid).await;
+    let entries = || fs::read_dir(&state.workspace).unwrap()
+        .map(|entry| entry.unwrap().file_name()).collect::<HashSet<_>>();
+    let original = entries();
+    for (field, min, max, integer) in [
+        ("seed", 0.0, 2147483647u64, true),
+        ("temperature", 0.05, 2, false),
+        ("top_k", 1.0, 500, true),
+        ("top_p", 0.05, 1, false),
+        ("max_tokens", 0.0, 4096, true),
+        ("steps", 1.0, 32, true),
+    ] {
+        let mut invalid = vec![json!(-1), json!(max + 1), json!(u64::MAX), json!(1e30), json!(true), json!("1")];
+        if integer {
+            invalid.push(json!(1.5));
+        }
+        if min > 0.0 {
+            invalid.push(json!(0));
+        }
+        for value in invalid {
+            for key in ["new", "saved"] {
+                let body = json!({"text":"Hello","key":key,(field):value});
+                let (status, _, error) = send(&app, post(body)).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {value}");
+                assert_eq!(error["error"], "bad_project");
+                let detail = error["detail"].as_str().unwrap();
+                assert!(detail.contains(field) && detail.contains(&format!("{min}..={max}")), "{detail}");
+            }
+        }
+    }
+    assert_eq!(entries(), original);
+    assert_eq!(get(&app, pid).await, before);
+    assert!(state.jobs.list(None).await.is_empty());
+}
+
 fn replacement(pid: &str, body: &Value) -> Request<Body> {
     request("POST", &format!("/projects/{pid}/text"))
         .header(header::CONTENT_TYPE, "application/json")

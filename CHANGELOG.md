@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **Recorded speech.** When correcting a phrase in your own recording, choose whether local voice cloning should preserve its timing. The editor checks the source recording and trim before replacing audio.
+
 - **Agent proposals.** Review or decline suggestions in the current speech editor. Opening a suggestion does not start recording, render audio or approve a take.
 
 - **Prosody review.** In the acting editor, inspect pitch and pauses at speech boundaries and compare a shorter pause by ear without editing the take.
@@ -29,6 +31,10 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Switching projects.** The previous editor and its controls are removed when you change books, even if both books use the same block IDs.
+- **Voice transfer.** Reopen a draft with its engine, mode and automatic stress setting. If that combination has disappeared, choose another explicitly. Recorded references in FLAC and other supported formats no longer require manual conversion to WAV.
+- **Speech API.** Invalid sampling settings are rejected before starting or reusing a job. A seed outside 0–2147483647 no longer becomes a different seed.
+- **Haru interruptions.** Agent mode waits for an explicit decision or the configured timeout instead of treating every interruption as a stop.
 - **Turkish help.** The complete voice transfer guide is available offline in Help and through the local agent guide.
 - **Book quality.** Recheck a recorded take that failed its quality review after changing strictness, without synthesizing it again. Missing audio, stale edits and synthesis failures are excluded.
 - **Transcription.** Applying selected words from a second recognition pass preserves the original punctuation, line breaks and untouched timings.

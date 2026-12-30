@@ -43,6 +43,7 @@ struct State {
 
 struct Response {
     block: NativeBlock,
+    floor: Option<haru::Decision>,
     text: String,
     frames: NativeFrames,
     published: u64,
@@ -88,7 +89,7 @@ impl State {
             let block = NativeBlock::start(reply);
             self.output.push(&block, NativeOutput::Start)?;
             self.current = Some(Response {
-                block, text: String::new(), frames: NativeFrames::default(), published: 0,
+                block, floor: None, text: String::new(), frames: NativeFrames::default(), published: 0,
                 call: None, command: None, cut: false, ended: false, done: false,
                 yielded: false, interrupt_confirmed: false, resume_sent: false,
                 seen: Default::default(), pending: None,
@@ -102,6 +103,7 @@ impl State {
                 let expected = if r.cut { r.frames.played } else { r.published };
                 if frames != expected { return Err("invalid_output_length".into()); }
                 r.ended = true;
+                r.floor = None;
                 r.call = None;
                 r.pending = None;
                 if matches!(r.command, Some(DuplexCommand::ToolResult { .. })) { r.command = None; }
@@ -238,6 +240,7 @@ impl Native {
         state.finishing = true;
         state.tools = None;
         if let Some(r) = &mut state.current {
+            r.floor = None;
             r.pending = None;
             r.call = None;
             if matches!(r.command, Some(DuplexCommand::ToolResult { .. })) { r.command = None; }
@@ -261,12 +264,18 @@ impl Native {
 
     pub(crate) fn next_output(&self) -> Result<Option<(NativeBlock, NativeOutput)>, String> {
         let mut state = self.active()?;
-        let Some((block, output)) = state.output.pop() else {
+        let Some((block, mut output)) = state.output.pop() else {
             return if state.closed { Err("session_closed".into()) } else { Ok(None) };
         };
-        if let NativeOutput::Pcm48 { samples, .. } = &output {
+        if let NativeOutput::Pcm48 { samples, .. } = &mut output {
             let r = state.current.as_mut().filter(|r| r.block == block).ok_or("stale_reply")?;
             r.frames.issued += samples.len() as u64;
+            if r.floor.is_some() {
+                let gain = 10_f64.powf(floor::DUCK_DB / 20.0);
+                for sample in samples.iter_mut() {
+                    *sample = (f64::from(*sample) * gain).round() as i16;
+                }
+            }
             if state.haru.is_some() {
                 state.echo.remember(samples, 1);
             } else {
@@ -306,12 +315,16 @@ impl Native {
 
     pub(crate) fn drive(&self, pid: &str, models: &Path, from: Receiver<Vec<f32>>, rate: u32,
         upload: &Upload<'_>, reader: &mut Reader<'_>) -> Result<(), String> {
-        self.stream(models, from, rate, upload, reader, || {
+        let result = self.stream(models, from, rate, upload, reader, || {
             if crate::listening::recording().as_deref() != Some(pid) || crate::voices::record::rate() != rate {
                 return Err("capture_changed".into());
             }
             Ok(())
-        })
+        });
+        if let Some(reply) = &mut self.state.lock().unwrap_or_else(|p| p.into_inner()).current {
+            reply.floor = None;
+        }
+        result
     }
 
     fn stream(&self, models: &Path, from: Receiver<Vec<f32>>, rate: u32, upload: &Upload<'_>,
@@ -319,7 +332,8 @@ impl Native {
         let mut input = Input::new(rate)?;
         if reader.haru {
             input.hz = 24000;
-            self.active()?.haru = Some(haru::Turn::new(floor::mode(models)));
+            let turn = haru::Turn::new(floor::mode(models), Duration::from_millis(floor::wait_ms(models)));
+            self.active()?.haru = Some(turn);
         }
         {
             let mut state = self.active()?;
@@ -341,6 +355,7 @@ impl Native {
             if !finished {
                 let command = {
                     let mut state = self.active()?;
+                    state.poll_floor()?;
                     if state.haru.as_ref().and_then(|turn| turn.waiting).is_some_and(|at| at.elapsed() >= Duration::from_secs(2)) {
                         return Err("playback_timeout".into());
                     }

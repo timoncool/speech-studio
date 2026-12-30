@@ -147,7 +147,7 @@ export default function ProjectEditor({ pid, onBack, unlinkTransport }: { pid: s
   const model = useEditorModel(pid, onBack, unlinkTransport);
   return <ActingContext.Provider value={model.actingContext}>
     {renderEditor(model)}
-    {model.project && !model.currentBook && <BatchAuditions key={pid} pid={pid}
+    {model.project && !model.currentBook && <BatchAuditions key={`auditions-${pid}`} pid={pid}
       chapters={model.project.chapters} selected={model.selected} />}
     {model.groupStop && <ConfirmDialog danger title={model.t("speech.stopVoice")} confirmLabel={model.t("speech.stop")}
       message={model.t("pr036edit.group")} onConfirm={model.groupStop.confirm} onCancel={model.groupStop.cancel} />}

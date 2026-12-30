@@ -1,0 +1,44 @@
+{
+  "en": {
+    "speech": {
+      "repairKeepTiming": "Keep the original timing (local voice cloning only)",
+      "repairUnconfirmed": "The replacement and its timing could not be confirmed. Check the active take."
+    }
+  },
+  "ru": {
+    "speech": {
+      "repairKeepTiming": "Сохранить исходное время фразы (только локальное клонирование голоса)",
+      "repairUnconfirmed": "Не удалось подтвердить замену с сохранением времени. Проверьте активный дубль."
+    }
+  },
+  "zh": {
+    "speech": {
+      "repairKeepTiming": "保留原录音的时间位置和时长（仅限本地声音克隆）",
+      "repairUnconfirmed": "无法确认替换是否保留了原有时间。请检查当前选用的录音。"
+    }
+  },
+  "es": {
+    "speech": {
+      "repairKeepTiming": "Conservar la duración y la posición originales (solo clonación de voz local)",
+      "repairUnconfirmed": "No se pudo confirmar la sustitución con los tiempos originales. Comprueba la toma activa."
+    }
+  },
+  "pt": {
+    "speech": {
+      "repairKeepTiming": "Manter a duração e a posição originais (somente clonagem de voz local)",
+      "repairUnconfirmed": "Não foi possível confirmar a substituição com os tempos originais. Confira a tomada ativa."
+    }
+  },
+  "fr": {
+    "speech": {
+      "repairKeepTiming": "Conserver le minutage d’origine (clonage vocal local uniquement)",
+      "repairUnconfirmed": "Impossible de confirmer le remplacement avec le minutage d’origine. Vérifiez la prise active."
+    }
+  },
+  "tr": {
+    "speech": {
+      "repairKeepTiming": "Özgün zamanlamayı koru (yalnızca yerel ses klonlama)",
+      "repairUnconfirmed": "Özgün zamanlama korunarak değişiklik yapıldığı doğrulanamadı. Etkin kaydı kontrol edin."
+    }
+  }
+}
