@@ -10,11 +10,11 @@ import { listBaselines, type Catalog } from "../../lib/directorBaseline";
 import { candidate, compare, decide, expired, type Against, type BlindPair } from "../../lib/directorReview";
 import { isCloudEngine } from "../../lib/engines";
 import { followJob } from "../../lib/followJob";
-import { engineOf, speechApi, type Block, type EngineCaps, type SpeechProject } from "../../lib/speech";
+import { engineOf, managedTakeState, speechApi, type Block, type EngineCaps, type SpeechProject } from "../../lib/speech";
 import { ActingContext } from "../../lib/performance/editor";
 import { pairChannel } from "../../lib/performance/transport";
 import { pairedClip, pairOrder, verifiedEvidence, type ActingChannel, type Evidence } from "../../lib/directorReview";
-import TakeEvidence from "../performance/TakeEvidence";
+import TakeEvidence, { useHistoricalTakes } from "../performance/TakeEvidence";
 
 const control = "rounded border border-[var(--color-border)] px-2 py-1 disabled:opacity-50";
 const sides = ["a", "b"] as const;
@@ -343,6 +343,7 @@ function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged, p
   identity: string | null; openPair?: () => void;
 }) {
   const reloadTimeline = useContext(TimelineDecisionReload);
+  const history = useHistoricalTakes(pid, snapshotRev(project));
   const { t } = useTranslation();
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [engine, setEngine] = useState<EngineCaps>();
@@ -548,6 +549,10 @@ function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged, p
   const validRate = !rate || (speed && Number(rate) >= speed.min && Number(rate) <= speed.max);
   const missing = t("directorCompareUi.unavailableSource");
   return <section className="space-y-2">
+    {!previousOnly && !busy && take === null && block.takes.map(recording => {
+      const state = managedTakeState(project, block.id, recording.n);
+      return state && history.controls(block.id, recording, state.managed);
+    })}
     {openPair && !busy && take === null && <button className={control} onClick={openPair}>{t("fk041.open")}</button>}
     {issue && !(trial && issue === "pairExpired") && <p role="alert">{t(`directorCompareUi.${issue}`)}</p>}
     {engineId === "drama3" && take === null && !busy && <DirectorMatchPrevious key={identity} pid={pid} project={project} block={block}
@@ -558,7 +563,7 @@ function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged, p
       : catalog && <fieldset disabled={!!busy} className="grid gap-2">
         <legend>{t("directorCompareUi.candidate")}</legend>
         <label>{t("speech.voice")}
-          <select className={control} value={voice} onChange={event => setVoice(event.target.value)}>
+          <select className={control} value={voice} onChange={event => { history.stop(); setVoice(event.target.value); }}>
             <option value="">—</option>
             {voices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>

@@ -1,4 +1,5 @@
-import { activeTake, managedTakeProjection, sameRecording, speechApi, type Block } from "../speech";
+import { activeTake, managedTakeProjection, sameRecording, speechApi, type Block, type Take } from "../speech";
+import { historyChannel } from "./transport";
 import type { Candidate } from "./types";
 
 export type AuditionOperation = "plan" | "request" | "status" | "cancel" | "audio" | "recheck" | "accept";
@@ -17,13 +18,75 @@ const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every(item => typeof item === "string" && item.trim());
 const key = (value: unknown): value is string => typeof value === "string" && !!value.trim();
 
+function recordingBlob(wav: unknown, frames: number) {
+  if (!(wav instanceof ArrayBuffer) || wav.byteLength !== 44 + frames * 2) throw invalid();
+  const header = new DataView(wav);
+  if (header.getUint32(0) !== 0x52494646 || header.getUint32(4, true) !== wav.byteLength - 8
+    || header.getUint32(8) !== 0x57415645 || header.getUint32(12) !== 0x666d7420
+    || header.getUint32(16, true) !== 16 || header.getUint16(20, true) !== 1 || header.getUint16(22, true) !== 1
+    || header.getUint32(24, true) !== sampleRate || header.getUint32(28, true) !== sampleRate * 2
+    || header.getUint16(32, true) !== 2 || header.getUint16(34, true) !== 16
+    || header.getUint32(36) !== 0x64617461 || header.getUint32(40, true) !== frames * 2) throw invalid();
+  return new Blob([wav], { type: "audio/wav" });
+}
+
+function confirmationToken(reply: { confirmation: string }) {
+  if (Object.keys(reply).length !== 1 || typeof reply.confirmation !== "string"
+    || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(reply.confirmation)) throw invalid();
+  return reply.confirmation;
+}
+
+function checkAccepted(reply: { accepted: boolean }) {
+  if (reply?.accepted !== true || Object.keys(reply).length !== 1) throw invalid();
+}
+
+export function historicalTake(driver: Audition, revision: number, role: string, take: Take) {
+  const channel = historyChannel(driver.pid, revision, driver);
+  if (!channel) return;
+  const send = channel.send;
+  return {
+    current: channel.current,
+    async listen() {
+      const frames = Math.round(take.duration * sampleRate);
+      if (!Number.isSafeInteger(frames) || frames <= 0) throw invalid();
+      const wav = await send("audio", { block_id: driver.block.id, role_id: role, take: take.n, cut: [0, frames] });
+      return recordingBlob(wav, frames);
+    },
+    async preview() {
+      const plan = await driver.trial().plan();
+      const { request_id } = plan;
+      let confirmation: string | undefined;
+      return {
+        plan,
+        async recheck() {
+          const reply = await send("recheck", { request_id, take: take.n, accepted_losses: plan.losses });
+          confirmation = confirmationToken(reply as { confirmation: string });
+        },
+        async accept() {
+          if (!confirmation) throw invalid();
+          const body = { request_id, confirmation };
+          confirmation = undefined;
+          checkAccepted(await send("accept", body) as { accepted: boolean });
+          driver.refresh(revision + 1);
+        },
+        async cancel() {
+          confirmation = undefined;
+          if (!channel.current()) return;
+          const reply = await send("cancel", { request_id }) as { status: string; rev: number };
+          if (reply?.status !== "cancelled" || reply.rev !== revision) throw invalid();
+        },
+      };
+    },
+  };
+}
+
 export function createAudition(pid: string, revision: number, block: Block, text: string, language: string, role: string,
   send: Send, current: () => boolean, refresh: (revision?: number) => void,
   remember: (trial: PendingTrial | undefined) => void, pending?: PendingTrial) {
   const original = activeTake(block);
   const protectedTake = block.pinned != null || block.approved_take != null || block.review === "approved";
   return {
-    original, pid, current, refresh, protectedTake, language, text, pending,
+    original, pid, current, refresh, protectedTake, language, text, pending, block,
     dismiss() {
       if (!current()) return;
       remember(undefined);
@@ -85,25 +148,15 @@ export function createAudition(pid: string, revision: number, block: Block, text
         },
         async audio(frames: number) {
           const wav = await send("audio", { request_id, cut: [0, frames] });
-          if (!(wav instanceof ArrayBuffer) || wav.byteLength !== 44 + frames * 2) throw invalid();
-          const header = new DataView(wav);
-          if (header.getUint32(0) !== 0x52494646 || header.getUint32(4, true) !== wav.byteLength - 8
-            || header.getUint32(8) !== 0x57415645 || header.getUint32(12) !== 0x666d7420
-            || header.getUint32(16, true) !== 16 || header.getUint16(20, true) !== 1 || header.getUint16(22, true) !== 1
-            || header.getUint32(24, true) !== sampleRate || header.getUint32(28, true) !== sampleRate * 2
-            || header.getUint16(32, true) !== 2 || header.getUint16(34, true) !== 16
-            || header.getUint32(36) !== 0x64617461 || header.getUint32(40, true) !== frames * 2) throw invalid();
-          return new Blob([wav], { type: "audio/wav" });
+          return recordingBlob(wav, frames);
         },
         async recheck() {
           const reply = await send("recheck", { request_id }) as { confirmation: string };
-          if (Object.keys(reply).length !== 1 || typeof reply.confirmation !== "string"
-            || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(reply.confirmation)) throw invalid();
-          return reply.confirmation;
+          return confirmationToken(reply);
         },
         async accept(confirmation: string) {
           const reply = await send("accept", { request_id, confirmation }) as { accepted: boolean };
-          if (reply?.accepted !== true || Object.keys(reply).length !== 1) throw invalid();
+          checkAccepted(reply);
           remember(undefined);
           refresh(revision + 2);
         },

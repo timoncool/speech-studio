@@ -1,0 +1,44 @@
+{
+  "en": {
+    "fk042": {
+      "listenOnly": "Playback only. This take cannot replace the current take.",
+      "recheck": "Accept the listed losses and recheck",
+      "required": "Recheck this take before accepting it."
+    }
+  },
+  "ru": {
+    "fk042": {
+      "listenOnly": "Только прослушивание. Этот дубль не может заменить текущий.",
+      "recheck": "Согласиться с потерями и проверить заново",
+      "required": "Перед принятием проверьте дубль заново."
+    }
+  },
+  "zh": {
+    "fk042": {
+      "listenOnly": "仅可试听。此录音无法替换当前录音。",
+      "recheck": "接受所列损失并重新检查",
+      "required": "请重新检查此录音后再接受。"
+    }
+  },
+  "es": {
+    "fk042": {
+      "listenOnly": "Solo escucha. Esta toma no puede sustituir a la actual.",
+      "recheck": "Aceptar las pérdidas indicadas y volver a comprobar",
+      "required": "Vuelve a comprobar la toma antes de aceptarla."
+    }
+  },
+  "fr": {
+    "fk042": {
+      "listenOnly": "Écoute seule. Cette prise ne peut pas remplacer la prise actuelle.",
+      "recheck": "Accepter les pertes indiquées et revérifier",
+      "required": "Revérifiez cette prise avant de l’accepter."
+    }
+  },
+  "pt": {
+    "fk042": {
+      "listenOnly": "Somente reprodução. Esta tomada não pode substituir a atual.",
+      "recheck": "Aceitar as perdas indicadas e verificar novamente",
+      "required": "Verifique a tomada novamente antes de aceitá-la."
+    }
+  }
+}

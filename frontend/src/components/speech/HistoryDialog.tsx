@@ -7,6 +7,7 @@ import { useEngines, voiceName } from "../../lib/engines";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import { Tip } from "../Hint";
+import { useHistoricalTakes } from "../performance/TakeEvidence";
 
 type Sort = "created" | "duration" | "rtf";
 
@@ -40,20 +41,30 @@ export default function HistoryDialog({ pid, level, access, canAssign, onRepeat,
   const [sort, setSort] = useState<Sort>("created");
   const [playing, setPlaying] = useState<string | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
+  const history = useHistoricalTakes(pid);
   useEffect(() => {
-    speechApi.history(pid).then((r) => setTakes(r.takes), (e: unknown) => setError(errorText(e)));
-    return () => audio.current?.pause();
+    let current = true;
+    speechApi.history(pid).then(r => { if (current) setTakes(r.takes); },
+      (e: unknown) => { if (current) setError(errorText(e)); });
+    return () => { current = false; audio.current?.pause(); audio.current = null; };
   }, [pid]);
   const rows = useMemo(() => [...(takes ?? [])].sort((a, b) => b[sort] - a[sort]), [takes, sort]);
-  const play = (r: HistoryTake) => {
-    const key = `${r.block}-${r.n}`;
+  const stop = () => {
     audio.current?.pause();
-    if (playing === key) { setPlaying(null); return; }
+    audio.current = null;
+    setPlaying(null);
+  };
+  const play = (r: HistoryTake) => {
+    history.stop();
+    const key = `${r.block}-${r.n}`;
+    stop();
+    if (playing === key) return;
     const url = speechApi.takeUrl(pid, r.file, null, undefined, null, level);
     const a = new Audio(`${url}${url.includes("?") ? "&" : "?"}n=${r.n}`);
     audio.current = a;
-    a.onended = () => setPlaying(null);
-    a.play().then(() => setPlaying(key), (e: unknown) => setError(errorText(e)));
+    a.onended = () => { if (audio.current === a) stop(); };
+    a.play().then(() => { if (audio.current === a) setPlaying(key); },
+      (e: unknown) => { if (audio.current === a) setError(errorText(e)); });
   };
   const head = (key: Sort, label: string) => (
     <th className="px-2 py-1 font-medium text-right">
@@ -90,9 +101,11 @@ export default function HistoryDialog({ pid, level, access, canAssign, onRepeat,
                 {rows.map((r) => {
                   const key = `${r.block}-${r.n}`;
                   const protection = access(r);
+                  const controls = protection && r.pid === pid && history.controls(r.block, r, !!protection.managed);
                   return (
                     <tr key={key} className={`border-t border-[var(--color-border)] ${r.active ? "" : "opacity-80"}`}>
-                      <td className="px-2 py-1"><button onClick={() => play(r)} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(playing === key ? t("speech.stopPlaying") : t("speech.play"))}>{playing === key ? <Pause size={13} /> : <Play size={13} />}</button></td>
+                      <td className="px-2 py-1">{controls ? <div onClickCapture={stop}>{controls}</div>
+                        : <button onClick={() => play(r)} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(playing === key ? t("speech.stopPlaying") : t("speech.play"))}>{playing === key ? <Pause size={13} /> : <Play size={13} />}</button>}</td>
                       <td className="px-2 py-1 max-w-[28ch] truncate" title={r.text}><span className="text-[var(--color-muted)]">#{r.n}{r.active ? " ★" : ""} </span>{r.text}</td>
                       <td className="px-2 py-1 truncate max-w-[16ch]" title={r.voice}>{r.voice ? voiceName(r.voice, engines, r.engine) : t("speech.baseVoice")}</td>
                       <td className="px-2 py-1 mono text-[11px] text-[var(--color-muted)]">{t("history.paramLine", { seed: r.seed, t: r.temperature.toFixed(2), k: r.top_k, p: r.top_p.toFixed(2) })}{r.wer != null ? ` · ${t("speech.takeWer", { wer: Math.round(r.wer * 100) })}` : ""}</td>

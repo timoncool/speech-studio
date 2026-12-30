@@ -79,10 +79,16 @@ type PairChannel = {
 
 // The session passes the same validity closure to owner.audition and createAudition.
 // A project ID or revision alone cannot identify the editor holding the lease.
-const pairChannels = new WeakMap<Audition["current"], PairChannel>();
+const historyChannels = new WeakMap<Audition["current"], Omit<PairChannel, "send"> & {
+  send(operation: AuditionOperation, body: unknown): Promise<unknown>;
+}>();
 
-export function pairChannel(pid: string, revision: number, audition: Audition) {
-  const channel = pairChannels.get(audition.current);
+export function pairChannel(pid: string, revision: number, audition: Audition): PairChannel | undefined {
+  return historyChannel(pid, revision, audition);
+}
+
+export function historyChannel(pid: string, revision: number, audition: Audition) {
+  const channel = historyChannels.get(audition.current);
   if (!audition.pending && audition.pid === pid && channel?.pid === pid && channel.revision === revision
     && Number.isSafeInteger(revision) && revision >= 0 && channel.current()) return channel;
 }
@@ -166,10 +172,12 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
         if (!live()) throw Error("stale_source");
         return result;
       };
-      // Paired probes stay private and never publish a new project revision.
-      if (base === revision && !pairChannels.has(valid)) pairChannels.set(valid, {
-        pid, revision, current: live, send: (operation, body) => dispatch(operation, body, revision),
-      });
+      // Neither private pairs nor historical rechecks publish an intermediate revision.
+      if (base === revision && !historyChannels.has(valid)) {
+        const channel = { pid, revision, current: live,
+          send: (operation: AuditionOperation, body: unknown) => dispatch(operation, body, revision) };
+        historyChannels.set(valid, channel);
+      }
       return (operation: AuditionOperation, body: unknown) => {
         const published = operation === "audio" || operation === "recheck" || operation === "accept";
         return dispatch(operation, body, base + Number(published));
