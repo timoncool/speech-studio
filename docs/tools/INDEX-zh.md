@@ -17,4 +17,4 @@
 - [故障排查](studio://guide/troubleshooting) (EN): `studio_status`
 - [俄语配音常见问题](studio://guide/russian-voiceover-faq) (RU-only; fallback: RU)
 
-其他索引: [en](studio://guide/index-en) · [ru](studio://guide/index-ru) · [es](studio://guide/index-es) · [fr](studio://guide/index-fr) · [pt](studio://guide/index-pt)
+其他索引: [en](studio://guide/index-en) · [ru](studio://guide/index-ru) · [es](studio://guide/index-es) · [fr](studio://guide/index-fr) · [pt](studio://guide/index-pt) · [tr](studio://guide/index-tr)

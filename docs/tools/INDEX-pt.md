@@ -17,4 +17,4 @@ O autor verifica a autorização, ouve e salva na janela. Para uma transferênci
 - [Solução de problemas](studio://guide/troubleshooting) (EN): `studio_status`
 - [Perguntas sobre narração em russo](studio://guide/russian-voiceover-faq) (RU-only; fallback: RU)
 
-Outros índices: [en](studio://guide/index-en) · [ru](studio://guide/index-ru) · [es](studio://guide/index-es) · [fr](studio://guide/index-fr) · [zh](studio://guide/index-zh)
+Outros índices: [en](studio://guide/index-en) · [ru](studio://guide/index-ru) · [es](studio://guide/index-es) · [fr](studio://guide/index-fr) · [zh](studio://guide/index-zh) · [tr](studio://guide/index-tr)

@@ -17,4 +17,4 @@
 - [Устранение проблем](studio://guide/troubleshooting) (EN): `studio_status`
 - [Вопросы о русской озвучке](studio://guide/russian-voiceover-faq) (RU-only; fallback: RU)
 
-Другие указатели: [en](studio://guide/index-en) · [es](studio://guide/index-es) · [fr](studio://guide/index-fr) · [pt](studio://guide/index-pt) · [zh](studio://guide/index-zh)
+Другие указатели: [en](studio://guide/index-en) · [es](studio://guide/index-es) · [fr](studio://guide/index-fr) · [pt](studio://guide/index-pt) · [zh](studio://guide/index-zh) · [tr](studio://guide/index-tr)

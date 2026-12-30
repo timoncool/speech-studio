@@ -17,4 +17,4 @@ El autor comprueba el permiso, escucha y guarda en la ventana. Para una transfer
 - [Solución de problemas](studio://guide/troubleshooting) (EN): `studio_status`
 - [Preguntas sobre la locución en ruso](studio://guide/russian-voiceover-faq) (RU-only; fallback: RU)
 
-Otros índices: [en](studio://guide/index-en) · [ru](studio://guide/index-ru) · [fr](studio://guide/index-fr) · [pt](studio://guide/index-pt) · [zh](studio://guide/index-zh)
+Otros índices: [en](studio://guide/index-en) · [ru](studio://guide/index-ru) · [fr](studio://guide/index-fr) · [pt](studio://guide/index-pt) · [zh](studio://guide/index-zh) · [tr](studio://guide/index-tr)

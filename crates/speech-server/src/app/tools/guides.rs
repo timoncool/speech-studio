@@ -13,7 +13,7 @@ mod tests {
 
     #[test]
     fn localized_indexes_link_to_their_own_transfer_guide() {
-        for lang in ["en", "ru", "es", "fr", "pt", "zh"] {
+        for lang in ["en", "ru", "es", "fr", "pt", "zh", "tr"] {
             let index = format!("index-{lang}");
             let transfer = format!("voice-transfer-{lang}");
             for topic in [&index, &transfer] {
@@ -45,6 +45,8 @@ pub(crate) const TOPICS: &[(&str, &str)] = &[
     ("voice-transfer-pt", "Voice transfer in the author window (pt)"),
     ("index-zh", "Local action index (zh)"),
     ("voice-transfer-zh", "Voice transfer in the author window (zh)"),
+    ("index-tr", "Local action index (tr)"),
+    ("voice-transfer-tr", "Voice transfer in the author window (tr)"),
     ("russian-voiceover-faq", "Russian voiceover FAQ (RU-only; fallback: RU)"),
 ];
 
@@ -87,6 +89,8 @@ pub(crate) fn guide(topic: &str) -> Option<String> {
         "voice-transfer-pt" => include_str!("../../../../../docs/VOICE-TRANSFER-PT.md").to_string(),
         "index-zh" => include_str!("../../../../../docs/tools/INDEX-zh.md").to_string(),
         "voice-transfer-zh" => include_str!("../../../../../docs/VOICE-TRANSFER-ZH.md").to_string(),
+        "index-tr" => include_str!("../../../../../docs/tools/INDEX-tr.md").to_string(),
+        "voice-transfer-tr" => include_str!("../../../../../docs/VOICE-TRANSFER-TR.md").to_string(),
         "russian-voiceover-faq" => include_str!("../../../../../docs/RUSSIAN-VOICEOVER-FAQ.md").to_string(),
         "tags" => format!("{}\n\nEach engine, as the studio has it (engine_tags gives one as data):{}", skill_tags(), engine_tags()),
         "podcast" => format!(
@@ -131,7 +135,7 @@ pub(crate) fn prompt(name: &str, arguments: &Value) -> Option<String> {
 pub(crate) fn tools() -> Vec<Tool> {
     vec![Tool {
         name: "studio_guide",
-        description: "Read local help (studio://guide/<topic>): index- or voice-transfer- with en, ru, es, fr, pt or zh; russian-voiceover-faq (RU-only; fallback: RU); tags, higgs, podcast, audiobook, stress, ipa, troubleshooting. Reading does not run a transfer.",
+        description: "Read local help (studio://guide/<topic>): index- or voice-transfer- with en, ru, es, fr, pt, zh or tr; russian-voiceover-faq (RU-only; fallback: RU); tags, higgs, podcast, audiobook, stress, ipa, troubleshooting. Reading does not run a transfer.",
         schema: || object(json!({ "topic": { "type": "string", "enum": TOPICS.iter().map(|(topic, _)| *topic).collect::<Vec<_>>() } }), &["topic"]),
         call: |_| composite("guide"),
     }]

@@ -17,4 +17,4 @@ The author checks permission, listens and saves in the window. For a queued tran
 - [Troubleshooting](studio://guide/troubleshooting) (EN): `studio_status`
 - [Russian voiceover FAQ](studio://guide/russian-voiceover-faq) (RU-only; fallback: RU)
 
-Other indexes: [ru](studio://guide/index-ru) · [es](studio://guide/index-es) · [fr](studio://guide/index-fr) · [pt](studio://guide/index-pt) · [zh](studio://guide/index-zh)
+Other indexes: [ru](studio://guide/index-ru) · [es](studio://guide/index-es) · [fr](studio://guide/index-fr) · [pt](studio://guide/index-pt) · [zh](studio://guide/index-zh) · [tr](studio://guide/index-tr)

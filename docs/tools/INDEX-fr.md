@@ -17,4 +17,4 @@ L’auteur vérifie l’autorisation, écoute et enregistre dans la fenêtre. Po
 - [Dépannage](studio://guide/troubleshooting) (EN): `studio_status`
 - [Questions sur la voix off en russe](studio://guide/russian-voiceover-faq) (RU-only; fallback: RU)
 
-Autres index: [en](studio://guide/index-en) · [ru](studio://guide/index-ru) · [es](studio://guide/index-es) · [pt](studio://guide/index-pt) · [zh](studio://guide/index-zh)
+Autres index: [en](studio://guide/index-en) · [ru](studio://guide/index-ru) · [es](studio://guide/index-es) · [pt](studio://guide/index-pt) · [zh](studio://guide/index-zh) · [tr](studio://guide/index-tr)
