@@ -297,10 +297,29 @@ mod loopback_tests {
     async fn consent_and_delivery() {
         if let Some(case) = std::env::var_os(CASE) {
             let case = case.to_str().unwrap();
-            assert!(matches!(case, "ordinary" | "dnt" | "off" | "voice"));
+            assert!(matches!(case, "ordinary" | "dnt" | "off" | "voice" | "downloads"));
             let root = std::env::current_dir().unwrap();
             assert_eq!(std::env::var_os("TIMONCOOL_SHARED_DIR").as_deref(), Some(root.as_os_str()));
             assert!(std::env::var_os("STUDIO_HUB_URL").is_none());
+            if case == "downloads" {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let controller = open(&root, listener.local_addr().unwrap());
+                assert!(HUB.set(Some(controller.clone())).is_ok());
+                let requests = observe(listener, async |_| {
+                    crate::app::downloads::model_tests::exercise(&root);
+                    check_days(&root, None);
+                    choose(&controller, true, false).await;
+                    crate::app::downloads::model_tests::exercise(&root);
+                }).await;
+                assert_eq!(requests, 0);
+                let raw = std::fs::read_to_string(root.join("studio-hub.json")).unwrap();
+                assert!(!raw.contains("PrivatePath"));
+                let state: Value = serde_json::from_str(&raw).unwrap();
+                let days = state["days"].as_object().unwrap();
+                let total = |key: &str| days.values().filter_map(|day| day["counts"][key].as_u64()).sum::<u64>();
+                std::fs::write(root.join("result"), format!("downloads {} {}", total("setup_ready"), total("setup_failed"))).unwrap();
+                return;
+            }
             if case == "voice" {
                 let sets = check_voice_accounting(&root).await;
                 std::fs::write(root.join("result"), format!("voice {sets}")).unwrap();
@@ -312,6 +331,11 @@ mod loopback_tests {
         }
 
         run_isolated([("ordinary", "0 1"), ("dnt", "0 0"), ("off", "0 0")]).await;
+    }
+
+    #[tokio::test]
+    async fn only_model_transfers_reach_setup_counters() {
+        run_isolated([("downloads", "1 1")]).await;
     }
 
     #[tokio::test]

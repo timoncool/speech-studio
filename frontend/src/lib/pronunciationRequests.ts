@@ -78,8 +78,8 @@ async function inspect(lease: PronunciationLease, bid: string, row: Row, hints: 
   check(word && zh === (intent.kind === "mandarin"));
   // Rust expects the vowel ordinal; words lists absolute scalar offsets.
   if (intent.kind === "stress") check(word.vowels?.[intent.vowel] !== undefined);
-  const choice = intent.kind === "stress" ? intent.vowel : intent.pinyin;
-  const preview = await client.preview(zh ? word : { ...word, vowels: word.vowels?.map((_, index) => index) }, choice);
+  const choice = intent.kind === "stress" ? word.vowels![intent.vowel] : intent.pinyin;
+  const preview = await client.preview(word, choice);
   check(preview.engine_text === row.preview.engine_text);
   return { variants: [preview.engine_text], snapshot: JSON.stringify([word, preview.engine_text]) };
 }

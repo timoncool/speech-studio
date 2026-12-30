@@ -29,9 +29,9 @@ function auditionClient(options: Parameters<typeof stressClient>[0], take: Take,
 
 function Panel({ source, take, ...props }: AuditionProps & { source: string; take: Take }) {
   const { t, i18n } = useTranslation();
-  const { installed, request, pid, bid, reload } = props;
-  const { client, activate } = useMemo(() => auditionClient({ installed, request, pid, bid }, take, source),
-    [installed, request, pid, bid, take, source]);
+  const { installed, request, pid, bid, reload, valid, focus } = props;
+  const { client, activate } = useMemo(() => auditionClient({ installed, request, pid, bid, valid }, take, source),
+    [installed, request, pid, bid, take, source, valid]);
   useLayoutEffect(activate, [activate]);
   const [list, setList] = useState<{ zh: boolean; words: Word[] }>();
   const [word, setWord] = useState<Word>();
@@ -39,7 +39,7 @@ function Panel({ source, take, ...props }: AuditionProps & { source: string; tak
   const [preview, setPreview] = useState<Preview>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  const accepted = take.source === "stress";
+  const accepted = take.source === "stress" && take.engine === "drama3";
   useEffect(() => {
     if (accepted) return;
     let active = true;
@@ -61,13 +61,16 @@ function Panel({ source, take, ...props }: AuditionProps & { source: string; tak
 
   const chars = Array.from(source);
   return <section data-mcp-secret="" data-person-only="" className="grid gap-3 break-words">
-    <p className="whitespace-pre-wrap">{source}</p>
+    <p className="whitespace-pre-wrap">{word ? <>{chars.slice(0, word.start).join("")}
+      <mark>{chars.slice(word.start, word.end).map((char, index) => word.start + index === choice
+        ? <strong className="underline" key={index}>{char}</strong> : char)}</mark>{chars.slice(word.end).join("")}</> : source}</p>
     {accepted ? <PinyinReceipt client={client} reload={reload} /> : <>
       {!list && !error && <p role="status">{t("stressTrial.wait")}</p>}
       {list && <fieldset disabled={busy || !!preview} className="flex flex-wrap gap-2">
         <legend>{t("stressTrial.choose")}</legend>
         {list.words.map(item => <button type="button" key={item.start} data-start={item.start} aria-pressed={word === item}
-          className="rounded border p-1 aria-pressed:font-bold aria-pressed:underline"
+          aria-current={focus?.from === item.start && focus.to === item.end && focus.expected === item.literal}
+          className="rounded border p-1 aria-current:border-[var(--color-accent)] aria-pressed:font-bold aria-pressed:underline"
           onClick={() => { setWord(item); setChoice(""); setError(false); }}>
           {item.literal} ({item.start.toLocaleString(i18n.language)}–{item.end.toLocaleString(i18n.language)})
         </button>)}
@@ -83,7 +86,8 @@ function Panel({ source, take, ...props }: AuditionProps & { source: string; tak
         {word && <button type="button" disabled={list.zh ? !syllable(choice) : typeof choice !== "number"}
           onClick={inspect}>{t("stressTrial.preview")}</button>}
       </fieldset>}
-      {error && <p role="alert">{t(list ? "stressTrial.rejected" : "stressTrial.unavailable")}</p>}
+      {error && <><p role="alert">{t(list ? "stressTrial.rejected" : "stressTrial.unavailable")}</p>
+        <p>{t("stressPanel.limits")}</p></>}
       {preview && <StressAuditionReview client={client} preview={preview} choice={choice} pid={pid} take={take}
         close={() => setPreview(undefined)} reload={reload} />}
     </>}

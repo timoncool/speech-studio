@@ -1,0 +1,72 @@
+{
+  "en": {
+    "stressPanel": {
+      "open": "Try stress or pinyin",
+      "locked": "This block is protected or has changed.",
+      "save": "Save the draft and reopen Delivery first.",
+      "requires": "Open a saved block with an active take in the author window.",
+      "method": "Method: {{method}}.",
+      "limits": "The trial requires the original voice, language and seed. Listen to check the pronunciation."
+    }
+  },
+  "ru": {
+    "stressPanel": {
+      "open": "Проба ударения или пиньиня",
+      "locked": "Блок защищён или изменился.",
+      "save": "Сначала сохраните черновик и снова откройте редактор подачи.",
+      "requires": "Откройте сохранённый блок с активным дублем в авторском окне.",
+      "method": "Метод: {{method}}.",
+      "limits": "Для пробы нужны исходные голос, язык и зерно генерации. Проверьте произношение на слух."
+    }
+  },
+  "zh": {
+    "stressPanel": {
+      "open": "试读重音或拼音",
+      "locked": "此段已受保护或已更改。",
+      "save": "请先保存草稿并重新打开朗读编辑器。",
+      "requires": "请在作者窗口中打开已保存且有当前录音的段落。",
+      "method": "方法：{{method}}。",
+      "limits": "试读需要原始声音、语言和随机种子。请试听以确认发音。"
+    }
+  },
+  "es": {
+    "stressPanel": {
+      "open": "Probar acento o pinyin",
+      "locked": "El bloque está protegido o ha cambiado.",
+      "save": "Guarda el borrador y vuelve a abrir el editor de interpretación.",
+      "requires": "Abre un bloque guardado con una toma activa en la ventana de autor.",
+      "method": "Método: {{method}}.",
+      "limits": "La prueba requiere la voz, el idioma y la semilla originales. Escucha para comprobar la pronunciación."
+    }
+  },
+  "pt": {
+    "stressPanel": {
+      "open": "Testar acento ou pinyin",
+      "locked": "O bloco está protegido ou mudou.",
+      "save": "Salve o rascunho e reabra o editor de interpretação.",
+      "requires": "Abra um bloco salvo com uma tomada ativa na janela do autor.",
+      "method": "Método: {{method}}.",
+      "limits": "O teste exige a voz, o idioma e a semente originais. Ouça para verificar a pronúncia."
+    }
+  },
+  "fr": {
+    "stressPanel": {
+      "open": "Essayer un accent tonique ou le pinyin",
+      "locked": "Ce bloc est protégé ou a changé.",
+      "save": "Enregistrez le brouillon et rouvrez l’éditeur d’interprétation.",
+      "requires": "Ouvrez un bloc enregistré avec une prise active dans la fenêtre auteur.",
+      "method": "Méthode : {{method}}.",
+      "limits": "L’essai exige la voix, la langue et la graine d’origine. Écoutez pour vérifier la prononciation."
+    }
+  },
+  "tr": {
+    "stressPanel": {
+      "open": "Vurgu veya pinyin dene",
+      "locked": "Blok korumalı veya değişmiş.",
+      "save": "Önce taslağı kaydedip seslendirme düzenleyicisini yeniden açın.",
+      "requires": "Yazar penceresinde etkin kaydı olan kaydedilmiş bir blok açın.",
+      "method": "Yöntem: {{method}}.",
+      "limits": "Deneme için özgün ses, dil ve rastgelelik tohumu gerekir. Telaffuzu dinleyerek kontrol edin."
+    }
+  }
+}

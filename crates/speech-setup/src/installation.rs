@@ -1049,9 +1049,14 @@ pub(super) fn execute<'a, T, G>(
         let mut checked = 0u64;
         for p in downloads {
             checkpoint(cancel)?;
-            if let Err(e) = verify_download(p.f, &p.part, cancel, progress, checked, total) {
+            let transferred = |mut event: serde_json::Value| {
+                event["from_network"] = serde_json::Value::Bool(true);
+                progress(event);
+            };
+            if let Err(e) = verify_download(p.f, &p.part, cancel, &transferred, checked, total) {
                 if matches!(e.code, "hash_mismatch" | "size_mismatch") {
                     discard_part(&p.part);
+                    return Err(e.at_download(p.f));
                 }
                 return Err(e);
             }

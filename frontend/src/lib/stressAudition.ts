@@ -3,12 +3,14 @@ import type { SpeechProject, Take } from "./speech";
 type Operation = "words" | "preview" | "render" | "status" | "audio" | "cancel" | "adopt" | "pinyin-receipt" | "pinyin-assess";
 export type AuthorStress = (pid: string, bid: string, revision: number, operation: Operation, body: object) => Promise<unknown>;
 export type AuditionProps = {
+  valid?: () => boolean;
+  focus?: { from: number; to: number; expected: string } | null;
   installed: { project: SpeechProject; revision: number; current: () => boolean };
   pid: string; chapter: string; bid: string; request: AuthorStress; reload: () => void;
 };
 export type Occurrence = { start: number; end: number; literal: string };
 export type Word = Occurrence & { reason: string | null; lexical_hint?: string | null; vowels?: number[] };
-export type Preview = { engine_text: string; preview_token: string; lexical_hint?: string | null };
+export type Preview = { method: string; engine_text: string; preview_token: string; lexical_hint?: string | null };
 export type Hearing = { kind: "uncertain" } | { kind: "reading"; pinyin: string } | null;
 export type Receipt = Occurrence & { requested_pinyin: string; lexical_hint: string | null; assessment: Hearing };
 export const syllable = (value: unknown): value is string => typeof value === "string" && /^[a-z]+[1-5]$/.test(value);
@@ -17,18 +19,19 @@ function occurrence(chars: string[], segments: Intl.Segments, offsets: number[],
   const { start, end, literal } = word;
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end > chars.length
       || end <= start || chars.slice(start, end).join("") !== literal) return false;
-  if (!zh) return true;
+  if (!zh) return segments.containing(offsets[start])?.index === offsets[start]
+    && (end === chars.length || segments.containing(offsets[end])?.index === offsets[end]);
   return end === start + 1 && /^\p{Script=Han}$/u.test(literal) && /^\p{Lo}$/u.test(literal)
     && chars[start - 1] !== "\u200d" && segments.containing(offsets[start])?.segment === literal;
 }
 
-export function stressClient({ installed, pid, bid, request }: Omit<AuditionProps, "chapter" | "reload">, take: Take, source: string, alive: () => boolean) {
+export function stressClient({ installed, pid, bid, request, valid }: Omit<AuditionProps, "chapter" | "reload">, take: Take, source: string, alive: () => boolean) {
   const { revision } = installed;
   const chars = Array.from(source);
   const offsets = [0];
   for (const char of chars) offsets.push(offsets[offsets.length - 1] + char.length);
   const segments = new Intl.Segmenter().segment(source);
-  const current = () => alive() && installed.current();
+  const current = () => alive() && installed.current() && (!valid || valid());
   async function send(operation: Operation, body: object) {
     if (!current()) throw Error("stale");
     const result = await request(pid, bid, revision, operation, body);
@@ -56,7 +59,9 @@ export function stressClient({ installed, pid, bid, request }: Omit<AuditionProp
     async preview(word: Word, choice: string | number) {
       const { start, end, literal } = word;
       if (typeof choice === "string" ? !syllable(choice) : !word.vowels?.includes(choice)) throw Error("invalid_selection");
-      const reply = await inspect(typeof choice === "string" ? { start, end, literal, pinyin: choice } : { start, end, literal, vowel: choice });
+      // The author bridge expects a zero-based ordinal, not the scalar offset displayed by words.
+      const reply = await inspect(typeof choice === "string" ? { start, end, literal, pinyin: choice }
+        : { start, end, literal, vowel: word.vowels!.indexOf(choice) });
       if (typeof reply.preview_token !== "string" || !reply.preview_token || typeof reply.engine_text !== "string" || !reply.engine_text
         || (typeof choice === "string" ? reply.method !== "zh-pinyin/1" || !(reply.lexical_hint === null || syllable(reply.lexical_hint))
           : reply.method !== "supertonic")) throw Error("invalid_preview");

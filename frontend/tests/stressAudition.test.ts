@@ -78,7 +78,7 @@ it("does not offer an unsupported combination", async () => {
   expect(container.querySelector('[role="alert"]')).not.toBeNull();
 });
 
-it("uses the Russian vowel offset and cancels without adoption", async () => {
+it("converts the selected Russian vowel offset to a zero-based ordinal and cancels without adoption", async () => {
   const text = "замок";
   const ru = { ...base, source: text, method: undefined };
   const occurrence = { start: 0, end: 5, literal: text };
@@ -93,7 +93,7 @@ it("uses the Russian vowel offset and cancels without adoption", async () => {
   await act(async () => container.querySelector("button")!.click());
   await act(async () => container.querySelectorAll("button")[2].click());
   await act(async () => container.querySelectorAll("button")[3].click());
-  expect(request).toHaveBeenLastCalledWith("p", "b", 7, "preview", { take: 1, selection: { ...occurrence, vowel: 3 } });
+  expect(request).toHaveBeenLastCalledWith("p", "b", 7, "preview", { take: 1, selection: { ...occurrence, vowel: 1 } });
   await act(async () => Array.from(container.querySelectorAll("button")).find(b => b.textContent === "stressTrial.cancel")!.click());
   expect(request).toHaveBeenLastCalledWith("p", "b", 7, "cancel", { preview_token: "ru" });
   expect(container.querySelector("button")!.disabled).toBe(false);

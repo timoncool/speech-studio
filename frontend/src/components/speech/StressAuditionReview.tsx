@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { speechApi, type Take } from "../../lib/speech";
 import type { Preview, StressClient } from "../../lib/stressAudition";
@@ -10,31 +10,53 @@ export default function StressAuditionReview({ client, preview, choice, pid, tak
   const { t } = useTranslation();
   const [audio, setAudio] = useState<string>();
   const [phase, setPhase] = useState<"preview" | "working" | "ready" | "failed" | "saving">("preview");
-  const sequence = useRef(0);
-  useEffect(() => () => { sequence.current++; }, []);
+  const sequence = useRef<symbol | null>(null);
+  const running = useRef<"render" | "cancel" | "adopt" | null>(null);
+  const players = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const group = players.current;
+    return () => {
+      sequence.current = null;
+      running.current = null;
+      group?.querySelectorAll("audio").forEach(player => {
+        player.pause();
+        player.removeAttribute("src");
+        player.load();
+      });
+    };
+  }, [client]);
   const body = { preview_token: preview.preview_token };
 
   async function run(action: "render" | "cancel" | "adopt") {
-    const id = ++sequence.current;
+    if (running.current && !(running.current === "render" && action === "cancel")) return;
+    running.current = action;
+    const id = Symbol(action);
+    sequence.current = id;
     setPhase(action === "render" ? "working" : "saving");
     try {
-      let reply = await client.send(action, body);
-      if (id !== sequence.current) return;
-      if (action === "cancel") {
-        if (reply.status !== "cancelled" && reply.status !== "cancelling") throw Error("cancel");
-        close();
-        return;
+      let reply;
+      try {
+        reply = await client.send(action, body);
+      } catch (error) {
+        if (action !== "render" || id !== sequence.current || !client.current()) throw error;
+        reply = await client.send("status", body);
       }
+      if (id !== sequence.current) return;
       if (action === "adopt") {
         if (reply.status !== "adopted" || !Number.isSafeInteger(reply.take) || Number(reply.take) <= 0) throw Error("adopt");
         reload();
         return;
       }
-      while (reply.status === "queued" || reply.status === "running") {
+      while (reply.status === "queued" || reply.status === "running" || reply.status === "cancelling") {
         await new Promise(resolve => setTimeout(resolve, 500));
         if (id !== sequence.current) return;
         reply = await client.send("status", body);
         if (id !== sequence.current) return;
+      }
+      if (action === "cancel") {
+        if (reply.status !== "cancelled") throw Error("cancel");
+        close();
+        return;
       }
       const candidate = reply.candidate as { engine_text: string };
       if (reply.status !== "ready" || candidate.engine_text !== preview.engine_text) throw Error("candidate");
@@ -45,21 +67,30 @@ export default function StressAuditionReview({ client, preview, choice, pid, tak
       setPhase("ready");
     } catch {
       if (id === sequence.current) setPhase("failed");
+    } finally {
+      if (id === sequence.current) running.current = null;
     }
   }
 
   return <>
+    <p>{t("stressPanel.method", { method: preview.method })} {t("stressPanel.limits")}</p>
     {typeof choice === "string" && <p>{t("stressTrial.requested")} {choice}</p>}
     {preview.lexical_hint && <p>{t("stressTrial.hint")} {preview.lexical_hint}</p>}
     <p className="whitespace-pre-wrap">{t("stressTrial.input")} {preview.engine_text}</p>
     {phase === "preview" && <button type="button" onClick={() => run("render")}>{t("stressTrial.render")}</button>}
     {(phase === "working" || phase === "saving") && <p role="status">{t("stressTrial.wait")}</p>}
     {phase === "failed" && <p role="alert">{t("stressTrial.rejected")}</p>}
+    <div ref={players} onPlayCapture={event => {
+      players.current?.querySelectorAll("audio").forEach(player => {
+        if (event.target !== player) player.pause();
+      });
+    }}>
     {audio && <>
-      <label>{t("stressTrial.original")}<audio controls src={speechApi.takeUrl(pid, take.file)} /></label>
-      <label>{t("stressTrial.candidate")}<audio controls src={audio} /></label>
+      <label>{t("stressTrial.original")}<audio controls preload="none" src={speechApi.takeUrl(pid, take.file)} /></label>
+      <label>{t("stressTrial.candidate")}<audio controls preload="none" src={audio} /></label>
       <button type="button" disabled={phase !== "ready"} onClick={() => run("adopt")}>{t("stressTrial.adopt")}</button>
     </>}
+    </div>
     <button type="button" disabled={phase === "saving"} onClick={() => phase === "failed" ? close() : run("cancel")}>
       {t("stressTrial.cancel")}
     </button>

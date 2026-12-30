@@ -17,6 +17,9 @@ use super::engine_setup::repair::Prepared;
 use crate::speech::dictionary_download::{self, Consent, Dictionary};
 
 mod queue;
+mod model_events;
+#[cfg(test)]
+pub(super) mod model_tests;
 pub(super) mod packages;
 #[cfg(test)]
 mod package_tests;
@@ -343,11 +346,11 @@ impl Downloads {
         Ok(Prepared::generation(data, models, plan, token.to_owned()))
     }
 
-    fn run(&self, job: &DownloadJob, prepared: &Prepared, pause: Arc<AtomicU8>, reserved: bool) -> Result<Value, DlError> {
+    fn run(&self, job: &DownloadJob, prepared: &Prepared, pause: Arc<AtomicU8>, reserved: bool) -> (Result<Value, DlError>, bool) {
         let stop = || pause.load(Ordering::SeqCst) == PAUSED;
-        let on_progress = |ev: Value| self.progress(&job.id, job.attempt, &ev);
+        let mut delivery = model_events::Delivery::default();
         // a panic in the download must end the job as failed: a thread gone silently leaves it «downloading» for good
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let dictionary = prepared.generation.as_deref().filter(|s| s.starts_with("ipa:"));
             let generation = prepared.generation.as_ref().filter(|_| dictionary.is_none()).map(|token|
                 super::component_sessions::Plan::resume(&self.inner.repo_root, token)).transpose()?;
@@ -373,6 +376,14 @@ impl Downloads {
             if stop() {
                 return Err(DlError::new(setup::CANCELLED, t!("setup-paused")));
             }
+            if dictionary.is_none() {
+                delivery = model_events::Delivery::new(&prepared.transfer, generation.as_ref(),
+                    &self.inner.repo_root, &self.inner.models_root);
+            }
+            let on_progress = |ev: Value| {
+                delivery.observe(&ev);
+                self.progress(&job.id, job.attempt, &ev);
+            };
             if let Some(token) = dictionary {
                 let data = &self.inner.repo_root;
                 let models = &self.inner.models_root;
@@ -399,10 +410,12 @@ impl Downloads {
         }))
         .unwrap_or_else(|_| {
             Err(setup::DlError::new("panic", t!("downloads-panicked", error = "setup".to_string())))
-        })
+        });
+        let model = delivery.counts(result.is_ok(), result.as_ref().err().and_then(DlError::failed_download));
+        (result, model)
     }
 
-    fn finish(&self, state: &mut PersistentState, id: &str, attempt: u64, res: Result<Value, DlError>) {
+    fn finish(&self, state: &mut PersistentState, id: &str, attempt: u64, res: Result<Value, DlError>, model: bool) {
         if let Some(job) = state.active.as_mut().filter(|j| j.running(id, attempt)) {
             job.speed_bps = 0;
             job.waiting_s = 0;
@@ -422,13 +435,13 @@ impl Downloads {
                 }
                 Err(e) => {
                     tracing::warn!("download {:?}: {} ({})", job.ids, e.detail, e.code);
-                    if !job.dictionary() { crate::app::hub::setup_failed(e.code, &job.ids, &e.detail); }
+                    if model && !job.dictionary() { crate::app::hub::setup_failed(e.code, &job.ids, &e.detail); }
                     job.status = DownloadStatus::Failed;
                     job.error_code = Some(e.code.to_string());
                     job.error = Some(e.detail);
                 }
             }
-            if job.status == DownloadStatus::Completed && !job.dictionary() {
+            if model && job.status == DownloadStatus::Completed && !job.dictionary() {
                 crate::app::hub::setup_ready();
             }
             state.queue.record(state.active.as_ref());
@@ -743,7 +756,7 @@ mod tests {
         assert_eq!(next.attempt, 2);
         d.progress(&next.id, 1, &serde_json::json!({"phase":"download", "downloaded":99}));
         let mut state = lock(&d.inner.state).clone();
-        d.finish(&mut state, &next.id, 1, Ok(Value::Null));
+        d.finish(&mut state, &next.id, 1, Ok(Value::Null), true);
         assert_eq!(state.active.unwrap(), next);
         assert_eq!(state.queue.items[1], failed);
         assert_eq!(d.control(&next.id, 1, "retry").unwrap_err().code, "busy");

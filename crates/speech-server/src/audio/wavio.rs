@@ -4,6 +4,9 @@
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use std::path::Path;
 
+mod mono_reader;
+pub(crate) use mono_reader::MonoReader;
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum TakeAudio {
     Wav(u16),
@@ -67,6 +70,10 @@ pub fn read_mono_f32(path: &Path) -> Result<(Vec<f32>, u32), String> {
 /// Первые `frames` кадров WAV -> (mono f32 сэмплы, sample_rate); остальное не читается.
 pub fn read_mono_f32_head(path: &Path, frames: usize) -> Result<(Vec<f32>, u32), String> {
     let mut r = WavReader::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    Ok((decode_mono(&mut r, frames)?, r.spec().sample_rate))
+}
+
+fn decode_mono(r: &mut WavReader<impl std::io::Read>, frames: usize) -> Result<Vec<f32>, String> {
     let spec = r.spec();
     let ch = spec.channels.max(1) as usize;
     let take = frames.saturating_mul(ch);
@@ -93,7 +100,7 @@ pub fn read_mono_f32_head(path: &Path, frames: usize) -> Result<(Vec<f32>, u32),
             .map(|fr| fr.iter().sum::<f32>() / ch as f32)
             .collect()
     };
-    Ok((mono, spec.sample_rate))
+    Ok(mono)
 }
 
 /// Записать mono f32 -> WAV IEEE-float32.

@@ -2994,6 +2994,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     setPanel(next);
   };
   const actions = (b: Block): BlockActions => ({
+    stressEditor: installed && acting && !conflict ? { installed, reload } : undefined,
     takeAccess: n => takeAccess(b.id, n),
     locked: locked(b),
     history: () => setHistory(true),

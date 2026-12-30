@@ -415,7 +415,7 @@ impl Downloads {
             let _publish = self.inner.publishing.enter();
             let mut state = lock(&self.inner.state).clone();
             let detail = t!("downloads-thread-failed", error = error.to_string());
-            self.finish(&mut state, &job.id, attempt, Err(DlError::new("io", detail.clone())));
+            self.finish(&mut state, &job.id, attempt, Err(DlError::new("io", detail.clone())), false);
             self.publish_terminal(state);
             return Err(DlError::new("io", detail));
         }
@@ -445,8 +445,8 @@ impl Downloads {
             drop(finished);
             let _publish = self.inner.publishing.enter();
             let mut state = lock(&self.inner.state).clone();
-            if let Some(result) = result {
-                self.finish(&mut state, &id, attempt, result);
+            if let Some((result, model)) = result {
+                self.finish(&mut state, &id, attempt, result, model);
             }
             let mut dispatch = lock(&self.inner.pending);
             dispatch.executing = false;
@@ -466,7 +466,7 @@ impl Downloads {
             state.queue.record(state.active.as_ref());
             *lock(&self.inner.pause) = Arc::new(AtomicU8::new(RUNNING));
             if let Err(error) = self.publish(state.clone()) {
-                self.finish(&mut state, &id, attempt, Err(error));
+                self.finish(&mut state, &id, attempt, Err(error), false);
                 state.interrupt_waiters();
                 self.publish_terminal(state);
                 let remaining = std::mem::take(&mut lock(&self.inner.pending).jobs);

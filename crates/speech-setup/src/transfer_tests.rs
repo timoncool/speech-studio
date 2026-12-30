@@ -67,7 +67,7 @@ fn measured_range_rejects_wrong_responses_and_cancel_before_retry() {
     let seen = calls.clone();
     let stop = abort.clone();
     TEST_TRANSPORT.with(|slot| {
-        *slot.borrow_mut() = Some(Box::new(move |_, range| {
+        *slot.borrow_mut() = Some(Arc::new(move |_, range| {
             let mut seen = lock(&seen);
             seen.push(range);
             let (status, content, body) = match seen.len() {
@@ -111,7 +111,7 @@ fn signed_mirror_follows_the_pin_from_probe_to_chunks_and_whole_file() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let seen = calls.clone();
     TEST_TRANSPORT.with(|slot| {
-        *slot.borrow_mut() = Some(Box::new(move |url, range| {
+        *slot.borrow_mut() = Some(Arc::new(move |url, range| {
             lock(&seen).push((url.to_string(), range));
             let response = ureq::http::Response::builder();
             let body = |data: &'static [u8]| ureq::Body::builder().data(data);
@@ -156,7 +156,7 @@ fn every_signed_source_is_reachable_for_probe_ranges_and_whole_transfers() {
     urls.push("https://ready.test/last".into());
     let sources = || DownloadSources::new(&pin, &urls);
     TEST_TRANSPORT.with(|slot| {
-        *slot.borrow_mut() = Some(Box::new(|url, range| {
+        *slot.borrow_mut() = Some(Arc::new(|url, range| {
             let response = ureq::http::Response::builder();
             let body = |data: &'static [u8]| ureq::Body::builder().data(data);
             if url != "https://ready.test/last" {
@@ -188,6 +188,73 @@ fn every_signed_source_is_reachable_for_probe_ranges_and_whole_transfers() {
     assert_eq!(count.load(Ordering::Relaxed), 2 * pin.size);
     verify_download(&pin, &whole, &|| false, &|_| {}, 0, pin.size).unwrap();
     TEST_TRANSPORT.with(|slot| *slot.borrow_mut() = None);
+}
+
+#[test]
+fn mixed_download_attributes_only_terminal_transfer_failures() {
+    let model = spec("models/mixed/model.bin", b"abc", Extract::None);
+    let tool = FileSpec {
+        url: "https://example.invalid/tool",
+        ..spec("tools/mixed/helper.bin", b"abc", Extract::None)
+    };
+    let tool_url = tool.url;
+    let dest = tool.dest_rel;
+    let all = [
+        component("mixed-model", vec![model], &[]),
+        component("mixed-tool", vec![tool], &[]),
+    ];
+    let ids = all.each_ref().map(|c| c.id.to_string());
+    for (stage, code, expected) in [
+        ("probe", "http_status", Some(dest)),
+        ("length", "size_mismatch", Some(dest)),
+        ("whole", "http_status", Some(dest)),
+        ("range", "http_status", Some(dest)),
+        ("digest", "hash_mismatch", Some(dest)),
+        ("cached", "hash_mismatch", None),
+        ("cancel", CANCELLED, None),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        if stage == "cached" {
+            cached(tmp.path(), &all[1].files[0], b"bad");
+        }
+        TEST_TRANSPORT.with(|slot| {
+            *slot.borrow_mut() = Some(Arc::new(move |url, range| {
+                assert_ne!(stage, "cached");
+                let response = ureq::http::Response::builder();
+                let body = |data: &'static [u8]| ureq::Body::builder().data(data);
+                if url != tool_url {
+                    return Ok(response.status(200).header("content-length", "3").body(body(b"abc")).unwrap());
+                }
+                Ok(match (stage, range) {
+                    ("cancel", Some((0, 0))) => return Err(cancelled()),
+                    ("probe", Some((0, 0))) | ("whole", None) | ("range", Some((0, 2))) =>
+                        response.status(404).body(body(b"")).unwrap(),
+                    ("length", Some((0, 0))) =>
+                        response.status(200).header("content-length", "4").body(body(b"abcd")).unwrap(),
+                    ("range", Some((0, 0))) =>
+                        response.status(206).header("content-range", "bytes 0-0/3").body(body(b"a")).unwrap(),
+                    ("whole" | "digest", Some((0, 0))) =>
+                        response.status(200).header("content-length", "3").body(body(b"abc")).unwrap(),
+                    ("digest", None) => response.status(200).body(body(b"bad")).unwrap(),
+                    _ => panic!("unexpected request: {stage} {range:?}"),
+                })
+            }));
+        });
+        let result = installation::fetch(tmp.path(), &all, &ids, &|| false, &|_| {}, |_, _| None, |_| ());
+        TEST_TRANSPORT.with(|slot| *slot.borrow_mut() = None);
+        let error = result.unwrap_err();
+        assert_eq!(error.code, code, "{stage}: {error}");
+        assert_eq!(error.failed_download(), expected, "{stage}");
+    }
+}
+
+#[test]
+fn failed_download_is_not_part_of_error_text() {
+    let pin = spec("models/private-pin", b"abc", Extract::None);
+    let error = DlError::new("network", "connection lost").at_download(&pin);
+    assert_eq!(error.clone().failed_download(), Some(pin.dest_rel));
+    assert_eq!(error.to_string(), "connection lost");
+    assert_eq!(format!("{error:?}"), r#"DlError { code: "network", detail: "connection lost" }"#);
 }
 
 #[test]

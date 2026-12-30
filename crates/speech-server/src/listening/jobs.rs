@@ -21,6 +21,9 @@ use super::model_routes::{self, Timing};
 pub(super) mod cue_boundaries;
 pub(super) mod dialogue_copy;
 pub(super) mod range_asr;
+mod wav_windows;
+use wav_windows::active_spans;
+use crate::audio::wavio::MonoReader;
 
 #[cfg(test)]
 mod device_tests;
@@ -137,13 +140,6 @@ fn engine_for(p: &ListenPaths, project: &ListenProject, lang: &str, progress: Op
 
 fn step(progress: &dyn Fn(Value), msg: String, pct: i64) {
     progress(json!({ "type": "progress", "stage": "listen", "msg": msg, "pct": pct }));
-}
-
-fn active_spans(wav: &Path) -> Result<Vec<(f64, f64)>, String> {
-    let (samples, sr) = crate::audio::wavio::read_mono_f32(wav)?;
-    let cfg = dub_asr::WindowConfig::default();
-    let (env, frame_sec) = dub_asr::speech_envelope(&samples, sr, cfg.frame_sec);
-    Ok(dub_asr::detect_active_spans(&env, frame_sec, &cfg))
 }
 
 fn covered(spans: &[(f64, f64)], start: f64, end: f64) -> bool {
@@ -815,8 +811,9 @@ pub fn cut(p: &ListenPaths, pid: &str, progress: &dyn Fn(Value)) -> Result<Value
     if !wav.is_file() {
         crate::audio::media::to_16k_mono(&src, &wav)?;
     }
-    let (samples, sr) = crate::audio::wavio::read_mono_f32(&wav)?;
-    let cuts: Vec<(f64, f64)> = cuts.iter().map(|&(a, b)| snap_cut(&samples, sr, a, b)).collect();
+    let mut reader = MonoReader::open(&wav)?;
+    let cuts = cuts.iter().map(|&(a, b)| wav_windows::snap_cut(&mut reader, a, b)).collect::<Result<Vec<_>, _>>()?;
+    crate::jobs::check_cancelled()?;
     let cuts = lp::merge_ranges(cuts);
     let total = crate::audio::media::duration(&src)?;
     let keep = lp::keep_ranges(&cuts, total);
@@ -865,13 +862,18 @@ const SNAP_QUIETER_DB: f64 = 6.0;
 /// Середина самого тихого участка записи в [t - before, t + after] (RMS по 10 мс; участок — кадры не громче
 /// минимума на 1 дБ подряд); из нескольких таких — ближайший к метке. Нет места заметно тише метки — сама метка.
 fn quietest(samples: &[f32], sr: u32, t: f64, before: f64, after: f64) -> f64 {
-    let frame = ((sr as f64 * SNAP_FRAME) as usize).max(1);
     let total = samples.len() as f64 / sr.max(1) as f64;
     let (lo, hi) = ((t - before).max(0.0), (t + after).min(total));
+    quietest_in(samples, 0, sr, t, lo, hi)
+}
+
+fn quietest_in(samples: &[f32], offset: usize, sr: u32, t: f64, lo: f64, hi: f64) -> f64 {
+    let frame = ((sr as f64 * SNAP_FRAME) as usize).max(1);
     let mut frames: Vec<(f64, f64)> = Vec::new();
     let mut at = lo;
     while at + SNAP_FRAME <= hi + 1e-9 {
-        let i = ((at * sr as f64) as usize).min(samples.len());
+        // Round on the original timeline before translating to the local buffer.
+        let i = ((at * sr as f64) as usize - offset).min(samples.len());
         let chunk = &samples[i..(i + frame).min(samples.len())];
         if !chunk.is_empty() {
             let energy = chunk.iter().map(|x| x * x).sum::<f32>() as f64 / chunk.len() as f64;
@@ -1296,7 +1298,11 @@ mod tests {
         for v in &mut x[(0.62 * sr as f64) as usize..(0.66 * sr as f64) as usize] {
             *v = 0.0;
         }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edges.wav");
+        crate::audio::wavio::write_mono_f32(&path, &x, sr).unwrap();
         let (a, b) = snap_cut(&x, sr, 0.76, 1.5);
+        assert_eq!(wav_windows::snap_cut(&mut MonoReader::open(&path).unwrap(), 0.76, 1.5).unwrap(), (a, b));
         assert!((a - 0.64).abs() < 0.011, "a word label late by 0.1 s snaps to the middle of the pause: {a}");
         assert!((b - 1.5).abs() < 0.06, "no quiet spot nearby keeps the edge near its label: {b}");
     }

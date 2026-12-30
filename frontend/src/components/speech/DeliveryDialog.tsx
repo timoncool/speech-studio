@@ -1,4 +1,4 @@
-import { useContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import ReadingEditor from "../performance/ReadingEditor";
 import { ActingContext, type ActingEditor } from "../../lib/performance/editor";
 import type { ReadingSession } from "../../lib/performance/readingEditor";
@@ -8,7 +8,10 @@ import { X } from "lucide-react";
 import { useEscapeLayer } from "../../lib/escape";
 import ActingHelp from "../performance/ActingHelp";
 import { useEngines } from "../../lib/engines";
-import { activeTake, sameRecording, type Block } from "../../lib/speech";
+import { activeTake, reviewableTake, sameRecording, type Block } from "../../lib/speech";
+import { pronunciationLease } from "../../lib/performance/transport";
+import type { AuditionProps } from "../../lib/stressAudition";
+import StressAudition from "./StressAudition";
 import { editTextareaSource, pendingTextareaSource, textareaSourceRange, textareaText } from "../../lib/textareaSource";
 import { checkBoundaries } from "../../lib/performance/ranges";
 import IpaDeliveryPreview from "./IpaDeliveryPreview";
@@ -18,7 +21,10 @@ import BlockVoiceFx from "./BlockVoiceFx";
 import FieldDictation from "../FieldDictation";
 import TagPalette, { type TagPlace } from "./TagPalette";
 
+export type StressEditor = Pick<AuditionProps, "installed" | "reload">;
+
 type Props = {
+  stressEditor?: StressEditor;
   pid: string;
   locked?: boolean;
   block: Block;
@@ -41,7 +47,7 @@ function sentenceStart(value: string, cursor: number) {
   return start;
 }
 
-export default function DeliveryDialog({ pid, block, engine, voice, lang, index, initial, dialog, locked, patch, close }: Props) {
+export default function DeliveryDialog({ pid, block, engine, voice, lang, index, initial, dialog, locked, patch, close, stressEditor }: Props) {
   const { t } = useTranslation();
   const caps = useEngines()?.find(item => item.id === engine);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -185,6 +191,21 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
   if (direction !== before.direction) change.direction = direction;
   if (pause !== before.pause_ms) change.pause_ms = pause;
   if (fx !== (before.fx ?? "")) change.fx = fx;
+  const [trial, setTrial] = useState<ReturnType<typeof pronunciationLease>>();
+  const validTrial = useCallback(() => !!trial && pronunciationLease() === trial, [trial]);
+  const lease = stressEditor && pronunciationLease();
+  const installed = stressEditor?.installed;
+  const chapters = lease?.project.chapters.filter(c => c.blocks.some(b => b.id === block.id));
+  const chapter = chapters?.length === 1 ? chapters[0] : undefined;
+  const matches = chapter?.blocks.filter(b => b.id === block.id);
+  const clean = exact && !Object.keys(change).length && !reading && !saving;
+  const eligible = !blocked && clean && installed && lease?.stress && lease.pid === pid
+    && context?.pid === pid && context.revision === lease.revision && context.scopes.has(block.id)
+    && installed.project === lease.project && installed.revision === lease.revision && installed.current()
+    && matches?.length === 1 && matches[0] === block && sameRecording(reviewableTake(block), take)
+    && take?.seed === reviewableTake(block)?.seed && block.seed_override === before.seed_override
+    && JSON.stringify(block.params) === JSON.stringify(before.params);
+  if (trial && (!eligible || trial !== lease)) setTrial(undefined);
   const apply = () => {
     if (blocked || reading || saving) return;
     if (Object.keys(change).length) patch(change);
@@ -223,6 +244,21 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
           </label>
           <FieldDictation area={area} value={text} onChange={setText} targetKey={JSON.stringify([pid, block.id])} disabled={blocked || reading} />
           {selectionError && <p role="alert" className="text-[var(--color-warn)]">{t("speech.wordNoteNone")}</p>}
+          <div data-person-only="" data-mcp-secret="" className="space-y-2">
+            <button type="button" className={button} disabled={!eligible} aria-expanded={!!trial}
+              onClick={() => setTrial(trial ? undefined : lease)}>{t("stressPanel.open")}</button>
+            {!eligible && <p className="text-[var(--color-muted)]">{t(blocked ? "stressPanel.locked"
+              : !clean ? "stressPanel.save" : "stressPanel.requires")}</p>}
+            {eligible && trial && chapter && installed && stressEditor && trial.stress &&
+              <StressAudition pid={pid} chapter={chapter.id} bid={block.id} installed={installed}
+                request={trial.stress} focus={focus} valid={validTrial}
+                reload={() => {
+                  if (pronunciationLease() !== trial || !installed.current()) return;
+                  setTrial(undefined);
+                  stressEditor.reload();
+                  dismiss();
+                }} />}
+          </div>
           {binding?.ipa && <div hidden={!author || text !== before.text}>
             <h3>{t("fk051.source")}</h3>
             <IpaAnnotationsPanel target={{ pid: base.pid, block_id: before.id, text: before.text, rev: binding.revision, lang: base.lang }}

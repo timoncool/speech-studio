@@ -6,6 +6,9 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Pronunciation trials are available in the delivery editor for a matching active take. The Russian vowel number and the exact Chinese character now stay tied to the selected occurrence.
+- Long recordings use bounded WAV windows for the speech envelope and cut edges. Model download statistics exclude local checks, tools and failures of unrelated files.
+
 - VoxCPM2 training on Windows now observes checkpoint publication while the voxr process is alive. Per-library signing material stays in the Windows user credential store, separate from adapters.
 
 - The editor and timeline now use the same cue limits, dictionary readings, measured audio and verified voice samples. Ambiguous auto-detected languages no longer mix speakers’ pacing statistics.

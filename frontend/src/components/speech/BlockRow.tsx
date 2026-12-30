@@ -110,6 +110,7 @@ const STATE_DOT: Record<BlockState | "rendering", string> = {
 };
 
 export type BlockActions = {
+  stressEditor?: import("./DeliveryDialog").StressEditor;
   locked?: boolean;
   takeAccess?: (n: number) => TakeAccess | null;
   history?: () => void;
@@ -728,6 +729,7 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
       {open && !side && panel}
       {open && side && createPortal(panel, side)}
       {delivery && <DeliveryDialog pid={pid} block={block} engine={engine} voice={voice} lang={lang} index={index}
+        stressEditor={a.stressEditor}
         initial={delivery} dialog={dialog} locked={!!a.locked || rendering} patch={a.patch} close={() => {
           setDelivery(null);
           if (opener.current && !opener.current.disabled) opener.current.focus();

@@ -37,6 +37,8 @@ type DramaReceipt = {
   expected_effective_text: string; delivery: string; effective_text: null; quality: null;
 };
 export type Take = {
+  /** Actual rendering model tag; older imported takes may omit it. */
+  engine?: string;
   drama_ipa_receipt?: DramaReceipt;
   voice?: string;
   comparison?: { pair: string; index: number; side: AbSide };

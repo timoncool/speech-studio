@@ -15,7 +15,7 @@ const receipt = { pid: "p", bid: "b", take: 2, start: 3, end: 4, literal: "行",
   lexical_hint: "xing2", assessment: { kind: "reading", pinyin: "hang4" } };
 const reply = { rev: 8, pinyin_receipt: receipt };
 function panel(request: AuthorStress, reload: () => void, n = 2, file = "a", revision = 8) {
-  const block = { id: "b", text: "银行 行走", active: n, takes: [{ n, file, source: "stress", qc: null }] };
+  const block = { id: "b", text: "银行 行走", active: n, takes: [{ n, file, source: "stress", engine: "drama3", qc: null }] };
   const project = { chapters: [{ id: "c", blocks: [block] }] } as SpeechProject;
   return createElement(StressAudition, { request, reload, pid: "p", chapter: "c", bid: "b",
     installed: { project, revision, current: () => true } });

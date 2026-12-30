@@ -894,16 +894,36 @@ fn prune_empty_dirs(roots: &Roots, removed: &[PathBuf]) {
 pub type ProgressCb<'a> = dyn Fn(Value) + 'a;
 
 /// Ошибка закачки: код для UI/агента и подробность для журнала.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DlError {
     pub code: &'static str,
     pub detail: String,
+    failed_download: Option<&'static str>,
 }
 
 impl DlError {
     pub fn new(code: &'static str, detail: impl Into<String>) -> Self {
-        DlError { code, detail: detail.into(),
+        DlError { code, detail: detail.into(), failed_download: None }
+    }
+
+    pub fn failed_download(&self) -> Option<&'static str> {
+        self.failed_download
+    }
+
+    fn at_download(mut self, pin: &FileSpec) -> Self {
+        if self.code != CANCELLED {
+            self.failed_download = Some(pin.dest_rel);
         }
+        self
+    }
+}
+
+impl std::fmt::Debug for DlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DlError")
+            .field("code", &self.code)
+            .field("detail", &self.detail)
+            .finish()
     }
 }
 
@@ -1119,7 +1139,7 @@ type Resp = ureq::http::Response<ureq::Body>;
 
 #[cfg(test)]
 thread_local! {
-    static TEST_TRANSPORT: std::cell::RefCell<Option<Box<dyn FnMut(&str, Option<(u64, u64)>) -> Result<Resp, DlError>>>> =
+    static TEST_TRANSPORT: std::cell::RefCell<Option<Arc<dyn Fn(&str, Option<(u64, u64)>) -> Result<Resp, DlError> + Send + Sync>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -1187,7 +1207,7 @@ fn send(agent: &ureq::Agent, url: &str, range: Option<(u64, u64)>, stop: &dyn Fn
                 .build();
         }
         #[cfg(test)]
-        let injected = TEST_TRANSPORT.with(|slot| slot.borrow_mut().as_mut().map(|send| send(url, range)));
+        let injected = TEST_TRANSPORT.with(|slot| slot.borrow().as_ref().map(|send| send(url, range)));
         #[cfg(not(test))]
         let injected: Option<Result<Resp, DlError>> = None;
         let resp = match injected {
@@ -1704,12 +1724,12 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
             std::fs::create_dir_all(parent).map_err(|e| DlError::new("io", t!("setup-create", path = parent.display().to_string(), error = e.to_string())))?;
         }
         let sources = Arc::new(DownloadSources::new(p.f, mirrors.get(p.f.dest_rel).map(Vec::as_slice).unwrap_or_default()));
-        let (total, ranged) = probe(&agent, &sources, cancel)?;
+        let (total, ranged) = probe(&agent, &sources, cancel).map_err(|e| e.at_download(p.f))?;
         if total != 0 && total != p.f.size {
             return Err(DlError::new(
                 "size_mismatch",
                 t!("setup-source-changed", url = p.f.url, got = total, want = p.f.size),
-            ));
+            ).at_download(p.f));
         }
         comp_total[p.ci] = comp_total[p.ci].saturating_add(p.f.size);
         if !(ranged && total > 0) {
@@ -1778,7 +1798,11 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
             let (queue, comp_done, finished, abort, error, agent) =
                 (queue.clone(), comp_done.clone(), finished.clone(), abort.clone(), error.clone(), agent.clone(),
             );
+            #[cfg(test)]
+            let transport = TEST_TRANSPORT.with(|slot| slot.borrow().clone());
             sc.spawn(move || {
+                #[cfg(test)]
+                TEST_TRANSPORT.with(|slot| *slot.borrow_mut() = transport);
                 loop {
                     if abort.load(Ordering::Relaxed) {
                         break;
@@ -1798,7 +1822,8 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
                             abort.store(true, Ordering::Relaxed);
                             let mut slot = lock(&error);
                             if slot.is_none() {
-                                *slot = Some(e);
+                                let (Task::Range { pin, .. } | Task::Whole { pin, .. }) = task;
+                                *slot = Some(e.at_download(pin));
                             }
                         }
                         break;
