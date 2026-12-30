@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Cover reopening a report from About: a dismissed report keeps the unsent text, returns keyboard focus to the launcher and focuses the dialog on reopen.
+
 - Resolve Gemma Vision with either a single verified pair or a separately selected compatible projector. Keep text-only use independent of optional vision assets.
 - Refresh yt-dlp, Deno and FFmpeg pins, including the two-file Mac distribution. Report the active catalogue version even when it differs from the bundled downloader.
 - Verify BS-Roformer CLI layouts for eight Windows and Linux builds and allow per-process CUDA directories without changing the parent environment.
