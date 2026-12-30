@@ -11,6 +11,18 @@ mod device_tests;
 
 pub const SR: usize = 16_000;
 pub const FRAME: usize = 512;
+
+pub fn validate_frames(probs: &[f32], total_samples: usize) -> Result<(), String> {
+    let expected = total_samples.div_ceil(FRAME);
+    if probs.len() != expected {
+        return Err(format!("Silero VAD: expected {expected} frames, received {}", probs.len()));
+    }
+    if let Some(index) = probs.iter().position(|p| !(0.0..=1.0).contains(p)) {
+        return Err(format!("Silero VAD: invalid probability at frame {index}"));
+    }
+    Ok(())
+}
+
 /// A piece for the recogniser is no longer than this many seconds.
 pub const MAX_WINDOW_SECS: f64 = 90.0;
 

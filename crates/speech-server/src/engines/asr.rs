@@ -48,7 +48,17 @@ impl TcppRoute {
 pub(crate) struct HelperPlan {
     pub(crate) build: tcpp_asr::Build,
     root: PathBuf,
+    language_inputs: Option<(PathBuf, PathBuf)>,
     _snapshot: JobSnapshot,
+}
+
+fn helper_request<T>(
+    check: impl Fn() -> Result<(), String>, request: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    check()?;
+    let result = request();
+    check()?;
+    result
 }
 
 impl HelperPlan {
@@ -64,9 +74,11 @@ impl HelperPlan {
     pub(crate) fn pinned(root: &Path, task: &str, helper: &dub_asr::tcpp::Helper, snapshot: JobSnapshot) -> Result<Self, String> {
         let build = super::models::helper_build(root, task);
         TcppRoute::new(task, helper.id, build).check(&snapshot, task, build)?;
-        let root = if helper.id == dub_tcpp::LANGID.id {
-            tcpp_asr::common_root(&snapshot, root, build, None)?
-        } else {
+        if helper.id == dub_tcpp::LANGID.id {
+            let inputs = tcpp_asr::inputs(&snapshot, root, build, None)?;
+            return Ok(Self { root: root.into(), build, language_inputs: Some(inputs), _snapshot: snapshot });
+        }
+        let root = {
             let engine = match acpp::selected(&snapshot, build.dir())? {
                 Some(lease) => {
                     let path = lease.lookup(&format!("models/{}/{}", build.dir(), dub_tcpp::LIBRARY))
@@ -88,18 +100,32 @@ impl HelperPlan {
             }
             engine
         };
-        Ok(Self { root, build, _snapshot: snapshot })
+        Ok(Self { root, build, language_inputs: None, _snapshot: snapshot })
     }
 
     pub(crate) fn probabilities(&self, samples: &[f32]) -> Result<Vec<f32>, String> {
-        crate::jobs::check_cancelled()?;
-        dub_asr::vad::probabilities(&self.root, self.build, samples)
+        helper_request(crate::jobs::check_cancelled, || {
+            if self.language_inputs.is_some() {
+                return Err("VAD requires a VAD plan".into());
+            }
+            let probs = dub_asr::vad::probabilities(&self.root, self.build, samples)?;
+            dub_asr::vad::validate_frames(&probs, samples.len())?;
+            Ok(probs)
+        })
     }
 
     pub(crate) fn detect(&self, pcm: &[f32], allowed: &[&str]) -> Result<dub_tcpp::LangGuess, String> {
-        crate::jobs::check_cancelled()?;
-        dub_tcpp::detect_language(&dub_tcpp::engine_dir(&self.root, self.build),
-            &dub_tcpp::helper_path(&self.root, &dub_tcpp::LANGID), pcm, allowed)
+        helper_request(crate::jobs::check_cancelled, || {
+            let head = acpp_server::language::language_head(pcm, acpp_server::language::LANGUAGE_ID_MIN_SAMPLES)
+                .map_err(|e| e.to_string())?;
+            let (engine, weights) = self.language_inputs.as_ref().ok_or("language detection requires a language plan")?;
+            let guess = dub_tcpp::detect_language(engine, weights, head, allowed)?;
+            acpp_server::language::validate_ranking(&guess.ranked).map_err(|e| e.to_string())?;
+            if !allowed.is_empty() && guess.ranked.iter().any(|(code, _)| !allowed.contains(&code.as_str())) {
+                return Err("language id returned a language outside the requested set".into());
+            }
+            Ok(guess)
+        })
     }
 }
 
@@ -429,6 +455,7 @@ impl ServerPlan {
 struct ServerUnloading {
     plan: ServerPlan,
     whisper: Option<WhisperInputs>,
+    detector: Option<HelperPlan>,
     last: Option<Arc<acpp_server::Server>>,
     /// The stop flag of the Live conversation this recogniser hears, when it hears one.
     stop: Option<Arc<LiveStop>>,
@@ -561,15 +588,28 @@ fn recognition_options(
 
 impl ServerUnloading {
     fn recognize<T>(
-        &mut self, mut request: impl FnMut(&mut dub_asr::acpp::AcppAsr) -> Result<T, dub_asr::AsrError>,
+        &mut self, wav: &Path, lang: &str,
+        mut request: impl FnMut(&mut dub_asr::acpp::AcppAsr, &str) -> Result<T, dub_asr::AsrError>,
     ) -> Result<T, dub_asr::AsrError> {
+        // Resolve once before taking the ASR gate: both stages may share a device.
+        let heard;
+        let lang = if self.whisper.is_some() && (lang.trim().is_empty() || lang.trim().eq_ignore_ascii_case("auto")) {
+            if self.stop.as_deref().is_some_and(LiveStop::switched) {
+                return Err(dub_asr::AsrError::Parakeet(crate::jobs::CANCELLED.into()));
+            }
+            let plan = self.detector.as_ref().ok_or_else(|| dub_asr::AsrError::Parakeet("missing language plan".into()))?;
+            heard = dub_asr::acpp::detect_whisper(wav, |head| plan.detect(head, &[]).map(|guess| guess.ranked))?;
+            heard.as_str()
+        } else {
+            lang
+        };
         server_recognition(
             self.plan.key(), self.stop.as_deref(), &mut self.last,
             |held| self.plan.open(held, self.stop.as_deref()),
             |server| {
                 let (language, prompt) = recognition_options(self.plan.id, self.whisper.as_ref())?;
                 let mut engine = dub_asr::acpp::AcppAsr::new(server, self.plan.id, language).with_prompt(prompt);
-                request(&mut engine)
+                request(&mut engine, lang)
             },
         )
     }
@@ -583,10 +623,10 @@ fn serial_batch<T>(files: &[PathBuf], lang: &str,
 
 impl dub_asr::AsrEngine for ServerUnloading {
     fn transcribe(&mut self, wav: &Path, lang: &str) -> Result<Vec<dub_asr::Segment>, dub_asr::AsrError> {
-        self.recognize(|engine| engine.transcribe(wav, lang))
+        self.recognize(wav, lang, |engine, language| engine.transcribe(wav, language))
     }
     fn transcribe_turns(&mut self, wav: &Path, turns: &[dub_asr::Turn], lang: &str) -> Result<Vec<dub_asr::SpeakerSegment>, dub_asr::AsrError> {
-        self.recognize(|engine| engine.transcribe_turns(wav, turns, lang))
+        self.recognize(wav, lang, |engine, language| engine.transcribe_turns(wav, turns, language))
     }
     /// The server takes one request at a time: the batch is asked file by file instead of all beside itself, whose
     /// parallel requests made the server drop every one but the first.
@@ -613,7 +653,7 @@ pub fn build_engine(choice: &AsrChoice, prompt: Option<String>) -> Result<Box<dy
 pub(crate) fn planned_engine(choice: &AsrChoice, prompt: Option<String>, plan: Option<ServerPlan>, lang: &str)
     -> Result<Box<dyn dub_asr::AsrEngine>, String>
 {
-    build(choice, prompt, None, plan, matches!(lang.trim(), "" | "auto"), None)
+    build(choice, prompt, None, plan, lang.trim().is_empty() || lang.trim().eq_ignore_ascii_case("auto"), None)
 }
 
 /// The Live conversation's recogniser: `stop` is the conversation's stop flag, so a recogniser let go on Stop recording
@@ -654,10 +694,18 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
             if plan.id != id || plan.models_root != *models_root || plan.repo_root != repo {
                 return Err("selection_changed".into());
             }
+            let detector = if id == acpp::CRISPERWHISPER && auto {
+                let detector = HelperPlan::pinned(models_root, "langid", &dub_tcpp::LANGID, snapshot.clone())?;
+                if detector.build != *language_build {
+                    return Err("selection_changed".into());
+                }
+                Some(detector)
+            } else {
+                None
+            };
             let whisper = if id == acpp::CRISPERWHISPER {
-                let (engine_dir, langid) = if auto {
-                    TcppRoute::new("langid", "langid", *language_build).check(&snapshot, "langid", *language_build)?;
-                    tcpp_asr::inputs(&snapshot, models_root, *language_build, None)?
+                let (engine_dir, langid) = if let Some(detector) = &detector {
+                    detector.language_inputs.clone().ok_or("missing language inputs")?
                 } else {
                     (dub_tcpp::engine_dir(models_root, *language_build), dub_tcpp::helper_path(models_root, &dub_tcpp::LANGID))
                 };
@@ -677,6 +725,7 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
             Box::new(ServerUnloading {
                 plan,
                 whisper,
+                detector,
                 last: Some(server),
                 stop,
             })
@@ -769,6 +818,33 @@ impl dub_asr::AsrEngine for LoadRetry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eng_helpers_cancel_discards_late_results_and_permits_repeat() {
+        let stopped = std::cell::Cell::new(true);
+        let check = || if stopped.get() { Err(crate::jobs::CANCELLED.to_string()) } else { Ok(()) };
+        let cancelled = Err(crate::jobs::CANCELLED.to_string());
+        assert_eq!(helper_request(check, || unreachable!()), cancelled);
+        stopped.set(false);
+        assert_eq!(helper_request(check, || {
+            stopped.set(true);
+            Ok(1)
+        }), cancelled);
+        stopped.set(false);
+        assert_eq!(helper_request(check, || Ok(2)), Ok(2));
+    }
+
+    #[test]
+    fn eng_helpers_silence_and_partial_frame_keep_probabilities() {
+        use dub_asr::vad::{speech, validate_frames, VadConfig, FRAME};
+        let samples = FRAME * 10 + 1;
+        let probs = [0.01; 11];
+        validate_frames(&probs, samples).unwrap();
+        assert!(speech(&probs, samples, &VadConfig::default()).is_empty());
+        assert!(validate_frames(&probs[..10], samples).is_err());
+        assert!(validate_frames(&[f32::NAN], 1).is_err());
+        assert_eq!(speech(&[0.9; 11], samples, &VadConfig::default()), [(0., samples as f64 / 16_000.)]);
+    }
 
     #[test]
     fn stop_interrupts_a_live_gate_wait_but_a_batch_waits_for_release() {

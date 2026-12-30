@@ -1,5 +1,16 @@
 use super::*;
 
+#[test]
+fn eng_helpers_explicit_language_skips_detection_and_auto_requires_a_result() {
+    use dub_asr::acpp::whisper_language;
+    use acpp_server::language::heard_language;
+    assert_eq!(whisper_language(" pt-BR ", || unreachable!()).unwrap(), "pt");
+    assert!(whisper_language("eo", || unreachable!()).is_err());
+    assert!(heard_language(&[0.; 7999], 8000, |_| unreachable!()).is_err());
+    assert!(heard_language(&[0.; 8000], 8000, |_| Ok(Vec::new())).is_err());
+    assert!(heard_language(&[0.; 8000], 8000, |_| Ok(vec![("eo".into(), 1.)])).is_err());
+}
+
 fn reference_catalog<'a>(repo: &'a Path, root: &'a Path) -> ReferenceCatalog<'a> {
     ReferenceCatalog {
         repo, root, label: AsrChoice::describe,

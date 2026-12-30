@@ -46,14 +46,7 @@ impl AcppAsr {
             Language::Told => return Ok(told(chosen)),
             Language::Whisper { engine_dir, langid } => (engine_dir, langid),
         };
-        let err = |e: acpp_server::AcppError| AsrError::Parakeet(e.to_string());
-        if !chosen.is_empty() && !chosen.eq_ignore_ascii_case("auto") {
-            return acpp_server::language::whisper_code(chosen).map(|c| Some(c.to_string())).map_err(err);
-        }
-        let (pcm, _) = crate::load_wav_16k_mono_head(wav, Some(acpp_server::language::LANGUAGE_ID_SECS))?;
-        let heard = acpp_server::language::heard_language(engine_dir, langid, &pcm).map_err(err)?;
-        eprintln!("[asr] language heard: {heard}");
-        Ok(Some(heard.to_string()))
+        whisper_language(chosen, || heard_language(engine_dir, langid, wav)).map(Some)
     }
 
     fn words(&self, wav: &Path, lang: &str) -> Result<Vec<Word>, AsrError> {
@@ -73,11 +66,28 @@ impl AcppAsr {
     }
 }
 
+pub fn whisper_language(chosen: &str, detect: impl FnOnce() -> Result<String, AsrError>) -> Result<String, AsrError> {
+    if let Some(code) = told(chosen) {
+        return acpp_server::language::whisper_code(&code).map(str::to_string).map_err(|e| AsrError::Parakeet(e.to_string()));
+    }
+    let heard = detect()?;
+    eprintln!("[asr] language heard: {heard}");
+    Ok(heard)
+}
+
 /// The language VoxLingua107 (`langid` on the transcribe.cpp build in `engine_dir`) hears in a 16 kHz mono recording,
 /// as Whisper names it; an error names a language Whisper does not know or a recording too short to tell.
 pub fn heard_language(engine_dir: &Path, langid: &Path, wav: &Path) -> Result<String, AsrError> {
+    detect_whisper(wav, |head| {
+        crate::tcpp::detect_language(engine_dir, langid, head, &[]).map(|guess| guess.ranked)
+    })
+}
+
+pub fn detect_whisper(
+    wav: &Path, detect: impl FnOnce(&[f32]) -> Result<Vec<(String, f32)>, String>,
+) -> Result<String, AsrError> {
     let (pcm, _) = crate::load_wav_16k_mono_head(wav, Some(acpp_server::language::LANGUAGE_ID_SECS))?;
-    acpp_server::language::heard_language(engine_dir, langid, &pcm)
+    acpp_server::language::heard_language(&pcm, acpp_server::language::LANGUAGE_ID_MIN_SAMPLES, detect)
         .map(str::to_string)
         .map_err(|e| AsrError::Parakeet(e.to_string()))
 }

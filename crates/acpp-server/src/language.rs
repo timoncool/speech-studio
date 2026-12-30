@@ -1,5 +1,5 @@
 //! The language CrisperWhisper is told. A chosen language goes as its Whisper code; «auto» is the language VoxLingua107
-//! (transcribe.cpp) hears in the first 30 s, as a Whisper code. A language Whisper does not know is an error naming it,
+//! hears in the first 30 s, as a Whisper code. A language Whisper does not know is an error naming it,
 //! never English by default.
 
 use crate::AcppError;
@@ -27,6 +27,39 @@ const NOT_IN_WHISPER: &[(&str, &str)] = &[
 
 /// The audio the language id listens to, at 16 kHz.
 pub const LANGUAGE_ID_SECS: usize = 30;
+pub const LANGUAGE_ID_MIN_SAMPLES: usize = 8_000;
+
+pub fn language_head(pcm: &[f32], minimum_samples: usize) -> Result<&[f32], AcppError> {
+    if pcm.len() < minimum_samples.max(LANGUAGE_ID_MIN_SAMPLES) {
+        return Err(AcppError::Language("the recording is too short to hear its language: choose the source language".into()));
+    }
+    Ok(&pcm[..pcm.len().min(LANGUAGE_ID_SECS * 16_000)])
+}
+
+pub fn validate_ranking(ranked: &[(String, f32)]) -> Result<(), AcppError> {
+    if ranked.is_empty() {
+        return Err(AcppError::Language("the language id gave no language".into()));
+    }
+    for (i, (code, score)) in ranked.iter().enumerate() {
+        if code.trim().is_empty() || !(0.0..=1.0).contains(score)
+            || ranked[..i].iter().any(|(previous, p)| previous == code || p < score)
+        {
+            return Err(AcppError::Protocol("invalid language ranking".into()));
+        }
+    }
+    Ok(())
+}
+
+/// The host keeps the detector's device and component leases while ranking the recording.
+#[cfg(feature = "langid")]
+pub fn heard_language(
+    pcm: &[f32], minimum_samples: usize,
+    detect: impl FnOnce(&[f32]) -> Result<Vec<(String, f32)>, String>,
+) -> Result<&'static str, AcppError> {
+    let ranked = detect(language_head(pcm, minimum_samples)?).map_err(AcppError::Language)?;
+    validate_ranking(&ranked)?;
+    whisper_code(&ranked[0].0)
+}
 
 /// A language code (VoxLingua107's, or a chosen one such as `pt-BR`) as Whisper's.
 pub fn whisper_code(code: &str) -> Result<&'static str, AcppError> {
@@ -49,22 +82,25 @@ pub fn whisper_code(code: &str) -> Result<&'static str, AcppError> {
         .ok_or_else(|| AcppError::Language(format!("the language «{code}» has no Whisper code: choose the source language")))
 }
 
-/// The Whisper language of 16 kHz mono speech by VoxLingua107 on transcribe.cpp (`engine_dir`, the language-id GGUF
-/// `model`), from its first [`LANGUAGE_ID_SECS`] seconds.
-#[cfg(feature = "langid")]
-pub fn heard_language(engine_dir: &std::path::Path, model: &std::path::Path, pcm16k: &[f32]) -> Result<&'static str, AcppError> {
-    if pcm16k.len() < dub_tcpp::LANGID_MIN_SAMPLES {
-        return Err(AcppError::Language("the recording is too short to hear its language: choose the source language".into()));
-    }
-    let head = &pcm16k[..pcm16k.len().min(LANGUAGE_ID_SECS * 16_000)];
-    let guess = dub_tcpp::detect_language(engine_dir, model, head, &[]).map_err(AcppError::Language)?;
-    let (code, _) = guess.ranked.first().ok_or_else(|| AcppError::Language("the language id gave no language".into()))?;
-    whisper_code(code)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "langid")]
+    #[test]
+    fn detection_bounds_audio_and_never_substitutes_the_runner_up() {
+        assert!(heard_language(&[0.; 7999], 8000, |_| unreachable!()).is_err());
+        assert!(heard_language(&[0.; 8000], 8000, |_| Ok(vec![])).is_err());
+        assert!(heard_language(&[0.; 8000], 8000, |_| Err("offline".into())).is_err());
+        let error = heard_language(&vec![0.; 480_001], 8000, |head| {
+            assert_eq!(head.len(), 480_000);
+            Ok(vec![("eo".into(), 0.8), ("en".into(), 0.2)])
+        }).unwrap_err();
+        assert!(error.to_string().contains("Esperanto"));
+        assert_eq!(heard_language(&[0.; 8000], 8000, |_| Ok(vec![("iw".into(), 1.)])).unwrap(), "he");
+        assert!(validate_ranking(&[("ru".into(), f32::NAN)]).is_err());
+        assert!(validate_ranking(&[("ru".into(), 0.1), ("en".into(), 0.9)]).is_err());
+    }
 
     #[test]
     fn voxlingua_codes_become_whisper_codes_or_a_named_error() {
