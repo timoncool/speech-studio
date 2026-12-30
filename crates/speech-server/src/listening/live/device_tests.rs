@@ -32,10 +32,13 @@ fn both_targets_are_admitted_together_and_busy_or_cancelled_never_launches() {
         selection(&models, second);
         let (next, proposed) = plans();
         assert_ne!(key, next);
-        let occupied = acpp::one_at_a_time(second);
+        assert_ne!(proposed[0].key(), proposed[1].key(), "waiting for turn cannot block ASR on the same card");
+        let occupied = proposed.each_ref().map(|plan| acpp::one_at_a_time(plan.key()));
         for (old, new) in active.iter().zip(proposed) {
-            assert_eq!(old.key(), first);
-            assert_eq!(new.key(), second);
+            assert_eq!(old.target(), Some(first));
+            assert_eq!(new.target(), Some(second));
+            assert_eq!(old.key(), acpp::detector_gate(old.id, first).as_deref().unwrap_or(first));
+            assert_eq!(new.key(), acpp::detector_gate(new.id, second).as_deref().unwrap_or(second));
             assert_eq!(new.clone().activate_live(&LiveStop::default(), Some(old)).err().as_deref(), Some("busy"));
             let stop = LiveStop::default();
             stop.finish();
@@ -45,7 +48,8 @@ fn both_targets_are_admitted_together_and_busy_or_cancelled_never_launches() {
         for plan in plans().1 {
             plan.dispatch(|p| {
                 let _gate = acpp::try_one_at_a_time(p.key()).ok_or("busy")?;
-                assert_eq!(p.key(), second);
+                assert_eq!(p.target(), Some(second));
+                assert_eq!(p.key(), acpp::detector_gate(p.id, second).as_deref().unwrap_or(second));
                 Ok(())
             }).unwrap();
         }

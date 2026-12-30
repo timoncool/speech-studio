@@ -132,7 +132,7 @@ pub(crate) enum LiveFrame {
     },
     OpenConversion { target: Recording, seed: u64, stop: std::sync::Arc<std::sync::atomic::AtomicBool> },
     Convert { pcm16k: Vec<f32> },
-    OpenGiga { server: std::sync::Arc<acpp_server::Server>, model: &'static str, lang: String },
+    OpenAsr { server: std::sync::Arc<acpp_server::Server>, job: crate::app::component_sessions::JobSnapshot, model: &'static str, lang: String },
     Clean { pcm: Vec<f32>, rate: u32 },
     Recognize { pcm16k: Vec<f32>, lang: String },
     Turn {
@@ -336,7 +336,7 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 ("asr" | "vad" | "align" | "diar" | "paired", Mode::Offline) => {
                     let role = match slug {
                         "giga_vad" => "vad",
-                        "delta_nemo_diar" | "tcpp_diar" => "diar",
+                        "delta_nemo_diar" => "diar",
                         "spk" => "paired",
                         _ => stage,
                     };
@@ -416,10 +416,14 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 let instrument_variants = slug == "deformer" && prior.route.model != route.model;
                 let giga_variants = slug == "delta_giga_asr" && prior.route.model != route.model
                     && route.family == "gigaam_asr" && prior.route.family == route.family;
+                let cohere_variants = slug == "tcpp_cohere" && prior.route.model != route.model
+                    && route.family == "cohere_asr2" && prior.route.family == route.family
+                    && [route.model, prior.route.model].into_iter().all(|id|
+                        matches!(id, "cohere-transcribe-2.0" | "cohere-transcribe-2.0-nano"));
                 let small_variants = slug == "zonos_small" && prior.route.model != route.model
                     && route.family == "zonos3_small" && prior.route.family == route.family;
                 if prior.route == *route || (old.slug == slug && prior.handler.stage() == stage
-                    && !beat_variants && !mean_variants && !giga_variants && !fluid_variants && !confucius_variants
+                    && !cohere_variants && !beat_variants && !mean_variants && !giga_variants && !fluid_variants && !confucius_variants
                     && !sidon_variants && !instrument_variants && !small_variants && !(slug == "gradium" && prior.route.model != route.model)
                     && !(slug == "neutts" && route.mode != prior.route.mode))
                 {
@@ -446,10 +450,30 @@ pub(crate) fn listening(row: &Value) -> Option<(&'static str, Unit)> {
     })
 }
 
+/// Reuse the same contract for discovery, catalog verification and launch.
+/// These registrations supply one native model, not an in-process plugin.
+pub(crate) fn analysis_route(row: &Value) -> Option<&'static Route> {
+    SLOTS.iter().find_map(|slot| {
+        let r = &slot.registration;
+        (matches!(r.unit, Unit::Builtin(_) | Unit::Model { .. }) && r.route.engine == "audio.cpp"
+            && matches!(r.route.task, "asr" | "diar" | "turn")
+            && matches!(r.handler.window(), "live" | "asr") && matches(r, row)).then_some(&r.route)
+    })
+}
+
+pub(crate) fn analysis_models() -> impl Iterator<Item = (&'static Route, &'static str, &'static str)> {
+    SLOTS.iter().filter_map(|slot| {
+        let r = &slot.registration;
+        let Unit::Model { id, files: [("weights", file)], .. } = r.unit else { return None };
+        (r.route.engine == "audio.cpp" && matches!(r.route.task, "asr" | "diar" | "turn")
+            && matches!(r.handler.window(), "live" | "asr")).then_some((&r.route, id, *file))
+    })
+}
+
 pub(super) fn listening_routes() -> impl Iterator<Item = &'static Route> {
     SLOTS.iter().filter_map(|slot| {
         let r = &slot.registration;
-        (r.handler.window() == "asr").then_some(&r.route)
+        (r.handler.window() == "asr" || (r.handler.window() == "live" && matches!(r.route.task, "turn" | "asr"))).then_some(&r.route)
     })
 }
 
@@ -516,7 +540,7 @@ pub(super) fn resolve_extension<'a>(routes: &'a [Value], selection: &ProfileSele
     if SLOTS.is_empty() { return None; }
     let row = routes.iter().find(|row| row["route_id"] == selection.route_id)?;
     let slot = SLOTS.iter().find(|slot| (!matches!(slot.registration.unit, Unit::Builtin(_))
-        || if slot.slug == "delta_giga_asr" { row["packages"].is_array() }
+        || if matches!(slot.slug, "delta_giga_asr" | "tcpp_turn") { row["packages"].is_array() }
             else { slot.registration.handler.window() == "asr" })
         && matches(&slot.registration, row))?;
     Some(check(slot, routes, selection, previous))
@@ -616,6 +640,11 @@ fn annotate(slots: &[Slot], routes: &mut [Value]) {
                 routes[index]["profile_slug"] = slot.slug.into();
                 routes[index]["profile_stage"] = window.into();
             }
+            Err(reason) if routes[index]["analysisProfile"] == true => {
+                // A failed probe must not erase the package offers needed for installation.
+                routes[index]["selectable"] = false.into();
+                routes[index]["selection_reason"] = reason.into();
+            }
             Err(reason) if window == "asr" || slot.registration.unit == Unit::Unavailable => {
                 routes[index]["selectable"] = false.into();
                 if slot.registration.unit == Unit::Unavailable {
@@ -709,7 +738,7 @@ fn bind<'s, 'a, T: Task>(slots: &'s [Slot], slug: &str, routes: &'a [Value], sel
 {
     let Some((slot, plan)) = slots.iter().find_map(|s| {
         T::plan(&s.registration.handler).filter(|_| s.slug == slug && (!matches!(slug,
-            "sidon" | "beat" | "meanvc2" | "delta_giga_asr" | "fluid" | "confucius" | "gradium" | "deformer" | "zonos_small" | "neutts")
+            "sidon" | "beat" | "meanvc2" | "tcpp_cohere" | "delta_giga_asr" | "fluid" | "confucius" | "gradium" | "deformer" | "zonos_small" | "neutts")
             || routes.iter().any(|row| row["route_id"] == selection.route_id && matches(&s.registration, row))))
             .map(|p| (s, p))
     }) else { return Ok(None) };
@@ -768,7 +797,9 @@ mod tests {
     #[test]
     fn matrix_matches_rust_modules_and_excludes_infrastructure() {
         let names = discovery::parse(include_str!("slot_names.tsv")).unwrap();
-        assert_eq!(names.len(), 44);
+        assert_eq!(names.len(), 42); // GigaAM and Nemo Diar each have one implementation, not a second FFI slot.
+        assert!(names.contains_key("delta_nemo_diar") && names.contains_key("delta_giga_asr"));
+        assert!(!names.contains_key("tcpp_diar") && !names.contains_key("tcpp_giga"));
         assert_eq!(super::super::MODULES.len(), names.len());
         for ((module, slug), name) in super::super::MODULES.iter().zip(names.keys()) {
             assert_eq!(module, slug);

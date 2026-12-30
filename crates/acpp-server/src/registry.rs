@@ -39,19 +39,33 @@ impl DeviceIntent {
 
 pub struct Servers {
     registry: Registry<Server>,
+    // A live ASR stream owns its connection while it waits for a turn decision.
+    // Never issue the turn request on that connection or replace its server.
+    turns: Registry<Server>,
 }
 
 pub static SERVERS: Servers = Servers::new();
 
 impl Servers {
     pub const fn new() -> Servers {
-        Servers { registry: Registry::new() }
+        Servers { registry: Registry::new(), turns: Registry::new() }
     }
 
     pub fn get(&self, config: &ServerConfig, ready_within: Duration, prepare: &dyn Fn(&mut Command)) -> Result<Arc<Server>, AcppError> {
         self.registry.get(None, config, ready_within, &DeviceIntent::default(), |check| {
             Server::start_registered(config, ready_within, prepare, check)
         })
+    }
+
+    /// Independent, backend-addressed turn detector (no physical-device mapping).
+    pub fn get_turn(&self, config: &ServerConfig, ready_within: Duration, prepare: &dyn Fn(&mut Command)) -> Result<Arc<Server>, AcppError> {
+        self.turns.get(None, config, ready_within, &DeviceIntent::default(), |check| {
+            Server::start_registered(config, ready_within, prepare, check)
+        })
+    }
+
+    pub fn running_turn(&self, backend: Backend) -> Option<Arc<Server>> {
+        self.turns.legacy_running(backend)
     }
 
     /// Keep the returned Arc for the whole request or session. A different device never retires this one.
@@ -90,11 +104,14 @@ impl Servers {
 
     pub fn stop_all(&self) {
         self.registry.stop_all();
+        self.turns.stop_all();
     }
 
     /// Frees the memory of these models on every running server that carries them.
     pub fn unload(&self, ids: &[&str]) -> Vec<(u32, AcppError)> {
-        self.registry.unload(ids)
+        let mut errors = self.registry.unload(ids);
+        errors.extend(self.turns.unload(ids));
+        errors
     }
 }
 

@@ -1,0 +1,144 @@
+{
+  "format": 1,
+  "stages": [
+    "asr"
+  ],
+  "files": [
+    {
+      "file_id": "cohere-transcribe-2.0-weights",
+      "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/0dc9c9307387635eb7731ae879671026c6994824/Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-q8_0.gguf",
+      "bytes": 2365879904,
+      "sha256": "a06f3d11426cc7bc380d056bb97f6e66dc6d34a0a0bbbca5b0426612ca5c03c4",
+      "marker": "Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-q8_0.gguf",
+      "role": "weights",
+      "root": "models",
+      "path": "Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-q8_0.gguf",
+      "extract": "none"
+    },
+    {
+      "file_id": "cohere-transcribe-2.0-nano-weights",
+      "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/0dc9c9307387635eb7731ae879671026c6994824/Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf",
+      "bytes": 544394400,
+      "sha256": "c2df7d2113cb12d230e04153ffc3610284f69d5eeb7b7f9735492ce5ef039fbe",
+      "marker": "Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf",
+      "role": "weights",
+      "root": "models",
+      "path": "Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf",
+      "extract": "none"
+    }
+  ],
+  "proofs": [
+    {
+      "file_id": "cohere-transcribe-2.0-weights",
+      "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/0dc9c9307387635eb7731ae879671026c6994824/Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-q8_0.gguf",
+      "bytes": 2365879904,
+      "sha256": "a06f3d11426cc7bc380d056bb97f6e66dc6d34a0a0bbbca5b0426612ca5c03c4",
+      "marker": "Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-q8_0.gguf"
+    },
+    {
+      "file_id": "cohere-transcribe-2.0-nano-weights",
+      "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/0dc9c9307387635eb7731ae879671026c6994824/Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf",
+      "bytes": 544394400,
+      "sha256": "c2df7d2113cb12d230e04153ffc3610284f69d5eeb7b7f9735492ce5ef039fbe",
+      "marker": "Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf"
+    }
+  ],
+  "units": [
+    {
+      "unit_id": "cohere-transcribe-2.0",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "Cohere Transcribe 2.0 Q8_0 · Speech recognition",
+        "ru": "Cohere Transcribe 2.0 Q8_0 · Распознавание речи",
+        "zh": "Cohere Transcribe 2.0 Q8_0 · 语音识别",
+        "es": "Cohere Transcribe 2.0 Q8_0 · Reconocimiento de voz",
+        "pt": "Cohere Transcribe 2.0 Q8_0 · Reconhecimento de voz",
+        "fr": "Cohere Transcribe 2.0 Q8_0 · Reconnaissance vocale"
+      },
+      "releases": [
+        {
+          "release_id": "0dc9c9307387635eb7731ae879671026c6994824",
+          "version": "0dc9c930",
+          "order": 1,
+          "protocol": "cohere-transcribe-2.0",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "cohere-transcribe-2.0-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "cohere-transcribe-2.0-nano",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "Cohere Transcribe 2.0 Nano Q8_0 · Speech recognition",
+        "ru": "Cohere Transcribe 2.0 Nano Q8_0 · Распознавание речи",
+        "zh": "Cohere Transcribe 2.0 Nano Q8_0 · 语音识别",
+        "es": "Cohere Transcribe 2.0 Nano Q8_0 · Reconocimiento de voz",
+        "pt": "Cohere Transcribe 2.0 Nano Q8_0 · Reconhecimento de voz",
+        "fr": "Cohere Transcribe 2.0 Nano Q8_0 · Reconnaissance vocale"
+      },
+      "releases": [
+        {
+          "release_id": "0dc9c9307387635eb7731ae879671026c6994824",
+          "version": "0dc9c930",
+          "order": 1,
+          "protocol": "cohere-transcribe-2.0-nano",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "cohere-transcribe-2.0-nano-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "bindings": [
+    {
+      "platform": "all",
+      "id": "cohere-transcribe-2.0",
+      "alias": "cohere-transcribe-2.0",
+      "dest_rel": "models/Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-q8_0.gguf",
+      "unit_id": "cohere-transcribe-2.0",
+      "release_id": "0dc9c9307387635eb7731ae879671026c6994824",
+      "variant": "q8_0",
+      "file_id": "cohere-transcribe-2.0-weights"
+    },
+    {
+      "platform": "all",
+      "id": "cohere-transcribe-2.0-nano",
+      "alias": "cohere-transcribe-2.0-nano",
+      "dest_rel": "models/Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf",
+      "unit_id": "cohere-transcribe-2.0-nano",
+      "release_id": "0dc9c9307387635eb7731ae879671026c6994824",
+      "variant": "q8_0",
+      "file_id": "cohere-transcribe-2.0-nano-weights"
+    }
+  ]
+}

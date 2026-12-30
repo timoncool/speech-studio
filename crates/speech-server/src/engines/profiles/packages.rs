@@ -314,7 +314,7 @@ fn describe(row: &Value, sessions: &Arc<Sessions>, snapshot: &Snapshot, models_r
             "package":(!installed).then(|| json!({"unitId":id,"releaseId":choice.release_id,
                 "variant":choice.variant,"digest":digest,"action":"install","offline":local == selection.bytes()}))
         });
-        if row["family"] == "gigaam_asr" {
+        if row["family"] == "gigaam_asr" || row["analysisProfile"] == true {
             package["unitSelected"] = json!(installed && status["selected"] == plan.generation());
         }
         if let Some(params) = params {
@@ -427,22 +427,46 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
             }
             row["silero_generation"] = verified;
             row["silero_reason"] = json!(receipt.as_ref().err());
+        }
+        if row["family"] == "gigaam_asr" || row["analysisProfile"] == true {
             let mut selected = row["packages"].as_array().unwrap().iter()
                 .filter(|p| p["installed"] == true && p["unitSelected"] == true && p["restartRequired"] != true);
             if let Some(pkg) = selected.next().filter(|_| selected.next().is_none()).cloned() {
                 let keys = ["release_id", "protocol", "abi", "generation", "files"];
                 if keys.iter().all(|key| row[*key].is_null() || row[*key] == pkg[*key]) {
                     for key in keys { row[key] = pkg[key].clone(); }
+                    if row["analysisProfile"] == true {
+                        row["variant"] = pkg["variant"].clone();
+                        if row["usable"] == true && row["running"] == true
+                            && row["runningTargetId"].is_string() && row["runningTargetId"] == pkg["targetId"]
+                            && row["generation"] == pkg["generation"] && row["packageReason"].is_null()
+                        {
+                            if row["runningReleaseId"].is_null() || row["runningReleaseId"] == pkg["release_id"] {
+                                row["runningReleaseId"] = pkg["release_id"].clone();
+                                row["runningReason"] = Value::Null;
+                            } else {
+                                row["packageReason"] = "generation_changed".into();
+                            }
+                        }
+                    }
                 } else {
                     row["packageReason"] = json!("generation_changed");
                 }
             }
         }
     }
-    let mut giga: Vec<_> = routes.iter().filter(|r| r["family"] == "gigaam_asr").cloned().collect();
-    if !giga.is_empty() {
-        super::describe(giga.as_mut_slice());
-        for (row, described) in routes.iter_mut().filter(|r| r["family"] == "gigaam_asr").zip(giga) {
+    let managed = |r: &&Value| r["family"] == "gigaam_asr" || r["analysisProfile"] == true;
+    let mut analysis: Vec<_> = routes.iter().filter(managed).cloned().collect();
+    if !analysis.is_empty() {
+        super::describe(analysis.as_mut_slice());
+        for (row, mut described) in routes.iter_mut().filter(|r| managed(&&**r)).zip(analysis) {
+            if described["analysisProfile"] == true {
+                described["canActivate"] = json!(described["installed"] == true && described["available"] == true
+                    && described["packageReason"].is_null() && described["plannedTargetId"].is_string()
+                    && (described["reason"].is_null() || described["reason"] == "not_running")
+                    && described["packages"].as_array().is_some_and(|ps| ps.iter().filter(|pkg|
+                        pkg["unitSelected"] == true && pkg["restartRequired"] != true).count() == 1));
+            }
             *row = described;
         }
     }
@@ -482,12 +506,16 @@ fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_
         route_id: request.route_id.clone(), session: request.session.clone(), request: request.request.clone(),
         resource: None, target_id,
     };
-    let first_selection = row["family"] == "gigaam_asr" && selection.session.is_empty()
-        && selection.request.is_empty() && row["profile_slug"].is_null() && row["selectable"] == true
+    let first_selection = (row["family"] == "gigaam_asr" || row["analysisProfile"] == true)
+        && selection.session.is_empty() && selection.request.is_empty() && row["profile_slug"].is_null()
+        && (row["selectable"] == true || (row["canActivate"] == true && row["usable"] == true
+            && row["runningReleaseId"] == plan.selection().choices().iter()
+                .find(|choice| choice.unit_id == id).ok_or("missing_unit")?.release_id))
         && row["packages"].as_array().is_some_and(|pkgs| pkgs.iter().any(|p| p["unitSelected"] == true
             && p["generation"] == plan.generation() && p["selected"] == false));
     let profile = if first_selection {
-        super::resolve_with(routes, &selection, None, super::registered)
+        super::resolve_with(routes, &selection, None, |route|
+            super::registered(route) || super::analysis::registered_id(route).is_some())
     } else {
         super::resolve(routes, &selection, None)
     }.map_err(|reason| match reason {
@@ -600,9 +628,30 @@ pub(crate) async fn select(st: crate::AppState, request: Route) -> Check<Value> 
     let inventory = tokio::task::spawn_blocking(hw::refresh_local_inventory).await.map_err(|_| "device_unknown")?;
     let mut caps = crate::components::capabilities::snapshot(&st, settings.clone()).await;
     tokio::task::spawn_blocking(move || {
-        if caps["routes"].as_array().is_some_and(|routes| routes.iter().any(|r|
-            r["route_id"] == request.route_id && r["family"] == "gigaam_asr")) {
+        if let Some(row) = caps["routes"].as_array().and_then(|rows| rows.iter().find(|r|
+            r["route_id"] == request.route_id && (r["analysisProfile"] == true || r["family"] == "gigaam_asr"))) {
+            let model = super::analysis::registered_id(row);
             publish(&st.repo_root, &st.models_root, &mut caps);
+            if let Some(model) = model {
+                let row = caps["routes"].as_array().and_then(|rows| rows.iter().find(|r|
+                    r["route_id"] == request.route_id)).ok_or("route_missing")?;
+                if row["canActivate"] == true && row["reason"] == "not_running" {
+                    if row["release_id"] != request.release_id ||
+                        request.revision.as_ref().is_some_and(|revision| row["revision"] != *revision) ||
+                        request.target.as_ref().is_some_and(|target| row["requestedTargetId"] != *target &&
+                            row["plannedTargetId"] != *target) {
+                        return Err("selection_changed");
+                    }
+                    let job = sessions.pin().map_err(|_| "selection_changed")?;
+                    let (entry, lease) = super::analysis::registered_weights(model, &job)?;
+                    if row["generation"] != lease.generation() { return Err("generation_changed"); }
+                    let build = route_build(row)?.ok_or("backend_unavailable")?;
+                    drop(lease);
+                    super::analysis::prepare(&st.repo_root, &st.models_root, model, build, &entry.path, job)?;
+                    caps = crate::components::capabilities::refresh_analysis(&st.repo_root,
+                        &st.models_root, &settings, &entry);
+                }
+            }
         }
         activate(&sessions, &st.downloads, &st.models_root, caps["routes"].as_array().ok_or("route_missing")?,
             &request, &settings, &snapshot, Some(inventory))

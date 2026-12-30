@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, ChevronUp, Pause, Play, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
 import { byPerson, personOnly } from "../../lib/person";
@@ -208,29 +208,89 @@ export function VoiceTab() {
 const INTERRUPT = ["agent", "always", "never"] as const;
 const ECHO_GUARD = ["duplex", "gate", "text"] as const;
 const TURN = ["timer", "smart_turn"] as const;
+type SettingDraft = { value: string; pending?: boolean; error?: string };
 
 /** Who stops the agent when the person speaks over it, and how long the agent has to decide. */
 function InterruptSetting() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const hintId = useId();
   const [sel, setSel] = useState<Selection | null>(null);
-  const [draft, setDraft] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, SettingDraft | undefined>>({});
   const [problem, setProblem] = useState<string | null>(null);
-  const [reread, setReread] = useState(0);
+  const [gateProblem, setGateProblem] = useState<string | null>(null);
   const [enrolled, setEnrolled] = useState<boolean | null>(null);
-  useChanged(SETTINGS_CHANGED, () => setReread((n) => n + 1));
+  const generation = useRef(0);
+  const writes = useRef(Promise.resolve());
+  const mounted = useRef(false);
+  const read = useCallback(() => {
+    const id = ++generation.current;
+    api.capabilities().then(c => {
+      if (id !== generation.current) return;
+      setSel(c.selection ?? {});
+      setProblem(null);
+    }, (e: unknown) => { if (id === generation.current) setProblem(errorText(e)); });
+    voiceGateApi.get().then(g => {
+      if (id !== generation.current) return;
+      setEnrolled(g.enrolled);
+      setGateProblem(null);
+    }, (e: unknown) => { if (id === generation.current) setGateProblem(errorText(e)); });
+  }, []);
+  useChanged(SETTINGS_CHANGED, read);
   useEffect(() => {
-    api.capabilities().then((c) => setSel(c.selection ?? {}), (e: unknown) => setProblem(errorText(e)));
-    voiceGateApi.get().then((g) => setEnrolled(g.enrolled), (e: unknown) => setProblem(errorText(e)));
-  }, [reread]);
-  const save = (key: string, value: string) => {
-    api.setSelection(key, value)
-      .then(() => api.capabilities())
-      .then((c) => { setSel(c.selection ?? {}); setDraft(null); setProblem(null); }, (e: unknown) => setProblem(errorText(e)));
+    mounted.current = true;
+    read();
+    return () => { mounted.current = false; generation.current++; };
+  }, [read]);
+  const save = useCallback((key: string, value: string) => {
+    if (drafts[key]?.pending && drafts[key].value === value) return;
+    const submitted = { value, pending: true };
+    setDrafts(current => ({ ...current, [key]: submitted }));
+    // Serialize writes, but never hold up editing while the server confirms a snapshot.
+    writes.current = writes.current.then(async () => {
+      try {
+        const saved = await api.setSelection(key, value);
+        if (!mounted.current) return;
+        setSel(current => ({ ...current, [key]: saved[key] }));
+        setDrafts(current => current[key] === submitted ? { ...current, [key]: undefined } : current);
+        read();
+      } catch (e) {
+        const error = errorText(e);
+        setDrafts(current => current[key] === submitted ? { ...current, [key]: { value, error } } : current);
+      }
+    });
+  }, [drafts, read]);
+  const labels: Record<string, string> = {
+    live_interrupt: t("talk.interrupt"),
+    live_interrupt_ms: t("talk.interruptMs"),
+    live_echo_guard: t("talk.echoGuard"),
+    live_turn: t("talk.turn"),
+    live_turn_threshold: t("turnLevel.label"),
   };
-  if (!sel) return problem ? <p role="alert" className="text-[11px] text-[var(--color-warn)]">{problem}</p> : null;
-  const mode = slot(sel, "live_interrupt") ?? "";
-  const ms = draft ?? slot(sel, "live_interrupt_ms") ?? "";
-  const guard = slot(sel, "live_echo_guard") ?? "";
+  const readError = (problem || gateProblem) && <div role="alert" className="text-[11px] text-[var(--color-warn)]">
+    {problem} {gateProblem} <button type="button" className={small} onClick={read}>{t("turnLevel.retry")}</button>
+  </div>;
+  if (!sel) return readError;
+  const valueOf = (key: string) => drafts[key]?.value ?? slot(sel, key);
+  const mode = valueOf("live_interrupt") ?? "";
+  const guard = valueOf("live_echo_guard") ?? "";
+  const threshold = valueOf("live_turn_threshold") ?? "50";
+  const invalid = !/^\d+$/.test(threshold) || Number(threshold) > 100;
+  const numberEvents = (key: string) => {
+    const draft = drafts[key];
+    const commit = () => {
+      if (!draft || draft.pending || draft.error) return;
+      if (key === "live_turn_threshold" && invalid) return;
+      save(key, key === "live_turn_threshold" ? String(Number(draft.value)) : draft.value);
+    };
+    return {
+      onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+        const value = e.target.value;
+        setDrafts(current => ({ ...current, [key]: { value } }));
+      },
+      onBlur: commit,
+      onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => { if (e.key === "Enter") commit(); },
+    };
+  };
   const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[12px]";
   const label = "block space-y-1.5 text-[11px] text-[var(--color-muted)]";
   return (
@@ -243,9 +303,8 @@ function InterruptSetting() {
       </label>
       {mode === "agent" && (
         <label className={label}>{t("talk.interruptMs")}
-          <input type="number" min={200} max={10000} step={100} value={ms} onChange={(e) => setDraft(e.target.value)}
-            onBlur={() => { if (draft !== null) save("live_interrupt_ms", draft); }}
-            onKeyDown={(e) => { if (e.key === "Enter" && draft !== null) save("live_interrupt_ms", draft); }} className={field} />
+          <input type="number" min={200} max={10000} step={100} value={valueOf("live_interrupt_ms") ?? ""}
+            {...numberEvents("live_interrupt_ms")} className={field} />
         </label>
       )}
       <label className={label}>
@@ -255,13 +314,35 @@ function InterruptSetting() {
         </select>
       </label>
       {guard === "gate" && enrolled === false && <p className="text-[11px] text-[var(--color-warn)]">{t("talk.echoGuardNoOwner")}</p>}
+      <div className={label}>
+        <span className="flex items-center gap-1">
+          <label htmlFor={hintId + "-input"}>{t("turnLevel.label")}</label>
+          <Hint text={t("turnLevel.hint")} />
+        </span>
+        <span id={hintId} className="sr-only">{t("turnLevel.hint")}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <input id={hintId + "-input"} type="number" min={0} max={100} step={1} required value={threshold}
+            aria-invalid={invalid} aria-describedby={invalid ? hintId + " " + hintId + "-error" : hintId}
+            {...numberEvents("live_turn_threshold")} className={field + " flex-1 basis-16"} />
+          <button type="button" className={small} onMouseDown={e => e.preventDefault()}
+            onClick={() => save("live_turn_threshold", "50")}>
+            {t("turnLevel.reset", { value: (0.5).toLocaleString(i18n.language, { style: "percent" }) })}
+          </button>
+        </div>
+        {invalid && <p id={hintId + "-error"} role="alert" className="text-[var(--color-warn)]">{t("turnLevel.invalid")}</p>}
+      </div>
       <label className={label}>
         <span className="flex items-center gap-1">{t("talk.turn")} <Hint text={t("talk.turnHint")} /></span>
-        <select value={slot(sel, "live_turn") ?? ""} onChange={(e) => save("live_turn", e.target.value)} className={field}>
+        <select value={valueOf("live_turn") ?? ""} onChange={(e) => save("live_turn", e.target.value)} className={field}>
           {TURN.map((m) => <option key={m} value={m}>{t(`talk.turn_${m}`)}</option>)}
         </select>
       </label>
-      {problem && <p role="alert" className="text-[11px] text-[var(--color-warn)]">{problem}</p>}
+      {readError}
+      {Object.entries(drafts).map(([key, draft]) => draft?.error && (
+        <div key={key} role="alert" className="text-[11px] text-[var(--color-warn)]">
+          {labels[key]}: {draft.error} <button type="button" className={small} onClick={() => save(key, draft.value)}>{t("turnLevel.retry")}</button>
+        </div>
+      ))}
     </div>
   );
 }

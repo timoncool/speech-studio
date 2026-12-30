@@ -142,6 +142,33 @@ impl Turn {
 
 pub const TURN_KEY: &str = "live_turn";
 pub const DEFAULT_TURN: Turn = Turn::Timer;
+pub(crate) const TURN_THRESHOLD_KEY: &str = "live_turn_threshold";
+const DEFAULT_TURN_THRESHOLD_PERCENT: u8 = 50;
+
+fn parse_turn_threshold(value: &str) -> Option<u8> {
+    let percent = value.parse::<u8>().ok()?;
+    (percent <= 100 && percent.to_string() == value).then_some(percent)
+}
+
+fn turn_threshold_percent(saved: Option<&Value>) -> u8 {
+    let Some(value) = saved else { return DEFAULT_TURN_THRESHOLD_PERCENT };
+    value.as_str().and_then(parse_turn_threshold).unwrap_or_else(|| {
+        tracing::warn!("Invalid live_turn_threshold; using the default threshold");
+        DEFAULT_TURN_THRESHOLD_PERCENT
+    })
+}
+
+/// End-of-turn confidence for Smart Turn and SAVA, independent of pause length.
+pub(crate) fn turn_threshold(models_root: &Path) -> f64 {
+    let percent = match crate::engines::models::try_load_selection(models_root) {
+        Ok(selection) => turn_threshold_percent(selection.get(TURN_THRESHOLD_KEY)),
+        Err(error) => {
+            tracing::warn!(kind = ?error.kind(), "Cannot read active.json; using the default turn threshold");
+            DEFAULT_TURN_THRESHOLD_PERCENT
+        }
+    };
+    f64::from(percent) / 100.0
+}
 
 pub fn turn(models_root: &Path) -> Turn {
     chosen(models_root, TURN_KEY).as_deref().and_then(Turn::parse).unwrap_or(DEFAULT_TURN)
@@ -151,6 +178,7 @@ pub fn is_value(key: &str, value: &str) -> Option<bool> {
     match key {
         GUARD_KEY => Some(Guard::parse(value).is_some()),
         TURN_KEY => Some(Turn::parse(value).is_some()),
+        TURN_THRESHOLD_KEY => Some(parse_turn_threshold(value).is_some()),
         MODE_KEY => Some(Mode::parse(value).is_some()),
         WAIT_KEY => Some(value.parse::<u64>().is_ok_and(|ms| WAIT_MS.contains(&ms))),
         _ => None,
@@ -172,6 +200,8 @@ pub fn wait_ms(models_root: &Path) -> u64 {
 /// The settings as the window shows them: the defaults where the person chose none; nothing is written.
 pub fn with_defaults(mut sel: Value) -> Value {
     if let Some(obj) = sel.as_object_mut() {
+        let percent = turn_threshold_percent(obj.get(TURN_THRESHOLD_KEY));
+        obj.insert(TURN_THRESHOLD_KEY.into(), percent.to_string().into());
         for (k, v) in [(MODE_KEY, DEFAULT_MODE.as_str().to_string()), (WAIT_KEY, DEFAULT_WAIT_MS.to_string()), (GUARD_KEY, DEFAULT_GUARD.as_str().to_string()), (TURN_KEY, DEFAULT_TURN.as_str().to_string())] {
             if obj.get(k).and_then(Value::as_str).is_none_or(|x| x.trim().is_empty()) {
                 obj.insert(k.into(), v.into());
@@ -338,6 +368,7 @@ pub static TEST_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(())
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engines::models;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
@@ -455,6 +486,66 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(250)).await;
         assert!(!cut.load(Ordering::Relaxed), "the old wait cut nothing");
         assert_eq!(events(0).await["events"][0]["decided"], Value::Null, "the new event waits for the agent");
+    }
+
+    #[test]
+    fn turn_threshold_round_trips_per_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(models::is_selection_key("live_turn_threshold"));
+        assert_eq!(turn_threshold(root), 0.5);
+        assert_eq!(with_defaults(json!({}))[TURN_THRESHOLD_KEY], "50");
+        assert!(!root.join("active.json").exists());
+        models::set_selection(root, TURN_KEY, "smart_turn").unwrap();
+        assert_eq!(turn_threshold(root), 0.5);
+        models::set_selection(other.path(), TURN_THRESHOLD_KEY, "37").unwrap();
+        for (value, expected) in [("0", 0.0), ("23", 0.23), ("86", 0.86), ("100", 1.0)] {
+            assert!(models::is_selection_value(TURN_THRESHOLD_KEY, value));
+            models::set_selection(root, TURN_THRESHOLD_KEY, value).unwrap();
+            let saved = models::try_load_selection(root).unwrap();
+            assert_eq!(saved[TURN_THRESHOLD_KEY], value);
+            let shown = with_defaults(models::redact_selection(&saved, false, false));
+            assert_eq!(shown[TURN_THRESHOLD_KEY], value);
+            assert_eq!(turn_threshold(root), expected);
+            assert_eq!(turn(root), Turn::SmartTurn);
+            assert_eq!(turn_threshold(other.path()), 0.37);
+            assert_eq!(turn(other.path()), Turn::Timer);
+        }
+    }
+
+    #[test]
+    fn turn_threshold_rejects_invalid_writes_without_replacing_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("active.json");
+        models::set_selection(root, TURN_THRESHOLD_KEY, "72").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        for invalid in ["", " ", " 1", "1 ", "01", "00", "+1", "-0", "-1", "101", "256", "NaN", "0.5", "50.0", "1e1"] {
+            assert!(!models::is_selection_value(TURN_THRESHOLD_KEY, invalid));
+            assert!(models::set_selection(root, TURN_THRESHOLD_KEY, invalid).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+        assert_eq!(turn_threshold(root), 0.72);
+        for damaged in ["{", "null", "[]"] {
+            std::fs::write(&path, damaged).unwrap();
+            assert_eq!(turn_threshold(root), 0.5);
+            assert!(models::set_selection(root, TURN_THRESHOLD_KEY, "10").is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
+        }
+    }
+
+    #[test]
+    fn turn_threshold_invalid_saved_values_match_display_without_rewriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("active.json");
+        for value in [json!(80), json!("080"), json!("101"), json!(null)] {
+            let saved = json!({ TURN_THRESHOLD_KEY: value });
+            std::fs::write(&path, saved.to_string()).unwrap();
+            assert_eq!(turn_threshold(dir.path()), 0.5);
+            assert_eq!(with_defaults(saved.clone())[TURN_THRESHOLD_KEY], "50");
+            assert_eq!(models::try_load_selection(dir.path()).unwrap(), saved);
+        }
     }
 
     #[test]

@@ -263,6 +263,9 @@ pub(super) fn set_slots(mroot: &Path, slots: &[(&str, &str)]) -> std::io::Result
     let _held = selection_writes();
     let mut v = try_load_selection(mroot)?;
     for &(key, value) in slots {
+        if key == crate::speech::floor_settings::TURN_THRESHOLD_KEY && !is_selection_value(key, value) {
+            return Err(Error::new(ErrorKind::InvalidInput, "invalid_live_turn_threshold"));
+        }
         v[key] = value.into();
         if key == "or_tts_on" {
             v["tts_provider"] = (if value == "1" { "openrouter" } else { "local" }).into();
@@ -450,6 +453,7 @@ pub fn is_selection_key(key: &str) -> bool {
             | "live_interrupt_ms" // сколько ждать решения агента, мс, прежде чем студия замолчит сама
             | "live_echo_guard" // как Live не слышит саму студию: gate | duplex | text
             | "live_turn"       // как Live слышит конец фразы: timer (пауза) | smart_turn (пауза и Smart Turn)
+            | crate::speech::floor_settings::TURN_THRESHOLD_KEY
             | "fish_audio_backend" | "fish_audio_codec_window" | "fish_audio_cache"
             | "qwen_tts_quant"  // квант Qwen3-TTS CustomVoice: Q4_K_M или Q8_0
             | "cloud_ok_speech" | "cloud_ok_listening" | "cloud_ok_director" | "cloud_ok_assistant" // разрешил ли человек отправлять стадию в облако

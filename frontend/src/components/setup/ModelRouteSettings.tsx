@@ -59,7 +59,8 @@ export default function ModelRouteSettings(props: Props) {
   };
   const names = new Intl.DisplayNames(i18n.language, { type: "language" });
   const draft = route && neuDraft(route);
-  const problem = route && !draft && (isVoxtream(route) ? route.selection_reason
+  const pendingActivation = route?.analysisProfile === true && route.canActivate === true && route.running === false && route.reason === "not_running";
+  const problem = route && !pendingActivation && !draft && (isVoxtream(route) ? route.selection_reason
     : targetProblem(route) || route.packageReason || route.selection_reason || route.reason);
   const loaded = route?.runningReleaseId ?? (route?.running && !route.identity_reason ? route.release_id : null);
   return <section aria-label={t("modelSettings.title")} className="mb-3 space-y-2 rounded-lg border border-border bg-surface-2 p-3 text-xs wrap-anywhere">
@@ -225,10 +226,19 @@ function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey
     if (action === "hold" || action === "unhold"
       || (action === "rollback" && row.previousReleaseId === row.releaseId)) actions.push(action);
   }
+  // A selected, verified unit may not have an active probe yet (including after restart).
+  // Only an empty activation goes through this gate. The server rechecks the generation,
+  // target and ABI before it exposes the profile and accepts any parameters.
+  const canProbe = route.analysisProfile === true && route.canActivate === true
+    && (route.reason === "not_running" || (!route.profile_slug && !route.reason))
+    && !route.packageReason && !route.restartRequired && !pkg.restartRequired && pkg.unitSelected === true
+    && pkg.generation === route.generation && pkg.release_id === route.release_id
+    && !!route.plannedTargetId && pkg.targetId === route.plannedTargetId && pkg.revision === route.revision
+    && !Object.keys(values.session).length && !Object.keys(values.request).length;
   const blocked = {
     install: !!problem || !status.queue,
     select: !!problem || row.held,
-    profile: binding === null || !pkg.installed || !!problem || invalid || route.selectable !== true
+    profile: !pkg.installed || !!problem || (!canProbe && (binding === null || invalid || route.selectable !== true))
       || ((!!route.targets || row.held) && row.selectedReleaseId !== row.releaseId),
     rollback: row.held, hold: false, unhold: false,
   };
@@ -245,13 +255,14 @@ function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey
       {row.restartRequired && " · " + t("up08.restart")}
     </p>
     {(problem || row.busy || pkg.busy || invalid) && <p className="text-warn">{problem || t(invalid ? "modelSettings.invalid" : "up08.busy")}</p>}
-    {binding !== undefined ? <ProfileSlot binding={invalid ? null : binding} values={values}
+    {route.profile_slug === "tcpp_vocab" || canProbe ? null : binding !== undefined ? <ProfileSlot binding={invalid ? null : binding} values={values}
       allowed={!busy && !blocked.profile && !selectRelease && !review} onChange={setValues} />
       : rules && scopes.map(scope => {
       const entries = Object.entries(rules[scope] || {}).filter(([k, rule]) => Object.hasOwn(parameters, k) && validRule(rule));
       return entries.length > 0 && <fieldset key={scope} className="flex min-w-0 flex-wrap gap-2" disabled={pending}>
         <legend className="text-muted">{t(`modelSettings.${scope}`)}</legend>
         {entries.map(([k, rule]) => {
+            if (rule.type === "array" || rule.type === "string" || rule.type === "number") return null;
           const change = (raw: string) => {
             const fields: Fields = { ...values[scope] };
             if (!raw) delete fields[k];

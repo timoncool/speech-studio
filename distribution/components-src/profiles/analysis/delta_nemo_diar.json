@@ -1,0 +1,79 @@
+{
+  "format": 1,
+  "stages": [
+    "asr"
+  ],
+  "files": [
+    {
+      "file_id": "nemotron_3_diar_q8_0-weights",
+      "url": "https://huggingface.co/audio-cpp/Nemotron-3-Diarization-GGUF/resolve/647d39feaa0e91dca5ce355a95403837b76dff56/nemotron-3-diarization-q8_0.gguf",
+      "bytes": 106675136,
+      "sha256": "9a737455bd10123bcf1e036d9a0b07b6e8c42e7d0dd1a5ee4141dc386db46d0b",
+      "marker": "Nemotron-3-Diarization-GGUF/nemotron-3-diarization-q8_0.gguf",
+      "role": "weights",
+      "root": "models",
+      "path": "Nemotron-3-Diarization-GGUF/nemotron-3-diarization-q8_0.gguf",
+      "extract": "none"
+    }
+  ],
+  "proofs": [
+    {
+      "file_id": "nemotron_3_diar_q8_0-weights",
+      "url": "https://huggingface.co/audio-cpp/Nemotron-3-Diarization-GGUF/resolve/647d39feaa0e91dca5ce355a95403837b76dff56/nemotron-3-diarization-q8_0.gguf",
+      "bytes": 106675136,
+      "sha256": "9a737455bd10123bcf1e036d9a0b07b6e8c42e7d0dd1a5ee4141dc386db46d0b",
+      "marker": "Nemotron-3-Diarization-GGUF/nemotron-3-diarization-q8_0.gguf"
+    }
+  ],
+  "units": [
+    {
+      "unit_id": "nemotron_3_diar_q8_0",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Nemotron 3 Diarization Q8_0 · Speaker diarization",
+        "ru": "Nemotron 3 Diarization Q8_0 · Разметка по спикерам",
+        "zh": "Nemotron 3 Diarization Q8_0 · 说话人分离",
+        "es": "Nemotron 3 Diarization Q8_0 · Separación por hablantes",
+        "pt": "Nemotron 3 Diarization Q8_0 · Identificação de falantes",
+        "fr": "Nemotron 3 Diarization Q8_0 · Distinction des locuteurs"
+      },
+      "releases": [
+        {
+          "release_id": "647d39feaa0e91dca5ce355a95403837b76dff56",
+          "version": "647d39fe",
+          "order": 1,
+          "protocol": "nemotron_3_diar",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "nemotron_3_diar_q8_0-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "bindings": [
+    {
+      "platform": "all",
+      "id": "nemotron_3_diar_q8_0",
+      "alias": "nemotron_3_diar_q8_0",
+      "dest_rel": "models/Nemotron-3-Diarization-GGUF/nemotron-3-diarization-q8_0.gguf",
+      "unit_id": "nemotron_3_diar_q8_0",
+      "release_id": "647d39feaa0e91dca5ce355a95403837b76dff56",
+      "variant": "q8_0",
+      "file_id": "nemotron_3_diar_q8_0-weights"
+    }
+  ]
+}

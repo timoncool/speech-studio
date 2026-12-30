@@ -1,16 +1,36 @@
 use super::*;
 
 #[test]
+fn split_discovery_distinguishes_session_keys_from_request_options() {
+    let entry = ModelEntry::nemotron_3_diar("diar", Path::new("nemotron.gguf"));
+    let mut evidence = observed(&entry, json!([
+        {"name":"speaker_threshold"},{"name":"nemotron_3_diar.weight_context_mb"},{"name":"latency_profile"}
+    ]));
+    evidence.models["data"][0]["session_params"] = json!([
+        {"name":"latency_profile"},{"name":"pre_encode_block_frames"},{"name":"graph_arena_mb"},
+        {"name":"speaker_threshold"},{"name":"unsupported"}
+    ]);
+    let (session, request) = parameters(&entry, &evidence).unwrap();
+    assert_eq!(session, ["nemotron_3_diar.latency_profile", "nemotron_3_diar.pre_encode_block_frames",
+        "nemotron_3_diar.graph_arena_mb"]);
+    assert_eq!(request, ["speaker_threshold"]);
+    evidence.models["data"][0]["session_params"] = json!([{"name":"latency_profile"},{"name":"latency_profile"}]);
+    assert_eq!(parameters(&entry, &evidence), Err("unknown_schema"));
+    evidence.models["data"][0]["session_params"] = json!("unknown");
+    assert_eq!(parameters(&entry, &evidence), Err("unknown_schema"));
+}
+
+#[test]
 fn inventory_matches_the_source_snapshot_not_the_host() {
     let root = tempfile::tempdir().unwrap();
     let caps = collect(root.path(), root.path(), &json!({}));
-    for (key, count) in [("audio_cpp_families", 191), ("transcribe_cpp_variants", 85)] {
+    for (key, count) in [("audio_cpp_families", 192), ("transcribe_cpp_variants", 85)] {
         let ids = caps["inventory"][key].as_array().unwrap();
         assert_eq!(ids.len(), count);
         assert_eq!(ids.iter().map(|id| id.as_str().unwrap()).collect::<std::collections::BTreeSet<_>>().len(), count);
     }
     assert!(AUDIO.contains(&"qwen_audio_jev"));
-    for family in ["silero_vad", "voxlingua107", "tinyasr", "mat_tts_v3", "amphionlive_9b_fp8"] {
+    for family in ["silero_vad", "voxlingua107", "tinyasr", "mat_tts_v3", "amphionlive_9b_fp8", "sava"] {
         assert!(AUDIO.contains(&family), "{family}");
     }
     assert!(TRANSCRIBE.contains(&"Nemotron-3-Diarization"));

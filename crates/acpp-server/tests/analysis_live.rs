@@ -26,7 +26,34 @@ fn start(models: Vec<ModelEntry>) -> Server {
         models,
         log: true,
     };
-    Server::start(&config, Duration::from_secs(120), &|_| {}).unwrap()
+    let server = Server::start(&config, Duration::from_secs(120), &|_| {}).unwrap();
+    let local: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(config.config_path()).unwrap()).unwrap();
+    assert_eq!(local["host"], "127.0.0.1");
+    assert_eq!(local["models"], serde_json::json!(config.models));
+    let port = local["port"].as_u64().unwrap();
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build().unwrap();
+    let models: serde_json::Value = client
+        .get(format!("http://127.0.0.1:{port}/v1/models?include_spec=true&include_params=true&include_session_params=true"))
+        .send().unwrap().error_for_status().unwrap().json().unwrap();
+    for entry in &config.models {
+        let row = models["data"].as_array().unwrap().iter()
+            .find(|row| row["id"] == entry.id).unwrap();
+        let keys: Vec<_> = row["params"].as_array().unwrap().iter()
+            .map(|p| p["name"].as_str().unwrap()).collect();
+        eprintln!("probe {} {} {} {} params {:?}", entry.id, row["family"], row["task"], row["mode"], keys);
+        let session: Vec<_> = row["session_params"].as_array().unwrap().iter()
+            .map(|p| p["name"].as_str().unwrap()).collect();
+        eprintln!("session {}: {:?}", entry.id, session);
+        assert_eq!(row["family"], entry.family);
+        assert_eq!(row["task"], entry.task);
+        assert_eq!(row["mode"], serde_json::json!(entry.mode));
+    }
+    server
 }
 
 #[test]
@@ -298,4 +325,277 @@ fn real_diarization() {
         .iter()
         .all(|t| t.start >= 0.0 && t.start < t.end && t.end <= seconds + 0.1));
     server.unload(&["diar"]).unwrap();
+}
+
+fn analysis_entry(
+    id: &str,
+    family: &str,
+    path: PathBuf,
+    task: &str,
+    mode: acpp_server::Mode,
+) -> ModelEntry {
+    ModelEntry {
+        id: id.into(),
+        family: family.into(),
+        path,
+        task: task.into(),
+        mode,
+        load_options: Default::default(),
+        session_options: Default::default(),
+        default_request_options: Default::default(),
+        output_rate: None,
+        busy_timeout_ms: None,
+    }
+}
+
+#[test]
+#[ignore = "installed Parakeet V3 and a reference recording of Mister Quilter"]
+fn real_vocabulary_is_per_recording() {
+    let server = start(vec![ModelEntry::parakeet_tdt(
+        "parakeet",
+        &env("ACPP_PARAKEET"),
+    )]);
+    let mut req = acpp_server::TranscribeRequest {
+        model: "parakeet".into(),
+        wav: env("ACPP_SPEECH"),
+        language: None,
+        prompt: None,
+        options: Default::default(),
+        within: Some(Duration::from_secs(120)),
+    };
+    let original = server.transcribe_details(&req).unwrap();
+    assert!(original.text.to_lowercase().starts_with("mister"));
+    req.options.insert(
+        "hotwords".into(),
+        serde_json::json!(["Mr", "Quilter", "welcome", "Quilter"]),
+    );
+    let assisted = server.transcribe_details(&req).unwrap();
+    eprintln!("vocabulary: {} -> {}", original.text, assisted.text);
+    assert!(!assisted.words.is_empty());
+    req.options
+        .insert("hotwords_score".into(), serde_json::json!(12));
+    let strong = server.transcribe_details(&req).unwrap();
+    assert!(
+        strong.text.to_lowercase().starts_with("mr"),
+        "{}",
+        strong.text
+    );
+    req.options.clear();
+    assert_eq!(server.transcribe_details(&req).unwrap().text, original.text);
+    server.unload(&["parakeet"]).unwrap();
+}
+
+#[test]
+#[ignore = "installed Unified Q8 and English reference recording"]
+fn real_unified_file_and_live() {
+    for stream in [false, true] {
+        let suffix = if stream { "-live" } else { "" };
+        let mut entry = analysis_entry(
+            &format!("nemotron-labs-unified-asr-0.6b{suffix}"),
+            "parakeet_tdt",
+            env("ACPP_UNIFIED"),
+            "asr",
+            if stream {
+                acpp_server::Mode::Streaming
+            } else {
+                acpp_server::Mode::Offline
+            },
+        );
+        entry
+            .session_options
+            .insert("parakeet_tdt.require_unified".into(), "true".into());
+        if stream {
+            for (key, value) in [
+                ("left_context_sec", "5.6"),
+                ("right_context_sec", "0.08"),
+                ("audio_chunk_duration_sec", "0.08"),
+            ] {
+                entry
+                    .session_options
+                    .insert(format!("parakeet_tdt.{key}"), value.into());
+            }
+        }
+        run_recognizer(entry, stream, Some("en"));
+    }
+}
+
+#[test]
+#[ignore = "installed Cohere Transcribe 2.0 + Nano Q8 and English reference recording"]
+fn real_cohere_and_nano() {
+    for id in ["cohere-transcribe-2.0-nano", "cohere-transcribe-2.0"] {
+        let path = env("ACPP_EXTRA").join(format!("{id}-q8_0.gguf"));
+        let entry = analysis_entry(id, "cohere_asr2", path, "asr", acpp_server::Mode::Offline);
+        let server = start(vec![entry]);
+        for lang in [Some("en".to_owned()), None] {
+            let request = acpp_server::TranscribeRequest {
+                model: id.into(),
+                wav: env("ACPP_SPEECH"),
+                language: lang,
+                prompt: None,
+                options: [("return_timestamps".into(), serde_json::json!(true))]
+                    .into_iter()
+                    .collect(),
+                within: Some(Duration::from_secs(120)),
+            };
+            let phrase = server.transcribe_details(&request).unwrap();
+            eprintln!(
+                "{id}: {} words, {}, {:?}",
+                phrase.words.len(),
+                phrase.text,
+                phrase.language
+            );
+            assert!(phrase.text.to_lowercase().contains("apostle"));
+            assert!(phrase.words.len() >= 15);
+            let seconds =
+                f64::from(hound::WavReader::open(&request.wav).unwrap().duration()) / 16_000.0;
+            assert!(phrase
+                .words
+                .iter()
+                .all(|w| w.start >= 0. && w.end >= w.start && w.end <= seconds));
+            assert!(phrase
+                .words
+                .windows(2)
+                .all(|pair| pair[0].start <= pair[1].start));
+        }
+        server.unload(&[id]).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "installed SAVA GGUF and 16 kHz spoken reference recording"]
+fn real_sava_live() {
+    let mut file = hound::WavReader::open(env("ACPP_SAVA_WAV")).unwrap();
+    assert_eq!(file.spec().sample_rate, 16_000);
+    let pcm: Vec<_> = file
+        .samples::<i16>()
+        .map(|s| f32::from(s.unwrap()) / 32768.)
+        .collect();
+    for name in ["sava-F16.gguf", "sava-Q8_0.gguf"] {
+        let entry = analysis_entry(
+            "sava",
+            "sava",
+            env("ACPP_EXTRA").join(name),
+            "turn",
+            acpp_server::Mode::Streaming,
+        );
+        let server = start(vec![entry]);
+        for step in [pcm.len(), 3923] {
+            let cancel = AtomicBool::new(false);
+            let mut listener = server.sava_stream("sava").unwrap();
+            let mut turn = vec![];
+            let mut speech = vec![];
+            for part in pcm.chunks(step).chain(std::iter::once(&[][..])) {
+                let next = listener.push(part, part.is_empty(), &cancel).unwrap();
+                assert_eq!(next.first_frame, turn.len() as u64);
+                assert_eq!(next.speech_first_frame, speech.len() as u64);
+                turn.extend(next.turn);
+                speech.extend(next.speech);
+            }
+            eprintln!(
+                "{name}: {step} samples/push; {} turn, {} speech, final {:?}",
+                turn.len(),
+                speech.len(),
+                turn.last()
+            );
+            assert_eq!((turn.len(), speech.len()), (574, 574));
+            assert!(speech.iter().any(|p| *p < 0.2) && speech.iter().any(|p| *p > 0.8));
+            assert!(turn.last().unwrap() > &0.99);
+            assert!(listener.push(&[], true, &cancel).is_err());
+        }
+        server.unload(&["sava"]).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "installed Smart Turn GGUF and English reference recording"]
+fn real_smart_turn_threshold() {
+    use base64::Engine;
+    let entry = analysis_entry(
+        "smart-turn",
+        "smart_turn",
+        env("ACPP_TURN"),
+        "turn",
+        acpp_server::Mode::Offline,
+    );
+    let server = start(vec![entry]);
+    let wav = base64::engine::general_purpose::STANDARD
+        .encode(std::fs::read(env("ACPP_SPEECH")).unwrap());
+    for threshold in [0.0, 0.5, 1.0] {
+        let reply = server
+            .run_task(
+                "smart-turn",
+                serde_json::json!({
+                    "audio_base64":wav, "options":{"threshold":threshold.to_string()}
+                }),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        let output = reply
+            .get("custom_schema_output")
+            .or_else(|| reply["result"].get("custom_schema_output"))
+            .unwrap();
+        assert_eq!(output["schema"], "smart_turn.v1");
+        let score = output["data"]["probability"].as_f64().unwrap();
+        assert!((0.0..=1.0).contains(&score));
+        eprintln!("smart_turn.v1 threshold={threshold}, p={score}");
+        assert_eq!(output["data"]["complete"], score > threshold);
+    }
+    server.unload(&["smart-turn"]).unwrap();
+}
+
+#[test]
+#[ignore = "installed GigaAM V4 and multilingual V2 GGUF, Silero VAD and Russian reference"]
+fn real_giga_file_and_stream_with_and_without_vad() {
+    let path = env("ACPP_RU");
+    let pcm: Vec<f32> = hound::WavReader::open(&path).unwrap()
+        .samples::<i16>().map(|s| f32::from(s.unwrap()) / 32768.).collect();
+    for (name, model) in [
+        ("gigaam-v4", "gigaam-v4-e2e-rnnt-Q6_K.gguf"),
+        ("gigaam-multilingual", "gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf"),
+    ] {
+        let file = env("ACPP_EXTRA").join(model);
+        let id = format!("{name}-live");
+        let server = start(vec![ModelEntry::gigaam_asr(name, &file)]);
+        let phrase = server.transcribe_details(&acpp_server::TranscribeRequest {
+            model: name.into(), wav: path.clone(), language: Some("ru".into()),
+            prompt: None, options: [("return_timestamps".into(), serde_json::json!(true))].into_iter().collect(),
+            within: Some(Duration::from_secs(120)),
+        }).unwrap();
+        eprintln!("{name} file: {} ({} words)", phrase.text, phrase.words.len());
+        assert!(phrase.text.chars().any(|c| ('а'..='я').contains(&c)));
+        server.unload(&[name]).unwrap();
+        drop(server);
+        for vad in [None, Some(env("SPEECH_SILERO_GGUF"))] {
+            let live = ModelEntry::gigaam_asr_live(&id, &file, vad.as_deref(), 320);
+            let server = start(vec![live]);
+            let mut request = server.live_asr(&id, "ru", vad.as_ref().map(|_| 1000)).unwrap();
+            for chunk in pcm.chunks(2400) {
+                request.feed(chunk).unwrap();
+            }
+            let result = request.finish_details().unwrap_or_else(|error| {
+                std::thread::sleep(Duration::from_millis(100));
+                panic!("{name} {error:?}: {:?}", server.check_alive());
+            });
+            eprintln!("{name} stream vad={}: {} ({} words)", vad.is_some(), result.text, result.words.len());
+            assert!(result.text.chars().any(|c| ('а'..='я').contains(&c)));
+            server.unload(&[&id]).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "installed Nemotron 3 Diarization Q8 GGUF and English reference recording"]
+fn real_nemotron_gguf_diarization() {
+    let path = env("ACPP_EXTRA").join("nemotron-3-diarization-q8_0.gguf");
+    let model = "nemotron_3_diar_q8_0";
+    let server = start(vec![ModelEntry::nemotron_3_diar(model, &path)]);
+    let wav = env("ACPP_SPEECH");
+    let turns = server.diarize(model, &wav).unwrap();
+    eprintln!("GGUF turns {turns:?}");
+    assert!(server.diarize_with_threshold(model, &wav, Some(1.0)).unwrap().is_empty());
+    assert!(server.diarize_with_threshold(model, &wav, Some(f64::NAN)).is_err());
+    assert_eq!(server.diarize(model, &wav).unwrap().len(), turns.len());
+    assert!(!turns.is_empty());
+    assert!(turns.iter().all(|t| t.start >= 0.0 && t.start < t.end));
+    server.unload(&[model]).unwrap();
 }

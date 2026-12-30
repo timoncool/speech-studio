@@ -39,7 +39,7 @@ export default function ProfileSlot({ binding, values, allowed, onChange, unavai
   }
   const { Renderer, stage, route_id, release_id, rules } = binding;
   return <fieldset className="min-w-0 space-y-2 wrap-anywhere" disabled={!allowed} aria-label={t("modelSettings.title")}>
-    <Renderer stage={stage} route_id={route_id} release_id={release_id ?? ""}
+    <Renderer stage={stage} model={binding.model} route_id={route_id} release_id={release_id ?? ""}
       allowed={allowed} rules={structuredClone(rules)} session={{ ...values.session }} request={{ ...values.request }}
       onChange={change} />
   </fieldset>;

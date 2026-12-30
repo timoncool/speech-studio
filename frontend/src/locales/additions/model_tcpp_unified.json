@@ -3,63 +3,84 @@
     "unified": {
       "language": "Session language is a hint, not a detected language.",
       "lookahead": "Audio lookahead",
-      "preset": "Profile {{name}} · {{time}}",
+      "standard": "Default: {{time}}",
+      "reset": "Restore default",
+      "rejected": "The change was not applied.",
+      "file": "For recordings up to {{seconds}} seconds, the model can use a wider context. For longer recordings it automatically focuses on nearby speech without cutting it up.",
       "delay": "This is not the final transcript delay.",
-      "context": "The buffer combines a chunk with the following audio. A longer window gives the model more context."
+      "context": "A shorter window means less waiting for audio. A longer one lets the model hear more of what follows."
     }
   },
   "ru": {
     "unified": {
       "language": "Язык сеанса — подсказка, а не результат распознавания языка.",
       "lookahead": "Опережение звука",
-      "preset": "Профиль {{name}} — {{time}}",
+      "standard": "По умолчанию: {{time}}",
+      "reset": "Сбросить",
+      "rejected": "Изменение не применено.",
+      "file": "Для записей до {{seconds}} секунд включительно модель может учитывать широкий контекст. В более длинных записях она автоматически сосредотачивается на соседних фразах, не разрывая речь.",
       "delay": "Это не время ожидания итогового текста.",
-      "context": "В буфер попадают текущий фрагмент и следующий за ним звук. Чем длиннее окно, тем больше контекста у модели."
+      "context": "Чем короче окно, тем меньше нужно ждать поступления звука. Чем оно длиннее, тем больше последующей речи учитывает модель."
     }
   },
   "fr": {
     "unified": {
       "language": "La langue de la session est une indication, pas une langue détectée.",
       "lookahead": "Anticipation audio",
-      "preset": "Profil {{name}} : {{time}}",
+      "standard": "Par défaut : {{time}}",
+      "reset": "Réinitialiser",
+      "rejected": "La modification n’a pas été appliquée.",
+      "file": "Jusqu’à {{seconds}} secondes, le modèle peut utiliser un contexte large. Pour les enregistrements plus longs, il se concentre automatiquement sur les phrases voisines sans couper la parole.",
       "delay": "Ce délai ne correspond pas à l’attente de la transcription finale.",
-      "context": "Le tampon contient le fragment et le son qui suit. Une fenêtre plus longue donne davantage de contexte au modèle."
+      "context": "Une fenêtre courte réduit l’attente du son. Une fenêtre longue permet de tenir compte d’une plus grande partie de la suite du discours."
     }
   },
   "pt": {
     "unified": {
       "language": "O idioma da sessão é uma indicação, não um idioma detectado.",
       "lookahead": "Antecipação de áudio",
-      "preset": "Perfil {{name}}: {{time}}",
+      "standard": "Padrão: {{time}}",
+      "reset": "Restaurar padrão",
+      "rejected": "A alteração não foi aplicada.",
+      "file": "Em gravações de até {{seconds}} segundos, o modelo pode usar um contexto amplo. Em gravações mais longas, ele se concentra automaticamente nas frases próximas sem cortar a fala.",
       "delay": "Este não é o tempo de espera pela transcrição final.",
-      "context": "O buffer inclui o trecho atual e o áudio seguinte. Uma janela maior dá mais contexto ao modelo."
+      "context": "Uma janela menor reduz a espera pelo áudio. Uma janela maior permite considerar mais da fala seguinte."
     }
   },
   "es": {
     "unified": {
       "language": "El idioma de la sesión es una pista, no un idioma detectado.",
       "lookahead": "Anticipación de audio",
-      "preset": "Perfil {{name}} ({{time}})",
+      "standard": "Valor predeterminado: {{time}}",
+      "reset": "Restablecer",
+      "rejected": "No se aplicó el cambio.",
+      "file": "En grabaciones de hasta {{seconds}} segundos, el modelo puede usar un contexto amplio. En las más largas se centra automáticamente en las frases cercanas sin cortar el discurso.",
       "delay": "Este no es el tiempo de espera de la transcripción final.",
-      "context": "El búfer incluye el fragmento actual y el audio siguiente. Una ventana más larga da más contexto al modelo."
+      "context": "Una ventana corta reduce la espera del audio. Una ventana larga permite tener en cuenta una mayor parte del discurso posterior."
     }
   },
   "zh": {
     "unified": {
       "language": "会话语言是提示，并非自动检测的结果。",
       "lookahead": "音频前瞻时长",
-      "preset": "预设 {{name}}（{{time}}）",
+      "standard": "默认值：{{time}}",
+      "reset": "恢复默认值",
+      "rejected": "未能应用更改。",
+      "file": "对于不超过 {{seconds}} 秒的录音，模型可以参考更广的上下文。对于更长的录音，模型会自动关注相邻语句，不会切断语音。",
       "delay": "这不是最终转写结果的等待时间。",
-      "context": "缓冲区包含当前片段及后续音频。窗口越长，模型获得的上下文就越多。"
+      "context": "窗口越短，等待音频的时间越短。窗口越长，模型能参考的后续语音越多。"
     }
   },
   "tr": {
     "unified": {
       "language": "Oturum dili bir ipucudur, otomatik olarak algılanan dil değildir.",
       "lookahead": "İlerideki sesi önceden okuma",
-      "preset": "Profil {{name}} · {{time}}",
+      "standard": "Varsayılan: {{time}}",
+      "reset": "Varsayılana dön",
+      "rejected": "Değişiklik uygulanmadı.",
+      "file": "Model, {{seconds}} saniyeye kadar olan kayıtlarda geniş bir bağlam kullanabilir. Daha uzun kayıtlarda konuşmayı bölmeden otomatik olarak yakın cümlelere odaklanır.",
       "delay": "Bu süre, nihai metnin hazır olması için gereken bekleme süresi değildir.",
-      "context": "Arabellek, bir parçayı ardından gelen sesle birleştirir. Pencere uzadıkça model daha fazla bağlam edinir."
+      "context": "Kısa pencere, ses için bekleme süresini azaltır. Uzun pencere, modelin konuşmanın devamını daha fazla dikkate almasını sağlar."
     }
   }
 }

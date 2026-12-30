@@ -2,6 +2,7 @@ import "../support/initialLanguage";
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import TalkControls from "../../src/components/talk/TalkControls";
+import { Renderer } from "../../src/components/profiles/tcpp_sava";
 import { useTalk } from "../../src/components/talk/useTalk";
 import i18n from "../../src/lib/i18n";
 import { liveAvailable } from "../../src/lib/liveModel";
@@ -26,6 +27,31 @@ const route: ModelRoute = {
   packages: [{ route_id, release_id, unitId: "tcpp_sava", variant: "f16", generation: "one",
     installed: true, selected: true, busy: false, downloadBytes: 0, files: [], package: null }],
 };
+
+it("explains turn detection without editable settings and rejects unexpected bindings", async () => {
+  const onChange = vi.fn();
+  const props = { stage: "live" as const, route_id, release_id, rules: route.profile_params,
+    session: {}, request: {}, allowed: false, onChange };
+  const { container, rerender } = await mount(<Renderer {...props} />);
+  expect(container.textContent).toContain(i18n.t("sava.threshold"));
+  expect(container.querySelector("select, input, button, textarea")).toBeNull();
+  await act(async () => container.querySelector<HTMLElement>('[role="button"]')!.focus());
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(i18n.t("sava.hint", {
+    khz: (16).toLocaleString(i18n.language), frames: (3).toLocaleString(i18n.language),
+  }));
+  await rerender(<Renderer {...props} allowed />);
+  expect(container.querySelector("select, input, button, textarea")).toBeNull();
+  const extra = { seed: { type: "integer" as const } };
+  for (const invalid of [
+    { release_id: "other" }, { stage: "asr" as const }, { session: { seed: 1 } }, { request: { seed: 1 } },
+    { rules: { session: extra, request: {} } }, { rules: { session: {}, request: extra } },
+  ]) {
+    await rerender(<Renderer {...props} {...invalid} allowed />);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(i18n.t("speech.engineUnavailable"));
+    expect(container.querySelector('[role="button"]')).toBeNull();
+  }
+  expect(onChange).not.toHaveBeenCalled();
+});
 
 it("rejects stale release, stage, revision and another target on the same backend", () => {
   expect(liveAvailable(route)).toBe(true);

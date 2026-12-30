@@ -38,7 +38,7 @@ struct StageSession {
 
 impl StageSession {
     fn process(&self, frame: LiveFrame, stop: &LiveStop) -> Result<LiveResult, String> {
-        let draining = matches!(&frame, LiveFrame::Flush | LiveFrame::OpenGiga { .. });
+        let draining = matches!(&frame, LiveFrame::Flush | LiveFrame::OpenAsr { .. });
         self.process_frame(frame, stop, draining)
     }
 
@@ -101,7 +101,8 @@ struct Binding {
     cleanup: Option<Arc<StageSession>>,
     cleanup_route: Option<Value>,
     recognizer: Option<Arc<StageSession>>,
-    giga: Option<Arc<StageSession>>,
+    streamed_asr: Option<Arc<StageSession>>,
+    unified_settings: Option<crate::engines::profiles::UnifiedSettings>,
     giga_settings: Option<crate::engines::profiles::GigaSettings>,
     detector: Option<Arc<StageSession>>,
     settings: std::collections::BTreeMap<String, crate::engines::profiles::ProfileSelection>,
@@ -126,7 +127,7 @@ impl From<&str> for Binding {
 impl Binding {
     fn cancel_replaced(&self, next: &Binding) {
         for (old, new) in [(&self.cleanup, &next.cleanup), (&self.recognizer, &next.recognizer),
-            (&self.giga, &next.giga),
+            (&self.streamed_asr, &next.streamed_asr),
             (&self.detector, &next.detector)] {
             if let Some(old) = old {
                 if !new.as_ref().is_some_and(|new| Arc::ptr_eq(new, old)) {
@@ -545,6 +546,7 @@ pub(crate) fn configure(root: &Path, models: &Path, pid: Option<&str>, expected:
         return Err("backend_conflict".into());
     }
     let previous_giga = binding.giga_settings.clone();
+    let previous_unified = binding.unified_settings.clone();
     let choice = validate_profile(root, models, &lang, &profile, routes)?;
     let open = |id: &str, task: &str| -> Result<_, String> {
         let (row, snapshot, plan) = profile.handler(routes, id, task)?;
@@ -580,7 +582,8 @@ pub(crate) fn configure(root: &Path, models: &Path, pid: Option<&str>, expected:
             "timer" => Some(Turn::Timer),
             id => {
                 let (route, session, _) = open(id, "turn")?;
-                if route["engine"] == "audio.cpp" && route["model"] == acpp::SMART_TURN {
+                if route["engine"] == "audio.cpp" && route["model"] == acpp::SMART_TURN
+                    && !routes.iter().any(|row| row["route_id"] == id && row["profile_slug"] == "tcpp_turn") {
                     binding.turn_plan = Some(crate::engines::models::stage_binding(models, "tts_backend")
                         .map_err(|_| "invalid_selection")?);
                 }
@@ -597,21 +600,25 @@ pub(crate) fn configure(root: &Path, models: &Path, pid: Option<&str>, expected:
                 row["route_id"] == id && row["profile_slug"] == "delta_giga_asr") {
                 Some(crate::engines::profiles::GigaSettings::new(&snapshot, &|| previous.switched())?)
             } else { None };
-            if choice.is_some() {
-                binding.giga = session;
+            binding.unified_settings = if routes.iter().any(|row|
+                row["route_id"] == id && row["profile_slug"] == "tcpp_unified") {
+                Some(crate::engines::profiles::UnifiedSettings::new(&snapshot, &|| previous.switched())?)
+            } else { None };
+            if choice.is_some() || binding.unified_settings.is_some() {
+                binding.streamed_asr = session;
                 (Some(route), None)
             } else {
-                binding.giga = None;
+                binding.streamed_asr = None;
                 (Some(route), session)
             }
         }
         None => {
-            if engine.is_some() { binding.giga = None; binding.giga_settings = None; }
+            if engine.is_some() { binding.streamed_asr = None; binding.giga_settings = None; binding.unified_settings = None; }
             (None, None)
         }
     };
     if engine.is_none() && route.as_ref().is_none_or(|r| recognizer.is_none() && binding.recognizer.is_none()
-        && binding.giga_settings == previous_giga
+        && binding.giga_settings == previous_giga && binding.unified_settings == previous_unified
         && r["model"] == binding.model && r["engine"] == binding.engine
         && binding.asr_route.as_ref().is_none_or(|old| old == r)) {
         if route.is_some() { binding.asr_route = route; }
@@ -641,7 +648,14 @@ pub(crate) fn configure(root: &Path, models: &Path, pid: Option<&str>, expected:
             return Err(t!("listen-live-not-running"));
         }
         let backend = crate::engines::models::stage_backend(models, "asr_backend");
-        let choice = if let Some(session) = recognizer {
+        let choice = if binding.unified_settings.is_some() {
+            binding.recognizer = None;
+            binding.model = crate::engines::profiles::analysis::UNIFIED.into();
+            binding.label = binding.model.clone();
+            binding.engine = "audio.cpp";
+            binding.backend = backend.into();
+            None
+        } else if let Some(session) = recognizer {
             let row = route.as_ref().ok_or("route_missing")?;
             binding.model = row["model"].as_str().ok_or("unsupported_model")?.into();
             binding.label = binding.model.clone();
@@ -833,7 +847,7 @@ impl Binding {
             return Err("busy".into());
         }
         let selection = crate::engines::models::try_load_selection(models).map_err(|_| "invalid_selection")?;
-        let auto = self.giga_settings.is_none() && matches!(lang, "" | "auto");
+        let auto = self.giga_settings.is_none() && self.unified_settings.is_none() && matches!(lang, "" | "auto");
         let choice = self.choice.as_ref().map(|c| c.live_choice(&selection, &snapshot, auto)).transpose()?;
         let vad = HelperPlan::pinned(models, "vad", &dub_asr::recognition::VAD, snapshot.clone())?;
         let open = |id, backend: &str, previous: Option<&ServerPlan>, task: &str| -> Result<ServerPlan, String> {
@@ -845,11 +859,17 @@ impl Binding {
                 return Err("backend_conflict".into());
             }
             let giga = if task == "asr" { self.giga_settings.as_ref() } else { None };
-            plan.with_giga(giga)?.activate_live(stop, previous)
+            let unified = if task == "asr" { self.unified_settings.as_ref() } else { None };
+            plan.with_giga(giga)?.with_unified(unified)?.activate_live(stop, previous)
         };
         let mut file = None;
         let mut stream = None;
         match &choice {
+            None if self.unified_settings.is_some() => {
+                let backend = crate::engines::models::backend(&selection, "asr_backend");
+                stream = Some(open(crate::engines::profiles::analysis::UNIFIED_LIVE,
+                    backend, old.and_then(|d| d.stream.as_ref()), "asr")?);
+            }
             Some(AsrChoice::Server { choice, model, .. }) => {
                 if let Some(id) = acpp::live_id(model.id) {
                     stream = Some(open(id, choice, old.and_then(|d| d.stream.as_ref()), "asr")?);
@@ -874,7 +894,7 @@ impl Binding {
         let backend = crate::engines::models::stage_backend(models, "asr_backend");
         let legacy = vad.uses_legacy_gpu()
             || (auto && choice.is_some() && crate::engines::models::server_choice(models,"langid_backend") != "cpu")
-            || (backend != "cpu" && choice.is_some()
+            || (backend != "cpu" && (choice.is_some() || self.unified_settings.is_some())
                 && stream.as_ref().or(file.as_ref()).and_then(ServerPlan::target).is_none());
         let physical = legacy.then(PhysicalLease::live).transpose().map_err(|e| e.to_string())?;
         if stop.stopped.load(Ordering::Acquire) { return Err(crate::jobs::CANCELLED.into()); }
@@ -1039,6 +1059,7 @@ const TURN_EXTRA_SECS: f64 = 0.8;
 /// The seconds before a phrase's end Smart Turn hears.
 const TURN_HEARS_SECS: f64 = 8.0;
 /// Smart Turn's probability over which a phrase is finished.
+#[cfg(test)]
 const TURN_THRESHOLD: f64 = 0.5;
 
 /// Whether a phrase that paused is ended, by Smart Turn when it is chosen: asked once for each end of speech, the
@@ -1288,15 +1309,15 @@ impl LiveRequests for ServerRequests {
     fn open(&self, server: &Arc<Self::Server>) -> Result<Self::Request, String> {
         if let Some((session, stop, job, settings)) = with(|l| {
             let worker = l.worker.as_ref()?;
-            Some((worker.binding.giga.clone()?, l.stop.clone(), worker.binding.devices.as_ref()?.snapshot.clone(),
+            Some((worker.binding.streamed_asr.clone()?, l.stop.clone(), worker.binding.devices.as_ref()?.snapshot.clone(),
                 worker.binding.giga_settings.clone()))
         }).flatten() {
             if let Some(settings) = settings {
                 let expected = acpp::giga_entry(&job, &settings)?;
                 if !server.config().models.contains(&expected) { return Err("generation_changed".into()); }
             }
-            return match session.process(LiveFrame::OpenGiga {
-                server: server.clone(), model: self.model, lang: self.lang.clone(),
+            return match session.process(LiveFrame::OpenAsr {
+                server: server.clone(), model: self.model, lang: self.lang.clone(), job,
             }, &stop)? {
                 LiveResult::Opened(request) => request,
                 _ => Err("invalid_frame".into()),
@@ -1447,6 +1468,12 @@ fn listen(
     let mut first_words_ms = None;
     let mut finished = false;
     let mut stream = match &streaming {
+        _ if choice.is_none() && devices.stream.as_ref().is_some_and(|p|
+            p.id == crate::engines::profiles::analysis::UNIFIED_LIVE) => {
+            let plan = devices.stream.clone().ok_or("missing_contract")?;
+            let requests = ServerRequests { model: plan.id, plan, lang: lang.to_owned() };
+            Some(PhraseStream::Server(ServerStream::new(requests, lang.is_empty(), stop)?))
+        }
         _ if choice.is_none() => {
             let (session, tiny) = with(|l| {
                 let binding = &l.worker.as_ref()?.binding;
@@ -1635,16 +1662,19 @@ fn listen(
             let hear = || -> Result<bool, String> {
                 let z = ((last + EDGE_SECS).min(secs) * 16_000.0) as usize;
                 let piece = &audio[z.saturating_sub((TURN_HEARS_SECS * 16_000.0) as usize)..z.min(audio.len())];
+                // Re-read at a pause, never for every input frame. A settings change applies to
+                // the next decision even while the microphone remains open.
+                let threshold = crate::speech::floor_settings::turn_threshold(models_root);
                 let live_backend = stream.as_ref().and_then(PhraseStream::held_backend);
                 if detector.is_none() || turn_plan.is_some() {
                     let held = live_backend.and_then(|_| devices.stream.as_ref().map(ServerPlan::key));
                     return acpp::live_turn(devices.turn.as_ref().ok_or("artifact_missing")?,
-                        piece, TURN_THRESHOLD, &signal, held);
+                        piece, threshold, &signal, held);
                 }
                 if let Some(detector) = &detector {
                     return match detector.process(LiveFrame::Turn {
                         pcm16k: piece.to_vec(), root: repo_root.into(), models: models_root.into(),
-                        threshold: TURN_THRESHOLD, held: live_backend, stop: signal.clone(),
+                        threshold, held: live_backend, stop: signal.clone(),
                     }, stop)? {
                         LiveResult::Turn(result) => result,
                         _ => Err("invalid_frame".into()),
@@ -1810,7 +1840,7 @@ fn listen(
     }
     if let Some((detector, giga)) = with(|l| {
         let binding = &l.worker.as_ref()?.binding;
-        Some((binding.detector.clone(), binding.giga.clone()))
+        Some((binding.detector.clone(), binding.streamed_asr.clone()))
     }).flatten() {
         for session in [detector, giga].into_iter().flatten() { session.finish(stop)?; }
     }

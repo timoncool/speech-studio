@@ -129,6 +129,19 @@ pub(crate) fn backend_key(backend: Backend) -> &'static str {
     }
 }
 
+pub(crate) fn detector_gate(model: &str, target: &str) -> Option<String> {
+    matches!(model, SMART_TURN | "sava").then(|| format!("turn/{target}"))
+}
+
+fn detector_config(config: &ServerConfig) -> bool {
+    config.data_dir.ends_with("turn-detector")
+}
+
+pub(crate) fn running_legacy(config: &ServerConfig) -> Option<Arc<Server>> {
+    if detector_config(config) { acpp_server::SERVERS.running_turn(config.backend) }
+    else { acpp_server::SERVERS.running(config.backend) }
+}
+
 fn gate(key: &str) -> &'static std::sync::Mutex<()> {
     let mut gates = gates().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(gate) = gates.get(key) {
@@ -318,7 +331,7 @@ pub(crate) fn live_turn(plan: &super::asr::ServerPlan, piece: &[f32], threshold:
     }
     let _guard = one_at_a_time_or_cancel(plan.key(), stop)?;
     let server = plan.instance()?;
-    Ok(turn_probability(&server, piece, threshold, stop)? > threshold)
+    Ok(turn_probability(&server, piece, threshold, stop)? as f32 > threshold as f32)
 }
 
 fn turn_probability(server: &Arc<Server>, piece: &[f32], threshold: f64, stop: &AtomicBool) -> Result<f64, String> {
@@ -326,8 +339,35 @@ fn turn_probability(server: &Arc<Server>, piece: &[f32], threshold: f64, stop: &
     let answer = server
         .run_task(SMART_TURN, serde_json::json!({ "audio_base64": encoded, "options": { "threshold": threshold.to_string() } }), stop)
         .map_err(|e| localize(&e))?;
-    let data = answer.get("custom_schema_output").or_else(|| answer.get("result").and_then(|r| r.get("custom_schema_output"))).and_then(|o| o.get("data"));
-    data.and_then(|d| d.get("probability")).and_then(Value::as_f64).ok_or_else(|| format!("Smart Turn answered without a probability: {answer}"))
+    turn_score(&answer, threshold).map(|(score, _)| score)
+}
+
+pub(crate) fn turn_score(answer: &Value, threshold: f64) -> Result<(f64, bool), String> {
+    if !(0.0..=1.0).contains(&threshold) { return Err("invalid_parameter".into()); }
+    let output = match (answer.get("custom_schema_output"), answer["result"].get("custom_schema_output")) {
+        (Some(output), None) | (None, Some(output)) => output,
+        _ => return Err("invalid_score".into()),
+    };
+    if output["schema"] != "smart_turn.v1" || output.get("schema_id").is_some_and(|id| id != "smart_turn.v1") {
+        return Err("unsupported_schema".into());
+    }
+    let score = output["data"]["probability"].as_f64()
+        .filter(|p| (0.0..=1.0).contains(p)).ok_or("invalid_score")?;
+    let complete = output["data"]["complete"].as_bool().ok_or("missing_ended")?;
+    // Both operands are float in SmartTurnSession, including the threshold parsed by the server.
+    if complete != (score as f32 > threshold as f32) { return Err("invalid_score".into()); }
+    Ok((score, complete))
+}
+
+#[test]
+fn eng_routes_turn_gate_never_waits_for_the_stream_it_is_deciding() {
+    for backend in ["cpu", "cuda", "vulkan", "metal", "t1-named-card"] {
+        let detector = detector_gate(SMART_TURN, backend).unwrap();
+        assert_eq!(detector_gate("sava", backend).as_deref(), Some(detector.as_str()));
+        assert_ne!(detector, backend);
+        assert!(detector_gate(PARAKEET, backend).is_none());
+        assert!(!std::ptr::eq(gate(&detector), gate(backend)));
+    }
 }
 
 #[cfg(test)]
@@ -348,7 +388,7 @@ fn smart_turn_under_gate(
         return Err(format!("Live ASR ↔ Smart Turn · audio.cpp/{key}"));
     }
     let p = with_server_gate(backend, Some(stop), request)?;
-    Ok((p > threshold, p))
+    Ok((p as f32 > threshold as f32, p))
 }
 
 pub(super) fn recognition_target(repo: &Path, build: Build, model: &str, snapshot: &JobSnapshot)
@@ -561,7 +601,7 @@ pub(crate) fn giga_entry(snapshot: &JobSnapshot, settings: &super::profiles::Gig
 
 // DeviceSession::recognition owns the addressed gate and builds the catalogue synchronously.
 tokio::task_local! {
-    pub(super) static GIGA_ENTRY: ModelEntry;
+    pub(super) static PROFILE_ENTRY: ModelEntry;
 }
 
 pub(crate) fn server_unit(build: Build) -> &'static str {
@@ -577,11 +617,13 @@ pub(crate) fn server_unit(build: Build) -> &'static str {
 fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str, snapshot: &JobSnapshot,
     profile: Option<&super::profiles::synthesis::Session>, call: Option<&placement::Call<'_>>) -> Result<Arc<Server>, String>
 {
-    if let Ok(entry) = GIGA_ENTRY.try_with(Clone::clone) {
+    if let Ok(entry) = PROFILE_ENTRY.try_with(Clone::clone) {
         if entry.id != model { return Err("selection_changed".into()); }
         config.models.retain(|old| old.id != model);
         config.models.push(entry);
     }
+    let detector = call.is_some_and(placement::Call::recognition_lane)
+        && detector_gate(model, backend_key(build.backend())).is_some();
     let placement = placement::resolve(&config, model, snapshot, call)?;
     if placement.as_ref().is_some_and(|p| p.build != build)
         && config.models.iter().any(|m| m.id == model && m.family == crate::components::amphion::UNIT)
@@ -596,7 +638,17 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
     }
     let mut leases = Vec::new();
     leases.extend(bind_program(snapshot, build, &mut config.exe)?);
+    if let Some(source) = super::profiles::analysis::asset(model) {
+        let (mut registered, lease) = source.leased(snapshot)?;
+        let entry = config.models.iter().find(|entry| entry.id == model).ok_or("model_missing")?;
+        if model == super::profiles::analysis::UNIFIED_LIVE || entry.family == "nemotron_3_diar" {
+            registered.session_options.clone_from(&entry.session_options);
+        }
+        if &registered != entry { return Err("generation_changed".into()); }
+        leases.push(lease);
+    }
     let weights = match model {
+        SMART_TURN => Some(("smart-turn", "smart-turn/smart-turn-v3.2-f32.gguf".into())),
         HIGGS if std::env::var_os("SPEECH_STUDIO_HIGGS_MODEL").is_none() => {
             let entry = config.models.iter().find(|m| m.id == HIGGS).ok_or_else(|| t!("render-model-changed"))?;
             match entry.path.file_name().and_then(|s| s.to_str()) {
@@ -639,6 +691,10 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
         *entry = profile.entry();
         profile.verify()?;
     }
+    if detector {
+        config.models.retain(|entry| entry.id == model);
+        config.data_dir.push("turn-detector");
+    }
     if let Some(placement) = placement {
         if matches!(model, SUPERTONIC | speech_engines::qwen::ENGINE | speech_engines::qwen::ENGINE_STRESS) {
             let entry = config.models.iter().find(|entry| entry.id == model).ok_or("model_missing")?;
@@ -656,7 +712,8 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
     let pins = leases.iter().filter(|lease| lease.isolated_audio())
         .map(|lease| lease.child_pin().map(|pin| (lease.generation(), pin)).map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
-    let server = reuse_or_replace(config, model, acpp_server::SERVERS.running(build.backend()), !pins.is_empty(),
+    let active = running_legacy(&config);
+    let server = reuse_or_replace(config, model, active, !pins.is_empty(),
         Server::config, Server::alive, |config| configured_server(repo, config, build, model))?;
     for (generation, pin) in pins { server.retain_generation(generation, pin); }
     for lease in leases {
@@ -785,16 +842,21 @@ fn validate_config(repo_root: &Path, config: &ServerConfig, build: Build, model:
 
 fn configured_server(repo_root: &Path, config: ServerConfig, build: Build, model: &str) -> Result<Arc<Server>, String> {
     validate_config(repo_root, &config, build, model)?;
-    if tts_host::controlled() && !acpp_server::SERVERS.running(build.backend())
+    if tts_host::controlled() && !running_legacy(&config)
         .is_some_and(|running| running.config() == &config && running.alive())
     {
         tts_host::server_session(None)?;
     }
     let ready = tts_host::remaining(READY_WITHIN)?;
     let attempt = std::cell::RefCell::new(None);
-    let server = acpp_server::SERVERS.get(&config, ready, &|command| {
+    let prepare = |command: &mut std::process::Command| {
         *attempt.borrow_mut() = Some(placement::instance_path(command));
-    }).map_err(|e| localize(&e))?;
+    };
+    let server = if detector_config(&config) {
+        acpp_server::SERVERS.get_turn(&config, ready, &prepare)
+    } else {
+        acpp_server::SERVERS.get(&config, ready, &prepare)
+    }.map_err(|e| localize(&e))?;
     if let Some(path) = attempt.into_inner() {
         placement::record_instance(&server, path?)?;
     }
@@ -855,6 +917,15 @@ pub fn unload(ids: &[&str]) {
     // server is unloaded under its own gate, which is released before the next one is waited for, so an idle card does
     // not sit behind a busy processor.
     for backend in [Backend::Cuda, Backend::Vulkan, Backend::Cpu, Backend::Metal] {
+        if let Some(detector) = acpp_server::SERVERS.running_turn(backend) {
+            let present: Vec<_> = ids.iter().copied().filter(|id| detector.config().models.iter().any(|m| m.id == *id)).collect();
+            if !present.is_empty() {
+                let _one = one_at_a_time(&format!("turn/{}", backend_key(backend)));
+                if running_legacy(detector.config()).is_some_and(|current| Arc::ptr_eq(&detector, &current)) {
+                    let _ = unload_under_gate(&detector, &present);
+                }
+            }
+        }
         let Some(server) = acpp_server::SERVERS.running(backend) else { continue };
         let present: Vec<&str> = ids.iter().copied().filter(|id| server.config().models.iter().any(|m| m.id == *id)).collect();
         if present.is_empty() {
@@ -964,8 +1035,10 @@ fn defer_unload_pinned(server: Arc<Server>, ids: Vec<impl AsRef<str> + Send + 's
     let pid = server.pid();
     let unload = move || {
         let _pin = pin;
-        let _one = one_at_a_time(backend_key(backend));
-        if !acpp_server::SERVERS.running(backend).is_some_and(|current| Arc::ptr_eq(&server, &current)) {
+        let key = backend_key(backend);
+        let turn = detector_config(server.config()).then(|| format!("turn/{key}"));
+        let _one = one_at_a_time(turn.as_deref().unwrap_or(key));
+        if !running_legacy(server.config()).is_some_and(|current| Arc::ptr_eq(&server, &current)) {
             return;
         }
         let ids: Vec<&str> = ids.iter().map(AsRef::as_ref).collect();

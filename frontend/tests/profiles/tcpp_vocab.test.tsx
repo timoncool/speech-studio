@@ -9,7 +9,7 @@ import { mount } from "../support/mounted";
 function route(): ModelRoute {
   const route_id = "r1-" + "a".repeat(64);
   return {
-    route_id, model: "parakeet-v3", engine: "audio.cpp", family: "parakeet-v3",
+    route_id, model: "parakeet-v3", engine: "audio.cpp", family: "parakeet_tdt",
     task: "asr", mode: "offline", profile_slug: "tcpp_vocab", profile_stage: "asr",
     release_id: "release", generation: "g", backend: "cpu", requested_backend: "cpu",
     planned_backend: "cpu", requested_device: null, actual_device: "cpu",
@@ -30,12 +30,8 @@ function binding(row = route()): ProfileBinding {
 
 function vocabularyBinding() {
   const row = route();
-  row.profile_params.request.return_timestamps = { type: "boolean" };
-  const selected = binding(row);
-  Object.assign(selected.rules.request, {
-    vocabulary: { type: "array", items: { type: "string" } },
-  });
-  return selected;
+  row.profile_params.request.vocabulary = { type: "array", items: { type: "string" } };
+  return binding(row);
 }
 
 async function edit(area: HTMLTextAreaElement, text: string) {
@@ -83,11 +79,23 @@ it("rejects missing or switched targets on the same backend", () => {
   expect(resolveProfile([row], row, pkg, "asr")).toBeNull();
 });
 
+it("carries an ordered vocabulary through the real profile slot without coercing it to text", async () => {
+  const selected = vocabularyBinding();
+  const values = { route_id: selected.route_id, session: {}, request: {} };
+  const change = vi.fn();
+  const { container } = await mount(<ProfileSlot binding={selected} values={values} allowed onChange={change} />);
+  await edit(container.querySelector("textarea")!, "New Town\nТула\nNew Town");
+  await act(async () => action(container, "tcppVocabulary.apply").click());
+  expect(change).toHaveBeenCalledExactlyOnceWith({ ...values, request: { vocabulary: ["New Town", "Тула", "New Town"] } });
+});
+
 it("shows a rejected change rather than silently losing the list in a scalar-only slot", async () => {
   const selected = vocabularyBinding();
   const values = { route_id: selected.route_id, session: {}, request: {} };
   const change = vi.fn();
   const { container } = await mount(<ProfileSlot binding={selected} values={values} allowed onChange={change} />);
+  // A late capability refresh removes the array contract before the event is delivered.
+  Object.assign(selected.rules.request, { vocabulary: { type: "boolean" } });
   const area = container.querySelector("textarea")!;
   await edit(area, "New Town");
   await act(async () => action(container, "tcppVocabulary.apply").click());
@@ -106,8 +114,10 @@ it("discards a rejected draft when the slot switches release and returns", async
     values={values} allowed onChange={change} />;
   const { container, rerender } = await mount(slot("first"));
   await edit(container.querySelector("textarea")!, "New Town");
+  Object.assign(selected.rules.request, { vocabulary: { type: "boolean" } });
   await act(async () => action(container, "tcppVocabulary.apply").click());
   expect(container.querySelector("[role=alert]")).not.toBeNull();
+  Object.assign(selected.rules.request, { vocabulary: { type: "array", items: { type: "string" } } });
   for (const release of ["second", "first"]) {
     await rerender(slot(release));
     expect(container.querySelector("textarea")!.value).toBe("");

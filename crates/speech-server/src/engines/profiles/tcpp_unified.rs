@@ -1,18 +1,15 @@
 use super::{slots::*, Parameter, ProfileSnapshot};
-use acpp_server::Mode;
-use dub_tcpp::{
-    asr_options::{AsrOptions, BufferedContext, Transcript as NativeTranscript},
-    metadata::{self, DeviceInfo, DeviceKey, EngineRef, ModelProbe, Timing},
-    Build, TcppAsr, TcppStream,
-};
+use crate::engines::acpp;
+use acpp_server::{Backend, Mode, ServerConfig, TranscribeRequest};
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::Arc};
+use std::path::{Path, PathBuf};
 
 const MODEL: &str = "nemotron-labs-unified-asr-0.6b";
+const LIVE: &str = "nemotron-labs-unified-asr-0.6b-live";
 const REVISION: &str = "b4e9896606dea32ab54d35ad8751e54864fb1af2";
 const WEIGHTS: &str = "nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-Q8_0.gguf";
 const SHA256: &str = "53af479a0b724cf53a4c60931bac1808f5cee6d3c0fe52bbd29a310ad8fd662c";
-const LANGUAGES: [&str; 25] = [
+pub(super) const LANGUAGES: [&str; 25] = [
     "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it",
     "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
 ];
@@ -23,33 +20,28 @@ const PRESETS: [(u32, u32); 6] = [
 
 pub(super) fn register() -> Vec<Registration> {
     vec![
-        registration(Mode::Offline, Handler::Asr(|snapshot, cancelled| {
-            Ok(Box::new(load(snapshot, cancelled)?))
+        registration(Mode::Offline, Handler::Asr(|snapshot, stop| {
+            if stop() { return Err("cancelled"); }
+            Ok(Box::new(Offline(snapshot.clone())))
         })),
-        registration(Mode::Streaming, Handler::Live(|snapshot, cancelled| {
-            let context = context(snapshot)?;
-            let release = Release::open(&snapshot.binding[4], &snapshot.binding[3],
-                &snapshot.actual_device, cancelled)?;
-            Ok(Box::new(Buffered::new(context, move |options: &AsrOptions| {
-                let stream = TcppStream::new_selected(&release.engine(), &release.weights,
-                    Some(&release.device), options).map_err(|_| "stream_open_failed")?;
-                release.check_device(stream.actual_device(), stream.actual_backend())?;
-                Ok(stream)
-            })))
+        registration(Mode::Streaming, Handler::Live(|snapshot, stop| {
+            Ok(Box::new(LiveSession {
+                settings: UnifiedSettings::new(snapshot, stop)?, language: None,
+            }))
         })),
     ]
 }
 
 fn registration(mode: Mode, handler: Handler) -> Registration {
     Registration {
-        route: Route { engine: "transcribe.cpp", family: "parakeet", model: MODEL, task: "asr", mode },
+        route: Route { engine: "audio.cpp", family: "parakeet_tdt", model: MODEL, task: "asr", mode },
         unit: Unit::Model { id: MODEL, variant: "q8_0", files: &[("weights", WEIGHTS)] },
         protocol: MODEL, abi: "gguf", handler, verify,
     }
 }
 
 pub(super) fn streaming(row: &Value) -> bool {
-    row["engine"] == "transcribe.cpp" && row["family"] == "parakeet" && row["model"] == MODEL
+    row["engine"] == "audio.cpp" && row["family"] == "parakeet_tdt" && row["model"] == MODEL
         && row["task"] == "asr" && row["mode"] == "streaming"
 }
 
@@ -57,153 +49,221 @@ pub(super) fn rules() -> Value {
     json!({"session":{(LOOKAHEAD):{"type":"integer","enum":PRESETS.map(|(c,r)| c+r)}}, "request":{}})
 }
 
-fn context(snapshot: &ProfileSnapshot) -> Check<BufferedContext> {
-    let (chunk_ms, right_ms) = match snapshot.selection.session.get(LOOKAHEAD) {
-        None => PRESETS[5],
-        Some(Parameter::Integer(ms)) => PRESETS.into_iter()
-            .find(|&(c, r)| u64::from(c + r) == *ms).ok_or("invalid_parameter")?,
-        _ => return Err("invalid_parameter"),
-    };
-    Ok(BufferedContext { left_ms: 5600, chunk_ms, right_ms })
+fn weights(generation: &str) -> Check<PathBuf> {
+    let job = crate::jobs::current_components().ok_or("probe_required")?;
+    pinned_weights(&job, generation)
+}
+
+fn pinned_weights(job: &crate::app::component_sessions::JobSnapshot, generation: &str) -> Check<PathBuf> {
+    let lease = job.acquire(MODEL).map_err(|_| "package_not_selected")?;
+    lease.confirm(generation, true)
+        .map_err(|_| "generation_changed")?;
+    let path = lease.lookup(&format!("models/{WEIGHTS}")).map_err(|_| "invalid_layout")?;
+    if !speech_setup::generation_intact(&path, SHA256).map_err(|_| "verification_failed")? {
+        return Err("unsupported_release");
+    }
+    Ok(path)
 }
 
 fn verify(row: &Value) -> Check<()> {
-    if row["release_id"] != REVISION || row["variant"] != "q8_0"
-        || (!row["runningReleaseId"].is_null() && row["runningReleaseId"] != REVISION)
+    if row["release_id"] != REVISION || row.get("variant").is_some_and(|v| v != "q8_0")
+        || row["runningReleaseId"] != REVISION
     {
         return Err("unsupported_release");
     }
     if row["restartRequired"] == true || row["plannedTargetId"] != row["runningTargetId"] {
         return Err("target_conflict");
     }
-    if let Some(packages) = row.get("packages") {
-        let mut selected = packages.as_array().ok_or("packages_absent")?.iter()
-            .filter(|pkg| pkg["selected"] == true);
-        let pkg = selected.next().ok_or("package_not_selected")?;
-        if selected.next().is_some() || pkg["installed"] != true || pkg["restartRequired"] == true
-            || pkg["unitId"] != MODEL || pkg["targetId"] != row["plannedTargetId"]
-            || ["route_id", "release_id", "variant", "generation", "revision", "protocol", "abi"]
-                .iter().any(|&key| pkg[key] != row[key])
-        {
-            return Err("package_conflict");
-        }
+    if row["actual_device"].as_u64().and_then(|n| u32::try_from(n).ok()).is_none() {
+        return Err("target_missing");
     }
-    let release = Release::open(&row["files"], &row["generation"], &row["actual_device"],
-        &crate::jobs::cancelled)?;
-    if row["backend"] != release.backend { return Err("backend_conflict"); }
-    Ok(())
-}
-
-fn metadata_check(probe: &ModelProbe) -> Check<()> {
-    if probe.arch != "parakeet" || probe.variant != MODEL || probe.roles & metadata::ASR == 0
-        || probe.sample_rate != Some(16_000) || probe.max_timestamp != Some(Timing::Token)
-        || probe.max_audio_ms.is_some()
+    let mut selected = row["packages"].as_array().ok_or("packages_absent")?.iter()
+        .filter(|pkg| pkg["selected"] == true);
+    let pkg = selected.next().ok_or("package_not_selected")?;
+    if selected.next().is_some() || pkg["installed"] != true || pkg["restartRequired"] == true
+        || !row["packageReason"].is_null() || pkg["variant"] != "q8_0"
+        || pkg["unitId"] != MODEL || pkg["targetId"] != row["plannedTargetId"]
+        || ["route_id", "release_id", "generation", "revision", "protocol", "abi", "files"]
+            .iter().any(|&key| pkg[key] != row[key])
     {
-        return Err("unsupported_model");
+        return Err("package_conflict");
     }
-    if !probe.streaming || !probe.buffered_stream { return Err("unsupported_mode"); }
-    if !LANGUAGES.iter().all(|&lang| probe.languages.iter().any(|l| l == lang)) {
-        return Err("unsupported_language");
+    let [file] = row["files"].as_array().ok_or("invalid_layout")?.as_slice() else {
+        return Err("invalid_layout");
+    };
+    if file["role"] != "weights" || file["bytes"] != 740361088 || file["missing"] != false
+        || file.get("sha256").is_some_and(|sha| sha != SHA256)
+    {
+        return Err("unsupported_release");
     }
+    // Catalogue reads are not inference jobs. Check the actual generation again
+    // against the job (file) or the admitted microphone snapshot (stream).
+    row["generation"].as_str().filter(|g| !g.is_empty()).ok_or("identity_unknown")?;
     Ok(())
 }
 
-struct Release {
-    _lease: Arc<crate::app::component_sessions::Lease>,
-    weights: PathBuf,
-    engine_dir: PathBuf,
-    build: Build,
-    source: String,
-    backend: &'static str,
-    device: DeviceKey,
+#[derive(Clone, PartialEq)]
+struct Binding {
+    backend: Backend,
+    device: u32,
+    generation: String,
 }
 
-impl Release {
-    fn engine(&self) -> EngineRef<'_> {
-        EngineRef { engine_dir: &self.engine_dir, build: self.build, expected_sha: &self.source }
-    }
-
-    fn check_device(&self, actual: Option<&DeviceInfo>, backend: &str) -> Check<()> {
-        if actual.map(|d| &d.key) != Some(&self.device) { return Err("target_conflict"); }
-        if backend != self.backend { return Err("backend_conflict"); }
-        Ok(())
-    }
-
-    fn open(files: &Value, generation: &Value, actual: &Value, cancelled: Cancel<'_>) -> Check<Self> {
-        if cancelled() { return Err("cancelled"); }
-        let files = files.as_array().ok_or("invalid_layout")?;
-        let member = |role: &str| {
-            let mut found = files.iter().filter(|f| f["role"] == role);
-            let file = found.next().ok_or("missing_release")?;
-            if found.next().is_some() { return Err("invalid_layout"); }
-            Ok(file)
-        };
-        let weights = member("weights")?;
-        if weights["sha256"] != SHA256 || weights["bytes"] != 740361088 {
+impl Binding {
+    fn new(snapshot: &ProfileSnapshot, mode: Mode) -> Check<Self> {
+        let binding = &snapshot.binding;
+        if binding[0] != REVISION || binding[1] != MODEL || binding[2] != "gguf" {
             return Err("unsupported_release");
         }
-        let library = member("library")?;
-        let (build, backend) = [(Build::Cpu, "cpu"), (Build::Cuda, "cuda"), (Build::Vulkan, "vulkan")]
-            .into_iter().find(|(build, _)| library["unitId"] == build.dir()).ok_or("unsupported_abi")?;
-        let source = library["source_sha"].as_str().ok_or("missing_release")?;
-        let device = DeviceKey {
-            kind: actual["kind"].as_str().ok_or("target_missing")?.into(),
-            uuid: actual["uuid"].as_str().map(str::to_owned),
-            id: actual["id"].as_str().map(str::to_owned),
-        };
-        if device.kind.trim().is_empty() || [device.uuid.as_ref(), device.id.as_ref()].into_iter()
-            .flatten().any(|s| s.trim().is_empty())
+        let backend = [Backend::Cpu, Backend::Cuda, Backend::Vulkan, Backend::Metal].into_iter()
+            .find(|&backend| super::route_id(&json!({
+                "engine":"audio.cpp","family":"parakeet_tdt","model":MODEL,"task":"asr",
+                "mode":mode,"planned_backend":acpp::backend_key(backend)
+            })) == snapshot.selection.route_id).ok_or("route_changed")?;
+        let device = snapshot.actual_device.as_u64().and_then(|n| u32::try_from(n).ok())
+            .ok_or("target_missing")?;
+        let generation = binding[3].as_str().filter(|s| !s.is_empty()).ok_or("identity_unknown")?;
+        Ok(Self { backend, device, generation: generation.into() })
+    }
+
+    fn check<'a>(&self, config: &'a ServerConfig, mode: Mode, path: &Path) -> Check<&'a acpp_server::ModelEntry> {
+        if config.backend != self.backend { return Err("backend_conflict"); }
+        if config.device != self.device { return Err("target_conflict"); }
+        let id = if mode == Mode::Streaming { LIVE } else { MODEL };
+        let mut entries = config.models.iter().filter(|entry| entry.id == id);
+        let entry = entries.next().ok_or("unsupported_model")?;
+        if entries.next().is_some() || entry.family != "parakeet_tdt" || entry.task != "asr"
+            || entry.mode != mode || entry.path != path || !entry.default_request_options.is_empty()
+            || !entry.session_options.get("parakeet_tdt.require_unified").is_some_and(|v| v == true || v == "true")
+            || entry.requires_ultra()
         {
-            return Err("target_missing");
+            return Err("generation_changed");
         }
-        let snapshot = crate::jobs::current_components().ok_or("probe_required")?;
-        let lease = snapshot.acquire(MODEL).map_err(|_| "package_not_selected")?;
-        lease.confirm(generation.as_str().ok_or("identity_unknown")?, true)
-            .map_err(|_| "generation_changed")?;
-        let weights = lease.lookup(&format!("models/{WEIGHTS}")).map_err(|_| "invalid_layout")?;
-        let dll = lease.lookup(&format!("models/{}/{}", build.dir(), dub_tcpp::LIBRARY))
-            .map_err(|_| "invalid_layout")?;
-        let engine_dir = dll.parent().ok_or("invalid_layout")?.to_owned();
-        let release = dub_tcpp::probe_release(&engine_dir, build, source).map_err(|_| "unverified_release")?;
-        if release.source_sha != source || release.build != build || !release.device || !release.metadata_only
-            || source.get(..12) != Some(release.commit.as_str())
-        {
-            return Err("unsupported_abi");
-        }
-        let selected = Self { _lease: lease, weights, engine_dir, build, source: source.into(), backend, device };
-        let engine = selected.engine();
-        let devices = metadata::devices(&engine).map_err(|_| "device_unavailable")?;
-        if devices.iter().filter(|d| d.key == selected.device).count() != 1 {
-            return Err("device_unavailable");
-        }
-        if cancelled() { return Err("cancelled"); }
-        let probe = metadata::probe_model(&engine, &selected.weights).map_err(|_| "probe_failed")?;
-        metadata_check(&probe)?;
-        if cancelled() { return Err("cancelled"); }
-        Ok(selected)
+        Ok(entry)
     }
 }
 
-fn options(language: &str, buffered: Option<BufferedContext>) -> Check<AsrOptions> {
-    if !LANGUAGES.contains(&language) { return Err("unsupported_language"); }
-    Ok(AsrOptions { language: Some(language.into()), vocabulary: Vec::new(), buffered })
+#[derive(Clone, PartialEq)]
+pub(crate) struct UnifiedSettings {
+    pub(crate) left_ms: u32,
+    pub(crate) chunk_ms: u32,
+    pub(crate) right_ms: u32,
+    binding: Binding,
 }
 
-fn transcript(result: NativeTranscript, samples: usize) -> Check<Transcript> {
-    let detected_language = result.detected_language.filter(|s| !s.trim().is_empty());
+impl UnifiedSettings {
+    pub(crate) fn new(snapshot: &ProfileSnapshot, stop: Cancel<'_>) -> Check<Self> {
+        if stop() { return Err("cancelled"); }
+        snapshot.selection.check_fields(&rules())?;
+        let (chunk_ms, right_ms) = match snapshot.selection.session.get(LOOKAHEAD) {
+            None => PRESETS[5],
+            Some(Parameter::Integer(ms)) => PRESETS.into_iter()
+                .find(|&(c, r)| u64::from(c + r) == *ms).ok_or("invalid_parameter")?,
+            _ => return Err("invalid_parameter"),
+        };
+        Ok(Self { left_ms: 5600, chunk_ms, right_ms, binding: Binding::new(snapshot, Mode::Streaming)? })
+    }
+
+    fn check(&self, config: &ServerConfig, path: &Path) -> Check<()> {
+        let entry = self.binding.check(config, Mode::Streaming, path)?;
+        for (key, ms) in [
+            ("parakeet_tdt.left_context_sec", self.left_ms),
+            ("parakeet_tdt.audio_chunk_duration_sec", self.chunk_ms),
+            ("parakeet_tdt.right_context_sec", self.right_ms),
+        ] {
+            let value = entry.session_options.get(key).ok_or("invalid_parameter")?;
+            let seconds = match value {
+                Value::String(s) => s.parse::<f64>().ok(),
+                _ => value.as_f64(),
+            };
+            if seconds != Some(f64::from(ms) / 1000.0) { return Err("invalid_parameter"); }
+        }
+        Ok(())
+    }
+}
+
+fn language(lang: &str) -> Check<Option<&str>> {
+    match lang {
+        "" | "auto" => Ok(None),
+        code if LANGUAGES.contains(&code) => Ok(Some(code)),
+        _ => Err("unsupported_language"),
+    }
+}
+
+struct LiveSession {
+    settings: UnifiedSettings,
+    language: Option<String>,
+}
+
+impl LiveSession {
+    fn check_language<'a>(&self, model: &str, lang: &'a str) -> Check<&'a str> {
+        if model != LIVE { return Err("unsupported_model"); }
+        let code = language(lang)?.unwrap_or("auto");
+        if self.language.as_deref().is_some_and(|old| old != code) {
+            return Err("language_changed");
+        }
+        Ok(code)
+    }
+}
+
+impl Session<Live> for LiveSession {
+    fn process(&mut self, frame: LiveFrame, stop: Cancel<'_>) -> Check<LiveResult> {
+        match frame {
+            LiveFrame::Reset => {
+                self.language = None;
+                Ok(LiveResult::Done)
+            }
+            LiveFrame::Flush => Ok(LiveResult::Done),
+            LiveFrame::OpenAsr { server, model, lang, job } => {
+                if stop() { return Err("cancelled"); }
+                let code = self.check_language(model, &lang)?;
+                let path = pinned_weights(&job, &self.settings.binding.generation)?;
+                self.settings.check(server.config(), &path)?;
+                if stop() { return Err("cancelled"); }
+                let request = server.live_asr(model, code, None).map_err(|e| acpp::localize(&e));
+                if stop() { return Err("cancelled"); }
+                if request.is_ok() { self.language = Some(code.into()); }
+                Ok(LiveResult::Opened(request))
+            }
+            _ => Err("unsupported_stage"),
+        }
+    }
+}
+
+struct Offline(ProfileSnapshot);
+
+fn transcribe(wav: &Path, lang: Option<&str>, stop: Cancel<'_>,
+    decode: impl FnOnce(&TranscribeRequest) -> Check<acpp_server::Transcript>) -> Check<Transcript>
+{
+    if stop() { return Err("cancelled"); }
+    let (pcm, rate) = crate::audio::wavio::read_mono_f32(wav).map_err(|_| "invalid_audio")?;
+    if rate != 16_000 || pcm.is_empty() || pcm.iter().any(|x| !x.is_finite()) {
+        return Err("invalid_audio");
+    }
+    let samples = pcm.len();
+    drop(pcm);
+    if stop() { return Err("cancelled"); }
+    let result = decode(&TranscribeRequest {
+        model: MODEL.into(), wav: wav.into(), prompt: None, language: lang.map(str::to_owned),
+        options: Default::default(), within: None,
+    });
+    if stop() { return Err("cancelled"); }
+    transcript(result?, samples, lang)
+}
+
+fn transcript(result: acpp_server::Transcript, samples: usize, hint: Option<&str>) -> Check<Transcript> {
+    let detected_language = result.language.filter(|s| !s.trim().is_empty() && s != "auto");
     if detected_language.as_deref().is_some_and(|s| !LANGUAGES.contains(&s)) {
         return Err("invalid_language");
     }
     let mut words = Vec::new();
-    if matches!(result.timing, Timing::Word | Timing::Token) {
-        for w in result.words {
-            if !(w.start >= 0.0 && w.end >= w.start && w.end.is_finite())
-                || words.last().is_some_and(|last: &dub_asr::Word| last.start > w.start)
-            {
-                return Err("invalid_timing");
-            }
-            words.push(dub_asr::Word { word: w.word, start: w.start, end: w.end });
+    for w in result.words {
+        if !(w.start >= 0.0 && w.end >= w.start && w.end <= samples as f64 / 16_000.0)
+            || words.last().is_some_and(|last: &dub_asr::Word| last.start > w.start)
+        {
+            return Err("invalid_timing");
         }
+        words.push(dub_asr::Word { word: w.text, start: w.start, end: w.end });
     }
     let mut segments = Vec::new();
     if !result.text.trim().is_empty() {
@@ -213,143 +273,55 @@ fn transcript(result: NativeTranscript, samples: usize) -> Check<Transcript> {
             text: result.text, words,
         });
     }
-    Ok(Transcript { segments, detected_language })
+    Ok(Transcript { segments, detected_language: detected_language.filter(|_| hint.is_none()) })
 }
 
-trait Decoder: Send {
-    fn single(&mut self, pcm: &[f32], options: &AsrOptions) -> Result<NativeTranscript, String>;
-    fn many(&mut self, pieces: &[&[f32]], options: &AsrOptions)
-        -> Result<Vec<Result<NativeTranscript, String>>, String>;
-}
-
-impl Decoder for TcppAsr {
-    fn single(&mut self, pcm: &[f32], options: &AsrOptions) -> Result<NativeTranscript, String> {
-        self.transcribe(pcm, options)
-    }
-
-    fn many(&mut self, pieces: &[&[f32]], options: &AsrOptions)
-        -> Result<Vec<Result<NativeTranscript, String>>, String>
-    {
-        self.transcribe_batch(pieces, options)
+impl Session<Asr> for Offline {
+    fn process(&mut self, input: Recognition, stop: Cancel<'_>) -> Check<Transcript> {
+        if stop() { return Err("cancelled"); }
+        if input.prompt.is_some() { return Err("unsupported_prompt"); }
+        let lang = language(&input.language)?;
+        let binding = Binding::new(&self.0, Mode::Offline)?;
+        let path = weights(&binding.generation)?;
+        super::with_asr_server(&self.0, MODEL, stop, |server| {
+            binding.check(server.config(), Mode::Offline, &path)?;
+            transcribe(&input.wav, lang, stop, |request| {
+                server.transcribe_details(request).map_err(|_| "transcription_failed")
+            })
+        })
     }
 }
 
-struct Offline<D, L> {
-    engine: D,
-    _release: L,
-}
-
-fn load(snapshot: &ProfileSnapshot, cancelled: Cancel<'_>) -> Check<Offline<TcppAsr, Release>> {
-    let release = Release::open(&snapshot.binding[4], &snapshot.binding[3],
-        &snapshot.actual_device, cancelled)?;
-    let engine = TcppAsr::load_selected(&release.engine(), &release.weights, Some(&release.device))
-        .map_err(|_| "model_load_failed")?;
-    release.check_device(engine.actual_device(), engine.actual_backend())?;
-    Ok(Offline { engine, _release: release })
-}
-
-pub(super) fn batch<'a>(routes: &'a [Value], bound: &Bound<'_, Asr>, pieces: &[&[f32]],
-    language: &str, cancelled: Cancel<'_>) -> Result<Vec<Result<Transcript, String>>, &'a str>
+pub(super) fn batch<'a>(routes: &'a [Value], bound: &Bound<'_, Asr>, files: &[PathBuf],
+    lang: &str, stop: Cancel<'_>) -> Result<Vec<Result<Transcript, String>>, &'a str>
 {
+    if stop() { return Err("cancelled"); }
+    if files.is_empty() { return Err("invalid_audio"); }
+    let lang = language(lang)?;
     let checked = super::slots::resolve::<Asr>("tcpp_unified", routes, bound.selection(),
         Some(bound.snapshot()))?.ok_or("missing_contract")?;
-    load(checked.snapshot(), cancelled)?.batch(pieces, language, cancelled)
+    let profile = checked.snapshot();
+    let binding = Binding::new(profile, Mode::Offline)?;
+    let path = weights(&binding.generation)?;
+    super::with_asr_server(profile, MODEL, stop, |server| {
+        binding.check(server.config(), Mode::Offline, &path)?;
+        run_batch(files, stop, |file| transcribe(file, lang, stop, |request| {
+            server.transcribe_details(request).map_err(|_| "transcription_failed")
+        }))
+    })
 }
 
-impl<D: Decoder, L: Send> Session<Asr> for Offline<D, L> {
-    fn process(&mut self, input: Recognition, cancelled: Cancel<'_>) -> Check<Transcript> {
-        if cancelled() { return Err("cancelled"); }
-        if input.prompt.is_some() { return Err("unsupported_prompt"); }
-        let options = options(&input.language, None)?;
-        let (pcm, rate) = crate::audio::wavio::read_mono_f32(&input.wav).map_err(|_| "invalid_audio")?;
-        if rate != 16_000 || pcm.is_empty() || pcm.iter().any(|x| !x.is_finite()) {
-            return Err("invalid_audio");
-        }
-        if cancelled() { return Err("cancelled"); }
-        let result = self.engine.single(&pcm, &options).map_err(|_| "transcription_failed")?;
-        if cancelled() { return Err("cancelled"); }
-        transcript(result, pcm.len())
-    }
-}
-
-impl<D: Decoder, L> Offline<D, L> {
-    fn batch(&mut self, pieces: &[&[f32]], language: &str, cancelled: Cancel<'_>)
-        -> Check<Vec<Result<Transcript, String>>>
-    {
-        if cancelled() { return Err("cancelled"); }
-        let options = options(language, None)?;
-        if pieces.is_empty() || pieces.iter().any(|p| p.is_empty() || p.iter().any(|x| !x.is_finite())) {
-            return Err("invalid_audio");
-        }
-        let results = self.engine.many(pieces, &options).map_err(|_| "batch_failed")?;
-        if cancelled() { return Err("cancelled"); }
-        batch_results(pieces, results)
-    }
-}
-
-fn batch_results(pieces: &[&[f32]], results: Vec<Result<NativeTranscript, String>>)
+fn run_batch(files: &[PathBuf], stop: Cancel<'_>, mut decode: impl FnMut(&Path) -> Check<Transcript>)
     -> Check<Vec<Result<Transcript, String>>>
 {
-    if results.len() != pieces.len() { return Err("invalid_batch"); }
-    Ok(results.into_iter().zip(pieces).map(|(result, pcm)| {
-        result.and_then(|out| transcript(out, pcm.len()).map_err(String::from))
-    }).collect())
-}
-
-trait Stream: Send {
-    fn update(&mut self, frame: Option<&[f32]>) -> Result<String, String>;
-}
-
-impl Stream for TcppStream {
-    fn update(&mut self, frame: Option<&[f32]>) -> Result<String, String> {
-        match frame { Some(pcm) => self.feed(pcm), None => self.finish() }
+    let mut results = Vec::with_capacity(files.len());
+    for file in files {
+        if stop() { return Err("cancelled"); }
+        let result = decode(file);
+        if stop() || matches!(result, Err("cancelled")) { return Err("cancelled"); }
+        results.push(result.map_err(String::from));
     }
-}
-
-struct Buffered<S, F> {
-    stream: Option<S>,
-    language: Option<String>,
-    context: BufferedContext,
-    open: F,
-}
-
-impl<S: Stream, F: Fn(&AsrOptions) -> Check<S> + Send> Buffered<S, F> {
-    fn new(context: BufferedContext, open: F) -> Self {
-        Self { stream: None, language: None, context, open }
-    }
-}
-
-impl<S: Stream, F: Fn(&AsrOptions) -> Check<S> + Send> Session<Live> for Buffered<S, F> {
-    fn process(&mut self, input: LiveFrame, cancelled: Cancel<'_>) -> Check<LiveResult> {
-        if matches!(input, LiveFrame::Reset) {
-            self.stream = None;
-            self.language = None;
-            return Ok(LiveResult::Done);
-        }
-        let mut stream = self.stream.take();
-        if cancelled() { return Err("cancelled"); }
-        let frame = match input {
-            LiveFrame::Recognize { pcm16k, lang } => {
-                if pcm16k.is_empty() || pcm16k.iter().any(|x| !x.is_finite()) { return Err("invalid_frame"); }
-                if self.language.as_ref().is_some_and(|old| old != &lang) { return Err("language_changed"); }
-                if stream.is_none() {
-                    stream = Some((self.open)(&options(&lang, Some(self.context))?)?);
-                    self.language = Some(lang);
-                }
-                Some(pcm16k)
-            }
-            LiveFrame::Flush if stream.is_none() => return Ok(LiveResult::Text(String::new(), Vec::new())),
-            LiveFrame::Flush => None,
-            _ => return Err("unsupported_stage"),
-        };
-        if cancelled() { return Err("cancelled"); }
-        let text = stream.as_mut().ok_or("stream_closed")?.update(frame.as_deref())
-            .map_err(|_| "stream_failed")?;
-        if cancelled() { return Err("cancelled"); }
-        // Dub resets the phrase on finish, retaining the loaded model and its language prompt.
-        self.stream = stream;
-        Ok(LiveResult::Text(text, Vec::new()))
-    }
+    Ok(results)
 }
 
 #[cfg(test)]
@@ -359,42 +331,56 @@ mod tests {
 
     fn route(mode: Mode) -> (Value, ProfileSelection) {
         let mut row = json!({
-            "engine":"transcribe.cpp","family":"parakeet","task":"asr","model":MODEL,"mode":mode,
-            "release_id":REVISION,"variant":"q8_0","generation":"g1","abi":"gguf","protocol":MODEL,
-            "installed":true,"available":true,"usable":true,"running":true,
-            "backend":"cpu","planned_backend":"cpu","actual_device":{"kind":"cpu","id":"0"},
-            "files":[{"role":"weights","sha256":SHA256,"bytes":740361088},
-                     {"role":"library","unitId":"transcribe-engine-cpu","source_sha":"a".repeat(40)}]
+            "engine":"audio.cpp","family":"parakeet_tdt","task":"asr","model":MODEL,"mode":mode,
+            "release_id":REVISION,"runningReleaseId":REVISION,"variant":"q8_0","generation":"g1",
+            "abi":"gguf","protocol":MODEL,"installed":true,"available":true,"usable":true,"running":true,
+            "backend":"cpu","planned_backend":"cpu","actual_device":0,
+            "files":[{"role":"weights","sha256":SHA256,"bytes":740361088,"missing":false}]
         });
         row["route_id"] = profiles::route_id(&row).into();
+        let mut pkg = row.clone();
+        pkg["selected"] = true.into();
+        pkg["unitId"] = MODEL.into();
+        row["packages"] = json!([pkg]);
         let selection = serde_json::from_value(json!({"route_id":row["route_id"]})).unwrap();
         (row, selection)
     }
 
     #[test]
-    fn registered_routes_reject_missing_probe_foreign_identity_and_wrong_stage() {
+    fn eng_routes_unified_requires_verified_package_release_and_target() {
         for mode in [Mode::Offline, Mode::Streaming] {
             let (row, selection) = route(mode);
             let mut rows = [row];
             profiles::describe(&mut rows);
-            assert_eq!(rows[0]["selectable"], false);
-            assert_eq!(rows[0]["selection_reason"], "probe_required");
-            assert!(rows[0]["profile_slug"].is_null());
+            assert_eq!(rows[0]["selectable"], true);
+            assert_eq!(rows[0]["profile_slug"], "tcpp_unified");
+            let mut cold = rows.clone();
+            cold[0]["running"] = false.into();
+            cold[0]["usable"] = false.into();
+            assert_eq!(profiles::resolve(&cold, &selection, None).unwrap_err(), "probe_required");
             for (key, value, expected) in [
                 ("release_id", json!("other"), "unsupported_release"),
+                ("runningReleaseId", json!("other"), "unsupported_release"),
                 ("abi", json!("legacy"), "unsupported_abi"),
+                ("protocol", json!("legacy"), "unsupported_protocol"),
                 ("installed", json!(false), "unavailable"),
                 ("runningTargetId", json!("another"), "target_conflict"),
-                ("files", json!([{"role":"library"}]), "missing_release"),
-                ("files", json!([{"role":"weights","sha256":SHA256,"bytes":740361088},
-                                 {"role":"library","unitId":"legacy"}]), "unsupported_abi"),
+                ("files", json!([{"role":"library"}]), "package_conflict"),
                 ("packages", json!([]), "package_not_selected"),
                 ("packages", json!([{"selected":true,"installed":true,"unitId":"nemotron"}]), "package_conflict"),
                 ("actual_device", Value::Null, "target_missing"),
+                ("backend", json!("cuda"), "backend_conflict"),
+                ("generation", json!("g2"), "package_conflict"),
             ] {
                 let mut changed = rows.clone();
                 changed[0][key] = value;
                 assert_eq!(profiles::resolve(&changed, &selection, None).unwrap_err(), expected);
+            }
+            for (key, value) in [("role", json!("library")), ("bytes", json!(1)), ("sha256", json!("bad"))] {
+                let mut changed = rows.clone();
+                changed[0]["files"][0][key] = value.clone();
+                changed[0]["packages"][0]["files"][0][key] = value;
+                assert_eq!(profiles::resolve(&changed, &selection, None).unwrap_err(), "unsupported_release");
             }
             rows[0]["model"] = "nemotron".into();
             assert!(profiles::resolve(&rows, &selection, None).is_err());
@@ -403,187 +389,158 @@ mod tests {
         assert!(profiles::slots::resolve::<Asr>("tcpp_unified", &[live], &selection, None).is_err());
     }
 
-    #[test]
-    fn catalogue_snapshot_is_not_a_runtime_release() {
-        let dir = tempfile::tempdir().unwrap();
-        let result = dub_tcpp::probe_release(dir.path(), Build::Cpu,
-            "490110a70fa9d30a5aa7106a6c20ba3daeab674a");
-        assert!(matches!(result, Err(reason) if reason.contains("unverified_release")));
+    fn registry() -> TestRegistry {
+        let registrations = register();
+        TestRegistry::new("tcpp_unified", registrations).unwrap()
     }
 
-    #[test]
-    fn model_must_confirm_buffering_token_timing_and_all_languages() {
-        let mut probe = ModelProbe {
-            arch: "parakeet".into(), variant: MODEL.into(), roles: metadata::ASR,
-            sample_rate: Some(16000), languages: LANGUAGES.map(String::from).to_vec(),
-            auto_language: false, streaming: true, max_audio_ms: None,
-            max_timestamp: Some(Timing::Token), vocabulary: false, buffered_stream: true,
-            nemotron3_diar: false,
-        };
-        metadata_check(&probe).unwrap();
-        probe.buffered_stream = false;
-        assert_eq!(metadata_check(&probe), Err("unsupported_mode"));
-        probe.buffered_stream = true;
-        probe.languages.pop();
-        assert_eq!(metadata_check(&probe), Err("unsupported_language"));
-        probe.max_timestamp = Some(Timing::Word);
-        assert_eq!(metadata_check(&probe), Err("unsupported_model"));
-        for lang in LANGUAGES { assert_eq!(options(lang, None).unwrap().language.as_deref(), Some(lang)); }
-        for lang in ["", "auto", "zh", "en-US"] { assert!(options(lang, None).is_err()); }
-    }
-
-    fn native(text: &str) -> NativeTranscript {
-        NativeTranscript {
-            text: text.into(), detected_language: None, timing: Timing::Token,
-            words: vec![dub_tcpp::Word { word: text.into(), start: 0.01, end: 0.04 }],
+    fn config(chunk: u32, right: u32) -> ServerConfig {
+        let mut entry = acpp_server::ModelEntry::parakeet_tdt(LIVE, Path::new(WEIGHTS));
+        entry.mode = Mode::Streaming;
+        entry.session_options.clear();
+        for (key, value) in [
+            ("parakeet_tdt.require_unified", json!("true")),
+            ("parakeet_tdt.left_context_sec", json!("5.6")),
+            ("parakeet_tdt.audio_chunk_duration_sec", json!((chunk as f64 / 1000.0).to_string())),
+            ("parakeet_tdt.right_context_sec", json!(right as f64 / 1000.0)),
+        ] {
+            entry.session_options.insert(key.into(), value);
         }
-    }
-
-    struct TestDecoder;
-
-    impl Decoder for TestDecoder {
-        fn single(&mut self, pcm: &[f32], options: &AsrOptions) -> Result<NativeTranscript, String> {
-            assert_eq!(pcm.len(), 1600);
-            assert_eq!(options.language.as_deref(), Some("fr"));
-            assert!(options.buffered.is_none() && options.vocabulary.is_empty());
-            Ok(native("Bonjour !"))
+        ServerConfig {
+            exe: PathBuf::new(), data_dir: PathBuf::new(), backend: Backend::Cpu, device: 0,
+            threads: 1, models: vec![entry], log: false,
         }
-
-        fn many(&mut self, pieces: &[&[f32]], options: &AsrOptions)
-            -> Result<Vec<Result<NativeTranscript, String>>, String>
-        {
-            assert_eq!(options.language.as_deref(), Some("uk"));
-            assert!(options.buffered.is_none());
-            assert_eq!(pieces.iter().map(|pcm| pcm.len()).collect::<Vec<_>>(), [800, 1200, 960]);
-            Ok(vec![Ok(native("A.")), Err("bad item".into()), Ok(native("B?"))])
-        }
-    }
-
-    #[test]
-    fn offline_slot_reads_audio_and_rechecks_snapshot_before_decoding() {
-        let (row, selection) = route(Mode::Offline);
-        let mut registrations = register();
-        registrations[0].verify = |_| Ok(());
-        registrations[0].handler = Handler::Asr(|_, _| Ok(Box::new(Offline { engine: TestDecoder, _release: () })));
-        let registry = TestRegistry::new("tcpp_unified", registrations).unwrap();
-        let mut rows = [row];
-        let bind = |rows: &[Value]| registry.bind::<Asr>(rows, &selection).unwrap().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let wav = dir.path().join("short.wav");
-        crate::audio::wavio::write_mono_f32(&wav, &[0.2; 1600], 16000).unwrap();
-        let input = || Recognition { wav: wav.clone(), language: "fr".into(), prompt: None };
-        let out = bind(&rows).run(&rows, input(), &|| false).unwrap();
-        assert_eq!(out.segments[0].text, "Bonjour !");
-        assert_eq!(out.segments[0].words[0].end, 0.04);
-        assert_eq!(out.detected_language, None);
-        assert!(matches!(bind(&rows).run(&rows, input(), &|| true), Err("cancelled")));
-        let old = bind(&rows);
-        rows[0]["generation"] = "g2".into();
-        assert!(matches!(old.run(&rows, input(), &|| false), Err("generation_changed")));
-    }
-
-    #[test]
-    fn native_batch_keeps_item_errors_and_text_without_word_times() {
-        let mut decoder = Offline { engine: TestDecoder, _release: () };
-        let pieces: &[&[f32]] = &[&[0.1; 800], &[0.2; 1200], &[0.3; 960]];
-        let results = decoder.batch(pieces, "uk", &|| false).unwrap();
-        assert_eq!(results[0].as_ref().unwrap().segments[0].text, "A.");
-        assert_eq!(results[1].as_ref().err().unwrap(), "bad item");
-        assert_eq!(results[2].as_ref().unwrap().segments[0].text, "B?");
-        assert!(batch_results(pieces, vec![]).is_err());
-        let mut result = native("Text.");
-        result.timing = Timing::None;
-        result.detected_language = Some(String::new());
-        let output = transcript(result, 1600).unwrap();
-        assert_eq!(output.detected_language, None);
-        assert_eq!(output.segments[0].text, "Text.");
-        assert!(output.segments[0].words.is_empty());
-    }
-
-    struct Counter(usize);
-
-    impl Stream for Counter {
-        fn update(&mut self, frame: Option<&[f32]>) -> Result<String, String> {
-            if let Some(pcm) = frame {
-                self.0 += pcm.len();
-                return Ok(self.0.to_string());
-            }
-            let samples = std::mem::take(&mut self.0);
-            if samples == 0 { return Ok(String::new()); }
-            Ok(samples.to_string())
-        }
-    }
-
-    fn frame(n: usize, lang: &str) -> LiveFrame {
-        LiveFrame::Recognize { pcm16k: vec![0.1; n], lang: lang.into() }
     }
 
     #[test]
     fn eng_routes_unified_reloads_all_six_delays_before_open() {
-        let (row, _) = route(Mode::Streaming);
-        let mut registrations = register();
-        registrations[1].verify = |_| Ok(());
-        registrations[1].handler = Handler::Live(|snapshot, _| {
-            let preset = context(snapshot)?;
-            Ok(Box::new(Buffered::new(preset, |options: &AsrOptions| {
-                let context = options.buffered.as_ref().ok_or("missing_context")?;
-                assert_eq!(options.language.as_deref(), Some("ru"));
-                Ok(Counter((context.chunk_ms + context.right_ms) as usize))
-            })))
-        });
-        let registry = TestRegistry::new("tcpp_unified", registrations).unwrap();
-        let routes = std::slice::from_ref(&row);
-        for (chunk, right) in PRESETS {
-            let saved: ProfileSelection = serde_json::from_value(json!({
-                "route_id":row["route_id"], "session":{(LOOKAHEAD):chunk+right}
-            })).unwrap();
-            let restored = serde_json::from_value(json!(saved)).unwrap();
+        let (row, mut selection) = route(Mode::Streaming);
+        let registry = registry();
+        let routes = &[row];
+        for (ms, chunk, right) in [(160,80,80),(240,80,160),(320,80,240),(560,160,400),
+            (1120,560,560),(2080,1040,1040)]
+        {
+            selection.session.insert(LOOKAHEAD.into(), Parameter::Integer(ms));
+            let restored = serde_json::from_value(json!(selection)).unwrap();
             let bound = registry.bind::<Live>(routes, &restored).unwrap().unwrap();
-            let preset = context(bound.snapshot()).unwrap();
-            assert_eq!((preset.chunk_ms, preset.right_ms), (chunk, right));
-            assert!(options("xx", Some(preset)).is_err());
+            let settings = UnifiedSettings::new(bound.snapshot(), &|| false).unwrap();
+            assert_eq!((settings.left_ms, settings.chunk_ms, settings.right_ms), (5600, chunk, right));
+            let valid = config(chunk, right);
+            let check = |config: &ServerConfig| settings.check(config, Path::new(WEIGHTS));
+            check(&valid).unwrap();
+            for key in ["parakeet_tdt.require_unified", "parakeet_tdt.audio_chunk_duration_sec",
+                "parakeet_tdt.left_context_sec", "parakeet_tdt.right_context_sec"]
+            {
+                let mut wrong = valid.clone();
+                wrong.models[0].session_options.insert(key.into(), json!(false));
+                assert!(check(&wrong).is_err());
+            }
+            let mut wrong = valid.clone();
+            wrong.device = 1;
+            assert_eq!(check(&wrong), Err("target_conflict"));
+            wrong.backend = Backend::Cuda;
+            assert_eq!(check(&wrong), Err("backend_conflict"));
+            let mut wrong = valid.clone();
+            wrong.models[0].id = MODEL.into();
+            assert_eq!(check(&wrong), Err("unsupported_model"));
+            assert!(settings.check(&valid, Path::new("foreign")).is_err());
             let mut session = bound.open_checked(routes, &|| false).unwrap();
-            assert!(matches!(session.process(frame(1, "ru"), &|| false),
-                Ok(LiveResult::Text(text, _)) if text == (chunk + right + 1).to_string()));
+            assert!(matches!(session.process(LiveFrame::Recognize { pcm16k: vec![0.1], lang: "ru".into() },
+                &|| false), Err("unsupported_stage")));
+            assert!(matches!(session.process(LiveFrame::Flush, &|| false), Ok(LiveResult::Done)));
+            assert!(matches!(session.process(LiveFrame::Reset, &|| true), Ok(LiveResult::Done)));
+        }
+        for invalid in [0, 161, 2081, u64::MAX] {
+            selection.session.insert(LOOKAHEAD.into(), Parameter::Integer(invalid));
+            assert!(matches!(registry.bind::<Live>(routes, &selection), Err("invalid_parameter")));
         }
     }
 
     #[test]
-    fn six_contexts_hold_language_across_partial_chunks_and_flush_once() {
-        let (_, selection) = route(Mode::Streaming);
-        let mut snapshot = ProfileSnapshot { selection, binding: Value::Null, actual_device: Value::Null };
-        assert_eq!(context(&snapshot).unwrap().chunk_ms, 1040);
-        for (ms, chunk, right) in [(160,80,80),(240,80,160),(320,80,240),(560,160,400),
-            (1120,560,560),(2080,1040,1040)]
-        {
-            snapshot.selection.session.insert(LOOKAHEAD.into(), Parameter::Integer(ms));
-            snapshot.selection.check_fields(&rules()).unwrap();
-            let opens = std::sync::atomic::AtomicUsize::new(0);
-            let mut session = Buffered::new(context(&snapshot).unwrap(), |opts: &AsrOptions| {
-                opens.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                assert_eq!(opts.language.as_deref(), Some("ru"));
-                assert_eq!(opts.buffered, Some(BufferedContext { left_ms: 5600, chunk_ms: chunk, right_ms: right }));
-                Ok(Counter(0))
-            });
-            let n = chunk as usize * 16;
-            assert!(session.process(frame(1, "auto"), &|| false).is_err());
-            session.process(frame(n - 1, "ru"), &|| false).unwrap();
-            session.process(frame(2, "ru"), &|| false).unwrap();
-            for expected in [(n + 1).to_string(), String::new()] {
-                assert!(matches!(session.process(LiveFrame::Flush, &|| false),
-                    Ok(LiveResult::Text(s, spans)) if s == expected && spans.is_empty()));
-            }
-            assert!(matches!(session.process(frame(3, "ru"), &|| false), Ok(LiveResult::Text(s, _)) if s == "3"));
-            assert_eq!(opens.load(std::sync::atomic::Ordering::Relaxed), 1);
-            assert!(matches!(session.process(frame(1, "en"), &|| false), Err("language_changed")));
-            session.process(frame(2, "ru"), &|| false).unwrap();
-            assert!(matches!(session.process(frame(2, "ru"), &|| true), Err("cancelled")));
-            assert!(session.stream.is_none());
-            session.process(LiveFrame::Reset, &|| true).unwrap();
-            assert!(matches!(session.process(frame(1, "ru"), &|| false), Ok(LiveResult::Text(s, _)) if s == "1"));
+    fn eng_routes_unified_language_is_fixed_until_reset() {
+        let (row, selection) = route(Mode::Streaming);
+        let registry = registry();
+        let bound = registry.bind::<Live>(&[row], &selection).unwrap().unwrap();
+        assert!(matches!(UnifiedSettings::new(bound.snapshot(), &|| true), Err("cancelled")));
+        let settings = UnifiedSettings::new(bound.snapshot(), &|| false).unwrap();
+        assert_eq!((settings.chunk_ms, settings.right_ms), (1040, 1040));
+        let mut session = LiveSession { settings, language: None };
+        assert_eq!(session.check_language(MODEL, "en"), Err("unsupported_model"));
+        for code in LANGUAGES {
+            assert_eq!(language(code), Ok(Some(code)));
+            assert_eq!(session.check_language(LIVE, code), Ok(code));
         }
-        snapshot.selection.session.insert(LOOKAHEAD.into(), Parameter::Integer(161));
-        assert!(context(&snapshot).is_err());
-        assert!(snapshot.selection.check_fields(&rules()).is_err());
+        for code in ["", "auto"] {
+            assert_eq!(language(code), Ok(None));
+            assert_eq!(session.check_language(LIVE, code), Ok("auto"));
+        }
+        for code in ["zh", "en-US", "AUTO"] {
+            assert_eq!(session.check_language(LIVE, code), Err("unsupported_language"));
+        }
+        session.language = Some("ru".into());
+        session.process(LiveFrame::Flush, &|| false).unwrap();
+        assert_eq!(session.check_language(LIVE, "en"), Err("language_changed"));
+        session.process(LiveFrame::Reset, &|| true).unwrap();
+        assert_eq!(session.check_language(LIVE, "en"), Ok("en"));
+    }
+
+    fn native(text: &str) -> acpp_server::Transcript {
+        acpp_server::Transcript {
+            text: text.into(), language: Some("fr".into()), segments: vec![], native_vad: None,
+            words: vec![acpp_server::TranscriptWord {
+                text: text.into(), start: 0.01, end: 0.04, confidence: 0.9,
+            }],
+        }
+    }
+
+    #[test]
+    fn eng_routes_unified_batch_keeps_order_errors_times_and_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["a.wav", "bad.wav", "b.wav"].map(|name| dir.path().join(name));
+        for path in [&files[0], &files[2]] {
+            crate::audio::wavio::write_mono_f32(path, &[0.2; 1600], 16000).unwrap();
+        }
+        let results = run_batch(&files, &|| false, |path| transcribe(path, Some("fr"), &|| false, |request| {
+            assert_eq!(request.model, MODEL);
+            assert_eq!(request.language.as_deref(), Some("fr"));
+            assert!(request.prompt.is_none() && request.options.is_empty());
+            Ok(native(if request.wav == files[0] { "Bonjour !" } else { "B?" }))
+        })).unwrap();
+        assert_eq!(results.len(), 3);
+        let first = results[0].as_ref().unwrap();
+        assert_eq!(first.segments[0].text, "Bonjour !");
+        assert_eq!(first.segments[0].words[0].end, 0.04);
+        assert_eq!(first.detected_language, None);
+        assert_eq!(results[1].as_ref().err().unwrap(), "invalid_audio");
+        assert_eq!(results[2].as_ref().unwrap().segments[0].text, "B?");
+        let stopped = std::cell::Cell::new(false);
+        assert!(matches!(run_batch(&files, &|| stopped.get(), |_| {
+            stopped.set(true);
+            transcript(native("A"), 1600, None)
+        }), Err("cancelled")));
+        let mut result = native("Text.");
+        result.words.clear();
+        let output = transcript(result, 1600, None).unwrap();
+        assert_eq!(output.detected_language.as_deref(), Some("fr"));
+        assert_eq!(output.segments[0].text, "Text.");
+        assert!(output.segments[0].words.is_empty());
+        let mut invalid = native("bad");
+        invalid.words[0].end = f64::NAN;
+        assert!(matches!(transcript(invalid, 1600, None), Err("invalid_timing")));
+    }
+
+    #[test]
+    fn eng_routes_unified_offline_rechecks_before_dispatch() {
+        let (row, selection) = route(Mode::Offline);
+        let registry = registry();
+        let mut rows = [row];
+        let bind = |rows: &[Value]| registry.bind::<Asr>(rows, &selection).unwrap().unwrap();
+        let input = || Recognition { wav: PathBuf::new(), language: "zh".into(), prompt: None };
+        assert!(matches!(bind(&rows).run(&rows, input(), &|| true), Err("cancelled")));
+        assert!(matches!(bind(&rows).run(&rows, input(), &|| false), Err("unsupported_language")));
+        assert!(matches!(UnifiedSettings::new(bind(&rows).snapshot(), &|| false), Err("route_changed")));
+        let old = bind(&rows);
+        rows[0]["generation"] = "g2".into();
+        assert!(matches!(old.run(&rows, input(), &|| false), Err("generation_changed")));
     }
 }

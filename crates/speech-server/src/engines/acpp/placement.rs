@@ -14,6 +14,25 @@ pub(crate) struct DeviceSession {
 }
 
 impl DeviceSession {
+    pub(crate) fn current(plan: &crate::engines::asr::ServerPlan) -> Result<Option<Arc<Server>>, String> {
+        let backend = plan.build.backend();
+        if plan.target().is_none() {
+            return Ok(if detector_gate(plan.id, backend_key(backend)).is_some() {
+                acpp_server::SERVERS.running_turn(backend)
+            } else { acpp_server::SERVERS.running(backend) });
+        }
+        let Some(slot) = addresses().into_iter().find(|s| s.target == plan.key()) else { return Ok(None) };
+        let current = slot.current.try_lock().map_err(|_| "busy")?;
+        let Some(r) = current.as_ref() else { return Ok(None) };
+        let server = running(r.key, &r.config)?;
+        Ok(server.filter(|s| s.pid() == r.pid && s.config().backend == backend))
+    }
+
+    pub(crate) fn release_probe(server: &Arc<Server>, id: &str) -> Result<(), String> {
+        if let Some(address) = address(server) { release(address, server, &[id])?; }
+        Ok(())
+    }
+
     pub(crate) fn wait_recognition(target: &str, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
         if let Some(slot) = addresses().into_iter().find(|s| s.target == target) {
             slot.pending.wait(check)?;
@@ -45,6 +64,8 @@ pub(super) struct Call<'a> {
 }
 
 impl<'a> Call<'a> {
+    pub(super) fn recognition_lane(&self) -> bool { self.addressed }
+
     pub(super) fn targeted(&self) -> bool { self.target.is_some() }
 
     pub(super) fn backend(stop: &'a AtomicBool) -> Self {
@@ -84,6 +105,7 @@ fn destination(config: &ServerConfig, model: &str, snapshot: &JobSnapshot)
 {
     let model = if model.starts_with("higgs-custom-") { HIGGS } else { model };
     let spec = capabilities::audio_specs().into_iter().find(|s| s.0 == model)
+        .or_else(|| profiles::analysis::asset(model).map(|a| (a.route.model, a.route.family, a.route.task, a.route.mode)))
         .or_else(|| (model == mat3::MAT).then_some((mat3::MAT, "mat_tts_v3", "tts", acpp_server::Mode::Streaming)));
     let row = if let Some((id, family, task, mode)) = spec {
         json!({"engine":"audio.cpp", "family":family, "task":task, "mode":mode, "model":id,
@@ -444,7 +466,9 @@ impl Placement {
         let fallback = AtomicBool::new(false);
         let job = crate::jobs::current();
         let stop = call.map(|c| c.stop).or_else(|| job.as_ref().and_then(|j| j.probe_stop())).unwrap_or(&fallback);
-        let slot = slot(&self.target, &self.group)?;
+        // Distinct child and request gate, same allocation pool, device proof and visibility mask.
+        let turn = call.filter(|c| c.addressed).and_then(|_| detector_gate(model, &self.target));
+        let slot = slot(turn.as_deref().unwrap_or(&self.target), &self.group)?;
         let backend_gate = call.is_none_or(|c| !c.addressed);
         let _held = if call.is_some_and(|c| c.addressed) { None } else { Some(one_at_a_time_or_cancel(&slot.target, stop)?) };
         checked(stop)?;
@@ -545,13 +569,14 @@ fn addresses() -> Vec<Arc<Slot>> {
 }
 
 // Even a weak Server reference would prevent Dub from replacing the idle process.
-static BACKEND_INSTANCES: Mutex<Vec<(Backend, u32, PathBuf)>> = Mutex::new(Vec::new());
+static BACKEND_INSTANCES: Mutex<Vec<(Backend, bool, u32, PathBuf)>> = Mutex::new(Vec::new());
 
 pub(super) fn record_instance(server: &Arc<Server>, path: PathBuf) -> Result<(), String> {
     let backend = server.config().backend;
     let mut instances = BACKEND_INSTANCES.lock().map_err(|_| "device_registry_failed")?;
-    instances.retain(|(kind, _, _)| *kind != backend);
-    instances.push((backend, server.pid(), path));
+    let detector = detector_config(server.config());
+    instances.retain(|(kind, lane, _, _)| *kind != backend || *lane != detector);
+    instances.push((backend, detector, server.pid(), path));
     Ok(())
 }
 
@@ -572,11 +597,11 @@ pub(crate) fn instance_config(server: &Arc<Server>) -> Result<ServerConfig, Stri
         }
         return at_instance(config, &resident.instance);
     }
-    if !acpp_server::SERVERS.running(config.backend).is_some_and(|s| Arc::ptr_eq(server, &s)) {
+    if !running_legacy(&config).is_some_and(|s| Arc::ptr_eq(server, &s)) {
         return Err("generation_changed".into());
     }
     let instances = BACKEND_INSTANCES.lock().map_err(|_| "device_registry_failed")?;
-    let (_, _, path) = instances.iter().find(|(backend, pid, _)| *backend == config.backend && *pid == server.pid())
+    let (_, _, _, path) = instances.iter().find(|(backend, _, pid, _)| *backend == config.backend && *pid == server.pid())
         .ok_or("generation_changed")?;
     at_instance(config, path)
 }

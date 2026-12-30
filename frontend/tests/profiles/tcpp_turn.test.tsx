@@ -9,19 +9,19 @@ import { liveAvailable, liveBinding } from "../../src/lib/liveModel";
 import type { ModelRoute } from "../../src/lib/modelRoutes";
 import ProfileSlot from "../../src/components/ProfileSlot";
 
-const release = "c298dfe77553dc2f15a2b2ffee6d256abf96e82a";
+const release = "73ce4162f6cce370dd533c6782b772135c1b2a8e";
 const id = "r1-" + "a".repeat(64);
 
 function route(): ModelRoute {
   return {
-    engine: "audio.cpp", family: "smart_turn", model: "smart-turn-v3.2", mode: "offline",
+    engine: "audio.cpp", family: "smart_turn", model: "smart-turn", abi: "gguf", mode: "offline",
     route_id: id, task: "turn", profile_stage: "live", profile_slug: "tcpp_turn",
     profile_params: { session: {}, request: {} }, release_id: release, generation: "g1",
     planned_backend: "cpu", requested_backend: "cpu", backend: "cpu", requested_device: null,
     actual_device: "cpu", running: true, usable: true, selectable: true, reason: null,
     identity_reason: null, selection_reason: null,
     packages: [{
-      route_id: id, unitId: "smart-turn-v3.2", variant: "q8_0", release_id: release,
+      route_id: id, unitId: "smart-turn", variant: "f32", release_id: release,
       generation: "g1", installed: true, selected: true, busy: false, downloadBytes: 0, files: [], package: null,
     }],
   };
@@ -94,12 +94,22 @@ it("rejects stale targets, stages, releases and foreign request parameters", asy
     values={{ route_id: id, session: {}, request }} onChange={vi.fn()} />;
   const view = await mount(render());
   expect(view.container.textContent).toContain("Smart Turn v3.2");
+  expect(view.container.textContent).toContain("Live");
+  expect(view.container.textContent).not.toMatch(/transcribe\.cpp|50|threshold\}\}/);
   await view.rerender(render({ seed: 1 }));
   expect(view.container.textContent).toContain(i18n.t("speech.engineUnavailable"));
-  row.release_id = row.packages[0].release_id = "other";
+  row.release_id = row.packages[0].release_id = "c298dfe77553dc2f15a2b2ffee6d256abf96e82a";
+  expect(binding()).toBeNull();
   await view.rerender(render());
-  expect(view.container.querySelector('[role="alert"]')).not.toBeNull();
+  expect(view.container.querySelector('[role="status"]')?.textContent).toBe(i18n.t("speech.engineUnavailable"));
   row.release_id = row.packages[0].release_id = release;
+  for (const changed of [
+    { ...row, model: "smart-turn-v3.2" }, { ...row, task: "asr" }, { ...row, mode: "streaming" },
+    { ...row, abi: "other" }, { ...row, family: "other" },
+    { ...row, packages: [{ ...row.packages[0], variant: "q8_0" }] },
+    { ...row, packages: [{ ...row.packages[0], unitId: "smart-turn-v3.2" }] },
+    { ...row, packages: [{ ...row.packages[0], session: { seed: 1 } }] },
+  ]) expect(liveAvailable(changed)).toBe(false);
   row.profile_stage = "asr";
   expect(binding()).toBeNull();
   row.profile_stage = "live";

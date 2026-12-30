@@ -6,6 +6,9 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Add offline Cohere Transcribe 2 and Nano, Parakeet Unified file and streaming transcription, Nemotron 3 GGUF speaker detection and SAVA turn detection to the package catalog sources. Bind analysis requests to their installed generation and keep recognition vocabulary scoped to the recording.
+- Choose the Live end-of-turn confidence independently of the pause timer. Keep turn detection and recognition on separate server sessions and expose the selected GigaAM and diarization parameters only when the server advertises support.
+
 - Insert a model's expression at the last caret or around the selected words from a block's context menu, with undo and keyboard navigation (#36).
 - Stop retrying permanent Drama library errors and allow cancellation during the two short retries for an unknown Windows loader error.
 

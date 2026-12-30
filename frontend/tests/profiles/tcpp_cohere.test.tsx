@@ -9,20 +9,21 @@ import { resetProjectRevisions, type EngineRoute } from "../../src/lib/api";
 
 function route(nano = false) {
   const model = nano ? "cohere-transcribe-2.0-nano" : "cohere-transcribe-2.0";
-  const release_id = nano ? "e964315c3683c5c767418452ccce0819f455ac11" : "c5ee570b152bafdede71a08da15a10526d889209";
+  const release_id = "0dc9c9307387635eb7731ae879671026c6994824";
   const route_id = "r1-" + (nano ? "a" : "b").repeat(64);
   return {
-    model, route_id, release_id, family: "cohere_v2", engine: "audio.cpp", task: "asr", mode: "offline",
+    model, route_id, release_id, family: "cohere_asr2", engine: "audio.cpp", abi: "gguf", task: "asr", mode: "offline",
     profile_slug: "tcpp_cohere", profile_stage: "asr", profile_params: { session: {}, request: {} },
     running: true, usable: true, selectable: true, generation: "g1", backend: "cpu", planned_backend: "cpu",
-    packages: [{ unitId: model, route_id, release_id, variant: "q8_0", installed: true, selected: true, generation: "g1" }],
+    packages: [{ unitId: model, route_id, release_id, variant: "q8_0", installed: true, selected: true,
+      busy: false, generation: "g1" }],
   };
 }
 
 const refresh = vi.fn();
-function screen(row: EngineRoute, value: Start, onChange: (next: Start) => void) {
+function screen(row: EngineRoute, value: Start, onChange: (next: Start) => void, ...others: EngineRoute[]) {
   return <ListeningProfile value={value} onChange={onChange}
-    routes={{ rows: [row], legacy: [""], whisper: false, local: true, invalid: false, error: undefined, refresh }} />;
+    routes={{ rows: [row, ...others], legacy: [""], whisper: false, local: true, invalid: false, error: undefined, refresh }} />;
 }
 
 async function select(container: HTMLElement, label: string, value: string) {
@@ -80,13 +81,41 @@ it.each([false, true])("keeps the explicit language on reopening and never fills
   expect(change).toHaveBeenCalledTimes(2);
 });
 
+it("switches between models sharing a release without interpreting the route hash", async () => {
+  const full = route();
+  const nano = route(true);
+  full.route_id = full.packages[0].route_id = "r1-" + "a".repeat(64);
+  nano.route_id = nano.packages[0].route_id = "r1-" + "b".repeat(64);
+  const change = vi.fn<(value: Start) => void>();
+  const render = (value: Start) => screen(full, value, change, nano);
+  const { container, rerender } = await mount(render({ engine: "", lang: "auto" }));
+  for (const row of [nano, full]) {
+    await select(container, i18n.t("listen.engine"), row.route_id);
+    const value = change.mock.calls.at(-1)![0];
+    expect(value.profiles?.asr?.route_id).toBe(row.route_id);
+    await rerender(render(value));
+    expect(container.textContent).toContain(i18n.t(row === nano ? "tcppCohere.nano" : "tcppCohere.full"));
+    expect(container.textContent).not.toContain(i18n.t(row === nano ? "tcppCohere.full" : "tcppCohere.nano"));
+  }
+});
+
 it("rejects unknown releases, stages and stale package generations", async () => {
   const row = route();
   const value: Start = { engine: "", lang: "de", profiles: { asr: { route_id: row.route_id } } };
   const change = vi.fn();
   const { container, rerender } = await mount(screen(row, value, change));
   const pkg = row.packages[0];
+  const old = "c5ee570b152bafdede71a08da15a10526d889209";
   for (const changed of [
+    { ...row, release_id: old, packages: [{ ...pkg, release_id: old }] },
+    { ...row, model: route(true).model },
+    { ...row, model: "unknown", packages: [{ ...pkg, unitId: "unknown" }] },
+    { ...row, packages: [{ ...pkg, route_id: route(true).route_id }] },
+    { ...row, packages: [{ ...pkg, request: { seed: 1 } }] },
+    { ...row, profile_params: { session: { seed: { type: "integer" } }, request: {} } },
+    { ...row, abi: "other" },
+    { ...row, family: "cohere_v2" },
+    { ...row, mode: "streaming" },
     { ...row, release_id: "other", packages: [{ ...pkg, release_id: "other" }] },
     { ...row, profile_stage: "live" },
     { ...row, packages: [{ ...pkg, generation: "g2" }] },

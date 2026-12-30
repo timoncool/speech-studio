@@ -1,0 +1,80 @@
+{
+  "format": 1,
+  "stages": [
+    "asr",
+    "live"
+  ],
+  "files": [
+    {
+      "file_id": "nemotron-labs-unified-asr-0.6b-weights",
+      "url": "https://huggingface.co/handy-computer/nemotron-labs-unified-asr-0.6b-gguf/resolve/b4e9896606dea32ab54d35ad8751e54864fb1af2/nemotron-labs-unified-asr-0.6b-Q8_0.gguf",
+      "bytes": 740361088,
+      "sha256": "53af479a0b724cf53a4c60931bac1808f5cee6d3c0fe52bbd29a310ad8fd662c",
+      "marker": "nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-Q8_0.gguf",
+      "role": "weights",
+      "root": "models",
+      "path": "nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-Q8_0.gguf",
+      "extract": "none"
+    }
+  ],
+  "proofs": [
+    {
+      "file_id": "nemotron-labs-unified-asr-0.6b-weights",
+      "url": "https://huggingface.co/handy-computer/nemotron-labs-unified-asr-0.6b-gguf/resolve/b4e9896606dea32ab54d35ad8751e54864fb1af2/nemotron-labs-unified-asr-0.6b-Q8_0.gguf",
+      "bytes": 740361088,
+      "sha256": "53af479a0b724cf53a4c60931bac1808f5cee6d3c0fe52bbd29a310ad8fd662c",
+      "marker": "nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-Q8_0.gguf"
+    }
+  ],
+  "units": [
+    {
+      "unit_id": "nemotron-labs-unified-asr-0.6b",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "Nemotron Labs Unified ASR 0.6B Q8_0 · File and live speech recognition",
+        "ru": "Nemotron Labs Unified ASR 0.6B Q8_0 · Распознавание записей и живой речи",
+        "zh": "Nemotron Labs Unified ASR 0.6B Q8_0 · 文件与实时语音识别",
+        "es": "Nemotron Labs Unified ASR 0.6B Q8_0 · Transcripción de archivos y voz en directo",
+        "pt": "Nemotron Labs Unified ASR 0.6B Q8_0 · Transcrição de arquivos e fala ao vivo",
+        "fr": "Nemotron Labs Unified ASR 0.6B Q8_0 · Transcription de fichiers et de la parole en direct"
+      },
+      "releases": [
+        {
+          "release_id": "b4e9896606dea32ab54d35ad8751e54864fb1af2",
+          "version": "b4e98966",
+          "order": 1,
+          "protocol": "nemotron-labs-unified-asr-0.6b",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "nemotron-labs-unified-asr-0.6b-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "bindings": [
+    {
+      "platform": "all",
+      "id": "nemotron-labs-unified-asr-0.6b",
+      "alias": "nemotron-labs-unified-asr-0.6b",
+      "dest_rel": "models/nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-Q8_0.gguf",
+      "unit_id": "nemotron-labs-unified-asr-0.6b",
+      "release_id": "b4e9896606dea32ab54d35ad8751e54864fb1af2",
+      "variant": "q8_0",
+      "file_id": "nemotron-labs-unified-asr-0.6b-weights"
+    }
+  ]
+}

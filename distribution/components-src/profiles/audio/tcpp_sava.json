@@ -1,0 +1,79 @@
+{
+  "format": 1,
+  "stages": [
+    "live"
+  ],
+  "files": [
+    {
+      "file_id": "tcpp_sava-weights",
+      "url": "https://huggingface.co/handy-computer/sava-gguf/resolve/14148ff23a26fb049b8491388b9b23c3ddd05834/sava-F16.gguf",
+      "bytes": 51863008,
+      "sha256": "55bd69f2f70d6636911bda005337cecd2652d7ba83deb28c26e694806755b1a6",
+      "marker": "sava/sava-F16.gguf",
+      "role": "weights",
+      "root": "models",
+      "path": "sava/sava-F16.gguf",
+      "extract": "none"
+    }
+  ],
+  "proofs": [
+    {
+      "file_id": "tcpp_sava-weights",
+      "url": "https://huggingface.co/handy-computer/sava-gguf/resolve/14148ff23a26fb049b8491388b9b23c3ddd05834/sava-F16.gguf",
+      "bytes": 51863008,
+      "sha256": "55bd69f2f70d6636911bda005337cecd2652d7ba83deb28c26e694806755b1a6",
+      "marker": "sava/sava-F16.gguf"
+    }
+  ],
+  "units": [
+    {
+      "unit_id": "tcpp_sava",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "SAVA F16 · Speech and end-of-turn detection",
+        "ru": "SAVA F16 · Определение речи и конца реплики",
+        "zh": "SAVA F16 · 语音和话轮结束检测",
+        "es": "SAVA F16 · Detección del habla y del final de turno",
+        "pt": "SAVA F16 · Detecção de fala e de fim de turno",
+        "fr": "SAVA F16 · Détection de la parole et de la fin de réplique"
+      },
+      "releases": [
+        {
+          "release_id": "14148ff23a26fb049b8491388b9b23c3ddd05834",
+          "version": "14148ff2",
+          "order": 1,
+          "protocol": "sava",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "f16",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "tcpp_sava-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "bindings": [
+    {
+      "platform": "all",
+      "id": "tcpp_sava",
+      "alias": "tcpp_sava",
+      "dest_rel": "models/sava/sava-F16.gguf",
+      "unit_id": "tcpp_sava",
+      "release_id": "14148ff23a26fb049b8491388b9b23c3ddd05834",
+      "variant": "f16",
+      "file_id": "tcpp_sava-weights"
+    }
+  ]
+}

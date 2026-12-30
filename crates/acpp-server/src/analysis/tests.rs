@@ -166,6 +166,142 @@ fn frames(start: usize, valid: usize, probabilities: &[f32]) -> Value {
     json!({"sample_rate":16000,"hop_samples":512,"start_sample":start,"valid_samples":valid,"probabilities":probabilities})
 }
 
+fn sava_config() -> ServerConfig {
+    let mut entry = crate::ModelEntry::silero_vad("sava", std::path::Path::new("test.gguf"));
+    entry.family = "sava".into();
+    entry.task = "turn".into();
+    ServerConfig {
+        exe: Default::default(), backend: crate::Backend::Cpu, device: 0, threads: 1,
+        models: vec![entry], data_dir: Default::default(), log: false,
+    }
+}
+
+fn sava_reply(samples: u64, first: u64, speech_first: u64, turn: &[f64], speech: &[f64], last: f64) -> Value {
+    json!({
+        "schema":"sava.v1", "sample_rate":16000, "hop_samples":640, "speech_lookahead_frames":3,
+        "input_samples":samples, "first_frame":first, "speech_first_frame":speech_first,
+        "turn":turn, "speech":speech, "probability":last, "complete":last > 0.5
+    })
+}
+
+#[test]
+fn eng_routes_sava_wire_requires_unique_streaming_turn_model() {
+    for field in ["missing", "duplicate", "id", "family", "task", "mode"] {
+        let mut config = sava_config();
+        match field {
+            "missing" => config.models.clear(),
+            "duplicate" => config.models.push(config.models[0].clone()),
+            "id" => config.models[0].id = "other".into(),
+            "family" => config.models[0].family = "smart_turn".into(),
+            "task" => config.models[0].task = "vad".into(),
+            "mode" => config.models[0].mode = Mode::Offline,
+            _ => unreachable!(),
+        }
+        let id = if field == "id" { "other" } else { "sava" };
+        assert!(matches!(SavaStream::new("", &config, id), Err(AcppError::Protocol(_))), "{field}");
+    }
+}
+
+#[test]
+fn eng_routes_sava_wire_independent_clocks_and_flush() {
+    let (base, worker) = serve(vec![
+        sava_reply(639, 0, 0, &[], &[], 0.0),
+        sava_reply(1920, 0, 0, &[0.0, 1.0, 0.5], &[], 0.5),
+        sava_reply(2561, 3, 0, &[0.75], &[0.1], 0.75),
+        sava_reply(3200, 4, 1, &[0.8], &[0.2], 0.8),
+        sava_reply(3200, 5, 2, &[], &[0.3, 0.4, 0.5], 0.8),
+        sava_reply(641, 0, 0, &[0.7, 0.2], &[0.0, 1.0], 0.2),
+    ], None);
+    let cancel = AtomicBool::new(false);
+    let mut stream = SavaStream::new(&base, &sava_config(), "sava").unwrap();
+    let empty = stream.push(&[0.125; 639], false, &cancel).unwrap();
+    assert!(empty.turn.is_empty() && empty.speech.is_empty());
+    let early = stream.push(&[-0.25; 1281], false, &cancel).unwrap();
+    assert_eq!(early.turn, [0.0, 1.0, 0.5]);
+    assert!(early.speech.is_empty());
+    assert_eq!(stream.push(&[0.; 641], false, &cancel).unwrap(), SavaFrames {
+        first_frame: 3, speech_first_frame: 0, turn: vec![0.75], speech: vec![0.1],
+    });
+    let next = stream.push(&[0.; 639], false, &cancel).unwrap();
+    assert_eq!((next.first_frame, next.speech_first_frame), (4, 1));
+    assert_eq!(stream.push(&[], true, &cancel).unwrap(), SavaFrames {
+        first_frame: 5, speech_first_frame: 2, turn: vec![], speech: vec![0.3, 0.4, 0.5],
+    });
+    assert!(stream.push(&[], true, &cancel).is_err());
+    drop(stream);
+    let mut single = SavaStream::new(&base, &sava_config(), "sava").unwrap();
+    assert_eq!(single.push(&[0.; 641], true, &cancel).unwrap(), SavaFrames {
+        first_frame: 0, speech_first_frame: 0, turn: vec![0.7, 0.2], speech: vec![0.0, 1.0],
+    });
+    let requests = worker.join().unwrap();
+    for (i, request) in requests.iter().enumerate() {
+        assert_eq!(request.path, "/v1/audio/vad");
+        assert_eq!(request.fields["model"], "sava");
+        assert_eq!(request.fields.get("reset").map(String::as_str), matches!(i, 0 | 5).then_some("true"));
+        assert_eq!(request.fields.get("flush").map(String::as_str), (i >= 4).then_some("true"));
+        assert_eq!(request.fields["stream_id"] == requests[0].fields["stream_id"], i < 5);
+        assert_eq!(request.samples.len(), [639, 1281, 641, 639, 0, 641][i]);
+    }
+    assert_eq!(requests[1].samples, vec![-0.25; 1281]);
+}
+
+#[test]
+fn eng_routes_sava_wire_bad_flush_is_terminal_and_cancels() {
+    for (key, value) in [
+        ("schema", json!("sava.v2")), ("sample_rate", json!(8000)), ("hop_samples", json!(512)),
+        ("speech_lookahead_frames", json!(2)), ("input_samples", json!(1280)),
+        ("first_frame", json!(u64::MAX)), ("speech_first_frame", json!(3)),
+        ("speech", json!([0.2])), ("turn", json!([0.5, 0.5])),
+        ("speech", json!([0.1, 1.000000001])), ("turn", json!([-0.01])),
+        ("probability", json!(0.500000001)), ("complete", json!(true)),
+        ("turn", Value::Null), ("padding", json!("x".repeat(2048))),
+    ] {
+        let mut bad = sava_reply(641, 1, 0, &[0.5], &[0.1, 0.2], 0.5);
+        bad[key] = value;
+        let (base, worker) = serve(vec![
+            sava_reply(641, 0, 0, &[0.9], &[], 0.9), bad, json!({"cancelled":true}),
+        ], None);
+        let mut stream = SavaStream::new(&base, &sava_config(), "sava").unwrap();
+        let cancel = AtomicBool::new(false);
+        stream.push(&[0.; 641], false, &cancel).unwrap();
+        assert!(matches!(stream.push(&[], true, &cancel), Err(AcppError::Protocol(_))), "{key}");
+        assert!(stream.push(&[], false, &cancel).is_err());
+        let requests = worker.join().unwrap();
+        assert_eq!(requests[2].fields["cancel"], "true");
+        assert_eq!(requests[2].fields["stream_id"], requests[0].fields["stream_id"]);
+    }
+}
+
+#[test]
+fn eng_routes_sava_wire_drop_cancel_invalid_pcm_and_stalled_read() {
+    for case in ["drop", "cancel", "invalid", "stall"] {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let reply = if case == "stall" { Value::Null } else { sava_reply(1, 0, 0, &[], &[], 0.0) };
+        let (base, worker) = serve(vec![reply, json!({"cancelled":true})], Some(cancel.clone()));
+        let mut stream = SavaStream::new(&base, &sava_config(), "sava").unwrap();
+        let start = Instant::now();
+        let result = stream.push(&[0.1], false, &cancel);
+        if case == "stall" {
+            assert!(matches!(result, Err(AcppError::Cancelled)));
+            assert!(start.elapsed() < Duration::from_secs(2));
+        } else {
+            result.unwrap();
+            if case == "cancel" {
+                cancel.store(true, Ordering::SeqCst);
+                assert!(matches!(stream.push(&[], true, &cancel), Err(AcppError::Cancelled)));
+            } else if case == "invalid" {
+                assert!(matches!(stream.push(&[f32::NAN], false, &cancel), Err(AcppError::Input { .. })));
+            }
+        }
+        drop(stream);
+        let requests = worker.join().unwrap();
+        assert_eq!(requests[1].fields["cancel"], "true");
+        assert_eq!(requests[1].fields["model"], "sava");
+        assert_eq!(requests[1].fields["stream_id"], requests[0].fields["stream_id"]);
+        assert!(requests[1].samples.is_empty());
+    }
+}
+
 #[test]
 fn continuous_vad_tracks_unreported_samples_and_flushes_once() {
     let (base, worker) = serve(vec![

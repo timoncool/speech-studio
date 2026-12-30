@@ -31,12 +31,10 @@ seed_vc	audio	vc
 sidon	audio	ops
 spk	analysis	asr
 tcpp_cohere	audio	asr
-tcpp_diar	audio	asr
-tcpp_giga	audio	asr
 tcpp_sava	audio	live
-tcpp_turn	audio	live
+tcpp_turn	analysis	live
 tcpp_unified	audio	asr,live
-tcpp_vocab	-	asr
+tcpp_vocab	analysis	asr
 tinyasr	-	asr,live
 voca	audio	tts
 voxtream	audio	tts

@@ -592,7 +592,9 @@ impl JobSnapshot {
 
     pub(crate) fn same_live_plan(&self, previous: &Self, model: &str, backend: &str) -> Result<bool> {
         let (id, family, task, mode) = crate::components::capabilities::audio_specs().into_iter()
-            .find(|spec| spec.0 == model).context("model_missing")?;
+            .find(|spec| spec.0 == model)
+            .or_else(|| profiles::analysis::asset(model).map(|a| (a.route.model, a.route.family, a.route.task, a.route.mode)))
+            .context("model_missing")?;
         let route = profiles::route_id(&serde_json::json!({"engine":"audio.cpp", "family":family,
             "task":task, "mode":mode, "model":id, "planned_backend":backend}));
         Ok(self.audio_assignment(&route)?.map(Assignment::plan_id)

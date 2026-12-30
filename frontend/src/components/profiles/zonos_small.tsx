@@ -22,7 +22,7 @@ export const { identity, Renderer }: ProfileModule = {
       {(["session", "request"] as const).map(scope =>
         (Object.keys(rules[scope]) as (keyof typeof parameters)[]).map(key => {
           const rule = rules[scope][key];
-          if (!rule || key === "language") return null;
+          if (!rule || rule.type === "array" || key === "language") return null;
           const value = (scope === "session" ? session : request)[key];
           const conflict = key === "pauses" && request.speaker_labels === true
             || key === "speaker_labels" && request.pauses === true;

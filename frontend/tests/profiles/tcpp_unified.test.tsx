@@ -3,6 +3,7 @@ import { act } from "react";
 import { expect, it, vi } from "vitest";
 import { mount } from "../support/mounted";
 import ProfileSlot from "../../src/components/ProfileSlot";
+import { Renderer } from "../../src/components/profiles/tcpp_unified";
 import ListeningProfile from "../../src/components/listening/ListeningProfile";
 import i18n from "../../src/lib/i18n";
 import { liveBinding } from "../../src/lib/liveModel";
@@ -91,6 +92,66 @@ it("changes only session lookahead, restores saved settings after cancellation a
   await rerender(slot({ ...initial, session: { [key]: 161 } }));
   expect(field()).toBeNull();
   expect(container.querySelector('[role="alert"]')?.textContent).toBe(i18n.t("speech.engineUnavailable"));
+});
+
+it("shows times, explains the tradeoff on focus and resets only an explicit choice", async () => {
+  const row = route(true);
+  const onChange = vi.fn().mockReturnValue(false);
+  const screen = (session: ProfileSelection["session"], allowed = true) =>
+    <Renderer stage="live" route_id={row.route_id} release_id={revision} rules={row.profile_params}
+      session={session} request={{}} allowed={allowed} onChange={onChange} />;
+  const { container, rerender } = await mount(screen({}));
+  const field = container.querySelector("select")!;
+  const reset = container.querySelector("button")!;
+  const format = new Intl.NumberFormat(i18n.language, { style: "unit", unit: "millisecond" });
+  expect(Array.from(field.options, option => option.text)).toEqual(
+    [160, 240, 320, 560, 1120, 2080].map(ms => format.format(ms)));
+  expect(reset.disabled).toBe(true);
+  const hint = container.querySelector<HTMLElement>('[role="button"]')!;
+  await act(async () => hint.focus());
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(i18n.t("unified.context"));
+  await act(async () => field.focus());
+  expect(onChange).not.toHaveBeenCalled();
+  await select(field, "160");
+  expect(onChange).toHaveBeenCalledWith("session", key, 160);
+  expect(field.value).toBe("2080");
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(i18n.t("unified.rejected"));
+  await rerender(screen({ [key]: 2080 }, false));
+  expect(reset.disabled).toBe(true);
+  await act(async () => reset.click());
+  expect(onChange).toHaveBeenCalledTimes(1);
+  await rerender(screen({ [key]: 2080 }));
+  await act(async () => reset.click());
+  expect(onChange).toHaveBeenLastCalledWith("session", key, undefined);
+  expect(container.querySelector('[role="alert"]')).not.toBeNull();
+  onChange.mockReturnValue(true);
+  await act(async () => reset.click());
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("keeps file recognition read-only and rejects incompatible rules or settings", async () => {
+  const file = route(false);
+  const live = route(true);
+  const onChange = vi.fn();
+  const screen = (row: ReturnType<typeof route>, rules: ModelRoute["profile_params"] = row.profile_params, session = {}, request = {}) =>
+    <Renderer stage={row.profile_stage} route_id={row.route_id} release_id={revision} rules={rules}
+      session={session} request={request} allowed onChange={onChange} />;
+  const { container, rerender } = await mount(screen(file));
+  expect(container.textContent).toContain(i18n.t("unified.file", { seconds: (120).toLocaleString(i18n.language) }));
+  expect(container.querySelector("select, input, button")).toBeNull();
+  for (const invalid of [
+    screen(file, live.profile_params), screen(live, file.profile_params),
+    screen(live, { session: { [key]: { type: "integer", enum: [160, 240, 320, 560, 1120, 1120] } }, request: {} }),
+    screen(live, { ...live.profile_params, request: { seed: { type: "integer" } } }),
+    screen(live, live.profile_params, { [key]: "160" }),
+    screen(live, live.profile_params, { seed: 1 }),
+    screen(live, live.profile_params, {}, { [key]: 160 }),
+  ]) {
+    await rerender(invalid);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(i18n.t("speech.engineUnavailable"));
+    expect(container.querySelector("select, input, button")).toBeNull();
+  }
+  expect(onChange).not.toHaveBeenCalled();
 });
 
 it("rejects a switched or absent target and a stale package on the same backend", () => {

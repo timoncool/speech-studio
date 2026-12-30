@@ -2,9 +2,9 @@ import { ApiError, postCoded, type SetupStatus } from "./api";
 import type { Release } from "./componentUpdates";
 import type { FunctionComponent } from "react";
 
-export type Fields = Record<string, boolean | number | string>;
+export type Fields = Record<string, boolean | number | string | string[]>;
 export type ProfileSelection = { route_id: string; session: Fields; request: Fields };
-export type Rule = { type: "boolean" } | { type: "string"; enum: string[]; text?: boolean }
+export type Rule = { type: "array"; items: { type: "string" } } | { type: "boolean" } | { type: "string"; enum: string[]; text?: boolean }
   | { type: "integer" | "number"; enum?: number[]; minimum?: number; maximum?: number };
 export type Scope = "session" | "request";
 export type Target = {
@@ -13,12 +13,15 @@ export type Target = {
   requiredBytes: number | null; availableBytes: number | null; build?: string;
 };
 export type Package = Partial<ProfileSelection> & {
+  unitSelected?: boolean;
   unitId: string; release_id: string; variant: string; generation: string; installed: boolean; selected: boolean;
   busy: boolean; targetId?: string | null; revision?: string | null; downloadBytes: number; restartRequired?: boolean;
   files: { fileId: string; role?: string; bytes: number; missing: boolean }[];
   package: null | Pick<Release, "unitId" | "releaseId" | "variant" | "digest"> & { action: string; offline: boolean };
 };
 export type ModelRoute = {
+  analysisProfile?: boolean; canActivate?: boolean;
+  abi?: string | null;
   family?: string;
   live_stage?: string | null; live_reason?: string | null;
   profile_slug?: string; profile_stage?: ProfileStage; usable?: boolean; schema?: number;
@@ -41,6 +44,9 @@ const size = (n: number) => Number.isSafeInteger(n) && n >= 0;
 const stages = ["tts", "asr", "live", "ops", "vc", "duplex"] as const;
 export type ProfileStage = typeof stages[number];
 export const parameters = {
+  vocabulary: "tcppVocabulary.title", "parakeet.lookahead_ms": "unified.lookahead",
+  latency_profile: "nemoDiar.latency", pre_encode_block_frames: "nemoDiar.block",
+  graph_arena_mb: "nemoDiar.graph", weight_context_mb: "nemoDiar.weight", speaker_threshold: "nemoDiar.threshold",
   audio_chunk_overlap_sec: "deformer.overlap",
   voice_cache_slots: "zonosSmall.cache", instruction: "zonosSmall.instruction",
   reference_text: "zonosSmall.reference", pauses: "zonosSmall.pauses", headroom_db: "zonosSmall.headroom",
@@ -56,6 +62,7 @@ export const parameters = {
 } as const;
 type Parameter = keyof typeof parameters;
 export type ProfileProps = Readonly<{
+  model?: string;
   unavailableModel?: string;
   route_id: string; release_id: string; stage: ProfileStage; allowed: boolean;
   session: Readonly<Partial<Record<Parameter, Fields[string]>>>;
@@ -122,10 +129,24 @@ function profileRules(route: ModelRoute) {
   }
   function include(scope: Scope, key: Parameter, type: Rule["type"]) {
     const rule = route.profile_params?.[scope]?.[key];
-    if (rule?.type === "number" && (key === "duration_sec" || key === "audio_chunk_overlap_sec") !== (rule.minimum === 0)) return;
+    if (rule?.type === "number" && (key === "duration_sec" || key === "audio_chunk_overlap_sec" || key === "speaker_threshold") !== (rule.minimum === 0)) return;
     if (key === "audio_chunk_duration_sec" && route.profile_slug !== "sidon"
       && rule?.type === "number" && rule.maximum === 120) return;
+    if (rule?.type === "string" && key === "audio_chunk_mode" && !rule.enum?.every(choice => choice === "auto" || choice === "vad")) return;
     if (rule?.type === type && validRule(rule)) rules[scope][key] = rule;
+  }
+  if (route.profile_slug === "tcpp_unified" && stage === "live" && task === "asr" && mode === "streaming") {
+    include("session", "parakeet.lookahead_ms", "integer");
+  }
+  if (route.profile_slug === "delta_nemo_diar" && stage === "asr" && task === "diar" && mode === "offline") {
+    include("session", "latency_profile", "string");
+    include("session", "graph_arena_mb", "integer");
+    include("session", "pre_encode_block_frames", "integer");
+    include("session", "weight_context_mb", "integer");
+    include("request", "speaker_threshold", "number");
+  }
+  if (route.profile_slug === "tcpp_vocab" && task === "asr" && stage === "asr" && mode === "offline") {
+    include("request", "vocabulary", "array");
   }
   if (route.profile_slug === "sidon" && stage === "ops") {
     include("request", "audio_chunk_duration_sec", "number");
@@ -160,6 +181,7 @@ function profileRules(route: ModelRoute) {
 }
 
 export type ProfileBinding = Readonly<{
+  model?: string;
   Renderer: ProfileModule["Renderer"]; stage: ProfileStage; route_id: string; release_id: string;
   rules: ModelRoute["profile_params"];
 }>;
@@ -282,10 +304,31 @@ export function unavailableProfile(route: ModelRoute, registry = profileRegistry
     ? { Renderer: mod.Renderer, stage, model: route.model } : null;
 }
 
+export const cohereRelease = "0dc9c9307387635eb7731ae879671026c6994824";
+export const smartTurnRelease = "73ce4162f6cce370dd533c6782b772135c1b2a8e";
+
 export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Package, stage: ProfileStage | undefined,
   registry = profileRegistry): ProfileBinding | null {
   if (fluid(route) || isGradium(route) || dramaNv(route)) return null;
   const { profile_slug: slug, task, mode } = route;
+  const cohere = slug === "tcpp_cohere";
+  if (cohere || slug === "tcpp_turn") {
+    if (route.engine !== "audio.cpp" || route.abi !== "gguf" || mode !== "offline"
+      || !/^r1-[a-f0-9]{64}$/.test(route.route_id) || pkg.unitId !== route.model
+      || !pkg.selected || pkg.busy || pkg.restartRequired || route.restartRequired || route.runningReason
+      || route.packages.filter(p => p.selected).length !== 1
+      || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
+      || (pkg.revision ?? null) !== (route.revision ?? null)
+      || [route.profile_params?.session, route.profile_params?.request, pkg.session, pkg.request].some(
+        fields => fields !== undefined && (!fields || typeof fields !== "object" || Array.isArray(fields)
+          || Object.keys(fields).length))) return null;
+    if (cohere) {
+      if (task !== "asr" || route.family !== "cohere_asr2"
+        || !["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"].includes(route.model)
+        || pkg.variant !== "q8_0" || pkg.release_id !== cohereRelease) return null;
+    } else if (task !== "turn" || route.family !== "smart_turn" || route.model !== "smart-turn"
+      || route.live_reason || pkg.variant !== "f32" || pkg.release_id !== smartTurnRelease) return null;
+  }
   if (isVoxtream(route)) return null;
   if (slug === "neutts" || route.family === "neutts_mini" || pkg.unitId === "neutts_mini_q8_0") return null;
   const small = slug === "zonos_small";
@@ -417,7 +460,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || routes.filter(r => r.route_id === route.route_id).length !== 1
     || route.packages.filter(p => p.release_id === pkg.release_id).length !== 1
     || routes.filter(r => r.profile_slug === slug && r.profile_stage === stage
-      && (!listening || r.task === task) && (!(beat || giga || sidon || instruments || small) || r.model === route.model)).length !== 1
+      && (!listening || r.task === task) && (!(beat || giga || sidon || instruments || small || cohere) || r.model === route.model)).length !== 1
     || route.selectable !== true || route.running !== true || route.usable !== true
     || !id(route.backend) || route.backend !== route.planned_backend || route.selection_reason
     || route.reason || route.packageReason || route.identity_reason || targetProblem(route)
@@ -426,7 +469,8 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || (route.runningReleaseId != null && route.runningReleaseId !== pkg.release_id)) return null;
   const mod = registry(slug);
   if (!mod || mod.identity.slug !== slug || !mod.identity.stages.includes(stage)) return null;
-  return { Renderer: mod.Renderer, stage, route_id: route.route_id, release_id: pkg.release_id, rules: profileRules(route) };
+  return { Renderer: mod.Renderer, stage, model: route.model, route_id: route.route_id,
+    release_id: pkg.release_id, rules: profileRules(route) };
 }
 function isGradium(route: ModelRoute) {
   return route.family === "gradium_phonon" || route.profile_slug === "gradium"
@@ -501,7 +545,12 @@ export function matchRelease(r: ModelRoute, p: Package, releases?: Release[]) {
   return row;
 }
 
+const diarLatency = ["very_high", "low", "very_low", "ultra_low", "asr_la0", "asr_la3", "asr_la6", "asr_la13"];
+
 export function validRule(rule: Rule) {
+  if (rule?.type === "array") return rule.items?.type === "string" && Object.keys(rule).length === 2 && Object.keys(rule.items).length === 1;
+  if (rule?.type === "string" && !rule.text && Array.isArray(rule.enum) && rule.enum.length === diarLatency.length
+    && diarLatency.every((latency, i) => latency === rule.enum[i])) return true;
   if (rule?.type === "string" && rule.text === true) return Array.isArray(rule.enum) && rule.enum.length === 0;
   if (rule?.type === "string") return Array.isArray(rule.enum) && rule.enum.length > 0
     && rule.enum.every(value => value === "auto" || value === "vad");
@@ -519,6 +568,7 @@ export function validRule(rule: Rule) {
 export function validValue(rule: Rule, v: Fields[string], draft = false) {
   if (draft && rule?.type === "string") return typeof v === "string" && rule.enum.includes(v);
   if (!validRule(rule)) return false;
+  if (rule.type === "array") return Array.isArray(v) && v.every(term => typeof term === "string" && !!term.trim() && !/[\r\n\0]/.test(term));
   if (rule.type === "boolean") return typeof v === "boolean";
   if (rule.type === "string") return typeof v === "string" && (rule.text ? !v.includes("\0") : rule.enum.includes(v));
   if (rule.type === "number") return typeof v === "number" && Number.isFinite(v) && v >= rule.minimum!
@@ -527,12 +577,23 @@ export function validValue(rule: Rule, v: Fields[string], draft = false) {
 }
 
 export function sameFields(a: Fields, b: Fields) {
-  return !!b && Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v);
+  return !!b && Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => {
+    const other = b[k];
+    return v === other || (Array.isArray(v) && Array.isArray(other) && v.length === other.length && v.every((term, i) => term === other[i]));
+  });
 }
 
 type Receipt = ProfileSelection & Pick<Package, "release_id" | "variant" | "generation" | "unitId" | "selected" | "targetId" | "revision">
   & { planId?: string; plannedTargetId?: string; reason?: string; restartRequired?: boolean };
 export async function selectProfile(r: ModelRoute, p: Package, values: ProfileSelection, plan?: Receipt) {
+  // A recognition vocabulary is private to a document. Package activation never receives it.
+  if (Object.hasOwn(values.request, "vocabulary") || Object.hasOwn(values.session, "vocabulary")) {
+    throw new ApiError("invalid_parameter", "");
+  }
+  if ((r.profile_slug === "tcpp_cohere" || r.profile_slug === "tcpp_turn")
+    && (values.route_id !== r.route_id || Object.keys(values.session).length || Object.keys(values.request).length)) {
+    throw new ApiError("invalid_parameter", "");
+  }
   if (r.profile_slug === "sidon") {
     const duration = values.request.audio_chunk_duration_sec ?? 30;
     const overlap = values.request.audio_chunk_overlap_sec ?? 5;

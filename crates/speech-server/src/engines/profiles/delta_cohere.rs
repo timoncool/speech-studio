@@ -1,8 +1,7 @@
 use super::slots;
 
 pub(super) fn register() -> Vec<slots::Registration> {
-    // A registration claims the whole route, including existing Turbo projects.
-    // Neither the reference spec nor a candidate GGUF is an approved release.
+    // The two pinned offline routes belong exclusively to tcpp_cohere.
     Vec::new()
 }
 
@@ -28,8 +27,14 @@ mod tests {
     }
 
     #[test]
-    fn advertised_partial_results_do_not_authorize_a_live_session() {
-        let (row, choice) = probe("cohere_asr2", "cohere_transcribe_2_nano_q8_0", "asr", Mode::Streaming);
+    fn eng_routes_cohere_advertised_partial_results_do_not_authorize_a_live_session() {
+        for model in ["cohere_transcribe_2_nano_q8_0", "cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"] {
+            reject_live(model);
+        }
+    }
+
+    fn reject_live(model: &str) {
+        let (row, choice) = probe("cohere_asr2", model, "asr", Mode::Streaming);
         assert!(row["live_stage"].is_null());
         assert_eq!(row["live_reason"], "missing_contract");
         assert_eq!(row["profile_params"]["request"], json!({}));
@@ -37,11 +42,13 @@ mod tests {
         assert!(matches!(LiveProfile::default().handler(&routes, &choice.route_id, "asr"),
             Err(reason) if reason == "missing_contract"));
         assert!(slots::resolve::<slots::Live>("delta_cohere", &routes, &choice, None).unwrap().is_none());
+        assert!(slots::resolve::<slots::Live>("tcpp_cohere", &routes, &choice, None).unwrap().is_none());
     }
 
     #[test]
     fn candidate_weights_do_not_bind_as_recognition_or_alignment() {
         for (family, model) in [("cohere_asr2", "cohere_transcribe_2_q8_0"),
+            ("cohere_asr2", "cohere_transcribe_2_nano_q8_0"),
             ("crisperwhisper", "crisperwhisper_2_large_q8_0")] {
             for task in ["asr", "align"] {
                 let (row, choice) = probe(family, model, task, Mode::Offline);

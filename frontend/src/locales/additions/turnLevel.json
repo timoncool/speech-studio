@@ -1,0 +1,65 @@
+{
+  "en": {
+    "turnLevel": {
+      "label": "End-of-turn threshold (%)",
+      "hint": "A higher threshold makes Smart Turn and SAVA less likely to cut you off mid-thought, but you may wait longer for a reply. It does not change the pause timer.",
+      "reset": "Reset to {{value}}",
+      "invalid": "Enter a whole number from 0 to 100.",
+      "retry": "Retry"
+    }
+  },
+  "ru": {
+    "turnLevel": {
+      "label": "Порог окончания реплики (%)",
+      "hint": "Чем выше порог, тем реже Smart Turn и SAVA принимают паузу за конец мысли, но тем дольше можно ждать ответа. Порог не меняет таймер паузы.",
+      "reset": "Сбросить до {{value}}",
+      "invalid": "Введите целое число от 0 до 100.",
+      "retry": "Повторить"
+    }
+  },
+  "zh": {
+    "turnLevel": {
+      "label": "发言结束阈值（%）",
+      "hint": "阈值越高，Smart Turn 和 SAVA 就越不容易在你还没说完时打断你，但等待回复的时间可能会更长。此设置不会改变停顿计时器。",
+      "reset": "重置为 {{value}}",
+      "invalid": "请输入 0 到 100 之间的整数。",
+      "retry": "重试"
+    }
+  },
+  "es": {
+    "turnLevel": {
+      "label": "Umbral de fin de turno (%)",
+      "hint": "Con un umbral más alto, es menos probable que Smart Turn y SAVA te interrumpan antes de que termines la idea, pero la respuesta puede tardar más. El temporizador de pausa no cambia.",
+      "reset": "Restablecer al {{value}}",
+      "invalid": "Introduce un número entero del 0 al 100.",
+      "retry": "Reintentar"
+    }
+  },
+  "pt": {
+    "turnLevel": {
+      "label": "Limiar de fim de fala (%)",
+      "hint": "Quanto maior o limiar, menor a chance de o Smart Turn e o SAVA interromperem seu raciocínio, mas a resposta pode demorar mais. O temporizador de pausa não muda.",
+      "reset": "Redefinir para {{value}}",
+      "invalid": "Digite um número inteiro de 0 a 100.",
+      "retry": "Tentar novamente"
+    }
+  },
+  "fr": {
+    "turnLevel": {
+      "label": "Seuil de fin de parole (%)",
+      "hint": "Plus le seuil est élevé, moins Smart Turn et SAVA risquent de vous couper la parole, mais la réponse peut prendre plus de temps. Le délai du minuteur de pause ne change pas.",
+      "reset": "Rétablir à {{value}}",
+      "invalid": "Saisissez un nombre entier de 0 à 100.",
+      "retry": "Réessayer"
+    }
+  },
+  "tr": {
+    "turnLevel": {
+      "label": "Söz bitiş eşiği (%)",
+      "hint": "Eşik yükseldikçe Smart Turn ve SAVA'nın sözünüzü yarıda kesme olasılığı azalır, ancak yanıtı daha uzun süre bekleyebilirsiniz. Bu ayar duraklama zamanlayıcısını değiştirmez.",
+      "reset": "{{value}} değerine sıfırla",
+      "invalid": "0 ile 100 arasında bir tam sayı girin.",
+      "retry": "Yeniden dene"
+    }
+  }
+}

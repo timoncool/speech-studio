@@ -10,7 +10,7 @@ pub(crate) mod targets;
 #[cfg(test)]
 mod tests;
 
-// Source inventory, not installation records: audio.cpp e222e264 (189 JSON model_specs plus the
+// Source inventory, not installation records: audio.cpp 7ec2ef77 (190 JSON model_specs plus the
 // two natively registered Speech analysis families in CMakeLists.txt), transcribe.cpp 490110a7.
 const AUDIO: &[&str] = &[
     "ace_music", "ace_step", "amphionlive_9b_fp8", "apollo", "ast_audioset", "audio8_asr",
@@ -37,7 +37,7 @@ const AUDIO: &[&str] = &[
     "overtone", "owsm", "owsm_ctc", "parakeet_tdt", "personaplex", "phonon2_asr", "piper_tts",
     "plapre", "pocket_tts", "pocket_tts_small", "pulsevad", "qwen3_asr", "qwen3_forced_aligner",
     "qwen3_tts", "qwen_audio_jev", "realtime_reuse", "redimnet", "reuse", "reverb", "rosvot",
-    "rvc", "sam_audio", "samsone", "sanotts", "seed_vc", "sense_asr", "sheetsage2",
+    "rvc", "sam_audio", "samsone", "sanotts", "sava", "seed_vc", "sense_asr", "sheetsage2",
     "sherpa_kws", "sidon", "silero_vad", "smart_turn", "soprano_tts", "sopro_tts",
     "sortformer_diar", "sortformer_diar_v2", "soulx_flashhead", "soulx_singer", "stable_audio",
     "supertonic", "talkinghead", "tf_gridnet", "tiny_voca", "tinyasr", "tone_color_vc",
@@ -136,7 +136,7 @@ fn observe(root: &Path, build: Build, allow_live_probe: bool) -> Check<Observati
     let (health, models) = tokio::runtime::Handle::current().block_on(async {
         tokio::time::timeout(Duration::from_millis(180), async {
             let health = read_json(&client, port, "health").await?;
-            let models = read_json(&client, port, "v1/models?include_spec=true&include_params=true").await?;
+            let models = read_json(&client, port, "v1/models?include_spec=true&include_params=true&include_session_params=true").await?;
             Ok::<_, &'static str>((health, models))
         }).await.map_err(|_| "timeout")?
     })?;
@@ -212,14 +212,36 @@ fn parameters(entry: &ModelEntry, observation: &Observation) -> Check<(Vec<Strin
     }
     let mut session = Vec::<String>::new();
     let mut request = Vec::new();
+    // New servers return unqualified session keys, separately from request options.
+    // Do not grant a session capability just because a request uses the same word.
+    let split = model.get("session_params").is_some();
+    if split {
+        for param in model["session_params"].as_array().ok_or("unknown_schema")? {
+            let name = param["name"].as_str().filter(|s| !s.is_empty()).ok_or("unknown_schema")?;
+            let family = entry.family.as_str();
+            let key = match (family, name) {
+                ("audio8_tts", "incremental_streaming") => name.to_owned(),
+                ("gigaam_asr", "future_context_ms" | "vad_model_path")
+                | ("nemotron_3_diar", "pre_encode_block_frames" | "graph_arena_mb" | "weight_context_mb" | "latency_profile")
+                | ("parakeet_tdt", "offline_mode")
+                | ("qwen3_tts", "perf_mode" | "voice_prompt_cache_slots") => format!("{family}.{name}"),
+                _ => continue,
+            };
+            if session.contains(&key) { return Err("unknown_schema"); }
+            session.push(key);
+        }
+    }
     for param in model["params"].as_array().ok_or("unknown_schema")? {
         let name = param["name"].as_str().filter(|s| !s.is_empty()).ok_or("unknown_schema")?;
         let group = match (entry.family.as_str(), name) {
             ("audio8_tts", "incremental_streaming") | ("qwen3_tts", "qwen3_tts.perf_mode"
                 | "qwen3_tts.voice_prompt_cache_slots")
             | ("gigaam_asr", "gigaam_asr.future_context_ms" | "gigaam_asr.vad_model_path")
-            | ("parakeet_tdt", "parakeet_tdt.offline_mode") => &mut session,
-            ("smart_turn", "threshold") => &mut request,
+            | ("parakeet_tdt", "parakeet_tdt.offline_mode") if !split => &mut session,
+            ("nemotron_3_diar", "nemotron_3_diar.pre_encode_block_frames" | "nemotron_3_diar.graph_arena_mb"
+                | "nemotron_3_diar.weight_context_mb" | "nemotron_3_diar.latency_profile") if !split => &mut session,
+            ("nemotron_3_diar", "speaker_threshold") | ("smart_turn", "threshold")
+            | ("cohere_asr2", "return_timestamps") | ("parakeet_tdt", "hotwords" | "hotwords_score") => &mut request,
             ("gigaam_asr", "endpoint_silence_ms") if entry.mode == Mode::Streaming => &mut request,
             ("gigaam_asr", "audio_chunk_mode" | "audio_chunk_duration_sec") if entry.mode == Mode::Offline => &mut request,
             ("mat_tts_v3", "seed" | "gender" | "emotion" | "style" | "prev_text" | "ref_mode")
@@ -349,6 +371,20 @@ fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
 }
 
 pub(crate) fn recognition(root: &Path, library: &Path, model: &str, generation: &Path) -> Result<Value, String> {
+    use engines::profiles::analysis;
+    if let Some(id) = analysis::asset(model).map(|source| source.id()).or_else(||
+        [acpp::PARAKEET, acpp::GIGAAM, acpp::GIGAAM_MULTILINGUAL].into_iter().find(|id| *id == model)) {
+        let job = match crate::jobs::current_components() {
+            Some(job) => job,
+            None => crate::model_storage::sessions(root).pin().map_err(|e| e.to_string())?,
+        };
+        let (entry, _lease) = analysis::registered_weights(id, &job)?;
+        if !entry.path.starts_with(generation) { return Err("generation_changed".into()); }
+        let stage = models::audio_stage(&entry.task);
+        let build = acpp::build_for(models::server_choice(library, stage))?;
+        analysis::prepare(root, library, id, build, &entry.path, job)?;
+        return planned_capabilities(root, library, &entry);
+    }
     let diar = acpp::diar_onnx(generation);
     let entries = acpp::server_models(generation, None, diar.is_file().then_some(diar.as_path()));
     let entry = entries.iter().find(|entry| entry.id == model).ok_or("artifact_missing")?;
@@ -357,6 +393,12 @@ pub(crate) fn recognition(root: &Path, library: &Path, model: &str, generation: 
 
 pub(crate) fn synthesis(root: &Path, library: &Path, entry: &ModelEntry) -> Result<Value, String> {
     planned_capabilities(root, library, entry)
+}
+
+pub(crate) fn refresh_analysis(root: &Path, library: &Path, settings: &Value, entry: &ModelEntry) -> Value {
+    let mut caps = collect_paths(root, library, settings, Some(entry));
+    engines::profiles::packages::publish(root, library, &mut caps);
+    caps
 }
 
 fn planned_capabilities(root: &Path, library: &Path, entry: &ModelEntry) -> Result<Value, String> {
@@ -398,7 +440,60 @@ fn speech_observation(config: &ServerConfig, cancel: &std::sync::atomic::AtomicB
         serde_json::from_slice(&bytes).map_err(|e| e.to_string())
     };
     Ok(Observation { config: config.clone(), health: read("health")?,
-        models: read("v1/models?include_spec=true&include_params=true")? })
+        models: read("v1/models?include_spec=true&include_params=true&include_session_params=true")? })
+}
+
+fn inspect_analysis(row: &mut Value, root: &Path, library: &Path, build: Build, id: &'static str,
+    expected: Option<&ModelEntry>) -> Check<()> {
+    use engines::{asr::ServerPlan, profiles::analysis};
+    let snapshot = crate::model_storage::sessions(root).pin().map_err(|_| "verification_failed")?;
+    let (mut entry, lease) = analysis::registered_weights(id, &snapshot).map_err(|error|
+        if error == "package_not_selected" { "artifact_missing" } else { error })?;
+    if expected.is_some_and(|planned| *planned != entry) { return Err("generation_changed"); }
+    let program = acpp::program_in(&snapshot, build).map_err(|_| "verification_failed")?;
+    if !program.ready(root, build) { return Err("artifact_missing"); }
+    row["installed"] = true.into();
+    row["available"] = true.into();
+    row["generation"] = lease.generation().into();
+    let plan = ServerPlan::new(root, library, build, id, snapshot.clone()).map_err(|_| "selection_changed")?;
+    let _guard = acpp::try_one_at_a_time(plan.key()).ok_or("busy")?;
+    let server = acpp::DeviceSession::current(&plan).map_err(|_| "busy")?
+        .filter(|s| s.alive()).ok_or("not_running")?;
+    let config = server.config();
+    let Some(current) = config.models.iter().find(|m| m.id == id) else { return Err("not_running") };
+    if config.exe != program.path || config.backend != build.backend() {
+        return Err("generation_changed");
+    }
+    if entry.family == "gigaam_asr" {
+        if entry.mode == Mode::Streaming {
+            let ms = current.session_options.get("gigaam_asr.future_context_ms")
+                .and_then(Value::as_str).and_then(|v| v.parse().ok()).ok_or("invalid_parameter")?;
+            entry = acpp::giga_live(id, &entry.path, None, ms)?;
+        }
+        let key = "gigaam_asr.vad_model_path";
+        if current.session_options.contains_key(key) {
+            let vad = snapshot.acquire("silero-vad").map_err(|_| "resource_unverified")?;
+            row["silero_generation"] = json!(vad.generation());
+            let path = vad.lookup(acpp::SILERO_MEMBER).map_err(|_| "resource_unverified")?;
+            entry.session_options.insert(key.into(), json!(path));
+        }
+    } else if id == analysis::UNIFIED_LIVE || entry.family == "nemotron_3_diar" {
+        // Session overrides are rechecked against the chosen preset on every open.
+        entry.session_options.clone_from(&current.session_options);
+    }
+    if &entry != current { return Err("generation_changed"); }
+    let config = acpp::instance_config(&server).map_err(|_| "generation_changed")?;
+    let observed = speech_observation(&config, &std::sync::atomic::AtomicBool::new(false))
+        .map_err(|_| "probe_failed")?;
+    if !server.alive() || !acpp::DeviceSession::current(&plan).ok().flatten()
+        .is_some_and(|same| Arc::ptr_eq(&same, &server)) {
+        return Err("generation_changed");
+    }
+    inspect(row, &entry, build, Ok(&observed))?;
+    lease.confirm(lease.generation(), true).map_err(|_| "generation_changed")?;
+    row["runningTargetId"] = json!(plan.target());
+    crate::app::hub::device::observe(&server, &observed.health, &observed.models);
+    Ok(())
 }
 
 fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option<&ModelEntry>) -> Value {
@@ -451,9 +546,12 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
         "vad" => vad,
         _ => speech,
     };
-    for (id, family, task, mode) in audio_specs() {
+    use engines::profiles::analysis;
+    let registered = analysis::assets().map(|a| (a.id(), a.route.family, a.route.task, a.route.mode));
+    for (id, family, task, mode) in audio_specs().into_iter().chain(registered) {
         if planned.is_some_and(|entry| entry.id != id) { continue; }
-        let mut row = route("audio.cpp", family, id, task, mode, local_asr && id == selected);
+        let canonical = analysis::asset(id).map_or(id, |a| a.route.model);
+        let mut row = route("audio.cpp", family, canonical, task, mode, local_asr && id == selected);
         if let Some(engine) = engines.iter().find(|e| e.id == id) {
             row["needs_voice"] = json!(engine.needs_voice);
             row["languages"] = json!(engine.languages);
@@ -461,12 +559,20 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
             row["languages"] = Value::Null;
             row["languageReason"] = json!("languages_unknown");
         }
+        let registered = analysis::registered_id(&row);
+        if registered.is_some() {
+            row["analysisProfile"] = true.into();
+            analysis::describe_languages(&mut row);
+        }
         let (choice, build, package) = stage(task);
         let result = (|| -> Check<()> {
             row["requested_backend"] = json!(choice);
             let build = build?;
             row["planned_backend"] = json!(backend_key(build.backend()));
             package?;
+            if let Some(id) = registered {
+                return inspect_analysis(&mut row, root, library, build, id, planned);
+            }
             let bound;
             let entry = if id == AUDIO8 {
                 let path = engines::audio8::resolved(root, library).map_err(|_| "verification_failed")?;
@@ -474,19 +580,6 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
                 if planned.is_some_and(|p| p.path != path) { return Err("generation_changed"); }
                 bound = ModelEntry::audio8_tts(AUDIO8, &path);
                 planned.unwrap_or(&bound)
-            } else if family == "gigaam_asr" {
-                let job = crate::model_storage::sessions(root).pin().map_err(|_| "verification_failed")?;
-                let base = [GIGAAM, GIGAAM_MULTILINGUAL].into_iter()
-                    .find(|base| *base == id || live_id(base) == Some(id)).ok_or("unsupported_model")?;
-                let (unit, member) = asr_catalogue::recognition_member(base).map_err(|_| "unsupported_model")?;
-                let lease = job.acquire(unit).map_err(|_| "package_not_selected")?;
-                let path = lease.lookup(&member).map_err(|_| "artifact_missing")?;
-                if planned.is_some_and(|p| p.path != path) { return Err("generation_changed"); }
-                row["generation"] = json!(lease.generation());
-                bound = if mode == Mode::Streaming {
-                    giga_live(id, &path, None, LIVE_FUTURE_MS)?
-                } else { ModelEntry::gigaam_asr(id, &path) };
-                &bound
             } else {
                 planned.or_else(|| entries.iter().find(|m| m.id == id)).ok_or("artifact_missing")?
             };
@@ -503,7 +596,7 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
             // configuration under the speech gate, not the one being replaced.
             let recognition_probe = planned.is_some() && matches!(task, "asr" | "diar");
             if planned.is_some() && !recognition_probe { return Err("not_running"); }
-            let probe = recognition_probe || family == "gigaam_asr";
+            let probe = recognition_probe;
             let observation = match observations.iter().position(|(key, active, _)| *key == build && *active == probe) {
                 Some(index) => &observations[index].2,
                 None => {
@@ -512,24 +605,7 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
                 }
             };
             let observation = observation.as_ref().map_err(|reason| *reason)?;
-            if family == "gigaam_asr" {
-                let current = observation.config.models.iter().find(|m| m.id == id).ok_or("model_missing")?;
-                let mut expected = entry.clone();
-                if mode == Mode::Streaming {
-                    let ms = current.session_options.get("gigaam_asr.future_context_ms")
-                        .and_then(Value::as_str).and_then(|v| v.parse().ok()).ok_or("invalid_parameter")?;
-                    expected = giga_live(id, &entry.path, None, ms)?;
-                }
-                let key = "gigaam_asr.vad_model_path";
-                if current.session_options.contains_key(key) {
-                    let job = crate::model_storage::sessions(root).pin().map_err(|_| "verification_failed")?;
-                    let lease = job.acquire("silero-vad").map_err(|_| "resource_unverified")?;
-                    row["silero_generation"] = json!(lease.generation());
-                    let path = lease.lookup(SILERO_MEMBER).map_err(|_| "resource_unverified")?;
-                    expected.session_options.insert(key.into(), json!(path));
-                }
-                return inspect(&mut row, &expected, build, Ok(observation));
-            }
+
             inspect(&mut row, entry, build, Ok(observation))
         })();
         row["usable"] = result.is_ok().into();
@@ -547,6 +623,20 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
         row["route_id"] = engines::profiles::route_id(row).into();
         let (_, build, package) = stage(row["task"].as_str().expect("audio task"));
         devices.publish(row, build, package, external, snapshot.digest());
+        if row["analysisProfile"] == true && row["usable"] == true {
+            let target = row["targets"].as_array().and_then(|targets| targets.iter()
+                .find(|target| target["targetId"] == row["plannedTargetId"]));
+            if let Some(target) = target.filter(|t| t["backend"] == row["backend"]
+                    && t["state"] == "ready" && t["kind"] != "auto"
+                    && (row["runningTargetId"] == t["targetId"]
+                        || (row["runningTargetId"].is_null() && (t["slot"] == row["actual_device"]
+                            || (t["kind"] == "cpu" && row["actual_device"] == 0))))) {
+                row["runningTargetId"] = target["targetId"].clone();
+            } else {
+                row["usable"] = false.into();
+                row["reason"] = json!("target_conflict");
+            }
+        }
     }
     #[cfg(speech_profile = "deformer")]
     for model in engines::profiles::INSTRUMENT_MODELS {

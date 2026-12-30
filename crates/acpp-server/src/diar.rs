@@ -93,8 +93,21 @@ impl SpeakerTurn {
 impl Server {
     /// The speaker turns of a 16 kHz mono WAV on this computer.
     pub fn diarize(&self, model: &str, wav: &Path) -> Result<Vec<SpeakerTurn>, AcppError> {
+        self.diarize_with_threshold(model, wav, None)
+    }
+
+    /// The speech probability cutoff is per recording, never a sticky session default.
+    pub fn diarize_with_threshold(
+        &self, model: &str, wav: &Path, threshold: Option<f64>,
+    ) -> Result<Vec<SpeakerTurn>, AcppError> {
         check_16k_mono(wav)?;
-        let body = json!({ "model": model, "audio": wav.to_string_lossy() });
+        let mut body = json!({ "model": model, "audio": wav.to_string_lossy() });
+        if let Some(threshold) = threshold {
+            if !(0.0..=1.0).contains(&threshold) {
+                return Err(AcppError::Input { path: wav.display().to_string(), why: "speaker_threshold out of range".into() });
+            }
+            body["options"] = json!({"speaker_threshold":threshold});
+        }
         let resp = self
             .http
             .post(format!("{}/v1/audio/transcriptions/details", self.base))

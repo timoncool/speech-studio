@@ -23,7 +23,7 @@ mod speech;
 mod sse;
 mod tasks;
 
-pub use analysis::VadStream;
+pub use analysis::{SavaFrames, SavaStream, VadStream};
 pub use tasks::{task_artifact, task_artifacts, task_audio, TaskArtifact, TaskAudio};
 pub use asr::{NativeVad, TranscribeRequest, Transcript, TranscriptSpan, TranscriptWord};
 pub use config::{Backend, DuplexFilePin, DuplexModel, DuplexPackage, DuplexProfile, Mode, ModelEntry, ServerConfig};

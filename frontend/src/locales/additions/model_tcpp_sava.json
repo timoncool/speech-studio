@@ -2,43 +2,50 @@
   "en": {
     "sava": {
       "frames": "SAVA · {{ms}} ms frames",
-      "hint": "SAVA checks speech and turn completion together. A pause alone does not end the turn."
+      "hint": "At {{khz}} kHz, SAVA uses {{frames}} extra frames for context. Frame length is not response time. SAVA weighs the probabilities of speech and turn completion together. A pause alone is not enough.",
+      "threshold": "Adjust the threshold in the general Live settings."
     }
   },
   "ru": {
     "sava": {
       "frames": "SAVA · кадры по {{ms}} мс",
-      "hint": "SAVA сопоставляет речь и признаки конца реплики. Одной паузы недостаточно."
+      "hint": "При частоте {{khz}} кГц SAVA учитывает ещё {{frames}} кадра для контекста. Длительность кадра — не задержка ответа. SAVA сопоставляет вероятности речи и завершения реплики. Одной паузы недостаточно.",
+      "threshold": "Порог меняется в общих настройках Live."
     }
   },
   "zh": {
     "sava": {
       "frames": "SAVA · 每帧 {{ms}} 毫秒",
-      "hint": "SAVA 结合语音活动和发言结束信号进行判断。仅有停顿并不表示发言结束。"
+      "hint": "在 {{khz}} 千赫的采样率下，SAVA 会额外参考 {{frames}} 帧作为上下文。帧长并非响应延迟。SAVA 综合判断语音活动和发言结束的概率，不会仅凭停顿判定发言结束。",
+      "threshold": "请在 Live 通用设置中调整阈值。"
     }
   },
   "es": {
     "sava": {
       "frames": "SAVA · tramas de {{ms}} ms",
-      "hint": "SAVA evalúa la voz y el final del turno en conjunto. Una pausa por sí sola no termina el turno."
+      "hint": "A {{khz}} kHz, SAVA usa {{frames}} tramas adicionales para obtener contexto. La duración de la trama no es el tiempo de respuesta. SAVA combina las probabilidades de voz y de fin de turno. Una pausa por sí sola no basta.",
+      "threshold": "El umbral se ajusta en la configuración general de Live."
     }
   },
   "fr": {
     "sava": {
       "frames": "SAVA · trames de {{ms}} ms",
-      "hint": "SAVA analyse à la fois la parole et les signes de fin de tour. Une pause seule ne suffit pas."
+      "hint": "À {{khz}} kHz, SAVA utilise {{frames}} trames supplémentaires pour le contexte. La durée d’une trame n’est pas le délai de réponse. SAVA combine les probabilités de parole et de fin de tour. Une pause seule ne suffit pas.",
+      "threshold": "Le seuil se règle dans les paramètres généraux de Live."
     }
   },
   "pt": {
     "sava": {
       "frames": "SAVA · quadros de {{ms}} ms",
-      "hint": "O SAVA avalia a fala e os sinais de fim do turno em conjunto. Uma pausa por si só não encerra o turno."
+      "hint": "A {{khz}} kHz, o SAVA usa mais {{frames}} quadros para obter contexto. A duração do quadro não é o tempo de resposta. O SAVA combina as probabilidades de fala e de fim do turno. Uma pausa por si só não basta.",
+      "threshold": "Ajuste o limite nas configurações gerais do Live."
     }
   },
   "tr": {
     "sava": {
       "frames": "SAVA · {{ms}} ms’lik kareler",
-      "hint": "SAVA, konuşmayı ve konuşma sırasının bitip bitmediğini birlikte kontrol eder. Tek başına duraklama, konuşma sırasını sonlandırmaz."
+      "hint": "SAVA, {{khz}} kHz örnekleme hızında bağlam için {{frames}} ek kare kullanır. Kare süresi yanıt gecikmesi değildir. SAVA konuşma ve söz sırasının bitme olasılıklarını birlikte değerlendirir. Tek başına duraklama yeterli değildir.",
+      "threshold": "Eşiği genel Live ayarlarından değiştirebilirsiniz."
     }
   }
 }

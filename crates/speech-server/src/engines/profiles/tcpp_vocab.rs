@@ -1,37 +1,57 @@
 use super::{slots::{self, Cancel, Check}, ProfileSnapshot};
-use dub_tcpp::{
-    asr_options::{AsrOptions, Transcript},
-    metadata::{self, DeviceKey, EngineRef, ModelProbe, Timing},
-    Build, TcppAsr,
-};
-use serde_json::Value;
+use acpp_server::{TranscribeRequest, Transcript};
+use serde_json::{json, Value};
 
 const MODEL: &str = "parakeet-v3";
+const PROTOCOL: &str = "parakeet-tdt-v3";
+const RELEASE: &str = "d8d8c32cb2017c57e5307767343e97870f8a7f53";
 
 pub(super) fn register() -> Vec<slots::Registration> {
     vec![slots::Registration {
         route: slots::Route {
-            engine: "transcribe.cpp", family: MODEL, model: MODEL,
+            engine: "audio.cpp", family: "parakeet_tdt", model: MODEL,
             task: "asr", mode: acpp_server::Mode::Offline,
         },
-        unit: slots::Unit::Unpackaged,
-        protocol: "parakeet-tdt-v3",
+        unit: slots::Unit::Builtin("parakeet"),
+        protocol: PROTOCOL,
         abi: "gguf",
-        verify: |row| {
-            if row["variant"] != "q8_0" || row["actual_device"].is_null()
-                || !row["request_params"].as_array().is_some_and(|keys| keys.iter().any(|k| k == "vocabulary"))
-            {
-                return Err("probe_required");
-            }
-            Ok(())
-        },
+        verify,
         handler: slots::Handler::Asr(plan),
     }]
 }
 
 pub(super) fn matches(row: &Value) -> bool {
-    row["engine"] == "transcribe.cpp" && row["family"] == MODEL && row["model"] == MODEL
+    row["engine"] == "audio.cpp" && row["family"] == "parakeet_tdt" && row["model"] == MODEL
         && row["task"] == "asr" && row["mode"] == "offline"
+}
+
+fn verify(row: &Value) -> Check<()> {
+    if !matches(row) || row["protocol"] != PROTOCOL || row["abi"] != "gguf" {
+        return Err("unsupported_model");
+    }
+    if row["actual_device"].is_null() || row["backend"] != row["planned_backend"]
+        || row["backend"].as_str().is_none_or(str::is_empty)
+        || !row["request_params"].as_array().is_some_and(|keys| keys.iter().any(|k| k == "hotwords"))
+    {
+        return Err("probe_required");
+    }
+    let mut selected = row["packages"].as_array().ok_or("packages_absent")?.iter()
+        .filter(|pkg| pkg["selected"] == true);
+    let pkg = selected.next().ok_or("package_not_selected")?;
+    if selected.next().is_some() || pkg["installed"] != true || pkg["restartRequired"] == true
+        || row["restartRequired"] == true || !row["packageReason"].is_null()
+        || pkg["unitId"] != "parakeet" || pkg["variant"] != "q8_0"
+        || row.get("variant").is_some_and(|v| v != "q8_0")
+        || row["release_id"] != RELEASE || row["generation"].as_str().is_none_or(str::is_empty)
+        || ["generation", "files", "release_id", "protocol", "abi", "route_id", "revision"].iter()
+            .any(|key| pkg[*key] != row[*key])
+        || pkg["targetId"] != row["plannedTargetId"]
+        || row["runningReleaseId"].as_str().is_some_and(|id| id != RELEASE)
+        || row["files"] != json!([{"role":"weights","fileId":"parakeet-weights","bytes":739508576,"missing":false}])
+    {
+        return Err("generation_changed");
+    }
+    Ok(())
 }
 
 pub(super) fn vocabulary(request: &Value) -> Check<Vec<String>> {
@@ -48,321 +68,232 @@ pub(super) fn vocabulary(request: &Value) -> Check<Vec<String>> {
     }).collect()
 }
 
-fn compatible(model: &ModelProbe, variant: &str) -> Check<()> {
-    if model.arch != "parakeet" || model.variant != variant
-        || !matches!(variant.split('-').next(), Some("tdt" | "rnnt"))
-        || variant.to_ascii_lowercase().contains("ctc")
-        || model.roles & 1 == 0 || !model.vocabulary || model.sample_rate != Some(16_000)
-        || !matches!(model.max_timestamp, Some(Timing::Word | Timing::Token))
-    {
-        return Err("unsupported_model");
-    }
-    Ok(())
-}
-
-// Only the server-side pinned binding can supply these identifiers, never request parameters.
-#[derive(serde::Deserialize)]
-struct NativeBinding {
-    engine_unit: String,
-    engine_generation: String,
-    source_sha: String,
-    variant: String,
-    backend: String,
-    kind: String,
-    uuid: Option<String>,
-    id: Option<String>,
-}
-
-pub(super) struct Recognition {
-    model: ModelProbe,
+struct Recognition {
+    profile: ProfileSnapshot,
     terms: Vec<String>,
-    engine: TcppAsr,
-    _snapshot: crate::app::component_sessions::JobSnapshot,
 }
 
 fn plan(profile: &ProfileSnapshot, cancelled: Cancel<'_>) -> Check<Box<dyn slots::Session<slots::Asr>>> {
     Ok(Box::new(open(profile, cancelled)?))
 }
 
-pub(super) fn open(profile: &ProfileSnapshot, cancelled: Cancel<'_>) -> Check<Recognition> {
+fn open(profile: &ProfileSnapshot, cancelled: Cancel<'_>) -> Check<Recognition> {
     if cancelled() { return Err("cancelled"); }
-    let row = profile.selection.checked(Some(MODEL))?;
-    if row["engine"] != "transcribe.cpp" || row["task"] != "asr" || row["mode"] != "offline" {
-        return Err("unsupported_mode");
+    if !matches(profile.selection.checked(Some(MODEL))?) { return Err("unsupported_mode"); }
+    if profile.binding[0] != RELEASE || profile.binding[1] != PROTOCOL || profile.binding[2] != "gguf"
+        || profile.binding[3].as_str().is_none_or(str::is_empty) || profile.actual_device.is_null()
+    {
+        return Err("missing_contract");
     }
     let request = serde_json::to_value(&profile.selection.request).map_err(|_| "invalid_request")?;
-    let terms = vocabulary(&request)?;
-    let extension = profile.binding.as_array().and_then(|parts| parts.last())
-        .and_then(|part| part.get("tcpp_vocab")).ok_or("missing_contract")?;
-    let native: NativeBinding = serde_json::from_value(extension.clone())
-        .map_err(|_| "missing_contract")?;
-    let build = Build::ALL.into_iter().find(|b| b.dir() == native.engine_unit)
-        .ok_or("unsupported_build")?;
-    if native.backend.is_empty() || row["planned_backend"] != native.backend {
-        return Err("backend_conflict");
-    }
-    let snapshot = crate::jobs::current_components().ok_or("missing_snapshot")?;
-    let engine = snapshot.acquire(build.dir()).map_err(|_| "engine_missing")?;
-    let (unit, member) = crate::engines::recognition::recognition_member(MODEL)
-        .map_err(|_| "unsupported_model")?;
-    let weights = snapshot.acquire(unit).map_err(|_| "model_missing")?;
-    if engine.generation() != native.engine_generation || profile.binding[3] != weights.generation() {
-        return Err("generation_changed");
-    }
-    let path = weights.lookup(&member).map_err(|_| "invalid_layout")?;
-    let library = engine.lookup(&format!("models/{}/{}", build.dir(), dub_tcpp::LIBRARY))
-        .map_err(|_| "invalid_layout")?;
-    if let Some(file) = dub_tcpp::OWN_GGML {
-        engine.lookup(&format!("models/{}/{file}", build.dir())).map_err(|_| "invalid_layout")?;
-    }
-    engine.confirm(&native.engine_generation, false).map_err(|_| "generation_changed")?;
-    let reference = EngineRef {
-        engine_dir: library.parent().ok_or("invalid_layout")?, build, expected_sha: &native.source_sha,
+    Ok(Recognition { profile: profile.clone(), terms: vocabulary(&request)? })
+}
+
+fn recognize(input: slots::Recognition, terms: &[String], cancelled: Cancel<'_>,
+    call: impl FnOnce(&TranscribeRequest) -> Result<Transcript, acpp_server::AcppError>,
+) -> Check<slots::Transcript> {
+    if cancelled() { return Err("cancelled"); }
+    if input.prompt.is_some() { return Err("unsupported_prompt"); }
+    if !matches!(input.language.as_str(), "" | "auto") { return Err("unsupported_language"); }
+    let mut request = TranscribeRequest {
+        model: MODEL.into(), wav: input.wav, language: None, prompt: None,
+        options: Default::default(), within: None,
     };
-    verify_release(&reference)?;
-    let model = metadata::probe_model(&reference, &path).map_err(|_| "model_probe_failed")?;
-    compatible(&model, &native.variant)?;
-    let key = DeviceKey { kind: native.kind, uuid: native.uuid, id: native.id };
-    let devices = metadata::devices(&reference).map_err(|_| "device_probe_failed")?;
-    if devices.iter().filter(|device| device.key == key).count() != 1 {
-        return Err("device_unavailable");
+    if !terms.is_empty() {
+        request.options.insert("hotwords".into(), json!(terms));
     }
     if cancelled() { return Err("cancelled"); }
-    let engine = TcppAsr::load_selected(&reference, &path, Some(&key)).map_err(|_| "load_failed")?;
-    if engine.actual_backend() != native.backend || engine.actual_device().map(|d| &d.key) != Some(&key) {
-        return Err("device_changed");
-    }
-    Ok(Recognition { model, terms, engine, _snapshot: snapshot })
-}
-
-fn verify_release(reference: &EngineRef<'_>) -> Check<()> {
-    let sha = reference.expected_sha;
-    if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("unverified_release");
-    }
-    let release = dub_tcpp::probe_release(reference.engine_dir, reference.build, sha)
-        .map_err(|_| "unverified_release")?;
-    if !release.metadata_only || !release.device || release.build != reference.build
-        || release.source_sha != sha || release.commit != sha[..12]
-    {
-        return Err("unsupported_abi");
-    }
-    Ok(())
-}
-
-fn recognize<T>(
-    model: &ModelProbe, language: &str, terms: &[String], cancelled: Cancel<'_>,
-    call: impl FnOnce(&AsrOptions) -> Result<T, String>,
-) -> Check<T> {
-    let language = match language {
-        "" | "auto" if model.auto_language => None,
-        "" | "auto" => return Err("unsupported_language"),
-        code if model.languages.iter().any(|l| l == code) => Some(code.to_owned()),
-        _ => return Err("unsupported_language"),
-    };
+    let result = call(&request);
     if cancelled() { return Err("cancelled"); }
-    let output = call(&AsrOptions { language, vocabulary: terms.to_vec(), buffered: None });
-    if cancelled() { return Err("cancelled"); }
-    output.map_err(|_| "recognition_failed")
-}
-
-fn native_batch(
-    model: &ModelProbe, pieces: &[&[f32]], language: &str, terms: &[String], cancelled: Cancel<'_>,
-    call: impl FnOnce(&[&[f32]], &AsrOptions) -> Result<Vec<Result<Transcript, String>>, String>,
-) -> Check<Vec<Check<Transcript>>> {
-    let results = recognize(model, language, terms, cancelled, |options| call(pieces, options))?;
-    if results.len() != pieces.len() { return Err("invalid_batch"); }
-    Ok(results.into_iter().map(|result| result.map_err(|_| "recognition_failed")).collect())
-}
-
-impl Recognition {
-    pub(super) fn batch(&mut self, pieces: &[&[f32]], language: &str, cancelled: Cancel<'_>)
-        -> Check<Vec<Check<Transcript>>>
-    {
-        native_batch(&self.model, pieces, language, &self.terms, cancelled,
-            |audio, options| self.engine.transcribe_batch(audio, options))
+    let result = result.map_err(|error| match error {
+        acpp_server::AcppError::Cancelled => "cancelled",
+        acpp_server::AcppError::Input { .. } => "invalid_audio",
+        _ => "recognition_failed",
+    })?;
+    if !result.text.is_empty() && result.words.is_empty() { return Err("missing_timing"); }
+    let words: Vec<_> = result.words.into_iter().map(|w| dub_asr::Word {
+        word: w.text, start: w.start, end: w.end,
+    }).collect();
+    if words.iter().any(|w| !w.start.is_finite() || !w.end.is_finite() || w.start < 0.0 || w.end < w.start) {
+        return Err("invalid_timestamps");
     }
+    Ok(slots::Transcript {
+        segments: dub_asr::segment_words(&words, dub_asr::SEG_MAX_GAP, dub_asr::SEG_MAX_DUR),
+        detected_language: result.language,
+    })
 }
 
 impl slots::Session<slots::Asr> for Recognition {
     fn process(&mut self, input: slots::Recognition, cancelled: Cancel<'_>) -> Check<slots::Transcript> {
-        if cancelled() { return Err("cancelled"); }
-        if input.prompt.is_some() { return Err("unsupported_prompt"); }
-        let (pcm, rate) = crate::audio::wavio::read_mono_f32(&input.wav).map_err(|_| "invalid_audio")?;
-        if rate != 16_000 { return Err("invalid_sample_rate"); }
-        let result = recognize(&self.model, &input.language, &self.terms, cancelled, |options| {
-            self.engine.transcribe(&pcm, options)
-        })?;
-        if !matches!(result.timing, Timing::Word | Timing::Token)
-            || (!result.text.is_empty() && result.words.is_empty())
-        {
-            return Err("missing_timing");
-        }
-        let words: Vec<_> = result.words.into_iter().map(|w| dub_asr::Word {
-            word: w.word, start: w.start, end: w.end,
-        }).collect();
-        Ok(slots::Transcript {
-            segments: dub_asr::segment_words(&words, dub_asr::SEG_MAX_GAP, dub_asr::SEG_MAX_DUR),
-            detected_language: result.detected_language,
+        super::with_asr_server(&self.profile, MODEL, cancelled, |server| {
+            recognize(input, &self.terms, cancelled, |request| server.transcribe_details(request))
         })
     }
+}
+
+pub(super) fn batch(profile: &ProfileSnapshot, inputs: Vec<slots::Recognition>, cancelled: Cancel<'_>)
+    -> Check<Vec<Check<slots::Transcript>>>
+{
+    let session = open(profile, cancelled)?;
+    super::with_asr_server(profile, MODEL, cancelled, |server| {
+        run_batch(inputs, &session.terms, cancelled, |request| server.transcribe_details(request))
+    })
+}
+
+fn run_batch(inputs: Vec<slots::Recognition>, terms: &[String], cancelled: Cancel<'_>,
+    mut call: impl FnMut(&TranscribeRequest) -> Result<Transcript, acpp_server::AcppError>,
+) -> Check<Vec<Check<slots::Transcript>>> {
+    let mut results = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let result = recognize(input, terms, cancelled, &mut call);
+        if matches!(result, Err("cancelled")) { return Err("cancelled"); }
+        results.push(result);
+    }
+    Ok(results)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::engines::profiles::{route_id, ProfileSelection};
-    use serde_json::json;
 
-    fn probe() -> ModelProbe {
-        ModelProbe {
-            arch: "parakeet".into(), variant: "tdt".into(), roles: 1,
-            sample_rate: Some(16000), languages: vec!["ru".into()], auto_language: true,
-            streaming: false, max_audio_ms: None, max_timestamp: Some(Timing::Token),
-            vocabulary: true, buffered_stream: false, nemotron3_diar: false,
-        }
+    fn input(wav: &str) -> slots::Recognition {
+        slots::Recognition { wav: wav.into(), language: "auto".into(), prompt: None }
+    }
+
+    fn route() -> Value {
+        let mut row = json!({
+            "engine":"audio.cpp","family":"parakeet_tdt","model":MODEL,"task":"asr","mode":"offline",
+            "planned_backend":"cpu","backend":"cpu","actual_device":"cpu","installed":true,
+            "available":true,"usable":true,"running":true,"protocol":PROTOCOL,"abi":"gguf",
+            "release_id":RELEASE,"generation":"g1","request_params":["hotwords"],
+            "files":[{"role":"weights","fileId":"parakeet-weights","bytes":739508576,"missing":false}]
+        });
+        row["route_id"] = route_id(&row).into();
+        row["packages"] = json!([{
+            "selected":true,"installed":true,"unitId":"parakeet","variant":"q8_0",
+            "release_id":RELEASE,"generation":"g1","protocol":PROTOCOL,"abi":"gguf",
+            "route_id":row["route_id"],"files":row["files"]
+        }]);
+        row
     }
 
     #[test]
     fn eng_routes_vocabulary_is_private_and_scoped_to_one_book() {
-        let id = route_id(&json!({"engine":"transcribe.cpp","family":MODEL,"model":MODEL,
-            "task":"asr","mode":"offline","planned_backend":"cpu"}));
-        for request in [json!({"vocabulary":["Ёж","New Town","Ёж"]}), json!({})] {
-            let saved: ProfileSelection = serde_json::from_value(json!({"route_id":id,"request":request})).unwrap();
+        let row = route();
+        let routes = std::slice::from_ref(&row);
+        for request in [json!({"vocabulary":["Ёж"," New Town ","ёж","Ёж"]}),
+            json!({"vocabulary":["北京"]}), json!({"vocabulary":[]}), json!({})]
+        {
+            let saved: ProfileSelection = serde_json::from_value(json!({
+                "route_id":row["route_id"],"request":request
+            })).unwrap();
             assert!(!format!("{saved:?}").contains("New Town"));
             let restored = json!(saved);
             assert_eq!(restored["request"], request);
-            let terms = vocabulary(&restored["request"]).unwrap();
-            recognize(&probe(), "ru", &terms, &|| false, |options| {
-                assert_eq!(options.vocabulary, vocabulary(&request).unwrap());
-                Ok(())
+            let selection = serde_json::from_value(restored).unwrap();
+            let bound = slots::resolve::<slots::Asr>("tcpp_vocab", routes, &selection, None).unwrap().unwrap();
+            let session = open(bound.snapshot(), &|| false).unwrap();
+            recognize(input("file.wav"), &session.terms, &|| false, |wire| {
+                assert_eq!(wire.model, MODEL);
+                assert!(wire.language.is_none() && wire.prompt.is_none());
+                if request["vocabulary"].as_array().is_some_and(|v| !v.is_empty()) {
+                    assert_eq!(json!(wire.options), json!({"hotwords":request["vocabulary"]}));
+                } else {
+                    assert!(wire.options.is_empty());
+                }
+                Ok(Transcript::default())
             }).unwrap();
         }
-        assert!(serde_json::from_value::<ProfileSelection>(json!({
-            "route_id":id,"request":{"vocabulary":[" "]}
-        })).is_err());
     }
 
     #[test]
-    fn request_order_case_and_duplicates_reach_dub_options_without_carryover() {
-        let model = probe();
-        for terms in [json!(["Ёж", "New Town", "ёж", "Ёж"]), json!(["北京"]), json!([])] {
-            let values = vocabulary(&json!({"vocabulary": terms})).unwrap();
-            let text = recognize(&model, "ru", &values, &|| false, |options| {
-                assert_eq!(options.language.as_deref(), Some("ru"));
-                assert_eq!(json!(options.vocabulary), terms);
-                assert!(options.buffered.is_none());
-                Ok("result")
-            });
-            assert_eq!(text, Ok("result"));
+    fn eng_routes_vocabulary_batch_preserves_positions_and_word_times() {
+        let terms = vocabulary(&json!({"vocabulary":["A B","Я","A B"]})).unwrap();
+        let mut calls = Vec::new();
+        let results = run_batch(vec![input("a"),input("b"),input("c")], &terms, &|| false, |wire| {
+            calls.push(wire.wav.clone());
+            assert_eq!(wire.options["hotwords"], json!(["A B","Я","A B"]));
+            if calls.len() == 2 { return Err(acpp_server::AcppError::Protocol("private".into())); }
+            Ok(Transcript {
+                text:"word".into(), language:Some("en".into()),
+                words:vec![acpp_server::TranscriptWord {
+                    text:"word".into(), start:0.2, end:0.4, confidence:1.0,
+                }], ..Default::default()
+            })
+        }).unwrap();
+        assert_eq!(calls, ["a","b","c"].map(std::path::PathBuf::from));
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[1].as_ref().err(), Some(&"recognition_failed"));
+        for index in [0, 2] {
+            let result = results[index].as_ref().unwrap();
+            assert_eq!(result.detected_language.as_deref(), Some("en"));
+            let word = &result.segments[0].words[0];
+            assert_eq!((word.start, word.end), (0.2, 0.4));
         }
-        let absent = vocabulary(&json!({})).unwrap();
-        recognize(&model, "auto", &absent, &|| false, |options| {
-            assert!(options.language.is_none() && options.vocabulary.is_empty());
-            Ok(())
-        }).unwrap();
+        assert_eq!(recognize(input("a"), &terms, &|| false, |_| Ok(Transcript {
+            text:"untimed".into(), ..Default::default()
+        })).err(), Some("missing_timing"));
     }
 
     #[test]
-    fn one_native_batch_preserves_positions_even_when_a_piece_fails() {
-        let pieces: &[&[f32]] = &[&[0.1], &[0.2], &[0.3]];
-        let transcript = |text: &str| Transcript {
-            text: text.into(), timing: Timing::None, words: Vec::new(), detected_language: None,
-        };
-        let terms = vocabulary(&json!({"vocabulary":["A B", "Я", "A B"]})).unwrap();
-        let results = native_batch(&probe(), pieces, "ru", &terms, &|| false, |audio, options| {
-            assert_eq!(audio, pieces);
-            assert_eq!(options.vocabulary, ["A B", "Я", "A B"]);
-            Ok(vec![Ok(transcript("first")), Err("private".into()), Ok(transcript("third"))])
-        }).unwrap();
-        assert_eq!(results[0].as_ref().unwrap().text, "first");
-        assert_eq!(results[1].as_ref().unwrap_err(), &"recognition_failed");
-        assert_eq!(results[2].as_ref().unwrap().text, "third");
-        assert_eq!(native_batch(&probe(), pieces, "ru", &[], &|| false, |_, options| {
-            assert!(options.vocabulary.is_empty());
-            Ok(Vec::new())
-        }).unwrap_err(), "invalid_batch");
-    }
-
-    #[test]
-    fn invalid_entries_and_engine_errors_do_not_echo_names() {
+    fn eng_routes_vocabulary_rejects_invalid_terms_without_echo() {
+        let row = route();
         for bad in [json!([""]), json!([" \t"]), json!(["private\u{0}name"]), json!([1]),
             json!(null), json!("private"), json!([["private"]])]
         {
             assert_eq!(vocabulary(&json!({"vocabulary": bad})), Err("invalid_vocabulary"));
+            assert!(serde_json::from_value::<ProfileSelection>(json!({
+                "route_id":row["route_id"],"request":{"vocabulary":bad}
+            })).is_err());
         }
-        let result: Check<()> = recognize(&probe(), "ru", &[], &|| false, |_| Err("private".into()));
-        assert_eq!(result, Err("recognition_failed"));
     }
 
     #[test]
-    fn requires_both_decoder_and_capability() {
-        let mut model = probe();
-        for variant in ["tdt", "rnnt-en"] {
-            model.variant = variant.into();
-            assert_eq!(compatible(&model, variant), Ok(()));
-        }
-        for variant in ["ctc", "tdt-ctc", "rnnt-CTC", "unknown"] {
-            model.variant = variant.into();
-            assert!(compatible(&model, variant).is_err());
-        }
-        for bad in [
-            ModelProbe { vocabulary: false, ..probe() },
-            ModelProbe { arch: "other".into(), ..probe() },
-            ModelProbe { roles: 2, ..probe() },
-            ModelProbe { sample_rate: None, ..probe() },
-            ModelProbe { max_timestamp: None, ..probe() },
+    fn eng_routes_vocabulary_requires_verified_offline_tdt_and_hotwords() {
+        assert_eq!(verify(&route()), Ok(()));
+        for (key, value) in [
+            ("engine",json!("transcribe.cpp")), ("family",json!("parakeet_ctc")),
+            ("model",json!("parakeet-ultra")), ("task",json!("diar")), ("mode",json!("streaming")),
+            ("protocol",json!("ctc")), ("abi",json!("unknown")), ("release_id",json!("foreign")),
+            ("generation",json!("old")), ("actual_device",Value::Null), ("backend",json!("cuda")),
+            ("request_params",json!(["vocabulary"])), ("files",json!(["other"])), ("packages",Value::Null),
         ] {
-            assert!(compatible(&bad, "tdt").is_err());
+            let mut row = route();
+            row[key] = value;
+            assert!(verify(&row).is_err(), "{key}");
+            if !matches(&row) {
+                assert!(serde_json::from_value::<ProfileSelection>(json!({
+                    "route_id":route_id(&row),"request":{"vocabulary":["phrase"]}
+                })).is_err());
+            }
         }
-        assert!(compatible(&probe(), "rnnt").is_err());
-    }
-
-    #[test]
-    fn cancellation_discards_late_output_and_allows_retry() {
-        let stop = std::cell::Cell::new(false);
-        let model = probe();
-        let result = recognize(&model, "ru", &[], &|| stop.get(), |_| {
-            stop.set(true);
-            Ok("late")
-        });
-        assert_eq!(result, Err("cancelled"));
-        assert_eq!(recognize::<()>(&model, "ru", &[], &|| stop.get(), |_| panic!()), Err("cancelled"));
-        stop.set(false);
-        assert_eq!(recognize(&model, "ru", &[], &|| stop.get(), |_| Ok("new")), Ok("new"));
-        assert_eq!(recognize::<()>(&model, "xx", &[], &|| false, |_| panic!()), Err("unsupported_language"));
-    }
-
-    #[test]
-    fn unverified_release_never_loads_a_library() {
-        let dir = tempfile::tempdir().unwrap();
-        for expected_sha in ["legacy", "0000000000000000000000000000000000000000"] {
-            let reference = EngineRef { engine_dir: dir.path(), build: Build::Cpu, expected_sha };
-            assert_eq!(verify_release(&reference), Err("unverified_release"));
-        }
-    }
-
-    #[test]
-    fn registered_slot_denies_unpackaged_foreign_and_live_requests() {
-        let mut row = json!({
-            "engine":"transcribe.cpp","family":MODEL,"model":MODEL,"task":"asr","mode":"offline",
-            "planned_backend":"cpu","backend":"cpu","installed":true,"available":true,
-            "usable":true,"running":true,"protocol":"parakeet-tdt-v3","abi":"gguf",
-            "release_id":"foreign","generation":"old","files":["other"]
-        });
-        row["route_id"] = route_id(&row).into();
+        let mut row = route();
+        row["packages"][0]["variant"] = "ctc".into();
+        assert!(verify(&row).is_err());
         let mut selection: ProfileSelection = serde_json::from_value(json!({"route_id":row["route_id"]})).unwrap();
-        assert!(matches!(slots::listening(&row), Some(("tcpp_vocab", slots::Unit::Unpackaged))));
-        let routes = [row.clone()];
-        assert_eq!(slots::resolve::<slots::Asr>("tcpp_vocab", &routes, &selection, None).err(),
-            Some("packages_absent"));
+        let routes = [route()];
         assert!(slots::resolve::<slots::Live>("tcpp_vocab", &routes, &selection, None).unwrap().is_none());
         selection.target_id = Some("absent".into());
         assert!(slots::resolve::<slots::Asr>("tcpp_vocab", &routes, &selection, None).is_err());
-        row["mode"] = "streaming".into();
-        assert!(slots::listening(&row).is_none());
-        assert!(serde_json::from_value::<ProfileSelection>(json!({
-            "route_id":route_id(&row), "request":{"vocabulary":["phrase"]}
-        })).is_err());
+    }
+
+    #[test]
+    fn eng_routes_vocabulary_cancellation_discards_late_output_and_allows_retry() {
+        let stop = std::cell::Cell::new(false);
+        let result = run_batch(vec![input("a"), input("b")], &[], &|| stop.get(), |_| {
+            assert!(!stop.replace(true));
+            Ok(Transcript::default())
+        });
+        assert_eq!(result.err(), Some("cancelled"));
+        assert_eq!(recognize(input("a"), &[], &|| stop.get(), |_| panic!()).err(), Some("cancelled"));
+        stop.set(false);
+        recognize(input("a"), &[], &|| stop.get(), |_| Ok(Transcript::default())).unwrap();
+        let mut invalid = input("a");
+        invalid.language = "xx".into();
+        assert_eq!(recognize(invalid, &[], &|| false, |_| panic!()).err(), Some("unsupported_language"));
+        let mut prompt = input("a");
+        prompt.prompt = Some("private".into());
+        assert_eq!(recognize(prompt, &[], &|| false, |_| panic!()).err(), Some("unsupported_prompt"));
     }
 }

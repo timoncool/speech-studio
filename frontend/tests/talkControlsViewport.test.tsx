@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { talkPrefs } from "../src/lib/talkPrefs";
 import { applyUiScale, UI_SCALE_EVENT } from "../src/lib/uiScale";
 import { bundles } from "../src/locales/additions";
+import type {} from "../src/locales/additions/turnLevel";
+import levels from "../src/locales/additions/turnLevel.json";
 import { talk, a11y } from "../src/locales/ru.json";
 import type {} from "../src/locales/additions/voicelivepanel";
 import messages from "../src/locales/additions/voicelivepanel.json";
@@ -15,6 +17,8 @@ const device = "USB-" + "Микрофон".repeat(20);
 const output = "HDMI-" + "Динамик".repeat(20);
 const start = vi.fn<() => Promise<Response>>();
 const stop = vi.fn<() => Promise<Response>>();
+const capabilities = vi.fn<() => Promise<Response>>();
+const writeSelection = vi.fn<(body: { key: string; value: string }) => Promise<Response>>();
 const play = vi.fn();
 const sink = vi.fn();
 const tone = vi.fn();
@@ -54,6 +58,11 @@ beforeEach(() => {
   start.mockReset().mockImplementation(async () => started());
   stop.mockReset().mockImplementation(async () => stopped());
   const selection = { live_interrupt: "agent", live_interrupt_ms: "800", live_turn: "timer", live_echo_guard: "duplex" };
+  capabilities.mockReset().mockImplementation(async () => json({ asr_label: "Parakeet", selection }));
+  writeSelection.mockReset().mockImplementation(async ({ key, value }) => {
+    Object.assign(selection, { [key]: value });
+    return json(selection);
+  });
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const path = new URL(url, window.location.href).pathname;
     const method = init.method || "GET";
@@ -71,10 +80,8 @@ beforeEach(() => {
       case "/record/test": return start();
       case "/record/test/stop": return stop();
       case "/speech/listen": return json({ pid: "live" });
-      case "/engine/capabilities": return json({ asr_label: "Parakeet", selection });
-      case "/engine/select":
-        Object.assign(selection, { [body.key]: body.value });
-        return json(selection);
+      case "/engine/capabilities": return capabilities();
+      case "/engine/select": return writeSelection(body);
       case "/speech/say/voice": return json(method === "POST" ? body : { engine: "qwen3-tts", voice: null, params: null });
       case "/voice-gate": return json({ enrolled: false });
       case "/voices": return json({ voices: [], broken: [] });
@@ -248,6 +255,86 @@ it("Live matrix, draft and viewport", async () => {
   expect(style.value).toBe("matrix");
   expect(draft.value).toBe("message");
   counts(0, 0, 0);
+});
+
+async function openThreshold() {
+  await page();
+  await click(button(talk.settings));
+  await click(button(talk.tab_voice));
+  return find<HTMLInputElement>('[role="dialog"] input[type="number"][max="100"][required]');
+}
+
+it("edits the threshold under timer, validates percentages and resets independently", async () => {
+  const field = await openThreshold();
+  const copy = levels.ru.turnLevel;
+  expect(field.labels?.[0].textContent).toBe(copy.label);
+  expect(document.getElementById(field.getAttribute("aria-describedby")!)?.textContent).toBe(copy.hint);
+  expect(field.value).toBe("50");
+  act(() => field.focus());
+  for (const value of ["", "-1", "101", "2.5"]) {
+    await input(field, value);
+    await key(field, "Enter");
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(find('[role="dialog"] [role="alert"]').textContent).toBe(copy.invalid);
+  }
+  await input(field, "1");
+  await input(field, "100");
+  expect(writeSelection).not.toHaveBeenCalled();
+  await key(field, "Enter");
+  await act(async () => field.blur());
+  expect(writeSelection).toHaveBeenCalledTimes(1);
+  expect(field.value).toBe("100");
+  act(() => field.focus());
+  await input(field, "0");
+  await act(async () => field.blur());
+  expect(field.value).toBe("0");
+  await click(button(copy.reset.replace("{{value}}", (0.5).toLocaleString("ru", { style: "percent" }))));
+  expect(field.value).toBe("50");
+  expect(calls("/engine/select").map(r => r.body)).toEqual(
+    ["100", "0", "50"].map(value => ({ key: "live_turn_threshold", value })));
+  counts(0, 0, 0);
+});
+
+it("keeps failed choices through a neighboring save and retries only the failed key", async () => {
+  const field = await openThreshold();
+  writeSelection.mockResolvedValueOnce(json({ error: "write denied" }, 409));
+  await input(field, "71");
+  await key(field, "Enter");
+  const turn = find<HTMLOptionElement>('option[value="smart_turn"]').closest("select")!;
+  await select(turn, "smart_turn");
+  expect(field.value).toBe("71");
+  expect(find('[role="dialog"] [role="alert"]').textContent).toContain("write denied");
+  await click(button(levels.ru.turnLevel.retry));
+  expect(writeSelection).toHaveBeenLastCalledWith({ key: "live_turn_threshold", value: "71" });
+  expect(turn.value).toBe("smart_turn");
+  expect(find('[role="dialog"]').textContent).not.toContain("write denied");
+  expect(find('[role="dialog"]').textContent).not.toContain(levels.ru.turnLevel.retry);
+  expect(field.value).toBe("71");
+});
+
+it("ignores late snapshots and keeps newer threshold and interruption drafts", async () => {
+  const field = await openThreshold();
+  const ms = find<HTMLInputElement>('input[type="number"][max="10000"]');
+  const old = pendingResponse();
+  capabilities.mockReturnValueOnce(old.promise);
+  await input(field, "62");
+  await key(field, "Enter");
+  await input(ms, "1200");
+  const pending = pendingResponse();
+  writeSelection.mockReturnValueOnce(pending.promise);
+  await input(field, "75");
+  await key(field, "Enter");
+  await input(field, "85");
+  await act(async () => pending.resolve(json({ live_turn_threshold: "75" })));
+  expect(field.value).toBe("85");
+  expect(ms.value).toBe("1200");
+  await key(field, "Enter");
+  await key(ms, "Enter");
+  await act(async () => old.resolve(json({ selection: { live_turn_threshold: "62", live_interrupt_ms: "800", live_interrupt: "agent" } })));
+  expect(field.value).toBe("85");
+  expect(ms.value).toBe("1200");
+  expect(writeSelection).toHaveBeenLastCalledWith({ key: "live_interrupt_ms", value: "1200" });
+  expect(writeSelection).toHaveBeenCalledTimes(4);
 });
 
 it("tabs and layered Escape", async () => {

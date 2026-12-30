@@ -869,7 +869,7 @@ function Read-Sources([string]$Directory) {
             if ($source.Contains('stages')) {
                 Assert-Arrays $source 'stages'
                 if (!$source.stages.Count) { throw 'profile_stage' }
-                foreach ($stage in Get-UniqueIds $source.stages) {
+                foreach ($stage in (Get-UniqueIds $source.stages)) {
                     if ($stage -cnotin $slot.stages) { throw 'profile_stage' }
                 }
             }

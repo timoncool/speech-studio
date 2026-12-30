@@ -1,6 +1,13 @@
 {
   "tr": {
     "gigaProfile": {
+      "v4": "GigaAM v4: Rusça veya İngilizce seçin.",
+      "multilingual": "GigaAM Multilingual v2: Rusça dahil 21 dilden birini seçin.",
+      "context": "İleriye dönük analiz (ms)",
+      "reset": "Varsayılan",
+      "endpointHint": "Silero bu süre boyunca konuşma algılamazsa ifade sona erer. Kısa bir süre, doğal duraklamalarda ifadeyi bölebilir.",
+      "durationHint": "Uzun kayıtlar bu süreyi aşmayan parçalara ayrılır.",
+      "timestampsHint": "Metnin ilgili bölümlerinin kayıtta ne zaman söylendiğini gösterir.",
       "chunk": "Sesi parçalara ayırma",
       "duration": "En uzun parça süresi (sn)",
       "silence": "Sessizlikten sonra bitir (ms, 0 ile devre dışı bırakılır)",
@@ -13,6 +20,13 @@
   },
   "en": {
     "gigaProfile": {
+      "v4": "GigaAM v4: select Russian or English.",
+      "multilingual": "GigaAM Multilingual v2: select one of 21 languages, including Russian.",
+      "context": "Lookahead (ms)",
+      "reset": "Default",
+      "endpointHint": "The phrase ends when Silero detects no speech for this long. Short intervals can split a phrase at a natural pause.",
+      "durationHint": "Long recordings are split into chunks no longer than this limit.",
+      "timestampsHint": "Show where each part of the transcript occurs in the recording.",
       "chunk": "Audio splitting",
       "duration": "Maximum chunk length (s)",
       "silence": "End after silence (ms, 0 disables)",
@@ -25,6 +39,13 @@
   },
   "ru": {
     "gigaProfile": {
+      "v4": "GigaAM v4: выберите русский или английский язык.",
+      "multilingual": "GigaAM Multilingual v2: выберите один из 21 языка, включая русский.",
+      "context": "Контекст вперёд (мс)",
+      "reset": "По умолчанию",
+      "endpointHint": "Фраза заканчивается, если Silero не слышит речь в течение этого времени. При малом значении обычная пауза может разделить фразу.",
+      "durationHint": "Длинная запись делится на фрагменты не длиннее указанного времени.",
+      "timestampsHint": "Показать, когда в записи звучит каждая часть текста.",
       "chunk": "Разбиение аудио",
       "duration": "Максимальная длина фрагмента (с)",
       "silence": "Пауза до конца фразы (мс, 0 — выкл.)",
@@ -37,6 +58,13 @@
   },
   "fr": {
     "gigaProfile": {
+      "v4": "GigaAM v4 : choisissez le russe ou l’anglais.",
+      "multilingual": "GigaAM Multilingual v2 : choisissez l’une des 21 langues, dont le russe.",
+      "context": "Anticipation (ms)",
+      "reset": "Par défaut",
+      "endpointHint": "La phrase se termine si Silero ne détecte aucune parole pendant cette durée. Un délai court peut couper une phrase à la moindre pause.",
+      "durationHint": "Les enregistrements longs sont découpés en fragments qui ne dépassent pas cette durée.",
+      "timestampsHint": "Indiquer à quel moment de l’enregistrement chaque partie du texte est prononcée.",
       "chunk": "Découpage audio",
       "duration": "Durée maximale du fragment (s)",
       "silence": "Silence de fin (ms, 0 désactive)",
@@ -49,6 +77,13 @@
   },
   "es": {
     "gigaProfile": {
+      "v4": "GigaAM v4: elige ruso o inglés.",
+      "multilingual": "GigaAM Multilingual v2: elige uno de los 21 idiomas, incluido el ruso.",
+      "context": "Anticipación (ms)",
+      "reset": "Predeterminado",
+      "endpointHint": "La frase termina si Silero no detecta voz durante este tiempo. Un intervalo corto puede dividir la frase en una pausa natural.",
+      "durationHint": "Las grabaciones largas se dividen en fragmentos que no superan esta duración.",
+      "timestampsHint": "Indica en qué momento de la grabación se dice cada parte del texto.",
       "chunk": "División del audio",
       "duration": "Duración máxima del fragmento (s)",
       "silence": "Silencio final (ms, 0 desactiva)",
@@ -61,6 +96,13 @@
   },
   "pt": {
     "gigaProfile": {
+      "v4": "GigaAM v4: escolha russo ou inglês.",
+      "multilingual": "GigaAM Multilingual v2: escolha um dos 21 idiomas, incluindo o russo.",
+      "context": "Antecipação (ms)",
+      "reset": "Padrão",
+      "endpointHint": "A frase termina se o Silero não detectar fala durante esse tempo. Um intervalo curto pode dividir a frase em uma pausa natural.",
+      "durationHint": "Gravações longas são divididas em trechos que não ultrapassam essa duração.",
+      "timestampsHint": "Indica em que momento da gravação cada parte do texto é dita.",
       "chunk": "Divisão do áudio",
       "duration": "Duração máxima do trecho (s)",
       "silence": "Silêncio final (ms, 0 desativa)",
@@ -73,6 +115,13 @@
   },
   "zh": {
     "gigaProfile": {
+      "v4": "GigaAM v4：请选择俄语或英语。",
+      "multilingual": "GigaAM Multilingual v2：请从包括俄语在内的 21 种语言中选择一种。",
+      "context": "前瞻时长（毫秒）",
+      "reset": "默认",
+      "endpointHint": "如果 Silero 在这段时间内未检测到语音，则结束当前语句。时间过短可能会在自然停顿处断句。",
+      "durationHint": "长录音将分成多个片段，每段不超过此时长。",
+      "timestampsHint": "显示每段文字在录音中出现的时间。",
       "chunk": "音频分段",
       "duration": "最长片段时长（秒）",
       "silence": "结束静音时长（毫秒，0 表示禁用）",

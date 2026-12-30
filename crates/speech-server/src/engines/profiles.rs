@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 
 pub(crate) mod packages;
 pub(crate) mod slots;
+pub(crate) mod analysis;
+use analysis::{with_asr_server, with_analysis_server};
+#[cfg(speech_profile = "tcpp_unified")]
+pub(crate) use tcpp_unified::UnifiedSettings;
 #[cfg(speech_profile = "deformer")]
 pub(crate) use deformer::{instrument_options, INSTRUMENT_MODELS, STEM_IDS};
 pub(crate) use delta_giga_asr::GigaSettings;
@@ -39,7 +43,7 @@ impl slots::Session<slots::Live> for GigaLive {
         use slots::{LiveFrame, LiveResult};
         match input {
             LiveFrame::Reset | LiveFrame::Flush => Ok(LiveResult::Done),
-            LiveFrame::OpenGiga { server, model, lang } => {
+            LiveFrame::OpenAsr { server, model, lang, .. } => {
                 if cancelled() { return Err("cancelled"); }
                 Ok(LiveResult::Opened(server.live_asr(model, &lang, None).map_err(|e| super::acpp::localize(&e))))
             }
@@ -98,7 +102,8 @@ impl LiveProfile {
             && (row["profile_slug"] != "delta_giga_asr" || row["profile_stage"] != "live") {
             return Err("missing_contract".into());
         }
-        if row["profile_stage"] == "live" || !registered(row) {
+        if row["profile_stage"] == "live" || !registered(row)
+            || (task == "turn" && row["model"] == super::acpp::SMART_TURN && row["packages"].is_array()) {
             let (snapshot, plan) = slots::live_handler(routes, row, &selection)?;
             return Ok((row, snapshot, plan));
         }
@@ -173,8 +178,6 @@ profiles! {
     sidon => "sidon",
     spk => "spk",
     tcpp_cohere => "tcpp_cohere",
-    tcpp_diar => "tcpp_diar",
-    tcpp_giga => "tcpp_giga",
     tcpp_sava => "tcpp_sava",
     tcpp_turn => "tcpp_turn",
     tcpp_unified => "tcpp_unified",
@@ -219,7 +222,9 @@ impl std::fmt::Debug for PromptText {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Choice { Cpu, Same, Embedding, Reference, V2Vc, Default, Manthos, Chocola, Fraise, Rmvpe, Auto, Vad }
+pub(crate) enum Choice { Cpu, Same, Embedding, Reference, V2Vc, Default, Manthos, Chocola, Fraise, Rmvpe, Auto, Vad,
+    VeryHigh, Low, VeryLow, UltraLow, AsrLa0, AsrLa3, AsrLa6, AsrLa13,
+}
 
 type Fields = BTreeMap<String, Parameter>;
 
@@ -267,12 +272,14 @@ fn profile_fields<E: serde::de::Error>(mut fields: Fields) -> Result<Fields, E> 
                 | "intelligibility_guidance_scale" | "similarity_guidance_scale"
                 | "unvoiced_protection" | "retrieval_blend" | "audio_chunk_duration_sec"
                 | "temperature" | "top_p" | "guidance_scale" | "acoustic_guidance_scale"
-                | "mog_guidance_scale" | "speaking_rate" | "audio_chunk_overlap_sec" | "chunk_size_ms"),
+                | "mog_guidance_scale" | "speaking_rate" | "audio_chunk_overlap_sec" | "chunk_size_ms" | "speaker_threshold"),
             Parameter::Signed(_) => matches!(key.as_str(), "semitone_shift" | "frames_after_eos"),
             Parameter::Choice(Choice::Default | Choice::Manthos | Choice::Chocola | Choice::Fraise) => key == "voice_id",
             Parameter::Choice(Choice::Rmvpe) => key == "pitch_extractor",
             Parameter::Choice(Choice::Auto | Choice::Vad) => key == "audio_chunk_mode",
             Parameter::Choice(Choice::V2Vc) => key == "route",
+            Parameter::Choice(Choice::VeryHigh | Choice::Low | Choice::VeryLow | Choice::UltraLow
+                | Choice::AsrLa0 | Choice::AsrLa3 | Choice::AsrLa6 | Choice::AsrLa13) => key == "latency_profile",
             Parameter::Choice(_) => matches!(key.as_str(), "encoder_backend" | "speaker_mode"),
             _ => true,
         };
@@ -345,7 +352,7 @@ fn registered(row: &Value) -> bool {
 }
 
 fn schema(row: &Value) -> Value {
-    let mut supported = registered(row) || rvc::matches(row);
+    let mut supported = registered(row) || rvc::matches(row) || slots::package(row).is_some();
     #[cfg(speech_profile = "tcpp_unified")]
     { supported |= tcpp_unified::streaming(row); }
     #[cfg(speech_profile = "tcpp_vocab")]
@@ -380,8 +387,10 @@ fn schema(row: &Value) -> Value {
 fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
     #[cfg(speech_profile = "tcpp_unified")]
     if tcpp_unified::streaming(row) { return tcpp_unified::rules(); }
+    #[cfg(speech_profile = "delta_nemo_diar")]
+    if let Some(schema) = delta_nemo_diar::rules(row, &has) { return schema; }
     #[cfg(speech_profile = "tcpp_vocab")]
-    if tcpp_vocab::matches(row) && has("request_params", "vocabulary") {
+    if tcpp_vocab::matches(row) && has("request_params", "hotwords") {
         return json!({"session":{}, "request":{"vocabulary":{"type":"array","items":{"type":"string"}}}});
     }
     #[cfg(speech_profile = "confucius")]
@@ -511,17 +520,9 @@ impl ProfileSelection {
                     routes.insert(route_id(&row), row);
                 }
             }
-            #[cfg(speech_profile = "tcpp_cohere")]
-            {
-                let route = tcpp_cohere::nano_route();
-                let mut row = capabilities::route(route.engine, route.family, route.model, route.task, route.mode, false);
-                row["planned_backend"] = json!("cpu");
-                row["profile_params"] = parameter_rules(&row, |_, _| true);
-                routes.insert(route_id(&row), row);
-            }
             for route in slots::listening_routes() {
                 let row = capabilities::route(route.engine, route.family, route.model, route.task,
-                    acpp_server::Mode::Offline, false);
+                    route.mode, false);
                 if let Some((_, slots::Unit::Unavailable)) = slots::listening(&row) {
                     routes.insert(route_id(&row), row);
                     continue;

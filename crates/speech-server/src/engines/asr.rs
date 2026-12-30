@@ -28,8 +28,8 @@ fn helper_request<T>(
 
 fn stage(id: &str) -> &'static str {
     match id {
-        acpp::DIAR => "diar_backend",
-        acpp::SMART_TURN => "tts_backend",
+        acpp::DIAR | "nemotron_3_diar_q8_0" => "diar_backend",
+        acpp::SMART_TURN | "sava" => "tts_backend",
         "silero-vad" => "vad_backend",
         "langid" => "langid_backend",
         _ => "asr_backend",
@@ -141,7 +141,7 @@ impl AsrChoice {
 
 pub(crate) fn giga_language(id: &str, language: &str) -> Result<(), &'static str> {
     let model = recognition::model(id).ok_or("unsupported_model")?;
-    if matches!(language, "" | "auto") || (id == acpp::GIGAAM && language == "ru")
+    if matches!(language, "" | "auto") || (id == acpp::GIGAAM && matches!(language, "ru" | "en"))
         || (id == acpp::GIGAAM_MULTILINGUAL && language.split('-')
             .all(|code| !code.is_empty() && code != "auto" && recognition::knows(model, code))) {
         return Ok(());
@@ -163,7 +163,8 @@ pub(crate) struct ServerPlan {
     target: Option<String>,
     binding: serde_json::Value,
     live: Option<Arc<LiveInstance>>,
-    giga: Option<acpp_server::ModelEntry>,
+    profile_entry: Option<acpp_server::ModelEntry>,
+    turn_gate: Option<String>,
 }
 
 pub(crate) struct LiveInstance<S = acpp_server::Server> {
@@ -206,12 +207,16 @@ impl StreamPin {
         config.data_dir.clear();
         config.models.retain(|entry| entry.id == plan.id);
         let [entry] = config.models.as_slice() else { return Err("model_missing".into()) };
-        if plan.giga.as_ref().is_some_and(|expected| expected != entry) {
+        if plan.profile_entry.as_ref().is_some_and(|expected| expected != entry) {
             return Err("generation_changed".into());
         }
-        let base = acpp::SERVER_ASR.iter().find(|base| acpp::live_id(base) == Some(plan.id))
-            .ok_or("unsupported_model")?;
-        let (unit, _) = recognition::recognition_member(base)?;
+        let unit = if let Some(source) = super::profiles::analysis::asset(plan.id) {
+            source.unit
+        } else {
+            let base = acpp::SERVER_ASR.iter().find(|base| acpp::live_id(base) == Some(plan.id))
+                .ok_or("unsupported_model")?;
+            recognition::recognition_member(base)?.0
+        };
         let vad = entry.session_options.get("gigaam_asr.vad_model_path")
             .map(|value| value.as_str().map(Path::new).ok_or("invalid_selection")).transpose()?;
         let mut files = Vec::new();
@@ -240,7 +245,8 @@ impl<S> LiveInstance<S> {
         unload: fn(Arc<S>, &'static str)) -> Result<Self, String>
     {
         let mut live = Self { server: Mutex::new(server.clone()), stream: None, id: plan.id, unload };
-        if acpp::SERVER_ASR.iter().any(|base| acpp::live_id(base) == Some(plan.id)) {
+        if plan.id == super::profiles::analysis::UNIFIED_LIVE ||
+            acpp::SERVER_ASR.iter().any(|base| acpp::live_id(base) == Some(plan.id)) {
             live.stream = Some(StreamPin::capture(plan, config(&server))?);
         }
         Ok(live)
@@ -277,6 +283,9 @@ impl<S> LiveInstance<S> {
 
 impl ServerPlan {
     pub(crate) fn weights_present(&self) -> Result<bool, String> {
+        if let Some(source) = super::profiles::analysis::asset(self.id) {
+            return Ok(source.leased(&self.snapshot)?.0.path.is_file());
+        }
         let (unit, member) = recognition::recognition_member(self.id)?;
         if let Some(path) = self.snapshot.inspect(&self.repo_root, unit, &member).map_err(|e| e.to_string())? {
             return Ok(path.is_file());
@@ -301,8 +310,34 @@ impl ServerPlan {
         let stage = stage(id);
         let binding = snapshot.audio_stage_binding(stage).map_err(|e| e.to_string())?;
         let target = acpp::recognition_target(repo, build, id, &snapshot)?;
-        Ok(Self { repo_root: repo.into(), models_root: root.into(), build, id, snapshot, target, binding,
-            live: None, giga: None })
+        let profile_entry = super::profiles::analysis::asset(id)
+            .map(|source| source.leased(&snapshot).map(|(entry, _)| entry)).transpose()?;
+        let turn_gate = acpp::detector_gate(id, target.as_deref().unwrap_or(acpp::backend_key(build.backend())));
+        Ok(Self { repo_root: repo.into(), models_root: root.into(), build, id, snapshot, target, binding, turn_gate,
+            live: None, profile_entry })
+    }
+
+    pub(crate) fn with_analysis(mut self, expected: &acpp_server::ModelEntry) -> Result<Self, String> {
+        match self.profile_entry.as_mut() {
+            Some(entry) => {
+                if entry.family == "nemotron_3_diar" {
+                    entry.session_options.clone_from(&expected.session_options);
+                }
+                if entry != expected { return Err("generation_changed".into()); }
+            }
+            None if self.id == acpp::PARAKEET && expected.id == self.id => (),
+            None => return Err("unsupported_model".into()),
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn with_unified(mut self, settings: Option<&super::profiles::UnifiedSettings>) -> Result<Self, String> {
+        if let Some(settings) = settings {
+            if self.id != super::profiles::analysis::UNIFIED_LIVE { return Err("selection_changed".into()); }
+            let entry = self.profile_entry.as_mut().ok_or("unsupported_model")?;
+            super::profiles::analysis::set_window(entry, settings.left_ms, settings.chunk_ms, settings.right_ms);
+        }
+        Ok(self)
     }
 
     pub(crate) fn with_giga(mut self, settings: Option<&super::profiles::GigaSettings>) -> Result<Self, String> {
@@ -311,13 +346,13 @@ impl ServerPlan {
                 || !self.snapshot.belongs_to(&self.repo_root, &self.models_root) {
                 return Err("selection_changed".into());
             }
-            self.giga = Some(acpp::giga_entry(&self.snapshot, settings)?);
+            self.profile_entry = Some(acpp::giga_entry(&self.snapshot, settings)?);
         }
         Ok(self)
     }
 
     pub(crate) fn has_giga_profile(&self) -> bool {
-        self.giga.is_some()
+        self.profile_entry.as_ref().is_some_and(|m| m.family == "gigaam_asr")
     }
 
     pub(crate) fn activate_live(mut self, stop: &LiveStop, current: Option<&Self>) -> Result<Self, String> {
@@ -325,7 +360,7 @@ impl ServerPlan {
             let same = self.snapshot.same_live_plan(&old.snapshot, self.id, acpp::backend_key(self.build.backend()))
                 .map_err(|e| e.to_string())?;
             if !same { return Err("busy".into()); }
-            if old.giga == self.giga {
+            if old.profile_entry == self.profile_entry {
                 self.live = old.live.clone();
                 if self.live.as_ref().is_some_and(|live| live.stream.is_some()) {
                     let held = acpp::try_one_at_a_time(self.key()).ok_or("busy")?;
@@ -373,12 +408,12 @@ impl ServerPlan {
     }
 
     pub(crate) fn key(&self) -> &str {
-        self.target.as_deref().unwrap_or(acpp::backend_key(self.build.backend()))
+        self.turn_gate.as_deref().or(self.target.as_deref()).unwrap_or(acpp::backend_key(self.build.backend()))
     }
 
     pub(crate) fn wait(&self) -> Result<(), String> {
         if let Some(target) = &self.target {
-            acpp::DeviceSession::wait_recognition(target, crate::jobs::check_cancelled)?;
+            acpp::DeviceSession::wait_recognition(self.turn_gate.as_ref().unwrap_or(target), crate::jobs::check_cancelled)?;
         }
         Ok(())
     }
@@ -424,8 +459,8 @@ impl ServerPlan {
         let cancel = stop.filter(|s| !s.finishing.load(Ordering::Acquire)).map_or(&running, |s| &s.stopped);
         let open = || acpp::DeviceSession::recognition(&self.repo_root, &self.models_root, self.build, self.id,
             &self.snapshot, &self.target, cancel, held);
-        match &self.giga {
-            Some(entry) => acpp::GIGA_ENTRY.sync_scope(entry.clone(), open),
+        match &self.profile_entry {
+            Some(entry) => acpp::PROFILE_ENTRY.sync_scope(entry.clone(), open),
             None => open(),
         }
     }
