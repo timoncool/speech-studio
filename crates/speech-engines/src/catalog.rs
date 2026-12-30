@@ -20,6 +20,7 @@ pub struct ParamSpec {
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Reads {
+    /// Для ru: движок читает U+0301 после гласной. При false адаптер снимает обе формы ударения.
     pub stress: bool,
     pub yo: bool,
     pub phonemes: bool,

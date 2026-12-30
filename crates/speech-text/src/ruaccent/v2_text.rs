@@ -410,6 +410,16 @@ mod ru2_text {
     }
 
     #[test]
+    fn ru2a_manual_and_custom_stress_precede_patch_and_yo() {
+        let rules = fixture_with(Options {
+            custom_dict: Dict::from([("замки".into(), "з+амки".into())]),
+            ..Default::default()
+        }).unwrap();
+        let result = rules.annotate("замки замк+и +елка ёлка елка", &NoModels).unwrap();
+        assert_eq!(result.text, "з+амки замк+и +елка ёлка ёлка");
+    }
+
+    #[test]
     fn dictionary_precedence_and_pins() {
         let rules = fixture();
         let a = rules.annotate("ЕЛКА замки на ноги, юля Юля дары", &NoModels).unwrap();

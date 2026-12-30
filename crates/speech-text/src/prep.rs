@@ -86,7 +86,8 @@ fn prepare_inner(text: &str, o: &Opts, compiled: &pron_dict::Compiled, mut origi
     if let Some(map) = origins.as_deref_mut() {
         map.ssml(source, &text, &ssml);
     }
-    let manual_stress = markup::has_stress(&text);
+    let russian = lang == "ru";
+    let manual_stress = markup::has_stress(&text) || (russian && markup::RU_ACUTE.is_match(&text));
     p.steps.extend(ssml.into_iter().map(|h| Step {
         layer: "ssml",
         rule: h.rule.to_string(),
@@ -108,7 +109,15 @@ fn prepare_inner(text: &str, o: &Opts, compiled: &pron_dict::Compiled, mut origi
     p.ignored_phonemes = applied.ignored;
     p.broken = applied.broken;
     let mut t = applied.text;
-    let russian = lang == "ru";
+    if russian && t.contains('\u{301}') {
+        if let Some(map) = origins.as_deref_mut() {
+            let edits: Vec<_> = markup::RU_ACUTE.captures_iter(&t)
+                .map(|c| (c.get(0).expect("acute match").range(), 1 + c[1].len()))
+                .collect();
+            map.replace(&edits, "manual_stress");
+        }
+        t = markup::RU_ACUTE.replace_all(&t, "+$1").into_owned();
+    }
     if russian && o.normalize {
         let n = crate::normalize_ru::normalize_with(&t, o.normalize_off);
         if let Some(map) = origins {

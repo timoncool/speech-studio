@@ -15,13 +15,17 @@ pub static PHONEMES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([^\[\]
 pub static ANGLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^<>\n]{1,48}>").expect("angle"));
 pub static STRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\+([АаЕеЁёИиОоУуЫыЭэЮюЯяAaEeIiOoUuYy])").expect("stress"));
 
+pub(crate) static RU_ACUTE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\+?([аеёиоуыэюя])\u0301+").expect("Russian acute"));
+
 pub(crate) fn adapter_input<'a>(
     text: &'a str,
+    lang: &str,
     offsets: Option<&mut Vec<usize>>,
     ignored: &mut crate::adapter::Ignored,
     acute: bool,
 ) -> Cow<'a, str> {
-    visible_projection(text, offsets, Some(ignored), acute)
+    visible_projection(text, offsets, Some(ignored), acute, lang == "ru")
 }
 
 fn visible_projection<'a>(
@@ -29,6 +33,7 @@ fn visible_projection<'a>(
     mut offsets: Option<&mut Vec<usize>>,
     mut ignored: Option<&mut crate::adapter::Ignored>,
     acute: bool,
+    russian: bool,
 ) -> Cow<'a, str> {
     let mut projected = Cow::Borrowed(text);
     for (pattern, replacement, layer) in [
@@ -36,17 +41,18 @@ fn visible_projection<'a>(
         (&*ACCENT, "$1", "accent"),
         (&*ACCENT_MARK, "", "accent"),
         (&*PHONEMES, "$1", "phonemes"),
+        (&*RU_ACUTE, if acute { "$1\u{E002}" } else { "$1" }, "ru_acute"),
         (&*STRESS, if acute { "$1\u{E002}" } else { "$1" }, "stress"),
         (&*ANGLE, " ", "angle"),
     ] {
-        if ignored.is_some() && replacement == " " {
+        if (ignored.is_some() && replacement == " ") || (layer == "ru_acute" && !russian) {
             continue;
         }
         let Cow::Owned(next) = pattern.replace_all(&projected, replacement) else { continue };
         if let Some(flags) = ignored.as_deref_mut() {
             flags.accent |= layer == "accent";
             flags.phonemes |= layer == "phonemes";
-            flags.stress |= layer == "stress" && !acute;
+            flags.stress |= matches!(layer, "stress" | "ru_acute") && !acute;
         }
         // Removing one layer can expose another (e.g. +**а**). Map each layer against its own input.
         if let Some(offsets) = offsets.as_deref_mut() {
@@ -60,7 +66,7 @@ fn visible_projection<'a>(
                     let inner = captures.get(1).expect("visible content");
                     let first = start + projected[whole.start()..inner.start()].chars().count();
                     kept.extend_from_slice(&offsets[first..first + inner.as_str().chars().count()]);
-                    if acute && layer == "stress" {
+                    if acute && matches!(layer, "stress" | "ru_acute") {
                         kept.push(offsets[first]);
                     }
                 } else if replacement == " " {
@@ -79,7 +85,7 @@ fn visible_projection<'a>(
 
 /// Видимый текст без разметки синтеза: для субтитров, глав и поиска.
 pub fn visible(text: &str) -> String {
-    visible_projection(text, None, None, false).split_whitespace().collect::<Vec<_>>().join(" ")
+    visible_projection(text, None, None, false, false).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The chars `visible` keeps of `text`, each with the char index it has in the source, and a space where a markup span
@@ -87,7 +93,7 @@ pub fn visible(text: &str) -> String {
 /// the chars of the block the person selected.
 pub fn visible_chars(text: &str) -> Vec<(char, usize)> {
     let mut offsets: Vec<usize> = (0..text.chars().count()).collect();
-    let projected = visible_projection(text, Some(&mut offsets), None, false);
+    let projected = visible_projection(text, Some(&mut offsets), None, false, false);
     projected.chars().zip(offsets).collect()
 }
 

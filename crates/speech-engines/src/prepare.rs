@@ -99,6 +99,38 @@ mod tests {
     }
 
     #[test]
+    fn ru2a_dictionary_and_manual_marks_reach_each_adapter_before_automatic_stress() {
+        let entries = [speech_text::pron_dict::Entry {
+            id: "user".into(),
+            find: "замок".into(),
+            say: "замо́к".into(),
+            lang: "ru".into(),
+            ..Default::default()
+        }];
+        let compiled = speech_text::pron_dict::compiled(&entries);
+        for engine in catalog::all() {
+            let id = engine.id;
+            let options = Opts { entries: &entries, ..opts("ru", id, true) };
+            let input = "за́мок замок ёлка елка";
+            let trace = prepare_mapped(input, &options, &compiled, adapter(id), |marked| {
+                assert_eq!(marked, "з+амок зам+ок ёлка елка", "{id}");
+                stressed("з+амок зам+ок ёлка ёлка")
+            }).unwrap();
+            let expected = if engine.reads.stress {
+                "за́мок замо́к ёлка ёлка"
+            } else {
+                "замок замок ёлка ёлка"
+            };
+            assert!(engine.reads.yo, "{id}");
+            assert_eq!(trace.ue.output, expected, "{id}");
+            assert_eq!(trace.prepared.ignored.stress, !engine.reads.stress, "{id}");
+            let foreign = prepare(input, &opts("uk", id, true), |_| panic!("unexpected RUAccent")).unwrap();
+            assert_eq!(foreign.engine_text, input, "{id}");
+            assert!(!foreign.ignored.stress, "{id}");
+        }
+    }
+
+    #[test]
     fn ru2a_catalog_routes_automatic_and_manual_stress() {
         let compiled = speech_text::pron_dict::compiled(&[]);
         for engine in catalog::all() {

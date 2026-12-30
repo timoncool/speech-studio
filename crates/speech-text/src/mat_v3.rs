@@ -192,7 +192,6 @@ impl Turn {
 static LETTERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[а-яА-ЯёЁ+]+").expect("Russian word"));
 static MIXED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-zа-яА-ЯёЁ]+").expect("mixed word"));
 static LATIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z]+(?:-[A-Za-z]+)*").expect("Latin word"));
-static ACUTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)([аеёиоуыэюя])\u0301").expect("acute"));
 static DOTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.{2,}").expect("ellipsis"));
 static DASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*(?:--|—|–|\s-\s)\s*").expect("dash"));
 static ABBR: LazyLock<Regex> = LazyLock::new(|| {
@@ -308,7 +307,7 @@ fn latin(word: &str) -> String {
 
 fn normalize_phrase(text: &str) -> Result<String, String> {
     let text = repair(text);
-    let text = ACUTE.replace_all(&text, "+$1");
+    let text = markup::RU_ACUTE.replace_all(&text, "+$1");
     let text = ABBR.replace_all(&text, |caps: &regex::Captures| {
         match caps[0].to_lowercase().split_whitespace().collect::<String>().as_str() {
             "ит.д." => "и так далее",

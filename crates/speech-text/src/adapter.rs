@@ -24,7 +24,7 @@ impl Adapter {
     ) -> (String, Ignored, String) {
         let acute = matches!(self, Self::Plain { acute: true, .. });
         let mut ignored = Ignored::default();
-        let stripped = crate::markup::adapter_input(say, Some(offsets), &mut ignored, acute);
+        let stripped = crate::markup::adapter_input(say, lang, Some(offsets), &mut ignored, acute);
         let (out, ignored) = match self {
             Self::Higgs => higgs_input(&stripped, lang, ignored),
             Self::Drama => drama_input(&stripped, lang, ignored, |range| removed.push(range)),
@@ -238,7 +238,7 @@ pub fn in_scopes(phrase: &str, text: &str, from: usize) -> String {
 /// Фраза для Drama 3: ударения, фонемы и теги Higgs снимаются (что снято — в `Ignored`), точечные теги остаются.
 pub fn for_drama(say: &str, lang: &str) -> (String, Ignored) {
     let mut ignored = Ignored::default();
-    let t = crate::markup::adapter_input(say, None, &mut ignored, false);
+    let t = crate::markup::adapter_input(say, lang, None, &mut ignored, false);
     drama_input(&t, lang, ignored, |_| {})
 }
 
@@ -268,7 +268,7 @@ fn drama_input(t: &str, lang: &str, mut ignored: Ignored, removed: impl FnMut(st
 /// Фраза для Higgs: разметка, которую он не понимает, снимается; что снято — в `Ignored`.
 pub fn for_higgs(say: &str, lang: &str) -> (String, Ignored) {
     let mut ignored = Ignored::default();
-    let t = crate::markup::adapter_input(say, None, &mut ignored, false);
+    let t = crate::markup::adapter_input(say, lang, None, &mut ignored, false);
     higgs_input(&t, lang, ignored)
 }
 
@@ -300,7 +300,7 @@ fn higgs_input(t: &str, lang: &str, mut ignored: Ignored) -> (String, Ignored) {
 /// знаком U+0301 после неё — так его читают Supertonic 3 и Qwen3-TTS с адаптером ударений; без него ударение снимается.
 pub fn for_plain(say: &str, lang: &str, acute: bool, own: &[&str]) -> (String, Ignored) {
     let mut ignored = Ignored::default();
-    let t = crate::markup::adapter_input(say, None, &mut ignored, acute);
+    let t = crate::markup::adapter_input(say, lang, None, &mut ignored, acute);
     plain_input(&t, lang, own, ignored)
 }
 
@@ -331,18 +331,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ru2a_literal_acute_is_not_a_manual_plus() {
+    fn ru2a_literal_acute_matches_manual_plus_only_in_russian() {
         let literal = "ёлка и за\u{301}мок";
-        assert!(!crate::markup::has_stress(literal));
         for adapter in [
             Adapter::Higgs,
             Adapter::Drama,
             Adapter::Plain { acute: false, own: &[] },
             Adapter::Plain { acute: true, own: &[] },
         ] {
-            let (text, ignored) = adapter.apply(literal, "ru");
-            assert_eq!(text, literal);
-            assert!(!ignored.stress);
+            let reads = matches!(adapter, Adapter::Plain { acute: true, .. });
+            for input in [literal, "ёлка и з+амок", "ёлка и з+а\u{301}мок"] {
+                let (text, ignored) = adapter.apply(input, "ru");
+                assert_eq!(text, if reads { literal } else { "ёлка и замок" });
+                assert_eq!(ignored.stress, !reads);
+            }
+            assert_eq!(adapter.apply(literal, "uk").0, literal);
+            assert_eq!(adapter.apply("cafe\u{301}", "ru").0, "cafe\u{301}");
         }
     }
 
