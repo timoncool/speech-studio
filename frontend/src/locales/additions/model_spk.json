@@ -1,0 +1,44 @@
+{
+  "en": {
+    "modelSpk": {
+      "source": "Compare one speaker with one permitted library recording.",
+      "scope": "Similarity does not prove identity or permission. Only use a threshold calibrated for the same model and version.",
+      "missingRelease": "No verified release is available for ReDimNet2+ or WeSpeaker in GGUF format. Saved ONNX profiles remain unchanged."
+    }
+  },
+  "ru": {
+    "modelSpk": {
+      "source": "Сравнение одного собеседника с одной разрешённой записью из библиотеки.",
+      "scope": "Сходство не подтверждает личность или право на использование голоса. Порог должен быть откалиброван для той же модели и версии.",
+      "missingRelease": "Нет проверенного выпуска ReDimNet2+ или WeSpeaker в формате GGUF. Сохранённые профили ONNX не изменены."
+    }
+  },
+  "fr": {
+    "modelSpk": {
+      "source": "Comparer une personne à un seul enregistrement autorisé de la bibliothèque.",
+      "scope": "La similarité ne prouve ni l’identité ni le droit d’utilisation. Le seuil doit être étalonné pour la même version du même modèle.",
+      "missingRelease": "Aucune version vérifiée de ReDimNet2+ ou de WeSpeaker au format GGUF n’est disponible. Les profils ONNX enregistrés restent inchangés."
+    }
+  },
+  "es": {
+    "modelSpk": {
+      "source": "Comparar a un hablante con una sola grabación autorizada de la biblioteca.",
+      "scope": "La similitud no demuestra la identidad ni el permiso de uso. El umbral debe calibrarse para la misma versión del mismo modelo.",
+      "missingRelease": "No hay versiones verificadas de ReDimNet2+ ni de WeSpeaker en formato GGUF. Los perfiles ONNX guardados no se modifican."
+    }
+  },
+  "pt": {
+    "modelSpk": {
+      "source": "Comparar um falante com uma única gravação autorizada da biblioteca.",
+      "scope": "A semelhança não comprova a identidade nem a permissão de uso. O limite deve ser calibrado para a mesma versão do mesmo modelo.",
+      "missingRelease": "Não há versões verificadas do ReDimNet2+ ou do WeSpeaker no formato GGUF. Os perfis ONNX salvos permanecem inalterados."
+    }
+  },
+  "zh": {
+    "modelSpk": {
+      "source": "将一位说话人的声音与库中一段已获授权的录音进行比较。",
+      "scope": "相似度不能证明身份或使用权限。阈值必须针对同一模型的同一版本进行校准。",
+      "missingRelease": "暂无经过验证的 GGUF 格式 ReDimNet2+ 或 WeSpeaker 版本。已保存的 ONNX 配置未发生变化。"
+    }
+  }
+}
