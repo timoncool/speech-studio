@@ -47,6 +47,7 @@ it("isolates same-title chapters and shared voices, discards late suggestions an
     async stylePlan(pid, _, body) {
       expect(pid).toBe("book");
       expect(body.expected_revision).toBe(revision);
+      if (!("action" in body)) throw Error("unexpected proposal request");
       if (body.action === "list") return { rev: revision, roles: ["a", "b"].map(character_id =>
         ({ character_id, default: null, moods: { calm: "s@1" } })), styles: [], undo_operation: null, scene_transitions: true };
       if (!("scene" in body.action)) throw Error("unexpected style mutation");

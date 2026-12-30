@@ -124,10 +124,13 @@ function useProposals(session?: Session) {
     };
     try {
       deliveries.add(id);
-      const reply = await send({ deliver: { proposal_id } }) as { status: string; target: ReviewTarget };
-      if (reply.status !== "delivered" || !reply.target) throw Error("acting_response");
+      const reply = await send({ deliver: { proposal_id } });
+      if (!("status" in reply) || reply.status !== "delivered" || !("target" in reply) || !reply.target) {
+        throw Error("acting_response");
+      }
+      const target = reply.target as ReviewTarget;
       if (!valid() || !deliveries.has(id)) return;
-      reviews.set(id, { id, session, target: reply.target, opened: false, decide });
+      reviews.set(id, { id, session, target, opened: false, decide });
       for (const listener of listeners) listener();
     } catch {
       console.error("proposal_delivery_failed");
