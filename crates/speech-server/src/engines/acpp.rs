@@ -15,6 +15,7 @@ use std::time::Duration;
 
 pub use speech_engines::acpp::*;
 mod placement;
+pub(crate) mod mat3;
 pub(super) use placement::{VoicePlacement, voice_stage_target};
 #[cfg(test)]
 pub(super) use placement::stage_target;
