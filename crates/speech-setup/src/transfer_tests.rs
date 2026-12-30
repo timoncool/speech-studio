@@ -147,6 +147,50 @@ fn signed_mirror_follows_the_pin_from_probe_to_chunks_and_whole_file() {
 }
 
 #[test]
+fn every_signed_source_is_reachable_for_probe_ranges_and_whole_transfers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pin = spec("models/long-chain", b"abc", Extract::None);
+    let abort = Arc::new(AtomicBool::new(false));
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let mut urls: Vec<_> = (0..RETRIES).map(|i| format!("https://offline.test/{i}")).collect();
+    urls.push("https://ready.test/last".into());
+    let sources = || DownloadSources::new(&pin, &urls);
+    TEST_TRANSPORT.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(|url, range| {
+            let response = ureq::http::Response::builder();
+            let body = |data: &'static [u8]| ureq::Body::builder().data(data);
+            if url != "https://ready.test/last" {
+                if range == Some((0, 2)) {
+                    return Ok(response.status(206).header("content-range", "bytes 0-2/3").body(body(b"a")).unwrap());
+                }
+                return Ok(response.status(410).body(body(b"")).unwrap());
+            }
+            Ok(match range {
+                Some((0, 0)) => response.status(206).header("content-range", "bytes 0-0/3").body(body(b"a")).unwrap(),
+                Some((0, 2)) => response.status(206).header("content-range", "bytes 0-2/3").body(body(b"abc")).unwrap(),
+                None => response.status(200).body(body(b"abc")).unwrap(),
+                _ => panic!("unexpected range"),
+            })
+        }));
+    });
+    assert_eq!(probe(&agent, &sources(), &|| false).unwrap(), (3, true));
+    let part = tmp.path().join("model.part");
+    let count = Arc::new(AtomicU64::new(0));
+    {
+        let file = Arc::new(File::create(&part).unwrap());
+        let done = Arc::new(Mutex::new(File::create(done_manifest_path(&part)).unwrap()));
+        download_range(&agent, &pin, &sources(), &file, 0, 2, &count, &abort, &done).unwrap();
+    }
+    assert_eq!(count.load(Ordering::Relaxed), pin.size);
+    verify_download(&pin, &part, &|| false, &|_| {}, 0, pin.size).unwrap();
+    let whole = tmp.path().join("whole");
+    download_whole(&agent, &sources(), pin.size, &whole, &count, &abort).unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 2 * pin.size);
+    verify_download(&pin, &whole, &|| false, &|_| {}, 0, pin.size).unwrap();
+    TEST_TRANSPORT.with(|slot| *slot.borrow_mut() = None);
+}
+
+#[test]
 fn late_errors_cannot_skip_sources_or_retry_bad_data() {
     let pin = spec("models/pin", b"x", Extract::None);
     let sources = DownloadSources::new(&pin, &["https://one.test/model".into(), "https://two.test/model".into()]);

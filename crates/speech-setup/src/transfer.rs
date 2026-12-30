@@ -1151,6 +1151,16 @@ impl DownloadSources {
     }
 }
 
+/// Moving to another signed location is bounded by the monotone source cursor,
+/// not by the remaining retries at the final location. Do not wait after exhaustion.
+fn retry_at_source(attempts: &mut u32, stop: &dyn Fn() -> bool) -> Result<(), DlError> {
+    *attempts += 1;
+    if *attempts < RETRIES {
+        sleep_or_stop(Duration::from_millis(500 << (*attempts - 1).min(7)), stop)?;
+    }
+    Ok(())
+}
+
 /// Один GET со слотом из общего бюджета. 429/5xx — не ошибка, а очередь: ждём, сколько попросил сервер, не
 /// тратя попыток; слот на время ожидания отпускается. Вернувшийся слот держать до конца чтения тела.
 fn send(agent: &ureq::Agent, url: &str, range: Option<(u64, u64)>, stop: &dyn Fn() -> bool,
@@ -1266,7 +1276,8 @@ fn dl_proxy(url: &reqwest::Url) -> Result<ureq::Proxy, String> {
 /// content-range на ureq-запрос (reqwest/curl-UA CAS душит 403). Сетевой сбой — повтор с паузой.
 fn probe(agent: &ureq::Agent, sources: &DownloadSources, stop: &dyn Fn() -> bool) -> Result<(u64, bool), DlError> {
     let mut last = String::new();
-    for attempt in 0..RETRIES {
+    let mut attempts = 0;
+    while attempts < RETRIES {
         let (index, url) = sources.current();
         match probe_once(agent, url, stop) {
             Ok(v) => return Ok(v),
@@ -1274,7 +1285,7 @@ fn probe(agent: &ureq::Agent, sources: &DownloadSources, stop: &dyn Fn() -> bool
             Err(e) if e.code != "network" => return Err(e),
             Err(e) => last = e.detail,
         }
-        sleep_or_stop(Duration::from_millis(500 << attempt.min(7)), stop)?;
+        retry_at_source(&mut attempts, stop)?;
     }
     Err(DlError::new("network", t!("setup-start-failed", url = sources.current().1.to_string(), retries = RETRIES, error = last.clone()),
     ))
@@ -1350,7 +1361,8 @@ fn download_range(
     let stop = || abort.load(Ordering::Relaxed);
     let want = end - start + 1;
     let mut last = String::new();
-    for attempt in 0..RETRIES {
+    let mut attempts = 0;
+    while attempts < RETRIES {
         if stop() {
             return Err(cancelled());
         }
@@ -1367,19 +1379,20 @@ fn download_range(
                     .map_err(|e| DlError::new("io", t!("setup-chunk-manifest", error = e.to_string())))?;
                 return Ok(());
             }
-            Ok(_) => last = t!("setup-range-incomplete", got = got, want = want),
+            Ok(_) => {
+                downloaded.fetch_sub(got, Ordering::Relaxed);
+                let e = DlError::new("network", t!("setup-range-incomplete", got = got, want = want));
+                if sources.advance(index, &e) { last = e.detail; continue; }
+                last = e.detail;
+            }
             Err(e) => {
                 downloaded.fetch_sub(got, Ordering::Relaxed);
                 if sources.advance(index, &e) { last = e.detail; continue; }
                 if e.code != "network" { return Err(e); }
                 last = e.detail;
-                sleep_or_stop(Duration::from_millis(500 << attempt.min(7)), &stop)?;
-                continue;
             }
         }
-        downloaded.fetch_sub(got.min(downloaded.load(Ordering::Relaxed)), Ordering::Relaxed,
-        );
-        sleep_or_stop(Duration::from_millis(500 << attempt.min(7)), &stop)?;
+        retry_at_source(&mut attempts, &stop)?;
     }
     Err(DlError::new("network", t!("setup-range-failed", start = start, end = end, retries = RETRIES, error = last.clone()),
     ))
@@ -1452,7 +1465,8 @@ fn download_whole(
     use std::io::Write;
     let stop = || abort.load(Ordering::Relaxed);
     let mut last = String::new();
-    for attempt in 0..RETRIES {
+    let mut attempts = 0;
+    while attempts < RETRIES {
         let (index, url) = sources.current();
         let mut got = 0u64;
         let res = (|| -> Result<(), DlError> {
@@ -1494,7 +1508,7 @@ fn download_whole(
                 last = e.detail;
             }
         }
-        sleep_or_stop(Duration::from_millis(500 << attempt.min(7)), &stop)?;
+        retry_at_source(&mut attempts, &stop)?;
     }
     Err(DlError::new("network", t!("setup-download-failed", url = sources.current().1.to_string(), retries = RETRIES, error = last.clone()),
     ))

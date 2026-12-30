@@ -41,6 +41,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Interrupted downloads.** Switching to another signed mirror no longer spends the retry budget for the final server. Incomplete chunks are retried without counting the same bytes twice.
+
 - **Live and chat.** A reconnect checks the selected recognition service and its files again. Reading a chat answer locally cannot silently switch to a cloud voice when another window changes the selection.
 
 - **Voice references.** Manual trimming detects a recording changed in another window. Replacing the previous clip with different audio of the same size now also invalidates a matching Drama take.
