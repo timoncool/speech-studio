@@ -1,0 +1,32 @@
+{
+  "en": {
+    "modelCrisper": {
+      "missingRelease": "No GGUF release has been approved for CrisperWhisper 2 Turbo transcription or Nyra Forced Aligner word alignment. Your current word timestamps remain unchanged."
+    }
+  },
+  "ru": {
+    "modelCrisper": {
+      "missingRelease": "Для распознавания в CrisperWhisper 2 Turbo и выравнивания слов в Nyra Forced Aligner пока нет одобренных выпусков GGUF. Текущие метки времени слов не изменятся."
+    }
+  },
+  "fr": {
+    "modelCrisper": {
+      "missingRelease": "Aucune version GGUF n’est approuvée pour la transcription avec CrisperWhisper 2 Turbo ni pour l’alignement des mots avec Nyra Forced Aligner. Les repères temporels actuels des mots restent inchangés."
+    }
+  },
+  "es": {
+    "modelCrisper": {
+      "missingRelease": "Aún no hay versiones GGUF aprobadas para transcribir con CrisperWhisper 2 Turbo ni para alinear palabras con Nyra Forced Aligner. Se conservan las marcas de tiempo actuales de las palabras."
+    }
+  },
+  "pt": {
+    "modelCrisper": {
+      "missingRelease": "Ainda não há versões GGUF aprovadas para transcrição com CrisperWhisper 2 Turbo nem para alinhamento de palavras com Nyra Forced Aligner. As marcações de tempo atuais das palavras não mudam."
+    }
+  },
+  "zh": {
+    "modelCrisper": {
+      "missingRelease": "用于语音转写的 CrisperWhisper 2 Turbo 和用于词语对齐的 Nyra Forced Aligner 均暂无获批的 GGUF 版本。现有的词级时间戳不会改变。"
+    }
+  }
+}

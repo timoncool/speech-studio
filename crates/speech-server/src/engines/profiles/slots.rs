@@ -271,6 +271,8 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                     && matches!((&route.mode, stage), (Mode::Offline, "vc") | (Mode::Streaming, "live")) => {}
                 Unit::Unpackaged if family == "-" => {}
                 Unit::Unavailable if matches!(slug, "seed_vc" | "rvc") && stage == "vc" && route.mode == Mode::Offline => {}
+                Unit::Unavailable if slug == "crisper" && matches!(stage, "asr" | "align")
+                    && route.mode == Mode::Offline && route.engine == "audio.cpp" => {}
                 Unit::Builtin(id) if super::packages::legacy_unit(id)
                     && super::packages::legacy_family(id) == family => {}
                 Unit::Model { id, variant, files } if family != "-" && !id.is_empty()
@@ -333,6 +335,21 @@ pub(super) fn listening_routes() -> impl Iterator<Item = &'static Route> {
     })
 }
 
+pub(super) fn add_unavailable_listening(rows: &mut Vec<Value>) {
+    for slot in SLOTS.iter() {
+        let registration = &slot.registration;
+        if registration.unit != Unit::Unavailable || registration.handler.window() != "asr"
+            || rows.iter().any(|row| matches(registration, row))
+        {
+            continue;
+        }
+        let route = &registration.route;
+        rows.push(crate::components::capabilities::route(
+            route.engine, route.family, route.model, route.task, Mode::Offline, false,
+        ));
+    }
+}
+
 pub(crate) fn models(family: &str) -> impl Iterator<Item = (&'static str, speech_setup::package_catalogue::Adapter)> + '_ {
     adapters(&SLOTS, family)
 }
@@ -393,6 +410,13 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
     let r = &slot.registration;
     if r.unit == Unit::Unavailable {
         if matches!(slot.slug, "meanvc2" | "rvc") { return Err("missing_release"); }
+        if r.handler.window() == "asr" {
+            let row = routes.iter().find(|row| row["route_id"] == selection.route_id).ok_or("route_missing")?;
+            if !matches(r, row) || super::route_id(row) != selection.route_id {
+                return Err("route_changed");
+            }
+            (r.verify)(row)?;
+        }
         return Err("missing_contract");
     }
     let profile = super::resolve_with(routes, selection, previous, |row| matches(r, row))?;
@@ -441,12 +465,25 @@ fn annotate(slots: &[Slot], routes: &mut [Value]) {
             }
             Err(reason) if window == "asr" || slot.registration.unit == Unit::Unavailable => {
                 routes[index]["selectable"] = false.into();
-                routes[index]["selection_reason"] = reason.into();
                 if slot.registration.unit == Unit::Unavailable {
                     routes[index]["profile_params"] = Value::Null;
-                    routes[index]["profile_slug"] = Value::Null;
-                    routes[index]["profile_stage"] = Value::Null;
+                    if window == "asr" {
+                        for key in ["installed", "available", "selected", "running", "usable"] {
+                            routes[index][key] = false.into();
+                        }
+                        for key in ["release_id", "generation", "protocol", "abi", "files", "capabilities"] {
+                            routes[index][key] = Value::Null;
+                        }
+                        for key in ["reason", "identity_reason", "packageReason"] {
+                            routes[index][key] = reason.as_str().into();
+                        }
+                        routes[index]["packages"] = serde_json::json!([]);
+                    } else {
+                        routes[index]["profile_slug"] = Value::Null;
+                        routes[index]["profile_stage"] = Value::Null;
+                    }
                 }
+                routes[index]["selection_reason"] = reason.into();
             }
             Err(_) => {}
         }

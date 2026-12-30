@@ -372,9 +372,14 @@ impl ProfileSelection {
                 routes.insert(route_id(&row), row);
             }
             for route in slots::listening_routes() {
+                let row = capabilities::route(route.engine, route.family, route.model, route.task,
+                    acpp_server::Mode::Offline, false);
+                if let Some((_, slots::Unit::Unavailable)) = slots::listening(&row) {
+                    routes.insert(route_id(&row), row);
+                    continue;
+                }
                 for backend in [Backend::Cpu, Backend::Cuda, Backend::Metal, Backend::Vulkan] {
-                    let mut row = capabilities::route(route.engine, route.family, route.model, route.task,
-                        acpp_server::Mode::Offline, false);
+                    let mut row = row.clone();
                     row["planned_backend"] = super::acpp::backend_key(backend).into();
                     row["profile_params"] = parameter_rules(&row, |_, _| true);
                     routes.insert(route_id(&row), row);
@@ -395,6 +400,9 @@ impl ProfileSelection {
         let row = ROUTES.get(&self.route_id).ok_or("route_missing")?;
         if engine.is_some_and(|id| row["model"] != id) {
             return Err("route_changed");
+        }
+        if let Some((_, slots::Unit::Unavailable)) = slots::listening(row) {
+            return Err("missing_release");
         }
         if self.resource.is_some() {
             return Err("resource_unverified");
@@ -595,6 +603,10 @@ impl RouteInventory for Vec<Value> {
     fn add_candidates(&mut self) {
         if self.iter().any(|row| row["engine"] == "audio.cpp") && !self.iter().any(rvc::matches) {
             self.push(rvc::candidate());
+        }
+        #[cfg(speech_profile = "crisper")]
+        if self.iter().any(|row| row["engine"] == "audio.cpp" && row["model"] == super::acpp::CRISPERWHISPER) {
+            slots::add_unavailable_listening(self);
         }
         #[cfg(speech_profile = "pocket")]
         if self.iter().any(|row| row["engine"] == "audio.cpp" && row["task"] == "tts")
