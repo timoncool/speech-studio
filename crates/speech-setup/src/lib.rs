@@ -989,6 +989,44 @@ pub fn remove_retired_whisper(repo_root: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dub_pin_keeps_the_active_server_generation() {
+        use acpp_server::asset::{self, Build};
+
+        #[cfg(windows)]
+        let assets = [asset::SERVER_WIN_CUDA13, asset::SERVER_WIN_CUDA12, asset::SERVER_WIN_VULKAN, asset::SERVER_WIN_CPU];
+        #[cfg(target_os = "linux")]
+        let assets = [asset::SERVER_LINUX_CUDA13, asset::SERVER_LINUX_CUDA12, asset::SERVER_LINUX_VULKAN, asset::SERVER_LINUX_CPU];
+        #[cfg(target_os = "macos")]
+        let assets = [asset::SERVER_MACOS];
+
+        #[cfg(not(target_os = "macos"))]
+        let builds = [
+            (Build::Cuda13, "audiocpp"),
+            (Build::Cuda12, "audiocpp-cuda12"),
+            (Build::Vulkan, "audiocpp-vulkan"),
+            (Build::Cpu, "audiocpp-cpu"),
+        ];
+        #[cfg(target_os = "macos")]
+        let builds = [(Build::Metal, "audiocpp-metal")];
+
+        let tag = if cfg!(target_os = "macos") { "server-6d6cb6a5" } else { "server-b257ecbf" };
+        let archive = if cfg!(windows) { "_server.zip" } else { "_server.tar.gz" };
+        let binary = if cfg!(windows) { "audiocpp_server.exe" } else { "audiocpp_server" };
+        assert_eq!(builds.len(), assets.len());
+        for ((build, dir), asset) in builds.into_iter().zip(assets) {
+            let parts = super::platform::server_parts(build);
+            let [file] = parts.files else { panic!("expected one archive for {dir}") };
+            let [marker] = parts.markers else { panic!("expected one executable for {dir}") };
+            assert!(file.url.split('/').any(|segment| segment == tag), "{}", file.url);
+            assert_eq!(file.url, asset.url);
+            assert_eq!(file.sha256, asset.sha256);
+            assert_eq!(file.size, asset.size);
+            assert_eq!(parts.size, asset.size);
+            assert_eq!(file.dest_rel, format!("tools/{dir}/{archive}"));
+            assert_eq!(marker.rel, format!("tools/{dir}/{binary}"));
+        }
+    }
 
     /// mirror_url rewrites only exact https://huggingface.co/ URLs; lookalikes and other hosts stay untouched.
     #[test]
