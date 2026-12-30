@@ -193,7 +193,7 @@ pub(crate) enum Parameter {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Choice { Cpu, Same, Embedding, Reference }
+pub(crate) enum Choice { Cpu, Same, Embedding, Reference, V2Vc }
 
 type Fields = BTreeMap<String, Parameter>;
 
@@ -201,7 +201,9 @@ fn profile_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::E
     let fields = Fields::deserialize(d)?;
     for (key, value) in &fields {
         let valid = match value {
-            Parameter::Decimal(_) => matches!(key.as_str(), "speaking_rate_bps" | "headroom_db"),
+            Parameter::Decimal(_) => matches!(key.as_str(), "speaking_rate_bps" | "headroom_db"
+                | "intelligibility_guidance_scale" | "similarity_guidance_scale"),
+            Parameter::Choice(Choice::V2Vc) => key == "route",
             Parameter::Choice(_) => matches!(key.as_str(), "encoder_backend" | "speaker_mode"),
             _ => true,
         };
@@ -255,6 +257,8 @@ fn registered(row: &Value) -> bool {
 
 fn schema(row: &Value) -> Value {
     let mut supported = registered(row);
+    #[cfg(speech_profile = "seed_vc")]
+    { supported |= seed_vc::matches(row); }
     #[cfg(speech_profile = "zonos_mini")]
     { supported |= slots::speech_slug(row) == Ok("zonos_mini"); }
     if row["running"] != true || row["usable"] != true || !supported
@@ -267,6 +271,10 @@ fn schema(row: &Value) -> Value {
 }
 
 fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
+    #[cfg(speech_profile = "seed_vc")]
+    if seed_vc::matches(row) {
+        return seed_vc::rules(has);
+    }
     #[cfg(speech_profile = "zonos_mini")]
     if row["model"] == zonos_mini::MODEL {
         return zonos_mini::rules(has);

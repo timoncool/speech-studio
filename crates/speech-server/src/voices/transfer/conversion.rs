@@ -20,6 +20,7 @@ struct Request {
     target_revision: String,
     method: String,
     generation: String,
+    seed_vc: Option<slots::SeedRequest>,
 }
 
 pub(in crate::voices) struct Binding {
@@ -65,13 +66,20 @@ fn resolve(rows: &[Value], input: &Request, prior: Option<&ProfileSnapshot>)
     if rows.iter().filter(|r| r["profile_stage"] == "vc" && r["profile_slug"] == slug).count() != 1 {
         return Err("unavailable".into());
     }
+    let request = match (slug, &input.seed_vc) {
+        ("seed_vc", Some(seed)) => seed.fields(row)?,
+        ("seed_vc", None) => return Err("missing_contract".into()),
+        (_, Some(_)) => return Err("unavailable".into()),
+        (_, None) => Default::default(),
+    };
     let selection = ProfileSelection {
-        route_id: input.method.clone(), session: Default::default(), request: Default::default(),
+        route_id: input.method.clone(), session: Default::default(), request,
         resource: None, target_id: row["requestedTargetId"].as_str()
             .or_else(|| row["plannedTargetId"].as_str()).map(str::to_owned),
     };
     slots::resolve::<Vc>(slug, rows, &selection, prior)
-        .map_err(|_| "unavailable")?.ok_or_else(|| "missing_contract".into())
+        .map_err(|reason| if reason == "missing_contract" { "missing_contract" } else { "unavailable" })?
+        .ok_or_else(|| "missing_contract".into())
 }
 
 fn permitted(voice: &VoiceSnapshot) -> bool {
@@ -81,7 +89,9 @@ fn permitted(voice: &VoiceSnapshot) -> bool {
 }
 
 pub(in crate::voices) fn prepare(state: AppState, body: Value) -> Result<Binding, String> {
-    if body.get("span").is_some_and(|span| span.as_object().is_none_or(|fields| fields.len() != 2)) {
+    if body.get("span").is_some_and(|span| span.as_object().is_none_or(|fields| fields.len() != 2))
+        || body.get("seed_vc").is_some_and(|seed| !seed.is_object())
+    {
         return Err(t!("voice-ref-invalid"));
     }
     let input: Request = serde_json::from_value(body).map_err(|_| t!("voice-ref-invalid"))?;
@@ -161,7 +171,8 @@ impl Binding {
         progress(json!({"stage":"voice_transfer","msg":t!("voice-transfer-generating"),"pct":25}));
         jobs::check_cancelled()?;
         let (bound, rows) = self.checked_route()?;
-        let output = bound.run(&rows, ConversionInput { source, target }, &jobs::cancelled);
+        let seed_vc = self.input.seed_vc.as_ref().map(|seed| seed.options.clone());
+        let output = bound.run(&rows, ConversionInput { source, target, seed_vc }, &jobs::cancelled);
         jobs::check_cancelled()?;
         let output = output?;
         if output.rate != rate || output.samples.len() != original.len()
@@ -169,12 +180,16 @@ impl Binding {
         {
             return Err(t!("voice-ref-invalid"));
         }
-        let recipe = json!({
+        let mut recipe = json!({
             "mode":"conversion", "method":self.input.method, "generation":self.input.generation,
             "reference_id":uuid::Uuid::new_v4().simple().to_string(),
             "source":self.input.source, "source_revision":self.input.source_revision,
             "span":self.input.span, "target":self.input.target, "target_revision":self.input.target_revision
         });
+        if let Some(seed) = &self.input.seed_vc {
+            self.verify()?;
+            recipe["seed_vc"] = json!(seed);
+        }
         let dir = self.state.voices_dir.clone();
         let lang = self.source.card.lang.clone();
         // Neither speaker's consent nor transcript is a declaration about the new recording.
@@ -236,6 +251,23 @@ mod tests {
         assert!(resolve(&[row.clone()], &input, Some(bound.snapshot())).is_err());
         row["profile_stage"] = "tts".into();
         assert!(resolve(&[row], &input, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn seed_request_cannot_reuse_a_different_converter_or_changed_reference() {
+        let root = tempfile::tempdir().unwrap();
+        let state = isolated(root.path());
+        let mut body = input(&state);
+        body["seed_vc"] = json!({"release_id":"base","options":{"route":"v2_vc","seed":42,
+            "num_inference_steps":30,"intelligibility_guidance_scale":0.7,"similarity_guidance_scale":0.7}});
+        let parsed = serde_json::from_value::<Request>(body.clone()).unwrap();
+        assert_eq!(resolve(&[fixture::row()], &parsed, None).err().as_deref(), Some("unavailable"));
+        let target = state.voices_dir.join("Target.wav");
+        crate::audio::wavio::write_mono_f32(&target, &[0.3; 48000], 24000).unwrap();
+        assert_eq!(prepare(state.clone(), body).err().as_deref(), Some(lib::CHANGED));
+        crate::audio::wavio::write_mono_f32(&target, &[], 24000).unwrap();
+        assert!(snapshot::capture_in(&state.voices_dir, "Target", "current")
+            .and_then(|voice| recording(&voice, None)).is_err());
     }
 
     #[tokio::test]

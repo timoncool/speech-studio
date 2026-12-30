@@ -474,7 +474,15 @@ export type TransferReferenceRequest = {
   name: string; source: "current" | "original"; span: { start: number; end: number }; lang: string; draft?: string;
 };
 export type TransferBinding = { reference_id: string; generation: string };
+export type SeedVCRequest = {
+  release_id: string; targetId: string | null; plannedTargetId: string | null; revision: string | null;
+  options: {
+    route: "v2_vc"; seed: number; num_inference_steps: number;
+    intelligibility_guidance_scale: number; similarity_guidance_scale: number;
+  };
+};
 export type ConversionRequest = {
+  seed_vc?: SeedVCRequest;
   mode: "conversion"; source: string; source_revision: string; span?: { start: number; end: number };
   target: string; target_revision: string; method: string; generation: string;
 };

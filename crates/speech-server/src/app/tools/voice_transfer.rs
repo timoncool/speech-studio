@@ -53,24 +53,40 @@ pub(super) fn tools() -> [Tool; 5] {
         },
         Tool {
             name: "voice_transfer",
-            description: "Preview a local reading (lang, text) or convert authorized local audio (mode conversion, both names and revisions, VC method route_id and generation, optional native frame span). Keep preview_key private. Does not save.",
+            description: "Preview a local reading (lang, text) or convert authorized local audio (mode conversion, both names and revisions, VC method route_id and generation, optional native frame span). Only for an available Seed-VC route, supply seed_vc with its release, target identities and explicit v2_vc options. Keep preview_key private. Does not save.",
             schema: || {
                 let mut schema = object(json!({"source":{"type":"string"},"lang":{"type":"string"},
                     "text":{"type":"string","maxLength":240},"mode":{"type":"string","enum":["conversion"]},
                     "source_revision":{"type":"string"},"target":{"type":"string"},"target_revision":{"type":"string"},
                     "method":{"type":"string"},"generation":{"type":"string"},
+                    "seed_vc":{"type":"object","additionalProperties":false,"required":["release_id","options"],
+                        "properties":{"release_id":{"type":"string","minLength":1},
+                            "targetId":{"type":["string","null"]},"plannedTargetId":{"type":["string","null"]},
+                            "revision":{"type":["string","null"]},
+                            "options":{"type":"object","additionalProperties":false,
+                                "required":["route","seed","num_inference_steps","intelligibility_guidance_scale","similarity_guidance_scale"],
+                                "properties":{"route":{"enum":["v2_vc"]},
+                                    "seed":{"type":"integer","minimum":0,"maximum":9007199254740991_u64},
+                                    "num_inference_steps":{"type":"integer","minimum":1,"maximum":4294967295_u64,"default":30},
+                                    "intelligibility_guidance_scale":{"type":"number","default":0.7},
+                                    "similarity_guidance_scale":{"type":"number","default":0.7}}}}},
                     "span":{"type":"object","additionalProperties":false,"required":["start","end"],
                         "properties":{"start":{"type":"integer","minimum":0},"end":{"type":"integer","minimum":1}}}
                 }), &["source"]);
                 schema["oneOf"] = json!([
-                    {"required":["lang","text"]},
+                    {"required":["lang","text"],"not":{"required":["seed_vc"]}},
                     {"required":["mode","source_revision","target","target_revision","method","generation"]}
                 ]);
                 schema
             },
             call: |args| {
                 if args["mode"] == "conversion" {
-                    fields(args, &["source","source_revision","span","target","target_revision","method","generation","mode"])?;
+                    fields(args, &["source","source_revision","span","target","target_revision","method","generation","mode","seed_vc"])?;
+                    if let Some(seed) = args.get("seed_vc") {
+                        let request: crate::engines::profiles::slots::SeedRequest =
+                            serde_json::from_value(seed.clone()).map_err(|_| "invalid seed_vc")?;
+                        request.options.fields()?;
+                    }
                     for key in ["source","target"] {
                         crate::voices::check_name(&text(args, key)?)?;
                     }
@@ -172,6 +188,14 @@ mod tests {
         assert_eq!(fs::read_dir(dir).unwrap().count(), before);
         assert!(!dir.join(".work/transfers").exists());
         assert!(events.try_recv().is_err());
+        let mut incompatible = args.clone();
+        incompatible["seed_vc"] = json!({"release_id":"base","options":{"route":"v2_vc","seed":2,
+            "num_inference_steps":30,"intelligibility_guidance_scale":0.7,"similarity_guidance_scale":0.7}});
+        let rejected = rpc(&api,"full","voice_transfer",incompatible.clone()).await;
+        assert_eq!(rejected["result"]["isError"], true, "{rejected}");
+        incompatible["seed_vc"]["options"]["noise_file"] = "local".into();
+        let rejected = rpc(&api,"full","voice_transfer",incompatible).await;
+        assert_eq!(rejected["result"]["isError"], true, "{rejected}");
         for (key,value) in [("source","../A"),("source","missing"),("target","A"),("generation","old"),
             ("method","tts"),("text","private"),("adapter","weights")] {
             let mut invalid = args.clone();

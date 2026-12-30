@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { ConversionRequest, TransferBinding } from "../../lib/api";
+import type { ConversionRequest, SeedVCRequest, TransferBinding } from "../../lib/api";
 import ConversionProfile from "./ConversionProfile";
 import ConfirmDialog from "../ConfirmDialog";
 import FieldDictation from "../FieldDictation";
@@ -19,6 +19,14 @@ import TransferAssistant from "./TransferAssistant";
 import TrialComparison from "./TrialComparison";
 
 type TransferLanguage = keyof typeof samples;
+function sameSeedRequest(a?: SeedVCRequest, b?: SeedVCRequest) {
+  if (!a || !b) return a === b;
+  return a.release_id === b.release_id && a.targetId === b.targetId && a.plannedTargetId === b.plannedTargetId
+    && a.revision === b.revision && a.options?.route === b.options.route && a.options.seed === b.options.seed
+    && a.options.num_inference_steps === b.options.num_inference_steps
+    && a.options.intelligibility_guidance_scale === b.options.intelligibility_guidance_scale
+    && a.options.similarity_guidance_scale === b.options.similarity_guidance_scale;
+}
 const languages = Object.keys(samples) as TransferLanguage[];
 
 const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2.5 py-1.5 text-[13px] focus:border-[var(--color-accent)] focus:outline-none disabled:opacity-60";
@@ -287,6 +295,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
       if (request && (recipe?.mode !== "conversion" || !recipe.reference_id || recipe.generation !== request.generation ||
           recipe.method !== request.method || recipe.source !== request.source || recipe.source_revision !== request.source_revision ||
           recipe.target !== request.target || recipe.target_revision !== request.target_revision ||
+          !sameSeedRequest(recipe.seed_vc, request.seed_vc) ||
           recipe.span?.start !== request.span?.start || recipe.span?.end !== request.span?.end)) {
         throw new ApiError("invalid_response", "recipe");
       }
@@ -321,7 +330,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
         message = t("bridge.jobFailed", { kind: jobLabel, error: detail });
         if (!signal.aborted) {
           setStatus("");
-          const unavailable = conversion && e instanceof ApiError && ["missing_contract", "unavailable"].includes(e.code);
+          const unavailable = conversion && e instanceof ApiError && ["missing_contract", "missing_release", "unavailable"].includes(e.code);
           setError({ detail: unavailable ? t("conversion.unavailable") : errorText(e),
             missingModel: unavailable || (e instanceof ApiError && e.code === "transfer_model_missing") });
         }

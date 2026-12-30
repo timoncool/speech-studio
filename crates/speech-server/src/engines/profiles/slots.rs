@@ -137,6 +137,7 @@ pub(crate) enum Unit {
         files: &'static [(&'static str, &'static str)],
     },
     Unpackaged,
+    Unavailable,
 }
 
 #[derive(PartialEq)]
@@ -172,10 +173,14 @@ pub(crate) struct Recording {
 pub(crate) struct ConversionInput {
     pub source: Recording,
     pub target: Recording,
+    pub seed_vc: Option<SeedOptions>,
 }
 
+pub(crate) use super::seed_vc::{Options as SeedOptions, Request as SeedRequest};
+
 pub(crate) fn has_conversion() -> bool {
-    SLOTS.iter().any(|slot| matches!(slot.registration.handler, Handler::Vc(_)))
+    SLOTS.iter().any(|slot| matches!(slot.registration.handler, Handler::Vc(_))
+        && slot.registration.unit != Unit::Unavailable)
 }
 
 #[cfg(test)]
@@ -247,14 +252,16 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 _ => route.task == stage,
             };
             let window = registration.handler.window();
-            if !compatible || !stages.contains(window) || registration.protocol.is_empty()
-                || registration.abi.is_empty() || route.model.is_empty() || route.engine.is_empty()
+            let unavailable = registration.unit == Unit::Unavailable;
+            if !compatible || !stages.contains(window) || registration.protocol.is_empty() != unavailable
+                || registration.abi.is_empty() != unavailable || route.model.is_empty() || route.engine.is_empty()
                 || route.family.is_empty()
             {
                 return Err("unsupported_stage");
             }
             match registration.unit {
                 Unit::Unpackaged if family == "-" => {}
+                Unit::Unavailable if slug == "seed_vc" && stage == "vc" && route.mode == Mode::Offline => {}
                 Unit::Builtin(id) if super::packages::legacy_unit(id)
                     && super::packages::legacy_family(id) == family => {}
                 Unit::Model { id, variant, files } if family != "-" && !id.is_empty()
@@ -369,6 +376,9 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
     -> Result<ProfileSnapshot, &'a str>
 {
     let r = &slot.registration;
+    if r.unit == Unit::Unavailable {
+        return Err("missing_contract");
+    }
     let profile = super::resolve_with(routes, selection, previous, |row| matches(r, row))?;
     let row = routes.iter().find(|row| row["route_id"] == selection.route_id).unwrap();
     if row["running"] != true || row["usable"] != true { return Err("probe_required"); }
@@ -413,9 +423,14 @@ fn annotate(slots: &[Slot], routes: &mut [Value]) {
                 routes[index]["profile_slug"] = slot.slug.into();
                 routes[index]["profile_stage"] = window.into();
             }
-            Err(reason) if window == "asr" => {
+            Err(reason) if window == "asr" || slot.registration.unit == Unit::Unavailable => {
                 routes[index]["selectable"] = false.into();
                 routes[index]["selection_reason"] = reason.into();
+                if slot.registration.unit == Unit::Unavailable {
+                    routes[index]["profile_params"] = Value::Null;
+                    routes[index]["profile_slug"] = Value::Null;
+                    routes[index]["profile_stage"] = Value::Null;
+                }
             }
             Err(_) => {}
         }

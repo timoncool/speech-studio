@@ -1,0 +1,56 @@
+{
+  "en": {
+    "seedVC": {
+      "steps": "Diffusion steps",
+      "intelligibility": "Speech clarity guidance",
+      "similarity": "Voice similarity guidance",
+      "speech": "Seed-VC v2 transfers timbre from a local sample without training. Speech only.",
+      "compare": "Compare the same take with RVC and the original. Listen for Russian consonants, pitch changes and joins."
+    }
+  },
+  "ru": {
+    "seedVC": {
+      "steps": "Шаги диффузии",
+      "intelligibility": "Влияние разборчивости речи",
+      "similarity": "Влияние сходства голоса",
+      "speech": "Seed-VC v2 переносит тембр по локальному образцу без обучения. Только речь.",
+      "compare": "Сравните тот же дубль с RVC и оригиналом. Проверьте русские согласные, высоту тона и стыки."
+    }
+  },
+  "fr": {
+    "seedVC": {
+      "steps": "Étapes de diffusion",
+      "intelligibility": "Guidage de l’intelligibilité",
+      "similarity": "Guidage de la ressemblance vocale",
+      "speech": "Seed-VC v2 transfère le timbre d’un extrait local sans entraînement. Voix parlée uniquement.",
+      "compare": "Comparez la même prise avec RVC et l’original. Écoutez les consonnes russes, les variations de hauteur et les raccords."
+    }
+  },
+  "es": {
+    "seedVC": {
+      "steps": "Pasos de difusión",
+      "intelligibility": "Guía de inteligibilidad",
+      "similarity": "Guía de similitud vocal",
+      "speech": "Seed-VC v2 transfiere el timbre de una muestra local sin entrenamiento. Solo voz hablada.",
+      "compare": "Compara la misma toma con RVC y el original. Escucha las consonantes rusas, los cambios de tono y las uniones."
+    }
+  },
+  "pt": {
+    "seedVC": {
+      "steps": "Passos de difusão",
+      "intelligibility": "Orientação de inteligibilidade",
+      "similarity": "Orientação de semelhança vocal",
+      "speech": "O Seed-VC v2 transfere o timbre de uma amostra local sem treinamento. Apenas fala.",
+      "compare": "Compare a mesma tomada com o RVC e o original. Ouça as consoantes russas, as mudanças de tom e as emendas."
+    }
+  },
+  "zh": {
+    "seedVC": {
+      "steps": "扩散步数",
+      "intelligibility": "语音清晰度引导强度",
+      "similarity": "音色相似度引导强度",
+      "speech": "Seed-VC v2 无需训练即可从本地样本迁移音色。仅限说话声。",
+      "compare": "请用同一段录音对比 RVC 的结果和原声，注意俄语辅音、音高变化和拼接处。"
+    }
+  }
+}
