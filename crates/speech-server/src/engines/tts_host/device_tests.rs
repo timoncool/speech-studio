@@ -90,7 +90,7 @@ fn failed_drama_mode_change_preserves_the_warm_handle() {
     let plain = drama_abi::Mode::default();
     let changed = drama_abi::Mode { ru_ipa_compat: Some(true), ..plain };
     let acquire = |mode, start: fn() -> Result<u32, String>| {
-        acquire_drama(&host, &pending, &gate, NativeDevice::fixture_cuda(),
+        acquire_drama(&host, &pending, &gate, || Ok(NativeDevice::fixture_cuda()),
             || drama_abi::fixture_capture(root.path(), 8192, mode), |_| start())
     };
     let first = acquire(plain, || Ok(17)).unwrap();

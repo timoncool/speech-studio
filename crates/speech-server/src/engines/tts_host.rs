@@ -2702,7 +2702,7 @@ pub(crate) mod tests {
         let gate = OperationGate::default();
         let acquire = |ipa, code| {
             let mode = Mode { ru_ipa_compat: ipa, zh_pinyin: false };
-            acquire_drama(&host, &pending, &gate, NativeDevice::fixture_cuda(),
+            acquire_drama(&host, &pending, &gate, || Ok(NativeDevice::fixture_cuda()),
                 || drama_abi::fixture_capture(root.path(), 4096, mode),
                 |prepared| mock(&log, prepared.key.mode, true, code, || Ok(())))
         };
@@ -2732,7 +2732,7 @@ pub(crate) mod tests {
         let gate = OperationGate::default();
         let loads = std::cell::Cell::new(0);
         let acquire = |path: &Path, limit, mode| {
-            acquire_drama(&host, &pending, &gate, NativeDevice::fixture_cuda(),
+            acquire_drama(&host, &pending, &gate, || Ok(NativeDevice::fixture_cuda()),
                 || drama_abi::fixture_capture(path, limit, mode),
                 |_| {
                     loads.set(loads.get() + 1);
@@ -2771,7 +2771,7 @@ pub(crate) mod tests {
         let gate = OperationGate::default();
         let acquire = |stop| {
             let checks = std::cell::Cell::new(0);
-            acquire_drama(&host, &pending, &gate, NativeDevice::fixture_cuda(),
+            acquire_drama(&host, &pending, &gate, || Ok(NativeDevice::fixture_cuda()),
                 || drama_abi::fixture_capture(root.path(), 4096, mode),
                 |_| drama_abi::tests::mock(&log, mode, true, 0, || {
                     let index = checks.get();
@@ -2796,7 +2796,7 @@ pub(crate) mod tests {
         let host = Mutex::new(None);
         let pending = PendingUnloads::default();
         let gate = OperationGate::default();
-        let acquire = |mode| acquire_drama(&host, &pending, &gate, NativeDevice::fixture_cuda(),
+        let acquire = |mode| acquire_drama(&host, &pending, &gate, || Ok(NativeDevice::fixture_cuda()),
             || drama_abi::fixture_capture(root.path(), 4096, mode),
             |prepared| Ok(prepared.key.mode));
         let plain = drama_abi::Mode::default();
