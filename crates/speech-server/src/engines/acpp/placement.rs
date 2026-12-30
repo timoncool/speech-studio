@@ -99,17 +99,102 @@ fn destination(config: &ServerConfig, model: &str, snapshot: &JobSnapshot)
     } else {
         let stage = settings::audio_stage(row["task"].as_str().ok_or("unsupported_mode")?);
         let binding = snapshot.audio_stage_binding(stage).map_err(|e| e.to_string())?;
-        let saved = &binding[1];
-        if !saved.is_null() && saved["backend"] != binding[0] {
-            return Err("selection_changed".into());
-        }
-        match binding[0].as_str() {
-            Some("gpu" | "vulkan") if !saved.is_null() => Some(saved["target"].as_str().ok_or("device_missing")?.into()),
-            Some("auto") if saved["indexed"] == true => Some(saved["target"].as_str().ok_or("device_missing")?.into()),
-            _ => None,
-        }
+        stage_target(&binding)?
     };
     Ok((route, target))
+}
+
+pub(in crate::engines) fn voice_stage_target(root: &Path) -> Result<Option<String>, String> {
+    let binding = settings::stage_binding(root, "tts_backend").map_err(|e| e.to_string())?;
+    if matches!(binding[0].as_str(), Some("gpu" | "auto")) && binding[1]["indexed"] != true {
+        let selection = settings::try_load_selection(root).map_err(|e| e.to_string())?;
+        if selection.get("gpu_index").is_some_and(|index| index != "auto" && !index.is_null()) {
+            return Err("unavailable".into());
+        }
+    }
+    stage_target(&binding)
+}
+
+pub(in crate::engines) fn stage_target(binding: &Value) -> Result<Option<String>, String> {
+    let saved = &binding[1];
+    if !saved.is_null() && saved["backend"] != binding[0] {
+        return Err("selection_changed".into());
+    }
+    match binding[0].as_str() {
+        Some("gpu" | "vulkan") if !saved.is_null() => Ok(Some(saved["target"].as_str().ok_or("device_missing")?.into())),
+        Some("auto") if saved["indexed"] == true => Ok(Some(saved["target"].as_str().ok_or("device_missing")?.into())),
+        _ => Ok(None),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::engines) struct VoicePlacement {
+    pub(in crate::engines) target: Option<String>,
+    pub(in crate::engines) build: Build,
+    plan: Option<uuid::Uuid>,
+    generations: Vec<String>,
+    pub(in crate::engines) weights: Option<PathBuf>,
+}
+
+impl VoicePlacement {
+    pub(in crate::engines) fn wait(&self, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        if let Some(target) = &self.target {
+            if let Some(slot) = addresses().into_iter().find(|slot| &slot.target == target) {
+                slot.pending.wait(check)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::engines) fn verify(&self, target: Option<&str>, build: Build, plan: Option<uuid::Uuid>) -> Result<(), String> {
+        if self.target.as_deref() != target || self.build != build || self.plan != plan {
+            return Err("selection_changed".into());
+        }
+        Ok(())
+    }
+
+    pub(in crate::engines) fn capture(root: &Path, build: Build, model: &str, unit: &str) -> Result<Self, String> {
+        let snapshot = crate::jobs::current_components();
+        let mut generations = Vec::new();
+        let mut weights = None;
+        let mut plan = None;
+        let target = if let Some(snapshot) = &snapshot {
+            let (route, target) = destination(&config(root, Vec::new(), build), model, snapshot)?;
+            if let Some(assignment) = snapshot.audio_assignment(&route).map_err(|e| e.to_string())? {
+                plan = Some(assignment.plan_id());
+                generations.push(assignment.generation.clone());
+            }
+            target
+        } else {
+            voice_stage_target(root)?
+        };
+        if snapshot.is_some() && plan.is_none() && target != voice_stage_target(root)? {
+            return Err("selection_changed".into());
+        }
+        check_external(std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some(), target.is_some())?;
+        let actual = match &target {
+            Some(target) => resolve_target(target, build.backend())?.0,
+            None => build,
+        };
+        if let Some(snapshot) = &snapshot {
+            for component in [unit, server_unit(actual)] {
+                if component.is_empty() { continue; }
+                if let Some(lease) = selected(snapshot, component)? {
+                    if component == unit && model == HIGGS && std::env::var_os("SPEECH_STUDIO_HIGGS_MODEL").is_none() {
+                        let quant = match unit {
+                            "higgs" => "q8_0",
+                            "higgs-q6_k" => "q6_k",
+                            "higgs-q4_k_m" => "q4_k_m",
+                            _ => return Err("missing_release".into()),
+                        };
+                        weights = Some(lease.lookup(&format!("models/higgs-{quant}/{quant}.gguf")).map_err(|e| e.to_string())?);
+                    }
+                    generations.push(format!("{component}:{}", lease.generation()));
+                }
+            }
+        }
+        Ok(Self { target, build: actual, plan, generations, weights })
+    }
 }
 
 pub(super) struct Placement {
@@ -133,9 +218,16 @@ pub(super) fn resolve(config: &ServerConfig, model: &str, snapshot: &JobSnapshot
     let external = std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some();
     check_external(external, target.is_some())?;
     let Some(target) = target else { return Ok(None) };
+    let (build, group, resources, mask) = resolve_target(&target, config.backend)?;
+    Ok(Some(Placement { build, target, route, group, resources, mask }))
+}
+
+fn resolve_target(target: &str, backend: Backend)
+    -> Result<(Build, MemoryGroup, Resources, Option<hw::cards::ChildMask>), String>
+{
     if settings::LAUNCH.get().is_some_and(|l| !l.unchanged()) { return Err("visibility_changed".into()); }
     let inventory = hw::refresh_local_inventory();
-    let resources = Resources::read(&inventory, &target, None)
+    let resources = Resources::read(&inventory, target, None)
         .map_err(|e| e.to_string())?;
     let device = resources.device.as_ref().ok_or("identity_unknown")?;
     let group = inventory.memory_group(device).map_err(|_| "identity_unknown")?;
@@ -152,8 +244,8 @@ pub(super) fn resolve(config: &ServerConfig, model: &str, snapshot: &JobSnapshot
         LocalDevice::Vulkan(_) => (Build::Vulkan, None),
         LocalDevice::MetalAndCpu => return Err("mixed_execution".into()),
     };
-    if build.backend() != config.backend { return Err("backend_conflict".into()); }
-    Ok(Some(Placement { build, target, route, group, resources, mask }))
+    if build.backend() != backend { return Err("backend_conflict".into()); }
+    Ok((build, group, resources, mask))
 }
 
 fn token() -> NonZeroU64 {
@@ -335,6 +427,16 @@ pub(super) fn activate<S>(
 }
 
 impl Placement {
+    pub(super) fn verify_voice(placement: Option<&Self>, build: Build, snapshot: &JobSnapshot) -> Result<(), String> {
+        match placement {
+            Some(selected) => {
+                let plan = snapshot.audio_assignment(&selected.route).map_err(|e| e.to_string())?;
+                tts_host::check_destination(Some(&selected.target), selected.build, plan.map(|p| p.plan_id()))
+            }
+            None => tts_host::check_destination(None, build, None),
+        }
+    }
+
     pub(super) fn start(self, mut config: ServerConfig, model: &str, snapshot: &JobSnapshot,
         leases: Vec<Arc<Lease>>, call: Option<&Call<'_>>) -> Result<Arc<Server>, String>
     {

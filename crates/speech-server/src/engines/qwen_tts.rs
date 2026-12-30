@@ -15,6 +15,12 @@ use libloading::Library;
 use serde_json::{json, Map, Value};
 
 use crate::engines::{acpp, tts_host};
+use crate::engines::{hw, models};
+use crate::components::capabilities::targets::{visible_cards, target_device, VisibleCard};
+
+#[cfg(test)]
+#[path = "qwen_tts/device_tests.rs"]
+pub(super) mod device_tests;
 pub use speech_engines::qwen::*;
 
 #[cfg(windows)]
@@ -118,17 +124,26 @@ struct Api {
 /// at the address it had (its terminate handler would already be the one it installs), so freeing the library and
 /// loading it again aborts the process. Its device backends are modules it loads beside itself as a device is first
 /// used, so one library serves every device and a device change only reloads the model.
-static LOADED: Mutex<Option<(Library, Api, PathBuf)>> = Mutex::new(None);
+struct LoadedLibrary {
+    _library: Library,
+    api: Result<Api, String>,
+    path: PathBuf,
+    identity: speech_setup::FileIdentity,
+}
+
+static LOADED: Mutex<Option<LoadedLibrary>> = Mutex::new(None);
 
 fn library(dir: &Path) -> Result<Api, String> {
     let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, api, loaded_dir)) = loaded.as_ref() {
-        if loaded_dir != dir {
+    let path = dir.join(LIBRARY);
+    let file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let identity = speech_setup::opened_identity(&file).map_err(|e| e.to_string())?;
+    if let Some(prior) = loaded.as_ref() {
+        if prior.path != path || prior.identity != identity {
             return Err("qwen3-tts: restart required to switch the native library".into());
         }
-        return Ok(*api);
+        return prior.api.clone();
     }
-    let path = dir.join(LIBRARY);
     // Loading the library the instant the disk or device is busy can fail transiently (LoadLibraryExW returns nothing
     // with no error of its own); a couple of backed-off retries recover it (#21). A missing dependency keeps failing
     // and is reported after the last try.
@@ -146,13 +161,13 @@ fn library(dir: &Path) -> Result<Api, String> {
         }
     }
     let lib = attempt.map_err(|e| format!("{}: {e}", path.display()))?;
-    let api = unsafe {
+    let api = (|| unsafe {
         macro_rules! sym {
             ($name:literal) => {
                 *lib.get(concat!($name, "\0").as_bytes()).map_err(|e| format!("qwen3-tts {}: {e}", $name))?
             };
         }
-        Api {
+        Ok::<Api, String>(Api {
             version: sym!("qt_version"),
             last_error: sym!("qt_last_error"),
             init_default: sym!("qt_init_default_params"),
@@ -164,10 +179,11 @@ fn library(dir: &Path) -> Result<Api, String> {
             model_type: sym!("qt_model_type"),
             extract_voice_ref: sym!("qt_extract_voice_ref"),
             voice_ref_free: sym!("qt_voice_ref_free"),
-        }
-    };
-    *loaded = Some((lib, api, dir.to_owned()));
-    Ok(api)
+        })
+    })();
+    // Even an incomplete ABI can have installed ggml's global terminate handler.
+    *loaded = Some(LoadedLibrary { _library: lib, api: api.clone(), path, identity });
+    api
 }
 
 /// The talker behind the engine's one interface: Base on the audio.cpp server, CustomVoice and VoiceDesign in the
@@ -179,6 +195,7 @@ enum Inner {
 
 /// A loaded native talker and codec on the GPU; freed on drop.
 struct Native {
+    device: NativeDevice,
     _weights: Option<Arc<crate::app::component_sessions::Lease>>,
     api: Api,
     raw: *mut RawContext,
@@ -405,7 +422,7 @@ fn module(build: Build) -> Option<&'static str> {
     }
 }
 
-/// The ggml device the library runs a build on; the studio exposes one card, so the CUDA device is the first.
+/// Standard unaddressed builds use the first process-visible device.
 pub fn device(build: Build) -> &'static str {
     match build {
         Build::Cuda13 | Build::Cuda12 => "CUDA0",
@@ -480,15 +497,84 @@ unsafe extern "C" fn cancel_trampoline(user: *mut c_void) -> bool {
     !user.is_null() && (*(user as *const AtomicBool)).load(Ordering::Relaxed)
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct NativeDevice {
+    pub(super) build: Build,
+    pub(super) target: Option<String>,
+    pub(super) ordinal: u32,
+    compute: Option<(u32, u32)>,
+}
+
+impl NativeDevice {
+    #[cfg(test)]
+    pub(super) fn fixture_cuda() -> Self {
+        Self { build: Build::Cuda13, target: Some("cuda-a".into()), ordinal: 0, compute: Some((8, 6)) }
+    }
+
+    fn select<'a>(build: Build, requested: Option<&str>, cards: &'a [VisibleCard]) -> Result<&'a VisibleCard, String> {
+        let backend = if build == Build::Vulkan { "vulkan" } else { "gpu" };
+        let mut matches = cards.iter().filter(|card| card.backend == backend &&
+            requested.map_or(card.slot == 0, |id| id == card.id));
+        let card = matches.next().ok_or("unavailable")?;
+        if matches.next().is_some() || !card.supported || (build == Build::Vulkan && card.slot != 0) {
+            return Err("unavailable".into());
+        }
+        Ok(card)
+    }
+
+    pub(super) fn capture(root: &Path, build: Build) -> Result<Self, String> {
+        let requested = acpp::voice_stage_target(root)?;
+        if matches!(build, Build::Cpu | Build::Metal) {
+            if requested.is_some() { return Err("unavailable".into()); }
+            return Ok(Self { build, target: None, ordinal: 0, compute: None });
+        }
+        if models::LAUNCH.get().is_some_and(|launch| !launch.unchanged()) {
+            return Err("restart_required".into());
+        }
+        let inventory = hw::refresh_local_inventory();
+        let cards = visible_cards(&inventory);
+        let card = Self::select(build, requested.as_deref(), &cards)?;
+        let key = target_device(&inventory, &card.id).map_err(|_| "unavailable")?;
+        let compute = match inventory.resolve(&key).map_err(|_| "unavailable")? {
+            hw::LocalDevice::Cuda(gpu) => {
+                let hw::Availability::Available(cuda) = &inventory.cuda else { return Err("unavailable".into()) };
+                let compute = gpu.compute.ok_or("unavailable")?;
+                if !cuda.complete || gpu.ordinal != card.slot ||
+                    speech_setup::build::build_for_card(compute, cuda.cuda_driver.ok_or("unavailable")?) != Some(build) {
+                    return Err("unavailable".into());
+                }
+                Some(compute)
+            }
+            hw::LocalDevice::Vulkan(gpu) if gpu.visible_index == 0 => None,
+            _ => return Err("unavailable".into()),
+        };
+        Ok(Self { build, target: Some(card.id.clone()), ordinal: card.slot, compute })
+    }
+
+    pub(super) fn name(&self) -> String {
+        match self.build {
+            Build::Cuda12 | Build::Cuda13 => format!("CUDA{}", self.ordinal),
+            _ => device(self.build).to_owned(),
+        }
+    }
+
+    pub(super) fn modules(&self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(LIBRARY).chain(module(self.build))
+    }
+}
+
 fn init_native<T>(
-    build: Build, talker: &CStr, codec: &CStr, lora: Option<&CStr>,
+    selected: &NativeDevice, talker: &CStr, codec: &CStr, lora: Option<&CStr>,
     defaults: impl FnOnce(&mut InitParams), report: impl FnOnce() -> speech_sys::hw::GpuReport,
     init: impl FnOnce(&InitParams) -> T,
 ) -> Result<T, String> {
-    let device = cstring(device(build), "device")?;
+    let build = selected.build;
+    let device = cstring(&selected.name(), "device")?;
     let mut p: InitParams = unsafe { std::mem::zeroed() };
     defaults(&mut p);
-    p.abi_version = ABI_VERSION;
+    if p.abi_version != ABI_VERSION {
+        return Err(format!("qwen3-tts: unverified_route: ABI {}", p.abi_version));
+    }
     p.talker_path = talker.as_ptr();
     p.codec_path = codec.as_ptr();
     p.device = device.as_ptr();
@@ -496,9 +582,9 @@ fn init_native<T>(
         p.lora_path = lora.as_ptr();
         p.lora_scale = STRESS_LORA_SCALE;
     }
-    // CUDA0 is process ordinal zero, not the first card left in a partial inventory.
-    let compute = match build {
-        Build::Cuda12 | Build::Cuda13 => report().compute.and_then(|cc| {
+    let compute = match (build, selected.compute) {
+        (_, Some(compute)) => Some(compute),
+        (Build::Cuda12 | Build::Cuda13, None) if selected.target.is_none() => report().compute.and_then(|cc| {
             let (major, minor) = cc.split_once('.')?;
             if !major.bytes().chain(minor.bytes()).all(|b| b.is_ascii_digit()) {
                 return None;
@@ -557,6 +643,13 @@ pub(crate) fn verify_codec(codec: &Path) -> Result<(), String> {
 }
 
 impl Engine {
+    pub(super) fn native_device(&self) -> Option<&NativeDevice> {
+        match &self.inner {
+            Inner::Native(native) => Some(&native.device),
+            Inner::Server(_) => None,
+        }
+    }
+
     /// The talker of `quant`: Base when `clone` — on the audio.cpp server, with the Russian stress adapter when
     /// `stress` — else the native CustomVoice library.
     pub fn load(models_root: &Path, build: Build, quant: &str, clone: bool, stress: bool) -> Result<Engine, String> {
@@ -588,15 +681,20 @@ impl Engine {
     /// The Base talker of `quant` on the audio.cpp server of the voicing device: `qwen3-tts` plain, `qwen3-tts-ru`
     /// with the stress adapter. The server loads the weights at the first phrase, as it does Higgs.
     fn open_server(models_root: &Path, build: Build, quant: &str, stress: bool) -> Result<Engine, String> {
-        let engine = ServerSide::new(models_root, build, quant, stress)?;
+        let engine = ServerSide::<Server>::new(models_root, build, quant, stress)?;
         let stop = AtomicBool::new(false);
-        engine.validate_load(&stop, ServerSide::connect)?;
+        engine.validate_load(&stop, |client, weights, held| {
+            let server = client.connect(weights, held)?;
+            *client.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.clone());
+            Ok(server)
+        })?;
         // audio.cpp b257ecbf exposes no clamp control; its internal precision is not reported.
         tracing::info!(?build, stress, "qwen3-tts audio.cpp Base: clamp_fp16 not client-controlled");
         Ok(Engine { inner: Inner::Server(engine), stop })
     }
 
     fn open_native(models_root: &Path, build: Build, talker: &Path, stress: bool, expected: &str) -> Result<Engine, String> {
+        let device = NativeDevice::capture(models_root, build)?;
         let quant = QUANTS.iter().find(|(q, custom, _)| {
             (expected == "custom_voice" && talker.ends_with(custom))
                 || (expected == "voice_design" && talker == design_talker(models_root, q))
@@ -633,8 +731,9 @@ impl Engine {
         let api = library(&lib)?;
         let (t, c) = (cstring(&talker.to_string_lossy(), "talker path")?, cstring(&d.join(CODEC).to_string_lossy(), "codec path")?);
         let lora = if stress { Some(cstring(&d.join(STRESS_LORA).to_string_lossy(), "adapter path")?) } else { None };
+        if NativeDevice::capture(models_root, build)? != device { return Err("device_changed".into()); }
         let raw = init_native(
-            build, &t, &c, lora.as_deref(),
+            &device, &t, &c, lora.as_deref(),
             |p| unsafe { (api.init_default)(p) }, speech_sys::hw::gpu_report,
             |p| unsafe { (api.init)(p) },
         )?;
@@ -643,6 +742,7 @@ impl Engine {
         }
         let engine = Engine {
             inner: Inner::Native(Native {
+                device,
                 _weights: generation.map(|(_, lease)| lease), api, raw, voice: Mutex::new(None),
             }),
             stop: AtomicBool::new(false),
@@ -973,7 +1073,9 @@ pub(super) mod tests {
                                 assert_eq!(path, design_talker(root, "Q4_K_M"));
                             }
                             let talker = cstring(&path.to_string_lossy(), "talker")?;
-                            init_native(selected, &talker, c"codec", None, |p| {
+                            let target = NativeDevice { build: selected, ordinal: 0, target: None, compute: None };
+                            init_native(&target, &talker, c"codec", None, |p| {
+                                p.abi_version = ABI_VERSION;
                                 p.clamp_fp16 = default;
                                 p.use_fa = !default;
                                 p.max_batch = 13;

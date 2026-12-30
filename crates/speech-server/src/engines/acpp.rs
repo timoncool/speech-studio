@@ -15,6 +15,9 @@ use std::time::Duration;
 
 pub use speech_engines::acpp::*;
 mod placement;
+pub(super) use placement::{VoicePlacement, voice_stage_target};
+#[cfg(test)]
+pub(super) use placement::stage_target;
 #[cfg(test)]
 mod device_tests;
 pub(crate) use placement::{instance_config, open_device, DeviceSession};
@@ -411,10 +414,21 @@ fn launch(repo: &Path, config: ServerConfig, build: Build, model: &str, snapshot
     launch_bound(repo, config, build, model, snapshot, None, None)
 }
 
+fn server_unit(build: Build) -> &'static str {
+    match build {
+        Build::Cuda13 => "audiocpp-cuda13",
+        Build::Cuda12 => "audiocpp-cuda12",
+        Build::Cpu => "audiocpp-cpu",
+        Build::Vulkan => "audiocpp-vulkan",
+        Build::Metal => "audiocpp-metal",
+    }
+}
+
 fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str, snapshot: &JobSnapshot,
     profile: Option<&super::profiles::synthesis::Session>, call: Option<&placement::Call<'_>>) -> Result<Arc<Server>, String>
 {
     let placement = placement::resolve(&config, model, snapshot, call)?;
+    placement::Placement::verify_voice(placement.as_ref(), build, snapshot)?;
     let build = placement.as_ref().map_or(build, |p| p.build);
     if placement.is_some() {
         config.exe = exe(repo, build);
@@ -422,13 +436,7 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
     }
     let mut leases = Vec::new();
     if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
-        let unit = match build {
-            Build::Cuda13 => "audiocpp-cuda13",
-            Build::Cuda12 => "audiocpp-cuda12",
-            Build::Cpu => "audiocpp-cpu",
-            Build::Vulkan => "audiocpp-vulkan",
-            Build::Metal => "audiocpp-metal",
-        };
+        let unit = server_unit(build);
         if let Some(lease) = selected(snapshot, unit)? {
             let program = if cfg!(windows) { "audiocpp_server.exe" } else { "audiocpp_server" };
             config.exe = lease.lookup(&format!("tools/{}/{program}", build.folder())).map_err(|e| e.to_string())?;
@@ -877,7 +885,11 @@ impl SpeechServer {
     }
 
     pub(super) fn refresh(&self, held: &MutexGuard<'_, ()>, stop: &AtomicBool) -> Result<SpeechInstance, String> {
-        self.refresh_with(held, stop, server_under_gate).and_then(SpeechInstance::new)
+        let server = self.refresh_with(held, stop, server_under_gate)?;
+        if self.model == SUPERTONIC {
+            speech_session(&server, self.model)?;
+        }
+        SpeechInstance::new(server)
     }
 }
 
@@ -2433,7 +2445,7 @@ impl Higgs {
         Ok(&self.inputs.path)
     }
 
-    fn server(&self) -> Arc<Server> {
+    pub(super) fn server(&self) -> Arc<Server> {
         self.connection.current()
     }
 

@@ -18,6 +18,36 @@ use crate::engines::{acpp, drama_abi, models, qwen_tts};
 pub(crate) use super::prepared_host::*;
 use crate::jobs::ENGINE_STUCK;
 
+#[cfg(test)]
+mod device_tests;
+
+use super::qwen_runtime::NativeDevice;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Destination {
+    Server(acpp::VoicePlacement),
+    Native(NativeDevice),
+}
+
+impl Destination {
+    fn capture(root: &Path, build: Build, talker: Talker, quant: &str) -> Result<Self, String> {
+        let (model, unit) = match talker {
+            Talker::Higgs => (acpp::HIGGS, match quant {
+                "q8_0" => "higgs",
+                "q6_k" => "higgs-q6_k",
+                "q4_k_m" => "higgs-q4_k_m",
+                _ => "",
+            }),
+            Talker::Qwen { clone: true, stress } => (
+                if stress { qwen_tts::ENGINE_STRESS } else { qwen_tts::ENGINE },
+                if quant == "Q8_0" { "qwen3-tts-q8_0" } else { qwen_tts::ENGINE },
+            ),
+            _ => return NativeDevice::capture(root, build).map(Self::Native),
+        };
+        acpp::VoicePlacement::capture(root, build, model, unit).map(Self::Server)
+    }
+}
+
 const GUARD_GRACE_SECS: u64 = 20;
 const GUARD_POLL: Duration = Duration::from_millis(200);
 /// Extra time for lazy weight loading, once per cold attempt.
@@ -108,6 +138,7 @@ pub(super) struct Model {
     path: PathBuf,
     generation: Option<String>,
     build: Build,
+    destination: Destination,
 }
 
 fn revision(path: &Path) -> Result<speech_setup::FileIdentity, String> {
@@ -328,7 +359,13 @@ impl Model {
                 weights.push(revision(&dir.join(qwen_tts::STRESS_LORA))?);
             }
         }
-        Ok(Self { root: root.into(), talker, quant, physical_higgs, weights, path, generation, build })
+        let destination = Destination::capture(root, build, talker, &quant)?;
+        if let Destination::Native(device) = &destination {
+            for file in device.modules() {
+                weights.push(revision(&qwen_tts::dir(root).join(file))?);
+            }
+        }
+        Ok(Self { root: root.into(), talker, quant, physical_higgs, weights, path, generation, build, destination })
     }
 
     pub(super) fn check_selection(&self) -> Result<(), String> {
@@ -342,6 +379,7 @@ impl Model {
                 && installed_higgs(&self.root, &settings).is_ok_and(|(path, quant)| path == self.path && quant == self.quant)
         };
         if !same_source || acpp::build_for(models::server_choice(&self.root, "tts_backend")).ok() != Some(self.build)
+            || Destination::capture(&self.root, self.build, self.talker, &self.quant)? != self.destination
             || (self.physical_higgs.is_none() && self.weights.first() != Some(&revision(&self.path)?))
         {
             return Err(t!("render-model-changed"));
@@ -605,10 +643,11 @@ impl VersionedSnapshot {
 
 #[derive(Clone, PartialEq)]
 enum HostKey {
-    Drama(drama_abi::Identity),
+    Drama(drama_abi::Identity, NativeDevice),
+    Supertonic { repo: PathBuf, root: PathBuf, build: Build, placement: acpp::VoicePlacement },
     Model(Model),
     Audio8 { repo: PathBuf, root: PathBuf, build: Build, weights: speech_setup::FileIdentity,
-        profile: Option<super::profiles::synthesis::Session> },
+        profile: Option<super::profiles::synthesis::Session>, placement: acpp::VoicePlacement },
     Other(String),
 }
 
@@ -809,6 +848,27 @@ fn host() -> std::sync::MutexGuard<'static, Option<Slot<Voice>>> {
     HOST.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+thread_local! {
+    static OPENING: std::cell::RefCell<Option<acpp::VoicePlacement>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn check_destination(target: Option<&str>, build: Build, plan: Option<uuid::Uuid>) -> Result<(), String> {
+    OPENING.with_borrow(|opening| {
+        if let Some(expected) = opening {
+            return expected.verify(target, build, plan);
+        }
+        ATTEMPT.with(|slot| {
+            if let Some(owner) = slot.get().and_then(|attempt| attempt.owner.as_ref()) {
+                let resident = owner.upgrade().ok_or("selection_changed")?;
+                if let Some(expected) = resident.key.server() {
+                    return expected.verify(target, build, plan);
+                }
+            }
+            Ok(())
+        })
+    })
+}
+
 fn load_or_reuse<T>(
     host: &Mutex<Option<Slot<T>>>, key: HostKey, backend: Backend, pending: &PendingUnloads,
     check: impl Fn() -> Result<(), String>, load: impl FnOnce() -> Result<T, String>,
@@ -822,7 +882,7 @@ fn load_or_reuse<T>(
             if cached.current.key == key && cached.current.backend == backend {
                 return Ok(cached.current.clone());
             }
-            if matches!(cached.current.key, HostKey::Drama(_)) && matches!(key, HostKey::Drama(_))
+            if matches!(cached.current.key, HostKey::Drama(..)) && matches!(key, HostKey::Drama(..))
                 && Arc::strong_count(&cached.current) > 1
             {
                 return Err(format!("{ENGINE_STUCK}: Drama 3 ({})", Operation::Load));
@@ -834,12 +894,20 @@ fn load_or_reuse<T>(
             continue;
         }
         // Eviction can itself start an unload. Another loader can fill the slot while this one waits.
-        if slot.is_some() {
+        if slot.as_ref().is_some_and(|old| !key.stage_before_swap(&old.current.key)) {
             *slot = None;
             continue;
         }
         check()?;
+        struct Restore(Option<acpp::VoicePlacement>);
+        impl Drop for Restore {
+            fn drop(&mut self) { OPENING.replace(self.0.take()); }
+        }
+        let _restore = Restore(OPENING.replace(key.server().cloned()));
+        // A deferred targeted unload may itself need the backend gate taken by the loader.
+        if let Some(server) = key.server() { server.wait(&check)?; }
         let engine = load()?;
+        if !matches!(key, HostKey::Other(_)) { check()?; }
         let current = Arc::new(Resident {
             engine, key, backend, warm: Mutex::new(None), gate: OperationGate::default(), retired: OnceLock::new(),
         });
@@ -922,15 +990,6 @@ impl Model {
     }
 
     fn load_higgs(&self, repo_root: &Path) -> Result<Voice, String> {
-        let gpu = crate::engines::hw::gpu_report();
-        if gpu.nvidia && gpu.cuda_build.is_none() {
-            let card = gpu.summary().unwrap_or_else(|| "-".to_string());
-            return Err(match gpu.reason {
-                Some("gpu_old") => t!("render-higgs-gpu-old", card = card, min = gpu.min_compute.clone()),
-                Some("driver_old") => t!("render-higgs-driver-old", card = card, min = gpu.min_driver),
-                _ => t!("render-higgs-no-gpu", card = card),
-            });
-        }
         let e = acpp::Higgs::load_expected(repo_root, &self.root, self.clone())?;
         self.check_higgs_server(&e)?;
         tracing::info!("voicing: Higgs Audio v3 {} on audiocpp_server {:?}", self.path.display(), e.backend());
@@ -940,10 +999,12 @@ impl Model {
     fn check_higgs_server(&self, voice: &acpp::Higgs) -> Result<(), String> {
         let backend = voice.backend();
         let path = voice.server_path(self)?;
-        if backend != self.build.backend() || !acpp_server::SERVERS.running(backend).is_some_and(|server| {
-            let id = acpp::higgs_id(self.higgs_entry().1);
-            server.config().models.iter().any(|m| m.id == id && m.path == path)
-        }) {
+        let config = acpp::instance_config(&voice.server())?;
+        let id = acpp::higgs_id(self.higgs_entry().1);
+        let Destination::Server(placement) = &self.destination else { return Err("unverified_route".into()) };
+        let path = placement.weights.as_deref().unwrap_or(path);
+        if backend != self.build.backend() || config.backend != backend ||
+            !config.models.iter().any(|m| m.id == id && m.path == path) {
             return Err(t!("render-model-changed"));
         }
         Ok(())
@@ -1003,13 +1064,14 @@ pub fn drama(models_root: &Path) -> Result<Tts, String> {
 
 fn acquire_drama<T>(
     host: &Mutex<Option<Slot<T>>>, pending: &PendingUnloads, gate: &OperationGate,
+    device: NativeDevice,
     prepare: impl FnOnce() -> Result<drama_abi::Prepared, String>,
     load: impl FnOnce(&drama_abi::Prepared) -> Result<T, String>,
 ) -> Result<Arc<Resident<T>>, String> {
     crate::jobs::check_cancelled()?;
     let _lease = gate.reserve("Drama 3", Operation::Load)?;
     let prepared = prepare()?;
-    let key = HostKey::Drama(prepared.key.clone());
+    let key = HostKey::Drama(prepared.key.clone(), device);
     let engine = load_or_reuse(host, key, Backend::Cuda, pending, crate::jobs::check_cancelled, || {
         let loaded = load(&prepared)?;
         crate::jobs::check_cancelled()?;
@@ -1031,17 +1093,18 @@ fn check_drama_job(mode: drama_abi::Mode) -> Result<(), String> {
 
 pub(crate) fn drama_with_mode(models_root: &Path, mode: drama_abi::Mode) -> Result<Tts, String> {
     check_drama_job(mode)?;
-    let engine = acquire_drama(&HOST, &PENDING_UNLOADS, &DRAMA_GATE, || {
+    let device = drama_device(models_root)?;
+    let engine = acquire_drama(&HOST, &PENDING_UNLOADS, &DRAMA_GATE, device.clone(), || {
         if cfg!(windows) && mode == drama_abi::Mode::default() && !models::drama_installed(models_root) {
             return Err(t!("render-drama-missing"));
         }
         let limit = models::drama_vram_limit_mb(models_root);
         drama_abi::Prepared::capture(models_root, limit, mode)
     }, |prepared| {
-        check_drama_resources(models_root)?;
+        check_drama_resources(models_root, &device, prepared.key.limit)?;
         let limit = prepared.key.limit;
         let engine = prepared.load(DRAMA_MAX_LEN)?;
-        if models::drama_vram_limit_mb(models_root) != limit {
+        if models::drama_vram_limit_mb(models_root) != limit || drama_device(models_root)? != device {
             return Err(t!("render-model-changed"));
         }
         tracing::info!("voicing: Drama 3 on CUDA, VRAM limit {limit} MB (0: auto)");
@@ -1051,14 +1114,40 @@ pub(crate) fn drama_with_mode(models_root: &Path, mode: drama_abi::Mode) -> Resu
     Ok(Tts(engine, None))
 }
 
-fn check_drama_resources(models_root: &Path) -> Result<(), String> {
-    if let Some(why) = crate::engines::models::drama_unavailable(models_root) {
-        return Err(why);
+fn drama_device(root: &Path) -> Result<NativeDevice, String> {
+    if !matches!(models::server_choice(root, "tts_backend"), "gpu" | "auto") {
+        return Err("unavailable".into());
     }
+    let device = NativeDevice::capture(root, Build::Cuda13)?;
+    if device.ordinal != 0 { return Err("restart_required".into()); }
+    Ok(device)
+}
+
+fn drama_budget(total: u64, free: u64, limit_mb: u32, ram: u64) -> Result<(), String> {
+    let limit = u64::from(limit_mb) << 20;
+    if total < models::DRAMA_MIN_VRAM || free > total || free < u64::from(models::DRAMA_MIN_LIMIT_GB) << 30
+        || limit_mb != 0 && limit_mb < models::DRAMA_MIN_LIMIT_GB * 1024 {
+        return Err("insufficient_vram".into());
+    }
+    if (free < models::DRAMA_FULL_VRAM || limit != 0 && limit < models::DRAMA_FULL_VRAM)
+        && ram < models::DRAMA_MIN_RAM {
+        return Err("insufficient_ram".into());
+    }
+    Ok(())
+}
+
+fn check_drama_resources(models_root: &Path, expected: &NativeDevice, limit: u32) -> Result<(), String> {
     if !crate::engines::models::drama_installed(models_root) {
         return Err(t!("render-drama-missing"));
     }
-    Ok(())
+    if drama_device(models_root)? != *expected { return Err("device_changed".into()); }
+    let inventory = super::hw::refresh_local_inventory();
+    let key = crate::components::capabilities::targets::target_device(
+        &inventory, expected.target.as_deref().ok_or("unavailable")?).map_err(|_| "unavailable")?;
+    let Ok(super::hw::LocalDevice::Cuda(card)) = inventory.resolve(&key) else { return Err("unavailable".into()) };
+    if card.ordinal != 0 { return Err("restart_required".into()); }
+    drama_budget(card.total_bytes.ok_or("unavailable")?, card.free_bytes.ok_or("unavailable")?,
+        limit, super::hw::total_ram())
 }
 
 /// The expert cache gets what the limit leaves after Drama's own weights: a hand limit at or under them, or a card other
@@ -1077,15 +1166,20 @@ pub(super) fn drama_load_error(error: &str, limit_mb: u32) -> String {
 /// Supertonic 3 на сервере audio.cpp, на сборке устройства озвучки (`tts_backend`); другое устройство — перезагрузка.
 pub(super) fn load_supertonic(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
     let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
-    let key = format!("{}:{}", crate::engines::supertonic::ENGINE, crate::engines::models::build_name(build));
-    voice(key, build.backend(), || {
+    let key = HostKey::Supertonic {
+        repo: repo_root.into(), root: models_root.into(), build,
+        placement: acpp::VoicePlacement::capture(models_root, build, acpp::SUPERTONIC, super::supertonic::DIR)?,
+    };
+    let engine = load_or_reuse(&HOST, key.clone(), build.backend(), &PENDING_UNLOADS, || key.check_supertonic(), || {
         if !crate::engines::supertonic::installed(models_root) {
             return Err(t!("render-supertonic-missing"));
         }
         let e = crate::engines::supertonic::Model::load(repo_root, models_root).map_err(|e| t!("render-supertonic-load-failed", error = e))?;
         tracing::info!("voicing: Supertonic 3 on audiocpp_server {:?}", e.backend());
         Ok(Voice::Supertonic(e))
-    })
+    })?;
+    touch();
+    Ok(Tts(engine, None))
 }
 
 
@@ -1110,6 +1204,7 @@ pub(super) fn profile_loads(root: &Path, sessions: &[super::profiles::synthesis:
     for session in sessions {
         let key = HostKey::Audio8 {
             repo: root.into(), root: root.join("models"), build: session.build,
+            placement: acpp::VoicePlacement::capture(&root.join("models"), session.build, acpp::AUDIO8, "audio8")?,
             weights: revision(&session.path)?, profile: Some(session.clone()),
         };
         let resident = load_or_reuse(&host, key, session.build.backend(), &pending, crate::jobs::check_cancelled, || {
@@ -1128,6 +1223,7 @@ fn audio8_selected(repo_root: &Path, models_root: &Path, profile: Option<super::
     let build = acpp::build_for(models::server_choice(models_root, "tts_backend"))?;
     let key = HostKey::Audio8 {
         repo: repo_root.into(), root: models_root.into(), build, profile: profile.clone(),
+        placement: acpp::VoicePlacement::capture(models_root, build, acpp::AUDIO8, "audio8")?,
         weights: revision(&profile.as_ref().map_or_else(|| super::audio8::gguf(models_root), |s| s.path.clone()))?,
     };
     let engine = load_or_reuse(&HOST, key.clone(), build.backend(), &PENDING_UNLOADS, || key.check_audio8(), || {
@@ -1145,11 +1241,39 @@ fn audio8_selected(repo_root: &Path, models_root: &Path, profile: Option<super::
 }
 
 impl HostKey {
+    fn server(&self) -> Option<&acpp::VoicePlacement> {
+        match self {
+            Self::Model(Model { destination: Destination::Server(server), .. }) |
+            Self::Supertonic { placement: server, .. } | Self::Audio8 { placement: server, .. } => Some(server),
+            _ => None,
+        }
+    }
+
+    fn stage_before_swap(&self, old: &Self) -> bool {
+        match (self.server(), old.server()) {
+            (Some(next), Some(prior)) => next.target != prior.target || next.build.backend() != prior.build.backend(),
+            _ => !matches!(self, Self::Other(_)),
+        }
+    }
+
+    fn check_supertonic(&self) -> Result<(), String> {
+        crate::jobs::check_cancelled()?;
+        let Self::Supertonic { root, build, placement, .. } = self else { return Err("route_changed".into()) };
+        if !super::supertonic::installed(root) { return Err(t!("render-supertonic-missing")); }
+        if acpp::build_for(models::server_choice(root, "tts_backend"))? != *build ||
+            acpp::VoicePlacement::capture(root, *build, acpp::SUPERTONIC, super::supertonic::DIR)? != *placement {
+            return Err("selection_changed".into());
+        }
+        Ok(())
+    }
+
     fn check_audio8(&self) -> Result<(), String> {
         crate::jobs::check_cancelled()?;
-        let Self::Audio8 { root, build, weights, profile, .. } = self else { return Err(t!("render-model-changed")) };
+        let Self::Audio8 { root, build, weights, profile, placement, .. } = self else { return Err(t!("render-model-changed")) };
         if profile.as_ref().is_some_and(|session| session.build != *build) { return Err("backend_conflict".into()); }
+        if let Some(session) = profile { session.verify()?; }
         if acpp::build_for(models::server_choice(root, "tts_backend"))? != *build
+            || acpp::VoicePlacement::capture(root, *build, acpp::AUDIO8, "audio8")? != *placement
             || revision(&profile.as_ref().map_or_else(|| super::audio8::gguf(root), |s| s.path.clone()))? != *weights
         {
             return Err(t!("render-model-changed"));
@@ -1193,13 +1317,16 @@ pub(super) fn load_qwen(models_root: &Path, clone: bool, stress: bool) -> Result
 impl Model {
     fn qwen(&self) -> Result<Tts, String> {
         let engine = self.bind(&HOST, &PENDING_UNLOADS, || {
-            let build = qwen_build(self.build)?;
+            let build = self.build;
             let e = match self.talker {
                 Talker::Qwen { clone, stress } => qwen_tts::Engine::load(&self.root, build, &self.quant, clone, stress),
                 Talker::Design => qwen_tts::Engine::load_design(&self.root, build, &self.quant),
                 Talker::Higgs => return Err(t!("render-model-changed")),
             }.map_err(|e| t!("render-qwen-load-failed", error = e))?;
-            tracing::info!("voicing: Qwen3-TTS {:?} {} on {} ({})", self.talker, self.quant, qwen_tts::device(build), e.version());
+            if let Destination::Native(expected) = &self.destination {
+                if e.native_device() != Some(expected) { return Err("device_changed".into()); }
+            }
+            tracing::info!("voicing: Qwen3-TTS {:?} {} on {:?} ({})", self.talker, self.quant, build, e.version());
             Ok(Voice::Qwen(e))
         })?;
         touch();
@@ -1259,28 +1386,6 @@ impl Tts {
             _ => Ok(self.admit(preset)?.tag()),
         }
     }
-}
-
-/// The build of Qwen for the voicing device, once the computer can run it: the processor's floor, and the CUDA 13 card
-/// and driver for that build.
-fn qwen_build(build: acpp_server::asset::Build) -> Result<acpp_server::asset::Build, String> {
-    if build == acpp_server::asset::Build::Cuda13 {
-        cuda13_ready()?;
-    }
-    Ok(build)
-}
-
-fn cuda13_ready() -> Result<(), String> {
-    let gpu = crate::engines::hw::gpu_report();
-    if gpu.cuda13_ok {
-        return Ok(());
-    }
-    let card = gpu.summary().unwrap_or_else(|| "-".to_string());
-    Err(match gpu.reason {
-        Some("gpu_old") => t!("render-higgs-gpu-old", card = card, min = gpu.min_compute.clone()),
-        Some("driver_old") => t!("render-higgs-driver-old", card = card, min = gpu.min_driver),
-        _ => t!("render-higgs-no-gpu", card = card),
-    })
 }
 
 /// Qwen3-TTS VoiceDesign: голос по описанию, одна модель на процесс вместо прочих.
@@ -1744,7 +1849,9 @@ fn validate_admission(backend: Option<Backend>) -> Result<(), String> {
         }
         match &resident.key {
             HostKey::Audio8 { .. } => resident.key.check_audio8(),
-            HostKey::Model(model) if model.talker != Talker::Higgs => model.admit(&resident),
+            HostKey::Supertonic { .. } => resident.key.check_supertonic(),
+            HostKey::Model(model) if model.talker == Talker::Higgs => model.check_selection(),
+            HostKey::Model(model) => model.admit(&resident),
             _ => Ok(()),
         }
     })?;
@@ -1885,7 +1992,7 @@ impl Guard<'_> {
             }
         };
         if result.is_err() && attempt.owner.as_ref().and_then(Weak::upgrade)
-            .is_some_and(|owner| matches!(owner.key, HostKey::Drama(_)))
+            .is_some_and(|owner| matches!(owner.key, HostKey::Drama(..)))
         {
             retire();
         }
@@ -1975,7 +2082,8 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
             }
             (Voice::Drama(e), Some(rw)) => match rt.as_deref().filter(|t| !t.trim().is_empty()) {
                 Some(rt) => {
-                    let HostKey::Drama(key) = &eng.0.key else { return Err(t!("render-model-changed")) };
+                    let HostKey::Drama(key, device) = &eng.0.key else { return Err(t!("render-model-changed")) };
+                    if drama_device(&key.root)? != *device { return Err("device_changed".into()); }
                     check_drama_job(key.mode)?;
                     let limit = models::drama_vram_limit_mb(&key.root);
                     let pinned = drama_abi::Prepared::capture(&key.root, limit, key.mode)?;
@@ -2383,7 +2491,7 @@ pub(crate) mod tests {
         let gate = OperationGate::default();
         let acquire = |ipa, code| {
             let mode = Mode { ru_ipa_compat: ipa, zh_pinyin: false };
-            acquire_drama(&host, &pending, &gate,
+            acquire_drama(&host, &pending, &gate, NativeDevice::fixture_cuda(),
                 || drama_abi::fixture_capture(root.path(), 4096, mode),
                 |prepared| mock(&log, prepared.key.mode, true, code, || Ok(())))
         };
@@ -2395,10 +2503,10 @@ pub(crate) mod tests {
         }
         drop(host);
         assert_eq!(log.take(), [
-            "load", "speak", "free",
-            "probe", "load", "set:0", "speak", "speak", "free",
-            "probe", "load", "set:1", "speak", "free",
-            "load", "speak", "free",
+            "load", "speak",
+            "probe", "load", "set:0", "free", "speak", "speak",
+            "probe", "load", "set:1", "free", "speak",
+            "load", "free", "speak", "free",
         ]);
     }
 
@@ -2413,7 +2521,7 @@ pub(crate) mod tests {
         let gate = OperationGate::default();
         let loads = std::cell::Cell::new(0);
         let acquire = |path: &Path, limit, mode| {
-            acquire_drama(&host, &pending, &gate,
+            acquire_drama(&host, &pending, &gate, NativeDevice::fixture_cuda(),
                 || drama_abi::fixture_capture(path, limit, mode),
                 |_| {
                     loads.set(loads.get() + 1);
@@ -2452,7 +2560,7 @@ pub(crate) mod tests {
         let gate = OperationGate::default();
         let acquire = |stop| {
             let checks = std::cell::Cell::new(0);
-            acquire_drama(&host, &pending, &gate,
+            acquire_drama(&host, &pending, &gate, NativeDevice::fixture_cuda(),
                 || drama_abi::fixture_capture(root.path(), 4096, mode),
                 |_| drama_abi::tests::mock(&log, mode, true, 0, || {
                     let index = checks.get();
@@ -2477,7 +2585,7 @@ pub(crate) mod tests {
         let host = Mutex::new(None);
         let pending = PendingUnloads::default();
         let gate = OperationGate::default();
-        let acquire = |mode| acquire_drama(&host, &pending, &gate,
+        let acquire = |mode| acquire_drama(&host, &pending, &gate, NativeDevice::fixture_cuda(),
             || drama_abi::fixture_capture(root.path(), 4096, mode),
             |prepared| Ok(prepared.key.mode));
         let plain = drama_abi::Mode::default();
