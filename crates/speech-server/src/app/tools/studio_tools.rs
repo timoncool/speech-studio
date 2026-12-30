@@ -572,9 +572,16 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "live_bench",
-            description: "Measure Live and keep the run as a JSON file in the studio's bench folder (the answer has its path; every run is a file of its own, to compare two): latency - median and 95th percentile of the waits of the last conversation steps (after_speech_ms from the end of the person's speech to its text, first_ms and heard_ms from a phrase's text to its first sound, queue_wait_ms and how many gaps were over 300 ms; rounds: how many last steps, 200 when not given) - hold a conversation first; floor - phrases marked as an interruption or not against the rule that raises one: the share of false cuts and of missed turns (the studio's own set, or bench/floor.json in the studio's folder: [{text or audio, lang, interrupt}]); asr - the word error rate of the chosen recogniser on bench/asr.json: [{audio, text, lang}], each recording heard rounds times for the time.",
-            schema: || object(json!({ "kind": { "type": "string", "enum": ["latency", "floor", "asr"] }, "rounds": { "type": "integer", "minimum": 1 } }), &["kind"]),
-            call: |args| post("/speech/bench".into(), json!({ "kind": text(args, "kind")?, "rounds": args.get("rounds").and_then(Value::as_u64).unwrap_or(0) })),
+            description: "Measure Live and keep each run as a separate JSON file in the studio's bench folder (returns its path). latency - median and p95 after_speech_ms, first_ms, heard_ms, queue_wait_ms and gaps over 300 ms for the last rounds conversation steps (default 200); floor - false cuts and missed turns on built-in phrases or bench/floor.json [{text or audio, lang, interrupt}]; asr - WER on bench/asr.json [{audio, text, lang}], timed over rounds repetitions; duplex - plays rounds A/B pairs aloud from bench/duplex/manifest.json (default 1, max 10), without microphone or downloads. Check playback, yield and tool receipts; Russian meaning needs listening.",
+            schema: || object(json!({ "kind": { "type": "string", "enum": ["latency", "floor", "asr", "duplex"], "description": "duplex plays paired local bench/duplex scenarios aloud on the installed native backend. Check exclusions and listen for Russian causality; no microphone." }, "rounds": { "type": "integer", "minimum": 1 } }), &["kind"]),
+            call: |args| {
+                let kind = text(args, "kind")?;
+                if kind == "duplex" && (args.get("rounds").is_some_and(|r| !matches!(r.as_u64(), Some(1..=10)))
+                    || args.as_object().is_some_and(|fields| fields.keys().any(|k| k != "kind" && k != "rounds"))) {
+                    return Err("duplex takes only kind and optional rounds (1-10)".into());
+                }
+                post("/speech/bench".into(), json!({ "kind": kind, "rounds": args.get("rounds").and_then(Value::as_u64).unwrap_or(0) }))
+            },
         },
         Tool {
             name: "live_role_list",
@@ -1004,6 +1011,20 @@ pub(super) async fn live_files(read: Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplex_bench_forwards_only_the_pair_count() {
+        let tools = tools();
+        let bench = tools.iter().find(|tool| tool.name == "live_bench").unwrap();
+        assert!((bench.schema)()["properties"]["kind"]["enum"].as_array().unwrap().contains(&json!("duplex")));
+        let args = json!({"kind":"duplex","rounds":2});
+        let call = (bench.call)(&args).unwrap();
+        assert_eq!(call.path, "/speech/bench");
+        assert_eq!(call.method, Method::POST);
+        assert!(matches!(call.payload, Payload::Json(body) if body == args));
+        assert!((bench.call)(&json!({"kind":"duplex","path":"other"})).is_err());
+        assert!((bench.call)(&json!({"kind":"duplex","rounds":11})).is_err());
+    }
 
     #[test]
     fn dialogue_tool_only_for_native_separation_routes() {

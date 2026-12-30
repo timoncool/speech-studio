@@ -246,7 +246,8 @@ connected and the address to paste.
   yourself. To compare two attempts or two engines, `live_bench` measures and keeps each run as a JSON file in the
   studio's `bench` folder (the answer has its path): `latency` — the median and 95th percentile of the waits of the
   last conversation steps; `floor` — phrases marked as an interruption or not against the rule that raises one;
-  `asr` — the word error rate on `bench/asr.json` (recordings with their texts). Roles make Live a trainer for
+  `asr` — the word error rate on `bench/asr.json` (recordings with their texts); `duplex` — the paired
+  native session below. Roles make Live a trainer for
   any conversation: `live_role_list` gives the ready ideas of who you play (interviewer, investor, client, skeptic,
   boss, difficult colleague, audience, language partner, debate opponent, and the person's own — each a file in the
   studio's `roles` folder: name, goal, persona, `opens`, turns, difficulty, checks, notes), `live_role_set` takes one
@@ -420,6 +421,39 @@ connected and the address to paste.
   `project_enrich` with mode `rewrite` and an `instruction` (the chosen blocks worded anew; the result is before and
   after) - neither changes the project, you apply what you accept with `project_update`;
   `project_cast_characters` (one chapter split into the narrator and characters word for word).
+
+## Live: paired duplex benchmark
+
+Only on request: this **plays both answers aloud** through the default 48 kHz float output. No microphone,
+network download or remote tool. Use `live_bench` with `{"kind":"duplex","rounds":2}`, POST the same body
+to `/speech/bench`, or run `live-bench <studio folder> duplex [rounds]` (1–10 pairs, default 1).
+Use only the owner's approved local set in `bench/duplex` under that Studio. Do not supply paths:
+
+- `manifest.json`: `{"release_id":"REPLACE_WITH_SELECTED_RELEASE","correction_ms":4000,"end_ms":12000}`.
+  The release must match the selected, installed AmphionLive FP8 generation and local CUDA build.
+  Times are multiples of 10 ms, with end at most 60000 ms.
+- `prompt.wav` and `correction.wav`: mono PCM16 16 kHz, whole 10 ms packets. Finish the prompt before
+  correction, start the correction with speech, and leave time after it for the resumed reply before end.
+  Ask for a sufficiently long Russian answer and a single local `bench_sum` call with JSON integer
+  operands `left` and `right` (signed 32-bit). This benchmark-only tool returns their sum; other tools,
+  empty arguments or repeat calls are errors. No Studio actions are executed.
+
+A pads the prompt with silence, B replaces the same interval with the correction. Each starts at
+`SessionStarted` with an independent paced uploader. Compare only matching first 100 ms of active
+pre-correction PCM. The native request has no seed control: seed is unknown, not a determinism claim.
+Cold means first session of this invocation and warm means subsequent sessions, not verified residency.
+Startup includes opening through session start. RTF is elapsed through Done divided by scheduled duration.
+Capture is the packet schedule, acceptance is successful feed, output is AudioDelta receipt with a
+matching input watermark. Playback uses elapsed CPAL device timestamps (end of each ≤10 ms slice)
+and acknowledged played frames, not an acoustic measurement. Speech activity is RMS above −40 dBFS,
+not a transcript. Overlap intersects fresh confirmed pre-cut audio with voiced correction intervals.
+Loss, sustained queue growth, backlog over 500 ms and missing Final before EOF invalidate evidence.
+Yield triggers interrupt at the played prefix, then resume after Interrupted. Tool latency needs a
+matching call_id acknowledgement. Follow-up audio alone proves neither tool use in speech nor
+Russian causality: listen to both answers. Check `status`, `n`, `missing`, units, p50/p95 and
+`small_n` (<20); null is unknown, including memory. Paired delta is B minus A.
+An inconclusive report is not a pass. Missing/invalid fixtures, unavailable backend, playback or
+protocol failures return errors, not zero scores. Reports omit absolute paths, PCM, text and tool data.
 
 ## Listening: recognition
 

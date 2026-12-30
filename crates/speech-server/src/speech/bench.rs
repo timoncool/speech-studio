@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 
 use crate::app::{refuse, AppState};
 
+mod duplex;
+
 /// The steps `latency` looks at when no number is asked for.
 const LATENCY_STEPS: usize = 200;
 
@@ -205,7 +207,7 @@ fn run_file(dir: &Path, kind: &str) -> PathBuf {
     path
 }
 
-/// Runs the benchmark `kind` (`asr`, `latency` or `floor`) and writes it as a file of its own in the studio's `bench`
+/// Runs the benchmark `kind` (`asr`, `latency`, `floor` or `duplex`) and writes it as a file of its own in the studio's `bench`
 /// folder; the answer is the run with the file's path. `rounds`: how many times `asr` hears each recording, and how
 /// many of the last steps `latency` looks at (0 — its usual 200).
 pub fn live_bench(repo_root: &Path, kind: &str, rounds: usize) -> Result<Value, String> {
@@ -214,20 +216,34 @@ pub fn live_bench(repo_root: &Path, kind: &str, rounds: usize) -> Result<Value, 
         "latency" => latency(rounds)?,
         "floor" => floor(repo_root, &models_root)?,
         "asr" => asr(repo_root, &models_root, rounds)?,
+        "duplex" => duplex::run(repo_root, &models_root, rounds.max(1))?,
         other => return Err(t!("bench-kind", kind = other.to_string())),
     };
     let dir = repo_root.join("bench");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let file = run_file(&dir, kind);
-    let run = json!({ "kind": kind, "at": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(), "version": crate::app::service::app_version(), "result": result, "file": file.display().to_string() });
+    let mut run = json!({ "kind": kind, "at": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(), "version": crate::app::service::app_version(), "result": result, "file": file.display().to_string() });
+    if kind == "duplex" {
+        run["file"] = json!(file.file_name().and_then(|name| name.to_str()));
+    }
     let body = serde_json::to_vec_pretty(&run).map_err(|e| e.to_string())?;
-    std::fs::write(&file, body).map_err(|e| format!("{}: {e}", file.display()))?;
+    if kind == "duplex" {
+        std::fs::File::create_new(&file).and_then(|mut out| std::io::Write::write_all(&mut out, &body))
+            .map_err(|e| format!("duplex report: {e}"))?;
+        run["file"] = json!(file.display().to_string());
+    } else {
+        std::fs::write(&file, body).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
     Ok(run)
 }
 
 /// POST /speech/bench {kind, rounds} — `live_bench`.
 pub async fn route(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let kind = body.get("kind").and_then(Value::as_str).unwrap_or_default().to_string();
+    if kind == "duplex" && (body.get("rounds").is_some_and(|r| r.as_u64().is_none())
+        || body.as_object().is_some_and(|fields| fields.keys().any(|k| k != "kind" && k != "rounds"))) {
+        return refuse(StatusCode::BAD_REQUEST, "bench_failed", "duplex_invalid_arguments".to_string());
+    }
     let rounds = body.get("rounds").and_then(Value::as_u64).unwrap_or(0) as usize;
     let root = st.repo_root.clone();
     match tokio::task::spawn_blocking(move || live_bench(&root, &kind, rounds)).await {
