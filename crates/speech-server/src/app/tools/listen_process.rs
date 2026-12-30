@@ -24,14 +24,29 @@ pub(super) fn tools() -> [Tool; 2] {
     [
         Tool {
             name: "listen_process",
-            description: "Preview isolated speech in a Listening source range, without editing. Use listen_get's _studio_rev. Follow job_id with job_get or job_cancel.",
+            description: "Preview isolated speech (roformer), or explicitly separate instruments on your own authorized recording using a selected DeFormer route and profile. Use listen_get's _studio_rev. Follow job_id with job_get or job_cancel.",
             schema: || json!({
                 "type":"object","additionalProperties":false,
                 "required":["pid","operation","model","rev","start","end"],
                 "properties":{
                     "pid":{"type":"string"},
-                    "operation":{"type":"string","enum":["isolate_speech"]},
-                    "model":{"type":"string","enum":["roformer"]},
+                    "operation":{"type":"string","enum":["isolate_speech","separate_instruments"]},
+                    "model":{"type":"string","pattern":"^(roformer|r1-[a-f0-9]{64})$"},
+                    "profile":{"type":"object","additionalProperties":false,
+                        "required":["selection","release_id","generation"],
+                        "properties":{
+                            "release_id":{"type":"string","minLength":1},
+                            "generation":{"type":"string","minLength":1},
+                            "plannedTargetId":{"type":"string"},"revision":{"type":"string"},
+                            "selection":{"type":"object","additionalProperties":false,"required":["route_id"],
+                                "properties":{
+                                    "route_id":{"type":"string","pattern":"^r1-[a-f0-9]{64}$"},
+                                    "targetId":{"type":"string"},
+                                    "session":{"type":"object","maxProperties":0},
+                                    "request":{"type":"object","additionalProperties":false,
+                                        "properties":{"audio_chunk_overlap_sec":{"type":"number","minimum":0,"maximum":3.9,"default":2}}}
+                                }}
+                        }},
                     "rev":{"type":"integer","minimum":0,"maximum":process::MAX_REV},
                     "start":{"type":"number","minimum":0},
                     "end":{"type":"number","exclusiveMinimum":0}
@@ -40,6 +55,14 @@ pub(super) fn tools() -> [Tool; 2] {
             call: |args| {
                 if !args.is_object() {
                     return Err("expected preview arguments".into());
+                }
+                if args["operation"] == "separate_instruments" {
+                    let mut body = args.clone();
+                    let pid = body.as_object_mut().ok_or("invalid preview arguments")?.remove("pid")
+                        .ok_or("invalid pid")?;
+                    let pid = pid.as_str().filter(|id| crate::platform::workspace::is_pid(id)).ok_or("invalid pid")?;
+                    process::deformer::parse(&serde_json::to_vec(&body).map_err(|e| e.to_string())?)?;
+                    return post(format!("/listen/{pid}/process"), body);
                 }
                 let Preview { pid, operation, model, rev, start, end } = serde_json::from_value(args.clone())
                     .map_err(|e| format!("invalid preview arguments: {e}"))?;

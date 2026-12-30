@@ -497,6 +497,12 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
         let (_, build, package) = stage(row["task"].as_str().expect("audio task"));
         devices.publish(row, build, package, external, snapshot.digest());
     }
+    #[cfg(speech_profile = "deformer")]
+    for model in engines::profiles::INSTRUMENT_MODELS {
+        let mut row = route("audio.cpp", "deformer", model, "sep", Mode::Offline, false);
+        targets::unverified(&mut row, "missing_release");
+        routes.push(row);
+    }
     if snapshot.digest() != packages::Snapshot::current().digest()
         || !Arc::ptr_eq(&inventory, &engines::hw::local_inventory())
     {

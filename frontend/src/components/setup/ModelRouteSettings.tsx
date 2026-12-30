@@ -103,6 +103,8 @@ export default function ModelRouteSettings(props: Props) {
     {pick && !route && <p role="alert">{t("up08.changed")}</p>}
     {route && <>
       <p className="mono text-muted">{route.route_id}</p>
+      {route.family === "deformer" && problem === "missing_release" &&
+        <p role="status" className="text-warn">{t("deformer.missing")}</p>}
       {!route.targets && <>
       <p>{t("modelSettings.requested")}: {[route.requested_backend, route.requested_device].filter(x => x != null).join(" · ") || t("queue84.unknown")}</p>
       <p>{t("modelSettings.planned")}: {route.planned_backend || t("queue84.unknown")}</p>

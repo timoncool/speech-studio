@@ -1,0 +1,128 @@
+{
+  "en": {
+    "deformer": {
+      "title": "Separate instruments · {{model}}",
+      "missing": "DeFormer: no verified release is available for instrument separation.",
+      "rights": "Use only your own recordings that you have the rights to process. Non-commercial use only.",
+      "hint": "Compare each of the 12 tracks with the original. Overlap applies to four-second windows.",
+      "overlap": "Overlap (seconds)",
+      "drums": "Drums",
+      "bass": "Bass",
+      "vocals": "Vocals",
+      "piano": "Piano",
+      "acoustic_guitar": "Acoustic guitar",
+      "electric_guitar": "Electric guitar",
+      "wind": "Wind instruments",
+      "pitched_percussion": "Pitched percussion",
+      "keys": "Keyboards",
+      "sitar": "Sitar",
+      "sound_effects": "Sound effects",
+      "strings": "Strings"
+    }
+  },
+  "ru": {
+    "deformer": {
+      "title": "Разделить инструменты · {{model}}",
+      "missing": "DeFormer: нет проверенного выпуска для разделения инструментов.",
+      "rights": "Используйте только свои записи, на обработку которых у вас есть права. Только для некоммерческого использования.",
+      "hint": "Сравните каждую из 12 дорожек с оригиналом. Перекрытие применяется к окнам по четыре секунды.",
+      "overlap": "Перекрытие (секунды)",
+      "drums": "Ударные",
+      "bass": "Бас",
+      "vocals": "Вокал",
+      "piano": "Фортепиано",
+      "acoustic_guitar": "Акустическая гитара",
+      "electric_guitar": "Электрогитара",
+      "wind": "Духовые",
+      "pitched_percussion": "Мелодические ударные",
+      "keys": "Клавишные",
+      "sitar": "Ситар",
+      "sound_effects": "Звуковые эффекты",
+      "strings": "Струнные"
+    }
+  },
+  "fr": {
+    "deformer": {
+      "title": "Séparer les instruments · {{model}}",
+      "missing": "DeFormer : aucune version vérifiée pour la séparation des instruments.",
+      "rights": "Utilisez uniquement vos propres enregistrements que vous êtes autorisé à traiter. Usage non commercial uniquement.",
+      "hint": "Comparez chacune des 12 pistes à l’original. Le chevauchement concerne des fenêtres de quatre secondes.",
+      "overlap": "Chevauchement (secondes)",
+      "drums": "Batterie",
+      "bass": "Basse",
+      "vocals": "Chant",
+      "piano": "Piano acoustique",
+      "acoustic_guitar": "Guitare acoustique",
+      "electric_guitar": "Guitare électrique",
+      "wind": "Vents",
+      "pitched_percussion": "Percussions mélodiques",
+      "keys": "Claviers",
+      "sitar": "Sitar indien",
+      "sound_effects": "Effets sonores",
+      "strings": "Cordes"
+    }
+  },
+  "es": {
+    "deformer": {
+      "title": "Separar instrumentos · {{model}}",
+      "missing": "DeFormer: no hay una versión verificada para separar instrumentos.",
+      "rights": "Usa solo grabaciones propias que tengas derecho a procesar. Solo para uso no comercial.",
+      "hint": "Compara cada una de las 12 pistas con el original. El solapamiento se aplica a ventanas de cuatro segundos.",
+      "overlap": "Solapamiento (segundos)",
+      "drums": "Batería",
+      "bass": "Bajo",
+      "vocals": "Voces",
+      "piano": "Pista de piano",
+      "acoustic_guitar": "Guitarra acústica",
+      "electric_guitar": "Guitarra eléctrica",
+      "wind": "Instrumentos de viento",
+      "pitched_percussion": "Percusión afinada",
+      "keys": "Teclados",
+      "sitar": "Pista de sitar",
+      "sound_effects": "Efectos de sonido",
+      "strings": "Cuerdas"
+    }
+  },
+  "pt": {
+    "deformer": {
+      "title": "Separar instrumentos · {{model}}",
+      "missing": "DeFormer: não há versão verificada para separar instrumentos.",
+      "rights": "Use apenas gravações próprias que você tenha o direito de processar. Somente para uso não comercial.",
+      "hint": "Compare cada uma das 12 faixas com o original. A sobreposição se aplica a janelas de quatro segundos.",
+      "overlap": "Sobreposição (segundos)",
+      "drums": "Bateria",
+      "bass": "Baixo",
+      "vocals": "Vozes",
+      "piano": "Faixa de piano",
+      "acoustic_guitar": "Violão",
+      "electric_guitar": "Guitarra elétrica",
+      "wind": "Sopros",
+      "pitched_percussion": "Percussão afinada",
+      "keys": "Teclados",
+      "sitar": "Cítara indiana",
+      "sound_effects": "Efeitos sonoros",
+      "strings": "Cordas"
+    }
+  },
+  "zh": {
+    "deformer": {
+      "title": "分离乐器 · {{model}}",
+      "missing": "DeFormer：暂无经过验证的乐器分离版本。",
+      "rights": "请仅处理您有权使用的本人录音。仅限非商业用途。",
+      "hint": "可将 12 条音轨分别与原录音进行比较。重叠时长适用于四秒的处理窗口。",
+      "overlap": "重叠时长（秒）",
+      "drums": "鼓组",
+      "bass": "贝斯",
+      "vocals": "人声",
+      "piano": "钢琴",
+      "acoustic_guitar": "原声吉他",
+      "electric_guitar": "电吉他",
+      "wind": "管乐器",
+      "pitched_percussion": "定音打击乐器",
+      "keys": "键盘乐器",
+      "sitar": "西塔琴",
+      "sound_effects": "音效",
+      "strings": "弦乐器"
+    }
+  }
+}

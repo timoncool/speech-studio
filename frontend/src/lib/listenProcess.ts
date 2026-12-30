@@ -1,10 +1,20 @@
 import { api, apiFetch, BASE, coded, isObsoleteSnapshot, postCoded, snapshotRev } from "./api";
 import type { DialoguePair, DialogueSpeakers, ListenProject } from "./listen";
+import type { ProfileSelection } from "./modelRoutes";
 import { validateRegions, type Region, type RegionResult } from "./regionEffect";
 
 export type Interval = { start: number; end: number };
 export const operationSlots = ["sidon", "overtone", "deformer", "beat"] as const;
-export type OperationSlot = { operation: typeof operationSlots[number] | "separate_dialogue"; model: string };
+export const instrumentIds = ["drums", "bass", "vocals", "piano", "acoustic_guitar", "electric_guitar",
+  "wind", "pitched_percussion", "keys", "sitar", "sound_effects", "strings"] as const;
+type InstrumentProfile = {
+  selection: ProfileSelection & { targetId?: string };
+  release_id: string; generation: string; plannedTargetId?: string; revision?: string;
+};
+export type OperationSlot = {
+  operation: Exclude<typeof operationSlots[number], "deformer"> | "separate_dialogue" | "separate_instruments";
+  model: string; profile?: InstrumentProfile;
+};
 export type DialogueOrder = [0, 1] | [1, 0];
 
 export function validDialogue(pair: DialoguePair | null | undefined, duration: number): pair is DialoguePair {
@@ -85,9 +95,18 @@ export async function processSelection(pid: string, project: ListenProject, rev:
   signal: AbortSignal, onCancelError: (error: unknown) => void, regions?: Region[], slot?: OperationSlot): Promise<Preview> {
   const { start, end } = range;
   if (!currentBase(project, rev)) throw new Error("project_changed");
-  if (slot && (regions || (slot.operation !== "separate_dialogue" && !operationSlots.includes(slot.operation)) || !slot.model.trim())) throw new Error("invalid_preview");
+  const profile = slot?.profile;
+  if (slot && (regions || !slot.model.trim())) throw new Error("invalid_preview");
+  if (slot?.operation === "separate_instruments") {
+    const overlap = profile?.selection.request.audio_chunk_overlap_sec;
+    if (!profile || profile.selection.route_id !== slot.model || !profile.release_id || !profile.generation
+      || Object.keys(profile.selection.session).length || Object.keys(profile.selection.request).length !== 1
+      || typeof overlap !== "number" || !Number.isFinite(overlap) || overlap < 0 || overlap > 3.9) throw new Error("invalid_preview");
+  } else if (profile || (slot && slot.operation !== "separate_dialogue"
+    && !operationSlots.some(slug => slug !== "deformer" && slug === slot.operation))) throw new Error("invalid_preview");
   const result = await processJob(pid, regions ? { operation: "region_preview", rev, start, end, regions } : {
     operation: slot ? slot.operation : "isolate_speech", model: slot ? slot.model : "roformer", rev, start, end,
+    ...(profile && { profile }),
   }, signal, onCancelError) as Preview;
   signal.throwIfAborted();
   if (!currentBase(project, rev) || result?.project_id !== pid || result.rev !== rev) throw new Error("project_changed");
@@ -104,6 +123,20 @@ export async function processSelection(pid: string, project: ListenProject, rev:
     throw new Error("invalid_preview");
   }
   requireLive(result);
+  if (!profile && "operation" in result && result.operation === "separate_instruments") throw new Error("invalid_preview");
+  if (profile) {
+    const receipt = result as Preview & Partial<InstrumentProfile> & {
+      operation?: string; route_id?: string; requestedTargetId?: string; runningTargetId?: string;
+    };
+    if (receipt.operation !== "separate_instruments" || receipt.route_id !== profile.selection.route_id
+      || receipt.release_id !== profile.release_id || receipt.generation !== profile.generation
+      || (receipt.requestedTargetId ?? null) !== (profile.selection.targetId ?? null)
+      || (receipt.plannedTargetId ?? null) !== (profile.plannedTargetId ?? null)
+      || (receipt.runningTargetId ?? null) !== (profile.plannedTargetId ?? null)
+      || (receipt.revision ?? null) !== (profile.revision ?? null)
+      || "markers" in result || rate !== 44100 || tracks.length !== instrumentIds.length
+      || tracks.some((track, index) => !("id" in track) || track.id !== instrumentIds[index])) throw new Error("invalid_preview");
+  }
   if (slot?.operation === "separate_dialogue" && (rate !== 24000 || tracks.length !== 2 || "markers" in result)) {
     throw new Error("invalid_preview");
   }

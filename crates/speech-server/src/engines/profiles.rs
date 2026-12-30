@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 pub(crate) mod packages;
 pub(crate) mod slots;
+#[cfg(speech_profile = "deformer")]
+pub(crate) use deformer::{instrument_options, INSTRUMENT_MODELS, STEM_IDS};
 pub(crate) use delta_giga_asr::GigaSettings;
 #[cfg(speech_profile = "beat")]
 pub(crate) use beat::{beat_route, Marker};
@@ -245,7 +247,7 @@ fn profile_fields<E: serde::de::Error>(mut fields: Fields) -> Result<Fields, E> 
                 | "intelligibility_guidance_scale" | "similarity_guidance_scale"
                 | "unvoiced_protection" | "retrieval_blend" | "audio_chunk_duration_sec"
                 | "temperature" | "top_p" | "guidance_scale" | "acoustic_guidance_scale"
-                | "mog_guidance_scale" | "speaking_rate"),
+                | "mog_guidance_scale" | "speaking_rate" | "audio_chunk_overlap_sec"),
             Parameter::Signed(_) => matches!(key.as_str(), "semitone_shift" | "frames_after_eos"),
             Parameter::Choice(Choice::Default | Choice::Manthos | Choice::Chocola | Choice::Fraise) => key == "voice_id",
             Parameter::Choice(Choice::Rmvpe) => key == "pitch_extractor",
@@ -304,6 +306,8 @@ fn registered(row: &Value) -> bool {
 
 fn schema(row: &Value) -> Value {
     let mut supported = registered(row) || rvc::matches(row);
+    #[cfg(speech_profile = "deformer")]
+    { supported |= deformer::matches(row); }
     #[cfg(speech_profile = "fish_thinker")]
     { supported |= fish_thinker::matches(row); }
     #[cfg(speech_profile = "meanvc2")]
@@ -324,6 +328,10 @@ fn schema(row: &Value) -> Value {
 }
 
 fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
+    #[cfg(speech_profile = "deformer")]
+    if deformer::matches(row) && has("request_params", "audio_chunk_overlap_sec") {
+        return deformer::rules();
+    }
     #[cfg(speech_profile = "fish_thinker")]
     if fish_thinker::matches(row) {
         return fish_thinker::rules(has);

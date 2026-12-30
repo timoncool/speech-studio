@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
-import { api, ApiError, JobCancelledError, requestSetupDetails } from "../../lib/api";
+import { api, ApiError, JobCancelledError, requestSetupDetails, SELECTION_CHANGED } from "../../lib/api";
+import { instrumentIds } from "../../lib/listenProcess";
 import { modelRoutes, resolveProfile, targetProblem, type ProfileBinding } from "../../lib/modelRoutes";
 import ProfileSlot from "../ProfileSlot";
 import { useEscapeLayer } from "../../lib/escape";
@@ -21,6 +22,9 @@ type Props = {
 
 const button = "rounded-lg border border-border px-3 py-1.5 hover:border-accent disabled:opacity-40 focus-visible:outline-accent";
 
+type Draft = { model: string; overlaps: Record<string, number> };
+const drafts = new WeakMap<ListenProject, Draft>();
+
 export default function ProcessPreview({ pid, project, rev, initial, limit, time, onClose, onCopy, region = !!onCopy }: Props) {
   const { t, i18n } = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -29,17 +33,36 @@ export default function ProcessPreview({ pid, project, rev, initial, limit, time
   const [end, setEnd] = useState(initial ? String(Math.min(initial.end, limit)) : "");
   const [cursor, setCursor] = useState(time);
   const [options, setOptions] = useState<(OperationSlot & { binding?: ProfileBinding; name: string })[]>([]);
-  const [model, setModel] = useState("");
+  const [draft, setDraft] = useState<Draft>(() => drafts.get(project) ?? { model: "", overlaps: {} });
+  const { model, overlaps } = draft;
+  function update(next: Draft) {
+    drafts.set(project, next);
+    setDraft(next);
+  }
+  const [refresh, setRefresh] = useState(0);
+  const [missingRelease, setMissingRelease] = useState(false);
   const [probeFailed, setProbeFailed] = useState(false);
-  const slot = options.find(option => option.model === model);
+  const option = options.find(item => item.model === model);
+  const key = JSON.stringify([model, option?.profile?.release_id, option?.profile?.generation]);
+  const slot = option?.profile ? { ...option, profile: { ...option.profile, selection: {
+    ...option.profile.selection, request: { audio_chunk_overlap_sec: overlaps[key] ?? 2 },
+  } } } : option;
   useEffect(() => {
     if (region) return;
     let live = true;
     const release = requestSetupDetails();
+    function changed() {
+      live = false;
+      setOptions([]);
+      setRefresh(value => value + 1);
+    }
+    window.addEventListener(SELECTION_CHANGED, changed);
     void api.setupStatus().then(status => {
       if (!live) return;
       const routes = modelRoutes(status);
       if (!routes) throw new Error("invalid_preview");
+      setProbeFailed(false);
+      setMissingRelease(routes.some(route => route.family === "deformer" && route.selection_reason === "missing_release"));
       setOptions(routes.flatMap<OperationSlot & { binding?: ProfileBinding; name: string }>(route => {
         if ("family" in route && route.family === "dialogue_sidon2") {
           if (route.engine !== "audio.cpp" || route.task !== "ops" || route.running !== true || route.usable !== true
@@ -53,14 +76,21 @@ export default function ProcessPreview({ pid, project, rev, initial, limit, time
         }
         const operation = operationSlots.find(slug => slug === route.profile_slug);
         if (!operation) return [];
-        return route.packages.flatMap(pkg => {
+        return route.packages.flatMap<OperationSlot & { binding: ProfileBinding; name: string }>(pkg => {
           const binding = resolveProfile(routes, route, pkg, "ops");
+          if (operation === "deformer") {
+            if (!binding) return [];
+            return [{ operation: "separate_instruments" as const, model: route.route_id, binding, name: route.model,
+              profile: { release_id: pkg.release_id, generation: pkg.generation,
+                plannedTargetId: route.plannedTargetId ?? undefined, revision: route.revision ?? undefined,
+                selection: { route_id: route.route_id, session: {}, request: {}, targetId: route.requestedTargetId ?? undefined } } }];
+          }
           return binding ? [{ operation, model: route.route_id, binding, name: route.model }] : [];
         });
       }));
     }).catch(() => { if (live) setProbeFailed(true); });
-    return () => { live = false; release(); };
-  }, [region]);
+    return () => { live = false; window.removeEventListener(SELECTION_CHANGED, changed); release(); };
+  }, [region, refresh]);
   useEscapeLayer(onClose);
   useLayoutEffect(() => {
     const previous = document.activeElement;
@@ -114,15 +144,26 @@ export default function ProcessPreview({ pid, project, rev, initial, limit, time
       {bounds}
       {probeFailed && <p role="alert" className="text-warn">{t("speech.engineUnavailable")}</p>}
       {!options.some(option => option.operation === "separate_dialogue") && <p className="text-muted">{t("idea11.missing")}</p>}
-      {options.length > 0 && <label className="flex flex-wrap items-center gap-2">{t("modelSettings.title")}
-        <select className="max-w-full bg-surface-2 p-1" value={model} onChange={e => setModel(e.target.value)}>
+      {missingRelease && <p className="text-muted">{t("deformer.missing")}</p>}
+      {(options.length > 0 || model) && <label className="flex flex-wrap items-center gap-2">{t("modelSettings.title")}
+        <select className="max-w-full bg-surface-2 p-1" value={model} onChange={e => {
+          const next = e.target.value;
+          setDraft({ model: next, overlaps });
+          drafts.set(project, { model: options.some(item => item.model === next && item.profile) ? next : "", overlaps });
+        }}>
           <option value="">{t("listenProcess.run")}</option>
-          {options.map(option => <option key={option.model} value={option.model}>{option.operation === "separate_dialogue" ? t("idea11.title") : option.name}</option>)}
+          {model && !slot && <option disabled value={model}>{t("speech.engineUnavailable")}</option>}
+          {options.map(option => <option key={option.model} value={option.model}>{option.operation === "separate_dialogue"
+            ? t("idea11.title") : option.profile ? t("deformer.title", { model: option.name }) : option.name}</option>)}
         </select>
       </label>}
-      {slot?.binding && <ProfileSlot binding={slot.binding} values={{ route_id: slot.model, session: {}, request: {} }}
-        allowed={false} onChange={() => { throw new Error("invalid_preview"); }} />}
-      {valid && <Comparison key={JSON.stringify([range, model])} pid={pid} project={project} rev={rev} range={range}
+      {slot?.binding && <ProfileSlot binding={slot.binding}
+        values={slot.profile?.selection ?? { route_id: slot.model, session: {}, request: {} }}
+        allowed={!!slot.profile} onChange={values => {
+          const value = values.request.audio_chunk_overlap_sec;
+          if (typeof value === "number") update({ model, overlaps: { ...overlaps, [key]: value } });
+        }} />}
+      {valid && (!model || slot) && <Comparison key={JSON.stringify([range, model, slot?.profile])} pid={pid} project={project} rev={rev} range={range}
         slot={slot} onCopy={slot?.operation === "separate_dialogue" ? onCopy : undefined} />}
       </>}
     </>}
@@ -194,6 +235,7 @@ function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
       setFailure(code === "expired" || code === "http_410" ? t("listenProcess.expired") : t("speech.changedElsewhere"));
     } else if (code === "separator unavailable") setFailure(t("listenProcess.missing"));
     else if (code === "operation unavailable") setFailure(t("speech.engineUnavailable"));
+    else if (code === "missing_release") setFailure(t("deformer.missing"));
     else if (code === "invalid_preview") setFailure(t("listenProcess.invalidResult"));
     else if (error instanceof JobCancelledError) setFailure(t("listenProcess.cancelled"));
     else setFailure(errorText(error));
@@ -394,7 +436,8 @@ function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
         }}>{t("idea11.swap")}</button>
         {neighbours.map((line, i) => row(-2 - i, t(line.end <= range.start ? "idea11.before" : "idea11.after",
           { name: project.speakers[line.speaker] ?? line.speaker })))}
-      </> : preview.tracks.map(({ index }) => row(index, regions ? t("idea10.result") : t("listenProcess.track", { n: (index + 1).toLocaleString(i18n.language) })))}
+      </> : preview.tracks.map(({ index }) => row(index, slot?.profile ? t(`deformer.${instrumentIds[index]}`)
+        : regions ? t("idea10.result") : t("listenProcess.track", { n: (index + 1).toLocaleString(i18n.language) })))}
       {preview.details?.regions.map(({ start, end }, index) => {
         const frames = Math.round(end * preview.rate) - Math.round(start * preview.rate);
         const fade = Math.min(Math.floor(preview.rate / 200), Math.floor(frames / 2));

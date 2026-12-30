@@ -40,6 +40,7 @@ const size = (n: number) => Number.isSafeInteger(n) && n >= 0;
 const stages = ["tts", "asr", "live", "ops", "vc", "duplex"] as const;
 export type ProfileStage = typeof stages[number];
 export const parameters = {
+  audio_chunk_overlap_sec: "deformer.overlap",
   duration_sec: "deltaDrama.duration", postprocess_output: "deltaDrama.postprocess",
   incremental_streaming: "modelSettings.incremental", stream_chunk_frames: "modelSettings.frames",
   seed: "modelSettings.seed", "gigaam_asr.future_context_ms": "modelSettings.context",
@@ -89,7 +90,7 @@ function profileRules(route: ModelRoute) {
   const { profile_stage: stage, task, mode } = route;
   function include(scope: Scope, key: Parameter, type: Rule["type"]) {
     const rule = route.profile_params?.[scope]?.[key];
-    if (rule?.type === "number" && (key === "duration_sec") !== (rule.minimum === 0)) return;
+    if (rule?.type === "number" && (key === "duration_sec" || key === "audio_chunk_overlap_sec") !== (rule.minimum === 0)) return;
     if (rule?.type === type && validRule(rule)) rules[scope][key] = rule;
   }
   if (route.profile_slug === "delta_drama" && stage === "tts" && task === "tts" && mode === "offline") {
@@ -113,6 +114,9 @@ function profileRules(route: ModelRoute) {
       include("request", "audio_chunk_mode", "string");
       include("request", "audio_chunk_duration_sec", "number");
     }
+  }
+  if (route.profile_slug === "deformer" && stage === "ops" && task === "sep" && mode === "offline") {
+    include("request", "audio_chunk_overlap_sec", "number");
   }
   return rules;
 }
@@ -201,6 +205,21 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
   // A self-consistent probe is not proof of a licensed Thinker release.
   if (thinker(route, pkg)) return null;
   const beat = slug === "beat";
+  const instruments = slug === "deformer";
+  if (instruments) {
+    const overlap = route.profile_params?.request?.audio_chunk_overlap_sec;
+    if (route.engine !== "audio.cpp" || route.family !== "deformer" || task !== "sep" || mode !== "offline"
+      || !/^deformer_[ms]_f(16|32)$/.test(route.model) || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
+      || pkg.unitId !== route.model || !pkg.selected || pkg.busy !== false || pkg.restartRequired
+      || route.packages.filter(p => p.selected).length !== 1 || route.restartRequired || route.runningReason
+      || route.runningReleaseId !== pkg.release_id || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
+      || (route.runningTargetId ?? null) !== (route.plannedTargetId ?? null)
+      || (pkg.revision ?? null) !== (route.revision ?? null)
+      || route.targets?.some(t => [route.requestedTargetId, route.plannedTargetId].includes(t.targetId) && t.state !== "ready")
+      || overlap?.type !== "number" || overlap.minimum !== 0 || overlap.maximum !== 3.9 || !validRule(overlap)
+      || !route.profile_params.session || Object.keys(route.profile_params.session).length
+      || Object.keys(route.profile_params.request).length !== 1) return null;
+  }
   const giga = slug === "delta_giga_asr";
   if (slug === "reuse") {
     const layer = route.profile_params?.session?.exit_layer;
@@ -249,7 +268,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
     || (pkg.revision ?? null) !== (route.revision ?? null))) return null;
   const listening = mode === "offline" && ["asr", "vad", "align", "diar", "paired"].includes(task);
-  const expected = beat ? "ops" : task === "clon" ? "tts" : listening ? "asr"
+  const expected = beat || instruments ? "ops" : task === "clon" ? "tts" : listening ? "asr"
     : task === "turn" || (task === "asr" && mode === "streaming") ? "live" : task;
   if (!slug || !stage || route.profile_stage !== stage || expected !== stage
     || (stage === "asr" && (!listening || !pkg.selected || pkg.restartRequired || route.restartRequired
@@ -263,7 +282,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || routes.filter(r => r.route_id === route.route_id).length !== 1
     || route.packages.filter(p => p.release_id === pkg.release_id).length !== 1
     || routes.filter(r => r.profile_slug === slug && r.profile_stage === stage
-      && (!listening || r.task === task) && (!(beat || giga) || r.model === route.model)).length !== 1
+      && (!listening || r.task === task) && (!(beat || giga || instruments) || r.model === route.model)).length !== 1
     || route.selectable !== true || route.running !== true || route.usable !== true
     || !id(route.backend) || route.backend !== route.planned_backend || route.selection_reason
     || route.reason || route.packageReason || route.identity_reason || targetProblem(route)

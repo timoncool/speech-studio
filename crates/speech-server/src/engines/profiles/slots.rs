@@ -102,6 +102,7 @@ tasks! {
     Diar: "diar", (std::path::PathBuf, u8) => Vec<dub_asr::Turn>;
     Paired: "paired", Comparison => Score;
     Ops: "ops", Vec<f32> => Vec<f32>;
+    Instruments: "ops", std::path::PathBuf => Vec<acpp_server::TaskAudio>;
     Beats: "ops", std::path::PathBuf => Vec<super::Marker>;
     Live: "live", LiveFrame => LiveResult;
     Vc: "vc", ConversionInput => Recording;
@@ -303,6 +304,8 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
             let stage = registration.handler.stage();
             let route = &registration.route;
             let compatible = match (route.task, &route.mode) {
+                ("sep", Mode::Offline) if slug == "deformer" => route.family == "deformer"
+                    && route.engine == "audio.cpp" && matches!(registration.handler, Handler::Instruments(_)),
                 ("vc", Mode::Streaming) if slug == "meanvc2" => stage == "live",
                 ("midi", Mode::Offline) => slug == "beat" && route.family == "beat_this"
                     && matches!(registration.handler, Handler::Beats(_)),
@@ -336,6 +339,7 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 Unit::Unavailable if slug == "voxtream" && stage == "tts" && route.task == "tts"
                     && route.engine == "audio.cpp" && route.family == "voxtream3"
                     && route.model == "voxtream3" && route.mode == Mode::Streaming => {}
+                Unit::Unavailable if slug == "deformer" && route.task == "sep" && stage == "ops" => {}
                 Unit::Unavailable if slug == "meanvc2" && route.task == "vc"
                     && matches!((&route.mode, stage), (Mode::Offline, "vc") | (Mode::Streaming, "live")) => {}
                 Unit::Unpackaged if family == "-" => {}
@@ -375,11 +379,12 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                     && prior.route.model != route.model;
                 let mean_variants = slug == "meanvc2" && prior.route.model != route.model;
                 let fluid_variants = slug == "fluid" && prior.route.model != route.model;
+                let instrument_variants = slug == "deformer" && prior.route.model != route.model;
                 let giga_variants = slug == "delta_giga_asr" && prior.route.model != route.model
                     && route.family == "gigaam_asr" && prior.route.family == route.family;
                 if prior.route == *route || (old.slug == slug && prior.handler.stage() == stage
                     && !beat_variants && !mean_variants && !giga_variants && !fluid_variants
-                    && !(slug == "gradium" && prior.route.model != route.model))
+                    && !instrument_variants && !(slug == "gradium" && prior.route.model != route.model))
                 {
                     return Err("duplicate_registration");
                 }
@@ -497,6 +502,11 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
             (r.verify)(row)?;
             return Err("missing_release");
         }
+        if slot.slug == "deformer" {
+            let row = routes.iter().find(|row| row["route_id"] == selection.route_id).ok_or("route_missing")?;
+            if !matches(r, row) || super::route_id(row) != selection.route_id { return Err("route_changed"); }
+            (r.verify)(row)?;
+        }
         if matches!(slot.slug, "meanvc2" | "rvc") { return Err("missing_release"); }
         if r.handler.window() == "asr" || matches!(slot.slug, "reuse" | "fluid" | "voxtream") {
             let mut matching = routes.iter().filter(|row| row["route_id"] == selection.route_id);
@@ -575,7 +585,7 @@ fn annotate(slots: &[Slot], routes: &mut [Value]) {
                         routes[index]["profile_slug"] = slot.slug.into();
                         routes[index]["profile_stage"] = window.into();
                     }
-                    if window == "asr" || matches!(slot.slug, "reuse" | "fluid" | "gradium" | "voxtream") {
+                    if window == "asr" || matches!(slot.slug, "reuse" | "fluid" | "gradium" | "voxtream" | "deformer") {
                         for key in ["installed", "available", "selected", "running", "usable"] {
                             routes[index][key] = false.into();
                         }
@@ -650,7 +660,8 @@ fn bind<'s, 'a, T: Task>(slots: &'s [Slot], slug: &str, routes: &'a [Value], sel
     previous: Option<&ProfileSnapshot>) -> Result<Option<Bound<'s, T>>, &'a str>
 {
     let Some((slot, plan)) = slots.iter().find_map(|s| {
-        T::plan(&s.registration.handler).filter(|_| s.slug == slug && (!matches!(slug, "beat" | "meanvc2" | "delta_giga_asr" | "fluid" | "gradium")
+        T::plan(&s.registration.handler).filter(|_| s.slug == slug && (!matches!(slug,
+            "beat" | "meanvc2" | "delta_giga_asr" | "fluid" | "gradium" | "deformer")
             || routes.iter().any(|row| row["route_id"] == selection.route_id && matches(&s.registration, row))))
             .map(|p| (s, p))
     }) else { return Ok(None) };

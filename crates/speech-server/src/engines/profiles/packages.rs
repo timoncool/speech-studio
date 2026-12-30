@@ -317,6 +317,11 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
             row["runningReason"] = row["selection_reason"].clone();
             continue;
         }
+        if row["family"] == "deformer" && row["selection_reason"] == "missing_release" {
+            row["runningReleaseId"] = Value::Null;
+            row["runningReason"] = json!("missing_release");
+            continue;
+        }
         let result = if snapshot.units().is_none() { Err("packages_absent") } else {
             settings.as_ref().map_err(|e| *e).and_then(|s| describe(row, &sessions, &snapshot, models_root, s))
         };

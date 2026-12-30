@@ -67,10 +67,18 @@ macro_rules! operation_slots {
 }
 
 operation_slots! {
-    sidon => "sidon", overtone => "overtone", deformer => "deformer"
+    sidon => "sidon", overtone => "overtone"
 }
 
+#[cfg(speech_profile = "deformer")]
+pub(crate) mod deformer;
+
 enum Operation {
+    Instruments {
+        bound: slots::Bound<'static, slots::Instruments>,
+        state: AppState,
+        settings: deformer::Settings,
+    },
     Audio {
         actor: String,
         adapter: Adapter,
@@ -104,7 +112,9 @@ pub(crate) struct Request {
 
 impl Request {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if self.operation == "beat_markers" {
+        if self.operation == "separate_instruments" {
+            if !deformer::valid_route(&self.model) { return Err("route_changed".into()); }
+        } else if self.operation == "beat_markers" {
             crate::engines::profiles::beat_route(&self.model)?;
         } else if !(self.operation == "isolate_speech" && self.model == "roformer")
             && (adapter(&self.operation).is_none() || self.model.trim().is_empty())
@@ -185,10 +195,13 @@ impl Request {
         let track = output.path().join("0.wav");
         let input = source.copy_into(work.path())?;
         if let Some(operation) = operation {
-            let rate = media::audio_rate(&input)?;
+            let rate = if matches!(&operation, Operation::Instruments { .. }) { 44100 }
+                else { media::audio_rate(&input)? };
             media::extract_audio(&input, &decoded, rate, 2)?;
             let mut info = self.select(&pid, &decoded, &selected)?;
             let (actor, adapter, bound, state) = match operation {
+                Operation::Instruments { bound, state, settings } =>
+                    return deformer::run(&state, bound, settings, source, info, selected, output),
                 Operation::Beats { bound, state } =>
                     return beat::run(&state, bound, &self.model, source, info, selected, output),
                 Operation::Audio { actor, adapter, bound, state } => (actor, adapter, bound, state),
@@ -372,16 +385,33 @@ pub(crate) async fn process(State(state): State<AppState>, AxPath(pid): AxPath<S
             Err(error) => crate::app::enqueue_error(error),
         };
     }
-    let request: Request = match serde_json::from_slice(&body) {
-        Ok(request) => request,
-        Err(e) => return bad(e.to_string()),
-    };
-    if let Err(e) = request.validate() {
-        return bad(e);
-    }
-    let operation = match request.bind(&state, &headers).await {
-        Ok(operation) => operation,
-        Err(e) => return bad(e),
+    let (request, operation) = if action.operation == "separate_instruments" {
+        let (request, settings) = match deformer::parse(&body) {
+            Ok(parsed) => parsed,
+            Err(e) => return bad(e),
+        };
+        let caps = match beat::capabilities(&state).await {
+            Ok(caps) => caps,
+            Err(e) => return bad(e),
+        };
+        let bound = match settings.bind(&caps, None) {
+            Ok(bound) => bound,
+            Err(e) if e == "missing_release" => return refuse(StatusCode::BAD_REQUEST, "missing_release", e),
+            Err(e) => return bad(e),
+        };
+        (request, Some(Operation::Instruments { bound, state: state.clone(), settings }))
+    } else {
+        let request: Request = match serde_json::from_slice(&body) {
+            Ok(request) => request,
+            Err(e) => return bad(e.to_string()),
+        };
+        if let Err(e) = request.validate() {
+            return bad(e);
+        }
+        match request.bind(&state, &headers).await {
+            Ok(operation) => (request, operation),
+            Err(e) => return bad(e),
+        }
     };
     let paths = super::api::paths(&state);
     let root = paths.workspace.clone();
