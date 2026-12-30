@@ -283,7 +283,12 @@ impl Versions {
         let current = voice.revision.clone();
         let parent = voice.parent.as_ref().map(|p| (p.name.clone(), p.revision.clone()));
         let original = if source != "current" && lib::original_path(dir, name).is_some() {
-            match source_revision(&dir.join(".originals"), name) {
+            let inspect = || {
+                super::snapshot::check_folders(dir, true)?;
+                super::namespace::snapshot_names(dir, name, &voice.card.variant_of, true)?;
+                source_revision(&dir.join(".originals"), name)
+            };
+            match inspect() {
                 Ok(revision) => Some(revision),
                 Err(error) if source == "auto" => {
                     tracing::warn!("unavailable original for {name}: {error}");
@@ -332,23 +337,38 @@ impl Versions {
         Ok(())
     }
 
-    fn freeze_original(&self, dir: &Path, name: &str, to: &Path) -> Result<std::path::PathBuf, String> {
+    fn freeze_original(&self, dir: &Path, name: &str, to: &Path) -> Result<FrozenOriginal, String> {
         let expected = self.original.as_ref().ok_or(lib::CHANGED)?;
         let voice = super::snapshot::capture_in(dir, name, "original")?;
         if voice.revision != *expected {
             return Err(lib::CHANGED.into());
         }
-        let source = lib::original_path(dir, name).ok_or(lib::CHANGED)?;
-        let audio = to.join(source.file_name().expect("original audio"));
-        std::fs::copy(&source, &audio).map_err(|e| e.to_string())?;
-        lib::write_card(to, name, &voice.card)?;
-        if let Some(words) = &voice.words {
-            lib::write_words(to, name, words)?;
-        }
-        if lib::audio_revision(&audio)? != voice.audio_revision || !super::snapshot::same_snapshot_in(dir, &voice)? {
+        let (audio, input) = voice.copy_audio_into(to)?;
+        if !super::snapshot::same_snapshot_in(dir, &voice)? {
             return Err(lib::CHANGED.into());
         }
-        Ok(audio)
+        input.verify(&audio)?;
+        Ok(FrozenOriginal {
+            audio, input, revision: voice.audio_revision.clone(),
+            words: voice.words.clone(), cleaned: voice.card.cleaned,
+        })
+    }
+}
+
+struct FrozenOriginal {
+    audio: PathBuf,
+    input: super::RenderInput,
+    revision: String,
+    words: Option<Vec<Word>>,
+    cleaned: bool,
+}
+
+impl FrozenOriginal {
+    fn verify(&self) -> Result<(), String> {
+        if lib::audio_revision(&self.audio)? != self.revision {
+            return Err(lib::CHANGED.into());
+        }
+        self.input.verify(&self.audio)
     }
 }
 
@@ -389,19 +409,28 @@ pub(super) fn analyze(
         let original = actual == "original";
         let probe_original = original && saved_original;
         let may_switch = can_use_original && !original;
-        let work = tempfile::tempdir_in(dir.join(lib::WORK)).map_err(|e| e.to_string())?;
         let snapshot;
+        let original_stage;
         let reader = read_lock(dir, name)?;
-        let audio = if original {
-            let frozen = work.path().join("original");
+        let frozen_original = if original {
+            original_stage = tempfile::tempdir_in(dir.join(lib::WORK)).map_err(|e| e.to_string())?;
+            let frozen = original_stage.path().join("original");
             std::fs::create_dir(&frozen).map_err(|e| e.to_string())?;
-            versions.freeze_original(dir, name, &frozen)?
+            Some(versions.freeze_original(dir, name, &frozen)?)
+        } else {
+            None
+        };
+        let audio = if let Some(frozen) = &frozen_original {
+            frozen.audio.clone()
         } else {
             snapshot = lib::Snapshot::capture(dir, name, Some(&versions.current))?;
             snapshot.audio.clone()
         };
         drop(reader);
         let audio_revision = lib::audio_revision(&audio)?;
+        // Windows needs write sharing on the decoder's output directory for
+        // atomic rename. It must not be an ancestor of the pinned recording.
+        let work = tempfile::tempdir_in(dir.join(lib::WORK)).map_err(|e| e.to_string())?;
         let wav = work.path().join("ref-16k.wav");
         let output_rate = match convert(&audio, &wav) {
             Ok(rate) => rate,
@@ -418,8 +447,10 @@ pub(super) fn analyze(
             return Err(t!("voice-ref-invalid"));
         }
         let duration = samples.len() as f64 / sr as f64;
-        let stored = lib::read_words(audio.parent().expect("frozen reference"), name)
-            .filter(|words| whole_words_in(words, duration, 0.0, duration).is_some());
+        let stored = match &frozen_original {
+            Some(frozen) => frozen.words.clone(),
+            None => super::snapshot::words(audio.parent().expect("frozen reference"), name)?,
+        }.filter(|words| whole_words_in(words, duration, 0.0, duration).is_some());
         if !original && saved_original {
             if stored.is_none() {
                 actual = "original";
@@ -471,6 +502,9 @@ pub(super) fn analyze(
         }
         let _guard = read_lock(dir, name)?;
         versions.verify(dir, name, original)?;
+        if let Some(frozen) = frozen_original {
+            frozen.verify()?;
+        }
         crate::jobs::check_cancelled()?;
         let revision = versions.revision(name, actual)?;
         let mut result = json!({"name":name,"source":actual,"revision":revision,"audio_revision":audio_revision,
@@ -534,11 +568,15 @@ impl SelectionPlan {
             let reader = read_lock(dir, name)?;
             let original_stage;
             let current_snapshot;
-            let (audio, cleaned) = if self.source == "original" {
+            let frozen_original = if self.source == "original" {
                 self.versions.verify(dir, name, true)?;
                 original_stage = tempfile::tempdir_in(dir.join(lib::WORK)).map_err(|e| e.to_string())?;
-                let audio = self.versions.freeze_original(dir, name, original_stage.path())?;
-                (audio, lib::read_card(original_stage.path(), name)?.cleaned)
+                Some(self.versions.freeze_original(dir, name, original_stage.path())?)
+            } else {
+                None
+            };
+            let (audio, cleaned) = if let Some(original) = &frozen_original {
+                (original.audio.clone(), original.cleaned)
             } else {
                 current_snapshot = lib::Snapshot::capture(dir, name, Some(&self.versions.current))?;
                 (current_snapshot.audio.clone(), current_snapshot.card.cleaned)
@@ -548,6 +586,9 @@ impl SelectionPlan {
                 return Err(lib::CHANGED.into());
             }
             let (words, duration) = render_candidate(&audio, dst, &self.words, candidate, self.duration, self.output_rate, max_len, cut)?;
+            if let Some(frozen) = frozen_original {
+                frozen.verify()?;
+            }
             Ok((words, duration, cleaned))
         })
     }
@@ -1066,6 +1107,22 @@ pub(super) mod tests {
                 assert!(!originals.join("A.wav").exists());
             }
         }
+    }
+
+    #[test]
+    fn original_analysis_keeps_saved_words_across_atomic_decoder_output() {
+        let (tmp, paths) = fixture();
+        let dir = tmp.path();
+        clean(dir);
+        let pinned = Versions::capture(dir, "A", "original").unwrap();
+        let expected = selected(&paths, "original");
+        let (result, _) = analyze(&paths, "A", "original", pinned, None, |src, dst| {
+            let staged = dst.with_extension("partial");
+            let rate = convert_wav(src, &staged)?;
+            fs::rename(staged, dst).map_err(|e| e.to_string())?;
+            Ok(rate)
+        }, |_, _, _, _, _, _| panic!("saved original words must be used")).unwrap();
+        assert_eq!(result, expected);
     }
 
     #[test]

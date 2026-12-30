@@ -302,7 +302,12 @@ impl FrozenAudio {
 impl VoiceSnapshot {
     pub(super) fn freeze_audio(&self) -> Result<FrozenAudio, String> {
         let work = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let path = work.path().join(self.audio.path.file_name().ok_or(CHANGED)?);
+        let (path, input) = self.copy_audio_into(work.path())?;
+        Ok(FrozenAudio { path, input, _work: work })
+    }
+
+    pub(super) fn copy_audio_into(&self, dir: &Path) -> Result<(PathBuf, RenderInput), String> {
+        let path = dir.join(self.audio.path.file_name().ok_or(CHANGED)?);
         let mut output = File::create_new(&path).map_err(|e| e.to_string())?;
         let mut source = &self.audio.file;
         source.rewind().map_err(|e| e.to_string())?;
@@ -313,12 +318,13 @@ impl VoiceSnapshot {
             return Err(CHANGED.into());
         }
         input.verify(&path)?;
-        Ok(FrozenAudio { path, input, _work: work })
+        Ok((path, input))
     }
 }
 
-fn check_folders(dir: &Path) -> Result<(), String> {
-    for folder in [dir.to_owned(), dir.join(".originals")] {
+pub(super) fn check_folders(dir: &Path, original: bool) -> Result<(), String> {
+    let originals = original.then(|| dir.join(".originals"));
+    for folder in std::iter::once(dir).chain(originals.as_deref()) {
         match folder.symlink_metadata() {
             Ok(meta) if meta.is_dir() => {
                 #[cfg(windows)]
@@ -351,14 +357,15 @@ pub(super) fn capture_in(dir: &Path, name: &str, source: &str) -> Result<VoiceSn
     if library::check_name(name)? != name || namespace::pending(dir, name)? {
         return Err(CHANGED.into());
     }
-    check_folders(dir)?;
+    let original = source == "original";
+    check_folders(dir, original)?;
     let hint = Pin::open(&dir.join(format!("{name}.json")))?;
     let parent_name = match &hint {
         Some(pin) => serde_json::from_slice::<VoiceCard>(&pin.bytes()?)
             .map_err(|e| format!("{}: {e}", pin.path.display()))?.variant_of,
         None => String::new(),
     };
-    let marked = namespace::snapshot_names(dir, name, &parent_name)?;
+    let marked = namespace::snapshot_names(dir, name, &parent_name, original)?;
     let mut guards = Vec::new();
     let mut child = None;
     let mut parent = None;
@@ -377,7 +384,7 @@ pub(super) fn capture_in(dir: &Path, name: &str, source: &str) -> Result<VoiceSn
         }
     }
     let child = child.ok_or(CHANGED)?;
-    let (selected, current) = if source == "original" {
+    let (selected, current) = if original {
         let mut original = Bundle::open(&dir.join(".originals"), name, &mut guards)?;
         original.card = library::original_card(original.card, child.card.clone());
         (original, Some(child))
@@ -405,7 +412,8 @@ pub(super) fn same_snapshot_in(dir: &Path, expected: &VoiceSnapshot) -> Result<b
 fn verify_bundles(
     dir: &Path, expected: &VoiceSnapshot, mut guards: Vec<(PathBuf, RenderInput)>,
 ) -> Result<bool, String> {
-    check_folders(dir)?;
+    let original = expected.source == "original";
+    check_folders(dir, original)?;
     let parent = expected.parent.as_ref().map_or("", |p| p.name.as_str());
     let originals = dir.join(".originals");
     let current = expected.current.as_ref().unwrap_or(&expected.selected);
@@ -420,7 +428,7 @@ fn verify_bundles(
     // All members must stay stable across the whole comparison, including
     // the interval spent hashing a different (possibly very long) recording.
     let already_guarded = !guards.is_empty();
-    if !already_guarded && namespace::snapshot_names(dir, &expected.name, parent)? != expected.marked {
+    if !already_guarded && namespace::snapshot_names(dir, &expected.name, parent, original)? != expected.marked {
         return Ok(false);
     }
     for &(folder, bundle) in &bundles {
@@ -438,7 +446,7 @@ fn verify_bundles(
             return Ok(false);
         }
     }
-    if namespace::snapshot_names(dir, &expected.name, parent)? != expected.marked {
+    if namespace::snapshot_names(dir, &expected.name, parent, original)? != expected.marked {
         return Ok(false);
     }
     for (folder, bundle) in bundles {

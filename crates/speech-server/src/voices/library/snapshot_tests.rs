@@ -196,6 +196,35 @@ fn external_sidecar_cannot_supply_the_transcript() {
 }
 
 #[test]
+fn archived_aliases_only_invalidate_snapshots_that_use_the_archive() {
+    for owner in ["A", "Parent"] {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let originals = dir.join(ORIGINALS);
+        fs::create_dir(&originals).unwrap();
+        fs::write(dir.join("Parent.wav"), b"parent").unwrap();
+        fs::write(dir.join("A.wav"), b"clean").unwrap();
+        fs::write(dir.join("A.txt"), "current text").unwrap();
+        fs::write(dir.join("A.json"), r#"{"variant_of":"Parent"}"#).unwrap();
+        fs::write(originals.join("A.wav"), b"raw").unwrap();
+        let current = capture_in(dir, "A", "current").unwrap();
+        let original = capture_in(dir, "A", "original").unwrap();
+
+        fs::write(originals.join(format!("{owner}.words.wav")), b"other").unwrap();
+        assert!(same_snapshot_in(dir, &current).unwrap());
+        assert!(!same_snapshot_in(dir, &original).unwrap());
+        assert!(capture_in(dir, "A", "original").is_err());
+        let live = capture_in(dir, "A", "current").unwrap();
+        assert_eq!(live.transcript.as_deref(), Some("current text"));
+        assert_eq!(fs::read(&live.freeze_audio().unwrap().path).unwrap(), b"clean");
+
+        fs::write(dir.join(format!("{owner}.words.wav")), b"other").unwrap();
+        assert!(!same_snapshot_in(dir, &current).unwrap());
+        assert!(capture_in(dir, "A", "current").is_err());
+    }
+}
+
+#[test]
 fn original_uses_its_own_text_and_audio_but_tracks_the_current_target() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();

@@ -6,7 +6,9 @@ pub(super) fn pending(dir: &Path, name: &str) -> Result<bool, String> {
     Ok(voice_state(dir, name)? == ImportState::Pending)
 }
 
-pub(super) fn snapshot_names(dir: &Path, name: &str, parent: &str) -> Result<Vec<(String, bool)>, String> {
+pub(super) fn snapshot_names(
+    dir: &Path, name: &str, parent: &str, original: bool,
+) -> Result<Vec<(String, bool)>, String> {
     if parent == name {
         return Err(CHANGED.into());
     }
@@ -17,7 +19,7 @@ pub(super) fn snapshot_names(dir: &Path, name: &str, parent: &str) -> Result<Vec
         if library::check_name(key)? != key || pending(dir, key)? {
             return Err(CHANGED.into());
         }
-        ownership(dir, key)?;
+        scoped_family_files(dir, key, original)?;
         names.push((key.to_owned(), library::marker(dir, key)?.is_some()));
     }
     Ok(names)
@@ -80,9 +82,14 @@ pub(super) fn ownership(dir: &Path, name: &str) -> Result<(), String> {
 }
 
 pub(super) fn family_files(dir: &Path, name: &str) -> Result<BTreeSet<String>, String> {
+    scoped_family_files(dir, name, true)
+}
+
+fn scoped_family_files(dir: &Path, name: &str, include_originals: bool) -> Result<BTreeSet<String>, String> {
     let family: BTreeSet<_> = keys(name).collect();
     let mut files = BTreeSet::new();
-    for folder in [dir.to_owned(), dir.join(".originals")] {
+    let originals = include_originals.then(|| dir.join(".originals"));
+    for folder in std::iter::once(dir).chain(originals.as_deref()) {
         let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
