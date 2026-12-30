@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { metrics, type Evidence } from "../../lib/directorReview";
 
-export default function TakeEvidence({ evidence, first, rate }: { evidence: Evidence; first: string; rate: number }) {
+export default function TakeEvidence({ evidence, first, rate }: { evidence: Evidence; first: string; rate?: number }) {
   const { t, i18n } = useTranslation();
   const number = new Intl.NumberFormat(i18n.language).format;
   const percent = new Intl.NumberFormat(i18n.language, { style: "percent", maximumFractionDigits: 2 }).format;
@@ -17,8 +17,10 @@ export default function TakeEvidence({ evidence, first, rate }: { evidence: Evid
       {order.map((side, index) => {
         const check = checks?.[side];
         const segment = check?.segments[0];
+        const letter = index ? "B" : "A";
         return <section key={side} className="rounded border border-[var(--color-border)] p-2">
-          <strong>{t(`fk041.${side}`, { side: index ? "B" : "A", rate: number(side === "control" ? 1 : rate) })}</strong>
+          <strong>{rate === undefined ? t(`pairChoice.${side}`, { side: letter })
+            : t(`fk041.${side}`, { side: letter, rate: (side === "control" ? 1 : rate).toLocaleString(i18n.language, { maximumSignificantDigits: 17 }) })}</strong>
           {evidence[side] === preference && <p>{t("fk041.preferred")}</p>}
           {check && segment && measurements ? <>
             <p>{t(`fk041.qc.${check.qc}`)}</p>

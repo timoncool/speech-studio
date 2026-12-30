@@ -9,7 +9,7 @@ pub(in crate::speech) fn mode(candidate: &pt::Candidate) -> Result<bool, String>
     let paired = candidate.performance.variant == "pair";
     let budget = if paired { 2 } else { 1 };
     if candidate.performance.budget != budget
-        || paired && !candidate.rate.is_some_and(|rate| rate != 1.0 && (0.7..=1.3).contains(&rate))
+        || paired && candidate.rate.is_some_and(|rate| rate == 1.0 || !(0.7..=1.3).contains(&rate))
         || candidate.check == Some(false)
     {
         return Err("invalid audition budget or control".into());
@@ -53,7 +53,7 @@ impl Attempt {
         }
     }
 
-    fn prepare_pair(mut self, checked: &mut Vec<pt::FrozenTake>) -> Result<Audition, String> {
+    fn prepare_pair(self, checked: &mut Vec<pt::FrozenTake>) -> Result<Audition, String> {
         if !crate::jobs::current().is_some_and(|job| job.probe) || !mode(&self.inputs.candidate)? {
             return Err("paired probe required".into());
         }
@@ -67,27 +67,30 @@ impl Attempt {
             ids: Some(vec![id.clone()]), force: true, seed: Some(self.inputs.seed),
             selection: Some(self.inputs.selection.clone()), ..Default::default()
         };
-        let candidate = self.inputs.candidate.clone();
-        let sides = execute(&candidate, last, |number, rate| {
-            self.inputs.candidate.rate = rate;
+        let sides = execute(&self.inputs.candidate, last, |number, rate| {
             self.current()?;
-            let side = self.side(&book, block, &scope, number)?;
+            let side = self.side(&book, block, &scope, number, number == last, rate)?;
             checked.push(side.saved.clone());
             Ok(side)
         })?;
         self.current()?;
+        if sides[0].take.key == sides[1].take.key || sides[0].saved.audio == sides[1].saved.audio {
+            return Err("indistinguishable audition sides".into());
+        }
         Ok(Audition { sides, document: self.inputs.document, plan_hash: hash(&self.plan)?, focus })
     }
 
-    fn side(&self, book: &SpeechProject, block: &Block, scope: &Scope, number: u32) -> Result<Side, String> {
+    fn side(&self, book: &SpeechProject, block: &Block, scope: &Scope, number: u32, managed: bool, rate: Option<f64>) -> Result<Side, String> {
         let input = &self.inputs;
         let snapshot = &input.snapshot;
-        let (samples, mut take) = with_dispatch(&input.paths, &snapshot.project_id, Some(scope),
-            || self.render(book, block))?;
-        let keys = compile::keys(&self.plan, &input.render_base, Some(&compile::Applied {
+        let applied = side_plan(&self.plan, managed);
+        let keys = compile::keys(&applied, &input.render_base, Some(&compile::Applied {
             artifacts: input.artifacts.iter().map(|(k,v)| (k.as_str(), v.as_str())).collect(),
-            audio: BTreeMap::new(), seed: Some(input.seed), fit_multiplier: input.candidate.rate,
+            audio: BTreeMap::new(), seed: Some(input.seed), fit_multiplier: rate,
         })).map_err(|e| format!("{e:?}"))?;
+        if managed && keys != self.keys { return Err("stale managed key".into()); }
+        let (samples, mut take) = with_dispatch(&input.paths, &snapshot.project_id, Some(scope),
+            || self.render_for(book, block, &applied, rate))?;
         take.n = number;
         take.key = keys.render_key;
         let audio = self.check(book, block, &mut take, &samples)?;
@@ -103,7 +106,7 @@ impl Attempt {
         let context = context(book, block, &self.rows)?;
         let saved = pt::FrozenTake {
             block: block.id.clone(), take: number, audio: slice(&pcm)?,
-            recipe_hash: hash(&(&self.plan, take.seed, &take.key, &keys.target_key))?,
+            recipe_hash: hash(&(&applied, take.seed, &take.key, &keys.target_key))?,
             voice_fingerprint: snapshot.voice_fingerprint.clone(),
             speech_lang: snapshot.language_plan.speech_lang.effective.clone(),
             profile: snapshot.language_plan.profile.id.clone(), character_id: context.role.id.clone(),
@@ -111,6 +114,16 @@ impl Attempt {
         };
         Side::freeze(saved, pcm, take, &snapshot.settings_hash)
     }
+}
+
+fn side_plan(plan: &pt::PerformancePlan, managed: bool) -> pt::PerformancePlan {
+    let mut side = plan.clone();
+    if !managed {
+        // Both sides are judged against the same target, only B receives the delivery.
+        side.commands.clear();
+        side.provenance.clear();
+    }
+    side
 }
 
 fn execute<T>(
@@ -255,6 +268,31 @@ mod tests {
             },
             match_previous: None, voice: None, rate: Some(1.1), check: Some(true),
         }
+    }
+
+    #[test]
+    fn manner_comparison_is_not_a_speed_effect_or_a_change_to_the_authorized_request() {
+        let (_, mut plan) = fixture(|_| {});
+        plan.targets = BTreeMap::from([("contrast_db".into(), 6.0)]);
+        plan.commands = vec!["delivery-v1:contrast_db:4018000000000000:3ff0000000000000".into()];
+        plan.provenance = BTreeMap::from([("contrast_db".into(), "Role".into())]);
+        let mut request = candidate();
+        request.rate = None;
+        let [control, managed] = execute(&request, 9, |n, rate| {
+            assert!(rate.is_none());
+            let side = side_plan(&plan, n == 9);
+            delivery::Applied::decode(&side)?;
+            Ok(side)
+        }).unwrap();
+        assert!(control.commands.is_empty() && control.provenance.is_empty());
+        assert_eq!(managed, plan);
+        assert_eq!(control.targets, managed.targets);
+        let keys = |side| compile::keys(side, "same-voice", Some(&compile::Applied {
+            artifacts: BTreeMap::new(), audio: BTreeMap::new(), seed: Some(73), fit_multiplier: None,
+        })).unwrap();
+        assert_ne!(keys(&control).render_key, keys(&managed).render_key);
+        assert_eq!(keys(&control).target_key, keys(&managed).target_key);
+        assert_eq!(request.rate, None);
     }
 
     #[test]

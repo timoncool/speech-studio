@@ -1,4 +1,4 @@
-import { useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import { useEscapeLayer } from "../../lib/escape";
 import { previousContext, TimelineDecisionReload, type Trial } from "../../lib/directorMatchPrevious";
 import { linkInputs } from "../../lib/blockEdits";
@@ -26,8 +26,12 @@ function ActingPair({ channel, role, block, language, text, protectedTake, onClo
 }) {
   const { t, i18n } = useTranslation();
   const [request_id] = useState(() => crypto.randomUUID());
-  const rate = 1.1;
-  const [losses, setLosses] = useState<string[]>();
+  const modeGroup = useId();
+  const [tempoOnly, setTempoOnly] = useState(false);
+  const [input, setInput] = useState("");
+  const rate = /^\d+[.,]\d+$/.test(input) ? Number(input.replace(",", ".")) : NaN;
+  const valid = !tempoOnly || (rate >= 0.7 && rate <= 1.3 && rate !== 1);
+  const [planned, setPlanned] = useState<{ losses: string[]; rate?: number }>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [ready, setReady] = useState<{ pair: BlindPair; ids: [string, string] }>();
@@ -61,8 +65,10 @@ function ActingPair({ channel, role, block, language, text, protectedTake, onClo
   }
 
   async function plan() {
+    if (!valid || planned || busy) return;
+    const settings = tempoOnly ? { rate } : {};
     const candidate = {
-      request_id, expected_revision: channel.revision, check: true, rate,
+      request_id, expected_revision: channel.revision, check: true, ...settings,
       performance: { plan_id: request_id, route: "tts_style", variant: "pair", budget: 2 },
     };
     const reply = await channel.send("plan", {
@@ -71,7 +77,7 @@ function ActingPair({ channel, role, block, language, text, protectedTake, onClo
     if (reply?.ready !== true || reply.request_id !== request_id || reply.budget !== 2
       || ![reply.losses, reply.constraints].every(list => Array.isArray(list)
         && list.every(item => typeof item === "string" && item.trim()))) throw Error("acting_response");
-    setLosses(reply.losses);
+    setPlanned({ losses: reply.losses, ...settings });
     setBusy(false);
   }
 
@@ -99,7 +105,8 @@ function ActingPair({ channel, role, block, language, text, protectedTake, onClo
   }
 
   async function start() {
-    const reply = await channel.send("request", { request_id, accepted_budget: 2, accepted_losses: losses }) as {
+    if (!planned || busy) return;
+    const reply = await channel.send("request", { request_id, accepted_budget: 2, accepted_losses: planned.losses }) as {
       submitted: boolean; request_id: string;
     };
     if (reply?.submitted !== true || reply.request_id !== request_id) throw Error("acting_response");
@@ -122,10 +129,13 @@ function ActingPair({ channel, role, block, language, text, protectedTake, onClo
 
   const number = new Intl.NumberFormat(i18n.language).format;
   const close = <button className={control} onClick={onClose}>{t("common.cancel")}</button>;
-  if (failed) return <section><p role="alert">{t("fk040.unavailable")}</p>{close}</section>;
+  if (failed) return <section>
+    <p role="alert">{t("fk040.unavailable")} {!planned && !tempoOnly && t("pairChoice.advice")}</p>
+    {close}
+  </section>;
   if (busy) return <section><p role="status">{t("status.working")}</p>{close}</section>;
-  if (ready && evidence) return <>
-    <TakeEvidence evidence={evidence} first={ready.ids[0]} rate={rate} />
+  if (ready && evidence && planned) return <>
+    <TakeEvidence evidence={evidence} first={ready.ids[0]} rate={planned.rate} />
     <p>{t("fk048.limit")}</p>
     {ready.ids.map((id, index) => {
       const side = evidence.control === id ? "control" : "attempt";
@@ -148,10 +158,21 @@ function ActingPair({ channel, role, block, language, text, protectedTake, onClo
     <p>{text}</p>
     {protectedTake && <p>{t("fk040.protected")}</p>}
     <p>{t("fk041.notice")}</p>
-    {losses ? <>
-      <p>{t("manner.losses")} {losses.join(", ") || t("manner.none")}</p>
+    <fieldset className="grid gap-2" disabled={!!planned}>
+      <label><input type="radio" name={modeGroup} checked={!tempoOnly} onChange={() => setTempoOnly(false)} />
+        {t("pairChoice.manner")}</label>
+      <label><input type="radio" name={modeGroup} checked={tempoOnly} onChange={() => setTempoOnly(true)} />
+        {t("pairChoice.tempo")}</label>
+      {tempoOnly && <label>
+        {t("pairChoice.factor", { min: number(0.7), max: number(1.3), excluded: number(1) })}
+        <input className={control} type="text" inputMode="decimal" value={input} aria-invalid={!valid}
+          onChange={event => setInput(event.target.value)} />
+      </label>}
+    </fieldset>
+    {planned ? <>
+      <p>{t("manner.losses")} {planned.losses.join(", ") || t("manner.none")}</p>
       <button className={control} onClick={() => void perform(start)}>{t("fk041.start", { n: number(2) })}</button>
-    </> : <button className={control} onClick={() => void perform(plan)}>{t("fk040.plan")}</button>}
+    </> : <button className={control} disabled={!valid} onClick={() => void perform(plan)}>{t("fk040.plan")}</button>}
     {close}
   </section>;
 }

@@ -4,6 +4,8 @@ pub(crate) mod capture;
 pub(crate) mod chapter_batch;
 pub(crate) mod compile;
 pub(crate) mod compound_qc;
+pub(crate) mod contour;
+pub(crate) mod dynamics;
 pub(crate) mod features;
 mod focus_range;
 pub(crate) mod prosody_qc;

@@ -23,7 +23,12 @@ impl Attempt {
     }
 
     fn render(&self, book: &SpeechProject, block: &Block) -> Result<(Vec<f32>, Take), String> {
+        self.render_for(book, block, &self.plan, self.inputs.candidate.rate)
+    }
+
+    fn render_for(&self, book: &SpeechProject, block: &Block, plan: &pt::PerformancePlan, rate: Option<f64>) -> Result<(Vec<f32>, Take), String> {
         let input = &self.inputs;
+        let delivery = delivery::Applied::decode(plan)?;
         let paths = &input.paths;
         let own = input.engine.as_str();
         let manifest = crate::engines::get(own).ok_or("unknown engine")?;
@@ -66,8 +71,10 @@ impl Attempt {
             Ok((dir, witness, bound))
         }).transpose()?;
         let speeds = manifest.params.iter().any(|p| p.key == "speed");
-        let instruct = Some(block.direction.trim()).filter(|s| !s.is_empty()
-            && (own == models::DRAMA_TTS || crate::engines::qwen_tts::is_engine(own)));
+        let binding = context(book, block, &self.rows)?.binding;
+        let instruction = delivery.direction(&block.direction, delivery::directs(&manifest, input.voice_kind),
+            binding.intent.as_deref())?;
+        let instruct = instruction.as_deref();
         let req = tts_host::Request {
             pace: if speeds { tts_host::pace_of(params.speed) } else { 1.0 },
             text, lang, preset: preset.as_deref(), instruct,
@@ -93,9 +100,9 @@ impl Attempt {
         {
             return Err("invalid candidate response".into());
         }
-        let mut samples = resample_to(result.samples, result.sr);
+        let mut samples = delivery.shape(resample_to(result.samples, result.sr), SR)?;
         fade_edges(&mut samples, SR);
-        let rate = input.candidate.rate.unwrap_or(1.0);
+        let rate = rate.unwrap_or(1.0);
         if rate != 1.0 { samples = at_rate(&samples, rate)?; }
         let duration = samples.len() as f64 / SR as f64;
         let (fit_lead, fit_over) = kept_fit(book, block, duration);

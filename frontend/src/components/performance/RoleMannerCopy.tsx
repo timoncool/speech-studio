@@ -7,12 +7,13 @@ export default function RoleMannerCopy({ roles, styles, onCopy }: {
 }) {
   const { t } = useTranslation();
   const options = roles.flatMap(role => {
-    const entries = Object.entries(role.moods);
+    const entries: [string, string][] = Object.values(role.moods).map((key, index) =>
+      [t("styleAxes.mood", { number: index + 1 }), key]);
     if (role.default) entries.unshift([t("manner.base"), role.default]);
-    return entries.map(([label, key]) => ({
-      label: [role.character_id, label, key].join(" · "),
-      style: styles.find(s => s.purpose === "style" && `${s.id}@${s.rev}` === key), key,
-    }));
+    return entries.map(([label, key]) => {
+      const style = styles.find(s => s.purpose === "style" && `${s.id}@${s.rev}` === key);
+      return { label: [role.character_id, label, style?.name, key].filter(Boolean).join(" · "), style, key };
+    });
   });
   return <select className="w-full min-w-0" aria-label={t("manner.copy")} value="" onChange={event => {
     if (!event.target.value) return;

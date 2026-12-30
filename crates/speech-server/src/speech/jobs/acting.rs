@@ -10,6 +10,7 @@ use axum::http::HeaderMap;
 use crate::jobs::{JobMeta, ProgressFn};
 
 mod replay_dictionary;
+pub(in crate::speech) mod delivery;
 pub(in crate::speech) mod pair {
     include!("acting/pair.rs");
     include!("acting/private.rs");
@@ -99,7 +100,9 @@ impl Inputs {
         let paired = pair::mode(&self.candidate)?;
         if access.target() != (snapshot.project_id.as_str(), snapshot.block_id.as_str())
             || plan.losses != accepted_losses
-            || plan.route != pt::Route::TtsStyle || !plan.commands.is_empty() || plan.conversion.is_some()
+            || plan.route != pt::Route::TtsStyle || plan.conversion.is_some()
+            || paired && (self.candidate.rate.is_none() == plan.commands.is_empty())
+            || delivery::Applied::decode(&plan).is_err()
         {
             return Err("unconfirmed or unsupported candidate".into());
         }
@@ -296,7 +299,7 @@ fn neighbors(book: &SpeechProject, block: &Block, rows: &[Row]) -> Result<String
 pub(in crate::speech) struct Context<'a> {
     pub role: &'a pt::CharacterProfile,
     scene: Option<&'a String>,
-    mood: Option<&'a String>,
+    pub mood: Option<&'a String>,
     pub style: Option<&'a String>,
     language: &'a pt::LanguagePlan,
     reading: &'a pt::Reading,

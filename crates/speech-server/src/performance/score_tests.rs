@@ -229,6 +229,20 @@ fn cer_counts_scalars_and_zero_does_not_override_a_listener() {
 }
 
 #[test]
+fn supported_non_tonal_readings_use_the_declared_word_metric_and_real_pitch() {
+    let mut a = take(1, "en", "Clear skies.", Tone::NonTonal);
+    let mut b = take(2, "en", "Clear skies.", Tone::NonTonal);
+    b.measured.parts[0].heard = Ok("Clear eyes");
+    let report = compare(&pair(&a, &b));
+    assert!(report.measurements.unwrap().span_st.is_ok());
+    let checks = report.checks.unwrap();
+    assert_eq!(checks.control.segments, [Lexical::Wer(0.0)]);
+    assert_eq!(checks.attempt.segments, [Lexical::Wer(0.5)]);
+    a.languages.profile.metric_unit = "not-a-word".into();
+    assert_eq!(Checks::for_take(&a).segments, [Lexical::UnknownLanguage]);
+}
+
+#[test]
 fn no_metric_is_inferred_for_unknown_language() {
     let a = take(1, "und", "A line", Tone::NonTonal);
     let b = take(2, "und", "A line", Tone::NonTonal);

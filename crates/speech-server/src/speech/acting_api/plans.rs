@@ -636,8 +636,8 @@ fn review_style(
             losses.extend(old.features.keys().filter(|axis| !plan.targets.contains_key(*axis))
                 .map(|axis| format!("{bid}:{axis}:removed")));
         }
-        // Targets are diagnostic on this route. Never present them as engine commands.
-        losses.extend(plan.targets.keys().map(|axis| format!("{bid}:{axis}:target_only")));
+        losses.extend(plan.targets.keys().filter(|axis| !plan.provenance.contains_key(*axis))
+            .map(|axis| format!("{bid}:{axis}:target_only")));
         diagnostics.insert(bid.clone(), json!({
             "constraints":plan.constraints, "axes":plan.targets, "source":plan.snapshot.transition.source,
             "engine":plan.engine, "languages":plan.snapshot.language_plan
@@ -1210,9 +1210,9 @@ fn assemble_for(
         if !crate::engines::supports(&engine, &lang.effective) {
             return Err(Inapplicable);
         }
-        languages.insert(lang.effective.as_str(), compile::LanguageSupport {
-            axes: BTreeSet::new(), tone: style::tone(&lang.effective),
-        });
+        let tone = style::tone(&lang.effective);
+        let axes = acting::delivery::axes(acting::delivery::directs(&engine, inputs.voice_kind), tone);
+        languages.insert(lang.effective.as_str(), compile::LanguageSupport { axes, tone });
     }
     let accepted: Vec<_> = rows.iter().filter(|r| r.block == bid).cloned().collect();
     let locks: BTreeSet<_> = context.role.locks.iter().chain(binding.locks.iter().flatten())
@@ -1226,16 +1226,20 @@ fn assemble_for(
         Some(style) => Some(style),
         None => context.style.map(|key| style::revision(doc, key).map_err(|_| Stale)).transpose()?,
     };
-    let (targets, sample) = match revision {
+    let (mut targets, sample) = match revision {
         Some(revision) => style_inputs(state, headers, access, doc, revision)?,
         None => (BTreeMap::new(), None),
     };
-    if binding.sample.as_ref().is_some_and(|s| sample.is_none_or(|current| current.id != s.id || current.purpose != s.purpose))
-        || binding.axes.as_ref().is_some_and(|axes| !axes.is_empty()) || binding.intent.is_some()
-        || binding.pauses.as_ref().is_some_and(|pauses| !pauses.is_empty()) || binding.intensity.is_some()
-    {
+    if binding.sample.as_ref().is_some_and(|s| sample.is_none_or(|current| current.id != s.id || current.purpose != s.purpose)) {
         return Err(Inapplicable);
     }
+    let paired = candidate.performance.variant == "pair";
+    let scope = if binding.style_rev.is_some() { compile::Scope::Block }
+        else if context.mood.is_some_and(|key| context.role.moods.contains_key(key)) { compile::Scope::Scene }
+        else { compile::Scope::Role };
+    let delivery = acting::delivery::Delivery::build(
+        binding, revision, sample, scope, paired && candidate.rate.is_some(), &mut targets,
+    )?;
     let plan = compile::compile(&compile::Input {
         id: &candidate.performance.plan_id, snapshot, original_key: &snapshot.original_key,
         proposed_key: &snapshot.proposed_key, route: candidate.performance.route,
@@ -1248,8 +1252,11 @@ fn assemble_for(
         voice_kind: inputs.voice_kind, voice_fingerprint: &snapshot.voice_fingerprint,
         reference: inputs.policy.as_ref(), sample, review: None, conversion: None, converter: None,
         languages, accepted_rows: &accepted, focus: choice.focus.as_ref(), locks,
-        controls: Vec::new(), report: None, targets,
+        controls: delivery.controls(), report: delivery.report.as_ref(), targets,
     })?;
+    if paired && (candidate.rate.is_none() == plan.commands.is_empty()) {
+        return Err(Inapplicable);
+    }
     plan.check_current_binding(binding).map_err(|_| Stale)?;
     let keys = sound_keys(&plan, &inputs.render_base, &inputs.artifacts, inputs.seed, candidate.rate)?;
     inputs.check_plan(&paths, &plan, &rows)?;

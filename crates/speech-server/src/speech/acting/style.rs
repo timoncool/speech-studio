@@ -8,10 +8,7 @@ use std::path::Path;
 
 pub(in crate::speech) fn tone(language: &str) -> Tone {
     let code = crate::speech::project::TakeOrigin::language_code(language);
-    match code.as_deref().and_then(|tag| tag.split('-').next()) {
-        Some("ru" | "en" | "de" | "es" | "fr" | "pt" | "it") => Tone::NonTonal,
-        _ => Tone::Review,
-    }
+    code.as_deref().map(Tone::for_language).unwrap_or(Tone::Review)
 }
 
 pub(in crate::speech) fn sample_tone(sample: &PerformanceSample) -> Tone {

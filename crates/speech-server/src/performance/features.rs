@@ -555,6 +555,17 @@ pub enum Tone {
     MatchedNeutral,
 }
 
+impl Tone {
+    /// Shared by the analyzer, renderer and score. A language without reviewed
+    /// intonation semantics cannot acquire automatic pitch control via a report.
+    pub(crate) fn for_language(code: &str) -> Self {
+        match code.split('-').next() {
+            Some("ru" | "en" | "de" | "es" | "fr" | "pt" | "it") => Self::NonTonal,
+            _ => Self::Review,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct StyleReport {
     pub version: &'static str,

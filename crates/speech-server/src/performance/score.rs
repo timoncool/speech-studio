@@ -255,11 +255,15 @@ fn edit_rate<T: Eq>(expected: &[T], heard: &[T]) -> Result<f64, Missing> {
     Ok(row[heard.len()] as f64 / expected.len() as f64)
 }
 
-fn lexical(text: &str, part: &Part<'_>) -> Result<Lexical, Missing> {
+fn lexical(text: &str, part: &Part<'_>, metric: &str) -> Result<Lexical, Missing> {
     let expected = scalar_slice(text, part.source).map_err(|_| Missing::Boundary)?;
-    match part.timing.sample_lang.as_str() {
-        "ru" => {
-            let normalize = |s: &str| s.to_lowercase().replace(['+', '\u{301}'], "");
+    let language = part.timing.sample_lang.as_str();
+    match (language.split('-').next(), metric) {
+        (Some(code), "word") if Tone::for_language(code) == Tone::NonTonal => {
+            let normalize = |s: &str| {
+                let lower = s.to_lowercase();
+                if code == "ru" { lower.replace(['+', '\u{301}'], "") } else { lower }
+            };
             let expected = normalize(expected);
             let heard = normalize(part.heard?);
             fn words(s: &str) -> Vec<&str> {
@@ -267,7 +271,7 @@ fn lexical(text: &str, part: &Part<'_>) -> Result<Lexical, Missing> {
             }
             edit_rate(&words(&expected), &words(&heard)).map(Lexical::Wer)
         }
-        "zh" => {
+        (Some("zh"), "normalized_scalar") => {
             let scalars = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<Vec<_>>();
             edit_rate(&scalars(expected), &scalars(part.heard?)).map(Lexical::Cer)
         }
@@ -279,7 +283,7 @@ impl Checks {
     fn for_take(take: &Take<'_>) -> Self {
         Self {
             segments: take.measured.parts.iter()
-                .map(|part| lexical(take.text, part).unwrap_or_else(Lexical::Unavailable))
+                .map(|part| lexical(take.text, part, &take.languages.profile.metric_unit).unwrap_or_else(Lexical::Unavailable))
                 .collect(),
             qc: take.measured.qc,
             listener: take.measured.listener.clone(),
@@ -361,7 +365,7 @@ impl Take<'_> {
                 if let Some(reason) = report.pitch_missing {
                     return Err(reason);
                 }
-                if self.measured.parts.iter().any(|p| p.timing.sample_lang != "ru") {
+                if self.measured.parts.iter().any(|p| Tone::for_language(&p.timing.sample_lang) != Tone::NonTonal) {
                     return Err(Missing::LexicalTone);
                 }
                 reliable(analysis)?;

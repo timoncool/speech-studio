@@ -1,0 +1,72 @@
+{
+  "en": {
+    "pairChoice": {
+      "manner": "Role and line delivery",
+      "tempo": "Compare tempo only",
+      "factor": "Tempo multiplier ({{min}}–{{max}}, except {{excluded}})",
+      "advice": "Set the delivery for the role or line before planning the comparison.",
+      "control": "{{side}} · Control",
+      "attempt": "{{side}} · Selected delivery"
+    }
+  },
+  "ru": {
+    "pairChoice": {
+      "manner": "Манера роли и реплики",
+      "tempo": "Сравнить только темп",
+      "factor": "Коэффициент темпа ({{min}}–{{max}}, кроме {{excluded}})",
+      "advice": "Перед планированием сравнения задайте манеру роли или реплики.",
+      "control": "{{side}} · Контроль",
+      "attempt": "{{side}} · Вариант с выбранной манерой"
+    }
+  },
+  "zh": {
+    "pairChoice": {
+      "manner": "角色与台词的演绎方式",
+      "tempo": "仅比较语速",
+      "factor": "语速倍率（{{min}}–{{max}}，不含 {{excluded}}）",
+      "advice": "请先设置角色或台词的演绎方式，再规划比较。",
+      "control": "{{side}} · 对照",
+      "attempt": "{{side}} · 所选演绎方式"
+    }
+  },
+  "es": {
+    "pairChoice": {
+      "manner": "Interpretación del papel y la línea",
+      "tempo": "Comparar solo la velocidad",
+      "factor": "Factor de velocidad ({{min}}–{{max}}, excepto {{excluded}})",
+      "advice": "Define la interpretación del papel o de la línea antes de planificar la comparación.",
+      "control": "{{side}} · Control",
+      "attempt": "{{side}} · Interpretación elegida"
+    }
+  },
+  "pt": {
+    "pairChoice": {
+      "manner": "Interpretação do papel e da fala",
+      "tempo": "Comparar apenas a velocidade",
+      "factor": "Fator de velocidade ({{min}}–{{max}}, exceto {{excluded}})",
+      "advice": "Defina a interpretação do papel ou da fala antes de planejar a comparação.",
+      "control": "{{side}} · Controle",
+      "attempt": "{{side}} · Interpretação escolhida"
+    }
+  },
+  "fr": {
+    "pairChoice": {
+      "manner": "Interprétation du rôle et de la réplique",
+      "tempo": "Comparer uniquement le débit",
+      "factor": "Coefficient de débit ({{min}}–{{max}}, sauf {{excluded}})",
+      "advice": "Définissez l’interprétation du rôle ou de la réplique avant de planifier la comparaison.",
+      "control": "{{side}} · Témoin",
+      "attempt": "{{side}} · Interprétation choisie"
+    }
+  },
+  "tr": {
+    "pairChoice": {
+      "manner": "Rol ve repliğin söyleniş tarzı",
+      "tempo": "Yalnızca konuşma hızını karşılaştır",
+      "factor": "Hız katsayısı ({{min}}–{{max}}, {{excluded}} hariç)",
+      "advice": "Karşılaştırmayı planlamadan önce rolün veya repliğin söyleniş tarzını belirleyin.",
+      "control": "{{side}} · Kontrol",
+      "attempt": "{{side}} · Seçilen tarz"
+    }
+  }
+}

@@ -109,8 +109,13 @@ async function begin() {
 it("keeps a private pair blind across renders and a delayed preference; never adopts", async () => {
   const ui = await begin();
   const calls = audition.mock.calls;
-  expect(calls[0][4]).toMatchObject({ candidate: { expected_revision: 7, performance: { variant: "pair", budget: 2 } } });
-  expect(calls[1][4]).toMatchObject({ accepted_budget: 2 });
+  const { request_id } = (calls[0][4] as { candidate: { request_id: string } }).candidate;
+  expect(calls[0][4]).toStrictEqual({
+    candidate: { request_id, expected_revision: 7, check: true,
+      performance: { plan_id: request_id, route: "tts_style", variant: "pair", budget: 2 } },
+    block_id: "line", role_id: "actor", confirmed: { language: true, reading: true, protected: false },
+  });
+  expect(calls[1][4]).toStrictEqual({ request_id, accepted_budget: 2, accepted_losses: [] });
   const prefer = i18n.t("fk041.prefer", { side: "A" });
   expect(button(prefer).disabled).toBe(true);
   const range = ui.container.querySelector("input[type=range]")!;
@@ -132,6 +137,7 @@ it("keeps a private pair blind across renders and a delayed preference; never ad
   expect(ui.container.querySelector("[title]")).toBeNull();
   expect(Player.instances).toHaveLength(2);
   expect(ui.container.innerHTML).not.toMatch(/00000000|control|attempt|passed|\.wav|blob:|×|test/i);
+  expect(ui.container.innerHTML).not.toContain(i18n.t("pairChoice.manner"));
   await click(prefer);
   const preference = (calls[3][4] as { side: string }).side;
   expect(calls.at(-1)?.[4]).toMatchObject({ reveal: { preference, both_clear: false } });
@@ -144,6 +150,10 @@ it("keeps a private pair blind across renders and a delayed preference; never ad
       span_st: unavailable, final_st_per_s: unavailable, contrast_db: unavailable, focus_db: null, cosine: { Err: "unverified" } },
   } }));
   expect(ui.container.textContent).toContain("0.123");
+  const controlFirst = preference === ids[1];
+  expect(ui.container.textContent).toContain(i18n.t("pairChoice.control", { side: controlFirst ? "A" : "B" }));
+  expect(ui.container.textContent).toContain(i18n.t("pairChoice.attempt", { side: controlFirst ? "B" : "A" }));
+  expect(ui.container.textContent).not.toContain("×");
   expect(ui.container.textContent).toContain(i18n.t("fk041.noText"));
   expect(ui.container.textContent).toContain(i18n.t("fk041.preferred"));
   expect(calls.map(call => call[3])).toEqual(["plan", "request", "status", "audio", "audio", "recheck"]);
@@ -152,6 +162,66 @@ it("keeps a private pair blind across renders and a delayed preference; never ad
   expect(request.mock.calls.some(([url]) => String(url).includes("/decision"))).toBe(false);
   await ui.rerender(view("two"));
   expect(ui.container.textContent).not.toContain("0.123");
+});
+
+it("suggests setting delivery after a rejected plan without retrying with tempo", async () => {
+  const ui = await mount(view());
+  await click(i18n.t("fk041.open"));
+  expect(ui.container.textContent).toContain(i18n.t("pairChoice.manner"));
+  audition.mockRejectedValueOnce(Error("400"));
+  await click(i18n.t("fk040.plan"));
+  expect(ui.container.querySelector("[role=alert]")?.textContent).toContain(i18n.t("pairChoice.advice"));
+  expect(audition).toHaveBeenCalledTimes(1);
+  expect(ui.container.querySelector("input")).toBeNull();
+});
+
+it("requires an explicit valid tempo, locks the plan and reveals the rate only after a tie", async () => {
+  const ui = await mount(view());
+  await click(i18n.t("fk041.open"));
+  const radios = ui.container.querySelectorAll<HTMLInputElement>("input[type=radio]");
+  expect(radios[0].checked).toBe(true);
+  expect(radios[1].parentElement?.textContent).toContain(i18n.t("pairChoice.tempo"));
+  await act(async () => radios[1].click());
+  const input = ui.container.querySelector<HTMLInputElement>("input[type=text]")!;
+  const enter = async (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const plan = i18n.t("fk040.plan");
+  expect(button(plan).disabled).toBe(true);
+  for (const value of ["0.7", "1,3", "0.95"]) {
+    await enter(value);
+    expect(button(plan).disabled).toBe(false);
+  }
+  for (const value of ["1", "1,00", "0.69", "1,31", "NaN", "1.2x", ""]) {
+    await enter(value);
+    expect(input.value).toBe(value);
+    expect(button(plan).disabled).toBe(true);
+  }
+  await enter("0,85");
+  expect(audition).not.toHaveBeenCalled();
+  await click(plan);
+  expect(audition).toHaveBeenCalledTimes(1);
+  const calls = audition.mock.calls;
+  const { request_id } = (calls[0][4] as { candidate: { request_id: string } }).candidate;
+  expect(calls[0][4]).toStrictEqual({
+    candidate: { request_id, expected_revision: 7, check: true, rate: 0.85,
+      performance: { plan_id: request_id, route: "tts_style", variant: "pair", budget: 2 } },
+    block_id: "line", role_id: "actor", confirmed: { language: true, reading: true, protected: false },
+  });
+  expect(ui.container.querySelector("fieldset")?.disabled).toBe(true);
+  await click(i18n.t("fk041.start", { n: "2" }));
+  expect(calls[1][4]).toStrictEqual({ request_id, accepted_budget: 2, accepted_losses: [] });
+  for (const side of ["A", "B"]) await click(i18n.t("directorCompareUi.playSide", { side }));
+  expect(ui.container.innerHTML).not.toMatch(/0[.,]85|tempo|control|attempt|×|blob:/i);
+  await click(i18n.t("ab.tie"));
+  expect(ui.container.innerHTML).not.toMatch(/0[.,]85|×/);
+  await act(async () => reveal({ control: ids[0], attempt: ids[1], preference: null, report: {
+    authorizes_adoption: false, outcome: "excluded", mismatches: ["seed"], checks: null, measurements: null,
+  } }));
+  expect(ui.container.textContent).toContain("×0.85");
+  expect(ui.container.textContent).toContain(i18n.t("fk041.reason.seed"));
+  expect(changed).not.toHaveBeenCalled();
 });
 
 it("stops playback on a new comparison", async () => {

@@ -1,0 +1,107 @@
+{
+  "en": {
+    "styleAxes": {
+      "mood": "Mood {{number, number}}",
+      "target": "These are targets. The result may differ.",
+      "empty": "No parameters available.",
+      "dynamics": "Dynamics (dB)",
+      "dynamicsHint": "Higher values increase the contrast between loud and quiet speech.",
+      "range": "Pitch range (semitones)",
+      "rangeHint": "Higher values make pitch changes more pronounced.",
+      "ending": "Final pitch slope (semitones per second)",
+      "endingHint": "Positive: the voice rises at the end. Negative: it falls. Zero: it stays level.",
+      "invalid": "Enter a valid number.",
+      "nonnegative": "Enter zero or a positive number."
+    }
+  },
+  "ru": {
+    "styleAxes": {
+      "mood": "Настроение {{number, number}}",
+      "target": "Это ориентиры. Результат может отличаться.",
+      "empty": "Нет доступных параметров.",
+      "dynamics": "Динамика (дБ)",
+      "dynamicsHint": "Чем больше значение, тем заметнее разница между громкими и тихими участками речи.",
+      "range": "Диапазон высоты голоса (полутоны)",
+      "rangeHint": "Чем шире диапазон, тем заметнее перепады высоты голоса.",
+      "ending": "Изменение тона в конце фразы (полутоны в секунду)",
+      "endingHint": "Плюс — голос повышается, минус — понижается, ноль — тон остаётся ровным.",
+      "invalid": "Введите корректное число.",
+      "nonnegative": "Введите ноль или положительное число."
+    }
+  },
+  "zh": {
+    "styleAxes": {
+      "mood": "情绪 {{number, number}}",
+      "target": "这些是目标值，实际效果可能不同。",
+      "empty": "没有可用参数。",
+      "dynamics": "音量动态（分贝）",
+      "dynamicsHint": "数值越大，语音中响亮与轻柔部分的音量差越大。",
+      "range": "音高范围（半音）",
+      "rangeHint": "范围越大，音高起伏越明显。",
+      "ending": "句尾音高变化率（半音/秒）",
+      "endingHint": "正值表示句尾上扬，负值表示下降，零表示持平。",
+      "invalid": "请输入有效数字。",
+      "nonnegative": "请输入零或正数。"
+    }
+  },
+  "es": {
+    "styleAxes": {
+      "mood": "Estado de ánimo {{number, number}}",
+      "target": "Son valores orientativos. El resultado puede variar.",
+      "empty": "No hay parámetros disponibles.",
+      "dynamics": "Dinámica (dB)",
+      "dynamicsHint": "A mayor valor, mayor contraste entre las partes fuertes y suaves del habla.",
+      "range": "Rango tonal (semitonos)",
+      "rangeHint": "Un rango mayor acentúa los cambios de tono.",
+      "ending": "Cambio de tono al final (semitonos por segundo)",
+      "endingHint": "Positivo: la voz sube al final. Negativo: baja. Cero: se mantiene estable.",
+      "invalid": "Introduce un número válido.",
+      "nonnegative": "Introduce cero o un número positivo."
+    }
+  },
+  "pt": {
+    "styleAxes": {
+      "mood": "Estado de espírito {{number, number}}",
+      "target": "São valores de referência. O resultado pode variar.",
+      "empty": "Não há parâmetros disponíveis.",
+      "dynamics": "Dinâmica (dB)",
+      "dynamicsHint": "Valores maiores aumentam o contraste entre trechos fortes e suaves da fala.",
+      "range": "Extensão tonal (semitons)",
+      "rangeHint": "Uma extensão maior acentua as variações de tom.",
+      "ending": "Variação de tom no final (semitons por segundo)",
+      "endingHint": "Positivo: a voz sobe no final. Negativo: desce. Zero: mantém o tom.",
+      "invalid": "Digite um número válido.",
+      "nonnegative": "Digite zero ou um número positivo."
+    }
+  },
+  "fr": {
+    "styleAxes": {
+      "mood": "Humeur {{number, number}}",
+      "target": "Ces valeurs sont indicatives. Le résultat peut varier.",
+      "empty": "Aucun paramètre disponible.",
+      "dynamics": "Dynamique (dB)",
+      "dynamicsHint": "Une valeur élevée accentue le contraste entre les passages forts et faibles de la voix.",
+      "range": "Étendue vocale (demi-tons)",
+      "rangeHint": "Une étendue plus large accentue les variations de hauteur.",
+      "ending": "Variation finale de hauteur (demi-tons par seconde)",
+      "endingHint": "Valeur positive : la voix monte en fin de phrase. Négative : elle descend. Zéro : elle reste stable.",
+      "invalid": "Saisissez un nombre valide.",
+      "nonnegative": "Saisissez zéro ou un nombre positif."
+    }
+  },
+  "tr": {
+    "styleAxes": {
+      "mood": "Ruh hâli {{number, number}}",
+      "target": "Bunlar hedef değerlerdir. Sonuç farklı olabilir.",
+      "empty": "Kullanılabilir parametre yok.",
+      "dynamics": "Ses dinamiği (dB)",
+      "dynamicsHint": "Değer arttıkça konuşmanın yüksek ve düşük sesli bölümleri arasındaki fark artar.",
+      "range": "Perde aralığı (yarım ton)",
+      "rangeHint": "Aralık genişledikçe ses perdesindeki değişimler belirginleşir.",
+      "ending": "Cümle sonunda perde değişimi (saniyede yarım ton)",
+      "endingHint": "Pozitifse ses incelir, negatifse kalınlaşır. Sıfırsa perde sabit kalır.",
+      "invalid": "Geçerli bir sayı girin.",
+      "nonnegative": "Sıfır veya pozitif bir sayı girin."
+    }
+  }
+}

@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Voice direction: compare the chosen delivery against an untreated reading at the same seed. Speed is now an explicit separate comparison. The editor accepts local decimal separators for active contrast, relative pitch span and ending slope. Locked or unsupported axes are not applied, and unverified tonal readings do not get automatic pitch changes.
+
 - Let assistants request an exact voice cut, a text suggestion or a named library save. The desktop editor shows the destination and text before sending and plays the selected trial before saving. Private keys never authorize access to the original cut.
 - Suggest Mandarin readings for repeated characters from their immediate context in both scripts. Conflicting or incomplete contexts do not override the author's choice.
 

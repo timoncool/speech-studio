@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ActingContext, type ActingEditor } from "../../lib/performance/editor";
 import { checkedCatalog, parameters, requestStyle, type Catalog, type Preview, type Proposal, type StyleProvider, type StyleTarget } from "../../lib/performance/roleStyles";
@@ -9,6 +9,14 @@ import ActingAudition from "./ActingAudition";
 import { StyleUndoControl } from "./StyleUndoNotice";
 
 type Props = { target: StyleTarget; onClose: () => void };
+
+function readAxis(axis: string, text: string) {
+  const decimal = text.trim().replace(",", ".").replace(/^−/, "-");
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(decimal)) return null;
+  const value = Number(decimal);
+  if (!Number.isFinite(value) || (value === 0 && /[1-9]/.test(decimal.split(/e/i)[0]))) return null;
+  return value < 0 && (axis === "contrast_db" || axis === "span_st") ? null : value;
+}
 
 export default function StyleEditor({ target, onClose }: Props) {
   const editor = useContext(ActingContext);
@@ -50,7 +58,8 @@ function Dialog({ editor, target, onClose }: Props & { editor: ActingEditor | nu
         : !catalog ? <p role="status">{t("status.working")}</p>
         : !role || binding === undefined ? <p role="alert">{t("manner.failed")}</p>
         : <>
-          <p>{destination === "default" ? t("manner.base") : "mood" in destination ? destination.mood.mood_id : destination.block.block_id}
+          <p>{destination === "default" ? t("manner.base") : "mood" in destination ? destination.mood.name : destination.block.block_id}
+            {binding && <> · {catalog.styles.find(style => style.style_rev === binding)?.name}</>}
             {" · "}{block && !block.styleRevision ? t("manner.inherited") : t("manner.direct")} · {binding ?? t("manner.none")}</p>
           {"scene_transitions" in catalog && catalog.scene_transitions === true &&
             <button type="button" aria-pressed={scenes} onClick={() => {
@@ -81,6 +90,20 @@ function Draft({ provider, catalog, target, binding, writingRef, onClose }: Prop
   provider: StyleProvider; catalog: Catalog; binding: string | null; writingRef: { current: boolean };
 }) {
   const { t, i18n } = useTranslation();
+  const fieldId = useId();
+  const [inputs, setInputs] = useState<Record<string, string>>({});
+  const comma = (1.1).toLocaleString(i18n.language).includes(",");
+  const axes = {
+    contrast_db: [t("styleAxes.dynamics"), t("styleAxes.dynamicsHint")],
+    span_st: [t("styleAxes.range"), t("styleAxes.rangeHint")],
+    final_st_per_s: [t("styleAxes.ending"), t("styleAxes.endingHint")],
+  };
+  function describe(axis: string) {
+    return Object.hasOwn(axes, axis) ? axes[axis as keyof typeof axes] : [axis];
+  }
+  function readable(message: string) {
+    return message.replace(/contrast_db|span_st|final_st_per_s/g, axis => describe(axis)[0]);
+  }
   const styles = provider.styles.filter(style => style.purpose === "style" && catalog.styles.some(row =>
     row.style_rev === `${style.id}@${style.rev}` && row.axes.length === Object.keys(style.features).length
     && row.axes.every(axis => Object.hasOwn(style.features, axis))));
@@ -103,6 +126,7 @@ function Draft({ provider, catalog, target, binding, writingRef, onClose }: Prop
   }
   function change(next: Proposal) {
     reset();
+    setInputs({});
     setProposal(next);
   }
   function patched(next: { name: string; axes: Record<string, number> }): Proposal {
@@ -110,8 +134,15 @@ function Draft({ provider, catalog, target, binding, writingRef, onClose }: Prop
       ? { ...proposal, change: { copy: next } }
       : { ...proposal!, change: { edit: next } };
   }
+  const draft = proposal && proposal.change !== "bind" ? "copy" in proposal.change ? proposal.change.copy : proposal.change.edit : null;
+  const fields = draft && Object.entries(draft.axes).map(([axis, value]) => {
+    const initial = Number.isFinite(value) ? String(value) : "";
+    const text = Object.hasOwn(inputs, axis) ? inputs[axis] : comma ? initial.replace(".", ",") : initial;
+    return { axis, text, invalid: readAxis(axis, text) === null };
+  });
+  const invalid = !!draft && (!draft.name.trim() || fields?.some(field => field.invalid));
   async function preview() {
-    if (!proposal || writingRef.current) return;
+    if (!proposal || invalid || writingRef.current) return;
     const token = reset();
     try {
       const reply = await requestStyle(provider, catalog.rev, { preview: proposal }) as Preview;
@@ -140,8 +171,7 @@ function Draft({ provider, catalog, target, binding, writingRef, onClose }: Prop
       setFailed(true);
     }
   }
-  const draft = proposal && proposal.change !== "bind" ? "copy" in proposal.change ? proposal.change.copy : proposal.change.edit : null;
-  const number = new Intl.NumberFormat(i18n.language, { maximumSignificantDigits: 16 });
+  const selected = catalog.styles.find(row => row.style_rev === proposal?.style_rev);
   return <fieldset disabled={busy} className="min-w-0 grid gap-2">
     <RoleMannerCopy roles={catalog.roles} styles={styles} onCopy={copy => change({ ...target, ...copy })} />
     <label>{t("manner.direct")}
@@ -151,34 +181,53 @@ function Draft({ provider, catalog, target, binding, writingRef, onClose }: Prop
         {catalog.styles.map(style => <option key={style.style_rev} value={style.style_rev}>{style.name} · {style.style_rev} · {style.sample_lang}</option>)}
       </select>
     </label>
-    {proposal && <p>{proposal.style_rev} · {catalog.styles.find(row => row.style_rev === proposal.style_rev)?.axes.join(", ")}</p>}
+    {proposal && <p>{selected?.name} · {proposal.style_rev} · {t("styleAxes.target")}</p>}
+    {selected && !selected.axes.length && <p>{t("styleAxes.empty")}</p>}
+    {selected && !draft && <ul>{selected.axes.map(axis => {
+      const [label, hint] = describe(axis);
+      return <li key={axis}>{label} <small>{hint}</small></li>;
+    })}</ul>}
     {proposal && draft && <>
-      <label>{t("manner.name")}<input value={draft.name} onChange={event => {
+      <label>{t("manner.name")}<input className="w-full min-w-0" value={draft.name} onChange={event => {
         const next = { ...draft, name: event.target.value };
-        change(patched(next));
+        reset();
+        setProposal(patched(next));
       }} /></label>
-      {Object.entries(draft.axes).map(([axis, value]) => <label key={axis}>{axis}
-        <input type="number" step="any" value={value} aria-valuetext={number.format(value)} onChange={event => {
-          const next = { ...draft, axes: { ...draft.axes, [axis]: event.target.valueAsNumber } };
-          change(patched(next));
-        }} />
-      </label>)}
+      {fields?.map(({ axis, text, invalid }, index) => {
+        const [label, hint] = describe(axis);
+        const id = fieldId + index;
+        return <div key={axis} className="min-w-0">
+          <label htmlFor={id}>{label}</label>
+          <input id={id} className="w-full min-w-0" type="text" inputMode="decimal" required
+            aria-invalid={invalid} aria-describedby={id + "-help"} value={text} onChange={event => {
+              reset();
+              const raw = event.target.value;
+              setInputs(previous => ({ ...previous, [axis]: raw }));
+              const value = readAxis(axis, raw);
+              if (value !== null) setProposal(patched({ ...draft, axes: { ...draft.axes, [axis]: value } }));
+            }} />
+          <div id={id + "-help"} className="text-xs">{hint}
+            {invalid && <p role="alert">{axis === "contrast_db" || axis === "span_st"
+              ? t("styleAxes.nonnegative") : t("styleAxes.invalid")}</p>}
+          </div>
+        </div>;
+      })}
     </>}
-    <button type="button" disabled={!proposal || !!draft && (!draft.name.trim() || !Object.values(draft.axes).every(Number.isFinite))}
+    <button type="button" disabled={!proposal || invalid}
       onClick={preview}>{t("manner.preview")}</button>
     {failed && <p role="alert">{t("manner.failed")}</p>}
     {plan && <>
       {(["changed", "skipped", "protected"] as const).map(group => <section key={group}>
         <h3>{t(`manner.${group}`)}</h3>
-        {plan.scope[group].map(id => <p key={id}>{[id, plan.scope.sources[id], plan.scope.reasons[id],
+        {plan.scope[group].map(id => <p key={id}>{[id, plan.scope.sources[id], plan.scope.reasons[id] && readable(plan.scope.reasons[id]),
           plan.scope.languages[id]?.textLang.effective, plan.scope.languages[id]?.speechLang.effective,
-          plan.diagnostics[id]?.constraints.join(", ")].filter(Boolean).join(" · ")}</p>)}
+          plan.diagnostics[id]?.constraints.map(readable).join(", ")].filter(Boolean).join(" · ")}</p>)}
       </section>)}
-      <p>{plan.scope.constraints.join(", ")}</p>
+      <p>{plan.scope.constraints.map(readable).join(", ")}</p>
       {plan.frozen.length > 0 && <p>{t("manner.frozen")} · {plan.frozen.join(", ")}</p>}
       <label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />{t("manner.confirm")}</label>
       {plan.losses.length > 0 && <label><input type="checkbox" checked={losses} onChange={event => setLosses(event.target.checked)} />
-        {t("manner.losses")} · {plan.losses.join(", ")}</label>}
+        {t("manner.losses")} · {plan.losses.map(readable).join(", ")}</label>}
       <button type="button" disabled={!ready} onClick={apply}>{t("recast.apply")}</button>
     </>}
   </fieldset>;

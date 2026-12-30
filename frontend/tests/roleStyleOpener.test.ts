@@ -87,7 +87,7 @@ it("keeps the pending recast and isolates a mood copy from the original", async 
     copy.value = "1";
     copy.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  const pace = document.querySelector<HTMLInputElement>('input[type="number"]')!;
+  const pace = document.querySelector<HTMLInputElement>('input[inputmode="decimal"]')!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(pace, "3");
     pace.dispatchEvent(new Event("input", { bubbles: true }));
