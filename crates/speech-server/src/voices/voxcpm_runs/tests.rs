@@ -115,7 +115,7 @@ pub(crate) fn setup(holdout: bool) -> (tempfile::TempDir, Arc<Runs>, Request) {
     let pin = profile::Pin { name: "voxcpm_finetune.exe", size: 1,
         sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
     let release = profile::Release { archive: pin, revision: adapter::VOXR, version: "fixture", abi: "fixture",
-        programs: [pin, pin], libraries: vec![], cpu_qualified: true, can_train: true,
+        programs: [pin, pin], libraries: vec![], notices: vec![], cpu_qualified: true, can_train: true,
         can_compare: false, can_warm_start: true };
     let library = adapter::Library::new(root, [7; 32], [8; 16], [9; 32]);
     let mut runs = Runs::new(root, JobQueue::new(), library, "vox".into(), release, root.into(), root.into(), challenge);

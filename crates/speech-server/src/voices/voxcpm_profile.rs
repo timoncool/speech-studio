@@ -39,6 +39,7 @@ pub(crate) struct Release {
     pub(crate) abi: &'static str,
     pub(crate) programs: [Pin; 2],
     pub(crate) libraries: Vec<Pin>,
+    pub(crate) notices: Vec<Pin>,
     pub(crate) cpu_qualified: bool,
     pub(crate) can_train: bool,
     pub(crate) can_compare: bool,
@@ -51,6 +52,7 @@ pub(crate) enum Role {
     Finetune,
     Clone,
     Library,
+    Notice,
     ModelWithVae,
 }
 
@@ -98,16 +100,30 @@ enum Build {
 }
 
 impl Release {
+    fn members(&self) -> impl Iterator<Item = &Pin> {
+        self.programs.iter().chain(&self.libraries).chain(&self.notices)
+    }
+
     fn build(&self) -> Result<Build> {
+        let has_notice = |name: &str| self.notices.iter().any(|pin| pin.name == name);
+        let needs_cuda_license = !self.libraries.is_empty();
         if self.revision != REVISION || self.version.trim().is_empty()
+            || !self.archive.name.ends_with(".zip")
             || !self.programs.iter().any(|pin| pin.name == FINETUNE)
             || !self.programs.iter().any(|pin| pin.name == CLONE)
-            || self.libraries.iter().any(|pin| !pin.name.to_ascii_lowercase().ends_with(".dll"))
+            || self.libraries.iter().any(|pin| !matches!(pin.name.to_ascii_lowercase().as_str(),
+                "cudart64_13.dll" | "curand64_10.dll" | "cusolver64_12.dll" | "cusparse64_12.dll"
+                | "nvjitlink_130_0.dll" | "nvrtc64_130_0.dll" | "nvrtc-builtins64_133.dll"))
+            || self.notices.iter().any(|pin| !matches!(pin.name,
+                "NOTICE.txt" | "THIRD-PARTY-LICENSES.txt" | "CUDA-LICENSE.txt"
+                | "voxr-license.txt" | "voxr-notice.txt"))
+            || !has_notice("NOTICE.txt") || !has_notice("THIRD-PARTY-LICENSES.txt")
+            || !has_notice("voxr-license.txt") || has_notice("CUDA-LICENSE.txt") != needs_cuda_license
         {
             return Err(Reason::InvalidRelease);
         }
         let mut names = std::collections::HashSet::new();
-        for pin in self.programs.iter().chain(&self.libraries).chain([&self.archive]) {
+        for pin in self.members().chain([&self.archive]) {
             if !valid_name(pin.name) || !names.insert(pin.name.to_ascii_lowercase())
                 || pin.size == 0 || pin.sha256.len() != 64
                 || !pin.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
@@ -155,7 +171,7 @@ fn file_error(role: Role, error: io::Error) -> Reason {
 }
 
 #[cfg(windows)]
-fn identity(file: &File) -> io::Result<(u64, u64)> {
+fn identity(file: &File, single_link: bool) -> io::Result<(u64, u64)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -165,16 +181,19 @@ fn identity(file: &File) -> io::Result<(u64, u64)> {
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(io::Error::other("reparse point"));
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || (single_link && info.nNumberOfLinks != 1) {
+        return Err(io::Error::other("linked path"));
     }
     Ok((info.dwVolumeSerialNumber.into(), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
 }
 
 #[cfg(unix)]
-fn identity(file: &File) -> io::Result<(u64, u64)> {
+fn identity(file: &File, single_link: bool) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let metadata = file.metadata()?;
+    if single_link && metadata.nlink() != 1 {
+        return Err(io::Error::other("linked path"));
+    }
     Ok((metadata.dev(), metadata.ino()))
 }
 
@@ -199,7 +218,7 @@ fn directory(root: &Path, relative: &str, role: Role, kit: &mut Kit) -> Result<P
     let mut parts = relative.split_terminator('/');
     loop {
         let handle = open(&path, role, true)?;
-        kit.directories.push((path.clone(), identity(&handle).map_err(|e| file_error(role, e))?));
+        kit.directories.push((path.clone(), identity(&handle, false).map_err(|e| file_error(role, e))?));
         let Some(part) = parts.next() else { return Ok(path) };
         if !valid_name(part) {
             return Err(Reason::InvalidPath);
@@ -236,7 +255,8 @@ impl Kit {
     fn add(&mut self, dir: &Path, role: Role, pin: Pin, verify: bool) -> Result<()> {
         let path = dir.join(pin.name);
         let mut file = open(&path, role, false)?;
-        let file_id = identity(&file).map_err(|e| file_error(role, e))?;
+        let single_link = role != Role::ModelWithVae;
+        let file_id = identity(&file, single_link).map_err(|e| file_error(role, e))?;
         if file.metadata().map_err(|e| file_error(role, e))?.len() != pin.size {
             return Err(Reason::SizeMismatch(role));
         }
@@ -252,7 +272,7 @@ impl Kit {
         if verify && !cached {
             let guard = if held {
                 let guard = super::RenderInput::open(&installed.path).map_err(|_| Reason::ProfileChanged)?;
-                if identity(guard.file()).map_err(|e| file_error(role, e))? != file_id {
+                if identity(guard.file(), single_link).map_err(|e| file_error(role, e))? != file_id {
                     return Err(Reason::ProfileChanged);
                 }
                 Some(guard)
@@ -332,9 +352,11 @@ impl<'a> Catalogue<'a> {
         {
             return Err(Reason::InvalidArchive);
         }
-        if runner.markers.iter().any(|marker| {
-            !release.programs.iter().chain(&release.libraries).any(|pin| {
-                marker.rel == format!("{install}/{}", pin.name) && (marker.expect == 0 || marker.expect == pin.size)
+        let members: std::collections::HashMap<_, _> = release.members()
+            .map(|pin| (format!("{install}/{}", pin.name), pin)).collect();
+        if runner.markers.len() != members.len() || members.iter().any(|(path, pin)| {
+            !runner.markers.iter().any(|marker| {
+                marker.rel == path.as_str() && marker.expect == pin.size
             })
         }) {
             return Err(Reason::InvalidMarker);
@@ -366,31 +388,51 @@ impl<'a> Catalogue<'a> {
         for &pin in &release.libraries {
             kit.add(&dir, Role::Library, pin, verify)?;
         }
+        for &pin in &release.notices {
+            kit.add(&dir, Role::Notice, pin, verify)?;
+        }
+        let record_name = format!("{}.json", archive.name);
+        let mut entries = 0;
         for entry in fs::read_dir(&dir).map_err(|e| file_error(Role::Archive, e))? {
             let name = entry.map_err(|e| file_error(Role::Archive, e))?.file_name();
             let name = name.to_str().ok_or(Reason::InvalidPath)?;
-            if name.to_ascii_lowercase().ends_with(".dll") && !release.libraries.iter().any(|pin| pin.name == name) {
+            if name == record_name || members.contains_key(&format!("{install}/{name}")) {
+                entries += 1;
+                continue;
+            }
+            if name.to_ascii_lowercase().ends_with(".dll") {
                 return Err(Reason::UnexpectedLibrary);
             }
+            return Err(Reason::InvalidArchive);
+        }
+        if entries != members.len() + 1 {
+            return Err(Reason::InvalidArchive);
         }
         // Setup validates archive provenance and every listed member, not completeness of the list.
         #[derive(serde::Deserialize)]
         struct Receipt {
+            archive: String,
+            sha256: String,
             files: Vec<Member>,
+            digests: std::collections::BTreeMap<String, String>,
         }
         #[derive(serde::Deserialize)]
         struct Member {
             path: String,
             size: u64,
         }
-        let record = dir.join(format!("{}.json", archive.name));
+        let record = dir.join(record_name);
         let handle = open(&record, Role::Archive, false)?;
-        identity(&handle).map_err(|e| file_error(Role::Archive, e))?;
+        identity(&handle, true).map_err(|e| file_error(Role::Archive, e))?;
         let receipt: Receipt = serde_json::from_reader(handle.take(1024 * 1024)).map_err(|_| Reason::InvalidArchive)?;
-        if receipt.files.len() != release.programs.len() + release.libraries.len()
-            || !release.programs.iter().chain(&release.libraries).all(|pin| receipt.files.iter().any(|member| {
-            member.path == format!("{install}/{}", pin.name) && member.size == pin.size
-        })) || !speech_setup::component_status(&repo, runner).installed {
+        if receipt.archive != file.dest_rel || receipt.sha256 != archive.sha256
+            || receipt.files.len() != members.len() || receipt.digests.len() != members.len()
+            || members.iter().any(|(path, pin)| {
+                receipt.digests.get(path).map(String::as_str) != Some(pin.sha256)
+                    || !receipt.files.iter().any(|member| member.path == *path && member.size == pin.size)
+            })
+            || !speech_setup::component_status(&repo, runner).installed
+        {
             return Err(Reason::InvalidArchive);
         }
         // The selected model root itself can be a junction. No child may redirect the lookup.

@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- VoxCPM2 training now checks the complete voxr runner archive inventory, including the required notices and licenses, independently of the model payload.
+
 - Voice trials can use the selected slice and its transcript with Fish S2 Pro without enabling a reference cache. Mat-TTS uses Russian timbre only. Reject incomplete, repeated or truncated batch audio.
 - Show the actual verified Drama runtime version separately from catalogue availability and phoneme support. Recheck the accepted device profile on reopen without requiring a new preview.
 

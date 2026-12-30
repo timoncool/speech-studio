@@ -45,6 +45,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::pack(true)
+    }
+
+    fn pack(with_library: bool) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("studio");
         let models = temp.path().join("голос");
@@ -55,28 +59,47 @@ impl Fixture {
         fs::create_dir_all(models.join("base")).unwrap();
         let model = pin(MODEL.name, b"test model");
         fs::write(models.join("base").join(model.name), b"test model").unwrap();
-        let release = Release {
+        let mut release = Release {
             archive, revision: REVISION, version: "test", abi: "windows-x64-msvc-cuda13-sm89",
             programs: [pin(CLONE, b"clone"), pin(FINETUNE, b"train")],
-            libraries: vec![pin("test.dll", b"library")],
+            libraries: Vec::new(),
+            notices: Vec::new(),
             cpu_qualified: false, can_train: true, can_compare: true, can_warm_start: true,
         };
         let mut files = Vec::new();
-        for (name, bytes) in [(FINETUNE, "train"), (CLONE, "clone"), ("test.dll", "library")] {
+        let mut digests = std::collections::BTreeMap::new();
+        let mut markers = Vec::new();
+        let mut contents = vec![
+            (FINETUNE, "train"), (CLONE, "clone"), ("NOTICE.txt", "notice"),
+            ("THIRD-PARTY-LICENSES.txt", "third party"), ("voxr-license.txt", "license"),
+        ];
+        if with_library {
+            contents.extend([("cudart64_13.dll", "library"), ("CUDA-LICENSE.txt", "cuda"),
+                ("voxr-notice.txt", "author")]);
+        }
+        for (name, bytes) in contents {
+            let member = pin(name, bytes.as_bytes());
+            if name.ends_with(".txt") {
+                release.notices.push(member);
+            } else if name.ends_with(".dll") {
+                release.libraries.push(member);
+            }
             fs::write(dir.join(name), bytes).unwrap();
-            files.push(serde_json::json!({"path":format!("{install}/{name}"),"size":bytes.len()}));
+            let path = format!("{install}/{name}");
+            files.push(serde_json::json!({"path":path,"size":bytes.len()}));
+            digests.insert(path.clone(), member.sha256);
+            markers.push(Marker { rel: path.leak(), expect: member.size });
         }
         let dest = format!("{install}/{}", archive.name);
-        let receipt = serde_json::json!({"sha256":archive.sha256,"url":"","archive":dest,"files":files});
+        let receipt = serde_json::json!({"sha256":archive.sha256,"url":"","archive":dest,"files":files,"digests":digests});
         fs::write(repo.join(format!("{dest}.json")), serde_json::to_vec(&receipt).unwrap()).unwrap();
         let component = |id, pin: Pin, dest_rel, extract, markers| Component {
             id, name: String::new(), purpose: String::new(), requirement: Requirement::Optional,
             delivery: Delivery::Download, size: pin.size, external_url: None, markers,
             files: vec![FileSpec { url: "", dest_rel, extract, size: pin.size, sha256: pin.sha256 }].leak(),
         };
-        let marker = Marker { rel: format!("{install}/{FINETUNE}").leak(), expect: 5 };
         let manifest = vec![
-            component(RUNNER, archive, dest.leak(), Extract::Flat, vec![marker].leak()),
+            component(RUNNER, archive, dest.leak(), Extract::Flat, markers.leak()),
             component("test-base", model, "models/base/VoxCPM2-Q8_0.gguf", Extract::None, &[]),
         ];
         Self { _temp: temp, repo, models, dir, release, manifest, model }
@@ -120,7 +143,7 @@ fn tools() {
 
 #[test]
 fn cpu() {
-    let mut f = Fixture::new();
+    let mut f = Fixture::pack(false);
     f.release.abi = "windows-x64-msvc-cpu";
     f.release.cpu_qualified = true;
     f.release.can_compare = false;
@@ -252,7 +275,12 @@ fn integrity() {
     for (path, role) in [
         (f.dir.join(CLONE), Role::Clone),
         (f.dir.join(FINETUNE), Role::Finetune),
-        (f.dir.join("test.dll"), Role::Library),
+        (f.dir.join("cudart64_13.dll"), Role::Library),
+        (f.dir.join("voxr-license.txt"), Role::Notice),
+        (f.dir.join("voxr-notice.txt"), Role::Notice),
+        (f.dir.join("NOTICE.txt"), Role::Notice),
+        (f.dir.join("THIRD-PARTY-LICENSES.txt"), Role::Notice),
+        (f.dir.join("CUDA-LICENSE.txt"), Role::Notice),
         (f.models.join("base").join(MODEL.name), Role::ModelWithVae),
     ] {
         let time = path.metadata().unwrap().modified().unwrap();
@@ -269,6 +297,90 @@ fn integrity() {
 }
 
 #[test]
+fn pack_roles() {
+    let mut f = Fixture::new();
+    let original = f.release.clone();
+    for name in ["notice.txt", "other.txt", "NOTICE.txt.exe", "sub/NOTICE.txt", "NOTICE.txt:stream",
+        "NOTICE.txt", "voxr-license.txt"] {
+        f.release.notices.push(pin(name, b"extra"));
+        assert_eq!(f.status(pair()).reason, Some(Reason::InvalidRelease), "{name}");
+        f.release = original.clone();
+    }
+    for name in ["NOTICE.txt", "THIRD-PARTY-LICENSES.txt", "voxr-license.txt", "CUDA-LICENSE.txt"] {
+        f.release.notices.retain(|pin| pin.name != name);
+        assert_eq!(f.status(pair()).reason, Some(Reason::InvalidRelease), "{name}");
+        f.release = original.clone();
+    }
+    for name in ["nvcuda.dll", "NVCUDA64.DLL", "NOTICE.txt", "CUDART64_13.DLL"] {
+        f.release.libraries.push(pin(name, b"extra"));
+        assert_eq!(f.status(pair()).reason, Some(Reason::InvalidRelease), "{name}");
+        f.release = original.clone();
+    }
+    f.release.archive.name = "voxr-license.txt";
+    assert_eq!(f.status(pair()).reason, Some(Reason::InvalidRelease));
+}
+
+#[test]
+fn exact_directory() {
+    let f = Fixture::new();
+    let selected = f.select();
+    for name in ["extra.exe", "extra.DlL", "extra.txt", "bundle.zip", "bundle.zip.part",
+        "bundle.zip.json.tmp", "review.json"] {
+        let path = f.dir.join(name);
+        fs::write(&path, b"extra").unwrap();
+        let reason = if name == "extra.DlL" { Reason::UnexpectedLibrary } else { Reason::InvalidArchive };
+        assert_eq!(f.status(pair()).reason, Some(reason), "{name}");
+        assert_eq!(f.verify(&selected, pair()).err(), Some(reason), "{name}");
+        fs::remove_file(path).unwrap();
+    }
+    fs::create_dir(f.dir.join("nested")).unwrap();
+    assert_eq!(f.verify(&selected, pair()).err(), Some(Reason::InvalidArchive));
+}
+
+#[test]
+fn notice_identity() {
+    let f = Fixture::new();
+    let selected = f.select();
+    let path = f.dir.join("NOTICE.txt");
+    let original = f.repo.join("original");
+    fs::rename(&path, &original).unwrap();
+    assert_eq!(f.status(pair()).reason, Some(Reason::Missing(Role::Notice)));
+    fs::hard_link(&original, &path).unwrap();
+    assert_eq!(f.verify(&selected, pair()).err(), Some(Reason::Unreadable(Role::Notice)));
+    fs::remove_file(&path).unwrap();
+    fs::copy(original, &path).unwrap();
+    assert_eq!(f.verify(&selected, pair()).err(), Some(Reason::ProfileChanged));
+    assert!(f.verify(&f.select(), pair()).is_ok());
+}
+
+#[test]
+fn notice_inventory() {
+    let mut f = Fixture::new();
+    let selected = f.select();
+    let markers = f.manifest[0].markers;
+    let mut changed = markers.to_vec();
+    let index = changed.iter().position(|marker| marker.rel.ends_with("/NOTICE.txt")).unwrap();
+    let path = changed[index].rel;
+    changed[index].expect = 0;
+    f.manifest[0].markers = changed.leak();
+    assert_eq!(f.status(pair()).reason, Some(Reason::InvalidMarker));
+    f.manifest[0].markers = markers;
+    let record = f.dir.join("bundle.zip.json");
+    let receipt: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let mut wrong_digest = receipt.clone();
+    wrong_digest["digests"][path] = f.model.sha256.into();
+    let mut duplicate = receipt.clone();
+    duplicate["files"][index] = receipt["files"][0].clone();
+    let mut missing = receipt.clone();
+    missing["files"].as_array_mut().unwrap().remove(index);
+    for invalid in [wrong_digest, duplicate, missing] {
+        fs::write(&record, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert_eq!(f.status(pair()).reason, Some(Reason::InvalidArchive));
+        assert_eq!(f.verify(&selected, pair()).err(), Some(Reason::InvalidArchive));
+    }
+}
+
+#[test]
 fn pins() {
     let mut f = Fixture::new();
     let untrusted = Catalogue { release: None, ..f.catalogue() };
@@ -278,9 +390,14 @@ fn pins() {
     let selection = f.select();
     f.release.version = "new";
     assert_eq!(f.verify(&selection, pair()).err(), Some(Reason::ProfileChanged));
-    f.manifest[0].markers = &[Marker { rel: "tools/outside.exe", expect: 5 }];
+    let markers = f.manifest[0].markers;
+    let mut outside = markers.to_vec();
+    outside[0] = Marker { rel: "tools/outside.exe", expect: 5 };
+    f.manifest[0].markers = outside.leak();
     assert_eq!(f.status(pair()).reason, Some(Reason::InvalidMarker));
     f.manifest[0].markers = &[];
+    assert_eq!(f.status(pair()).reason, Some(Reason::InvalidMarker));
+    f.manifest[0].markers = markers;
     fs::write(f.dir.join("bundle.zip.json"), b"{}").unwrap();
     assert_eq!(f.status(pair()).reason, Some(Reason::InvalidArchive));
     f.manifest[1].files = &[FileSpec {
