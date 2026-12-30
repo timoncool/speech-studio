@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Archive, Check, Cloud, FileAudio, FolderInput, Languages, Loader2, Mic, Package, ScanText, Sparkles, Star, Trash2, Wand2, X } from "lucide-react";
 import VoicePairs from "./VoicePairs";
+import CloneWalkthrough from "./CloneWalkthrough";
 import VoxTraining from "./VoxTraining";
 import VoiceCopies from "./VoiceCopies";
 import VoicePreview from "./VoicePreview";
@@ -213,6 +214,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
         <div className="flex flex-wrap items-center gap-3 px-3 py-3.5 border-b border-[var(--color-border)]">
           <h2 id="voices-title" className="font-semibold">{t("voices.title")}</h2>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+            <CloneWalkthrough onSaved={reload} disabled={!!busy} />
             <button onClick={() => setRecording(true)} className={tool}><Mic size={13} />{t("voices.record")}</button>
             <button ref={trainingButton} type="button" className={tool} onClick={() => {
               stopPreview();

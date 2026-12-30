@@ -1,0 +1,104 @@
+{
+  "en": {
+    "cloneGuide": {
+      "retry": "Save text again",
+      "title": "Clone a voice",
+      "tr": "Turkish guide · Motor tablosunda önce yerel çalışan, hedef dili ve ses klonlamayı destekleyen bir motor seçin. Hazır sesler klon değildir. Model yüklü değilse metni elle hazırlayabilirsiniz. İzinli, müziksiz, tek konuşmacılı kısa bir kayıt dinleyin. Kitaplıktaki kaydı yerel olarak tanıyın veya dosyadaki sözleri aynen yazın. Seçtiğiniz bölümü tekrar dinleyip metni düzeltin. Yeni bir ad verin ve yalnızca kontrol ettikten sonra kaydedin.",
+      "hint": "Check local availability, language and cloning in the engine table. Use a short, clear recording of one speaker without music.",
+      "rights": "I have permission to clone this voice.",
+      "manual": "Enter the words manually for files or if recognition is unavailable.",
+      "review": "I checked the text against the recording.",
+      "save": "Save new voice",
+      "partial": "Audio saved as {{name}}. Retry saving the text only.",
+      "invalid": "Check the sample or source again.",
+      "name": "New name",
+      "required": "Requires reference text",
+      "unsupported": "No local cloning with the current engine"
+    }
+  },
+  "ru": {
+    "cloneGuide": {
+      "retry": "Повторить сохранение текста",
+      "title": "Клонировать голос",
+      "tr": "Инструкция на турецком · Motor tablosunda önce yerel çalışan, hedef dili ve ses klonlamayı destekleyen bir motor seçin. Hazır sesler klon değildir. Model yüklü değilse metni elle hazırlayabilirsiniz. İzinli, müziksiz, tek konuşmacılı kısa bir kayıt dinleyin. Kitaplıktaki kaydı yerel olarak tanıyın veya dosyadaki sözleri aynen yazın. Seçtiğiniz bölümü tekrar dinleyip metni düzeltin. Yeni bir ad verin ve yalnızca kontrol ettikten sonra kaydedin.",
+      "hint": "Проверьте в таблице локальный движок, язык и поддержку клонирования. Нужна короткая чистая запись одного человека без музыки.",
+      "rights": "У меня есть право клонировать этот голос.",
+      "manual": "Для файла или при недоступном распознавании введите слова вручную.",
+      "review": "Я сверил текст с записью.",
+      "save": "Сохранить новый голос",
+      "partial": "Аудио сохранено как {{name}}. Повторите сохранение только текста.",
+      "invalid": "Проверьте образец или источник ещё раз.",
+      "name": "Новое имя",
+      "required": "Нужен текст образца",
+      "unsupported": "Текущий движок не поддерживает локальное клонирование или недоступен"
+    }
+  },
+  "zh": {
+    "cloneGuide": {
+      "retry": "重新保存文字",
+      "title": "克隆声音",
+      "tr": "土耳其语指南 · Motor tablosunda önce yerel çalışan, hedef dili ve ses klonlamayı destekleyen bir motor seçin. Hazır sesler klon değildir. Model yüklü değilse metni elle hazırlayabilirsiniz. İzinli, müziksiz, tek konuşmacılı kısa bir kayıt dinleyin. Kitaplıktaki kaydı yerel olarak tanıyın veya dosyadaki sözleri aynen yazın. Seçtiğiniz bölümü tekrar dinleyip metni düzeltin. Yeni bir ad verin ve yalnızca kontrol ettikten sonra kaydedin.",
+      "hint": "请在引擎表中确认本地可用性、语言和克隆支持。使用清晰、无音乐的单人短录音。",
+      "rights": "我有权克隆此声音。",
+      "manual": "使用文件或无法识别时，请手动输入原话。",
+      "review": "我已对照录音核对文字。",
+      "save": "保存新声音",
+      "partial": "音频已保存为 {{name}}。请仅重试保存文字。",
+      "invalid": "请重新检查样本或来源。",
+      "name": "新名称",
+      "required": "需要样本文字",
+      "unsupported": "当前引擎无法在本地克隆"
+    }
+  },
+  "es": {
+    "cloneGuide": {
+      "retry": "Volver a guardar el texto",
+      "title": "Clonar una voz",
+      "tr": "Guía en turco · Motor tablosunda önce yerel çalışan, hedef dili ve ses klonlamayı destekleyen bir motor seçin. Hazır sesler klon değildir. Model yüklü değilse metni elle hazırlayabilirsiniz. İzinli, müziksiz, tek konuşmacılı kısa bir kayıt dinleyin. Kitaplıktaki kaydı yerel olarak tanıyın veya dosyadaki sözleri aynen yazın. Seçtiğiniz bölümü tekrar dinleyip metni düzeltin. Yeni bir ad verin ve yalnızca kontrol ettikten sonra kaydedin.",
+      "hint": "Comprueba la disponibilidad local, el idioma y la clonación en la tabla de motores. Usa una grabación breve y clara de una persona sin música.",
+      "rights": "Tengo permiso para clonar esta voz.",
+      "manual": "Para archivos o si no hay reconocimiento, escribe las palabras a mano.",
+      "review": "He cotejado el texto con la grabación.",
+      "save": "Guardar voz nueva",
+      "partial": "Audio guardado como {{name}}. Vuelve a guardar solo el texto.",
+      "invalid": "Revisa la muestra o el origen.",
+      "name": "Nombre nuevo",
+      "required": "Requiere texto de referencia",
+      "unsupported": "El motor actual no permite clonar en local"
+    }
+  },
+  "pt": {
+    "cloneGuide": {
+      "retry": "Salvar o texto novamente",
+      "title": "Clonar uma voz",
+      "tr": "Guia em turco · Motor tablosunda önce yerel çalışan, hedef dili ve ses klonlamayı destekleyen bir motor seçin. Hazır sesler klon değildir. Model yüklü değilse metni elle hazırlayabilirsiniz. İzinli, müziksiz, tek konuşmacılı kısa bir kayıt dinleyin. Kitaplıktaki kaydı yerel olarak tanıyın veya dosyadaki sözleri aynen yazın. Seçtiğiniz bölümü tekrar dinleyip metni düzeltin. Yeni bir ad verin ve yalnızca kontrol ettikten sonra kaydedin.",
+      "hint": "Confira a disponibilidade local, o idioma e a clonagem na tabela de motores. Use uma gravação curta e clara de uma pessoa sem música.",
+      "rights": "Tenho autorização para clonar esta voz.",
+      "manual": "Para arquivos ou se o reconhecimento estiver indisponível, digite as palavras manualmente.",
+      "review": "Conferi o texto com a gravação.",
+      "save": "Salvar nova voz",
+      "partial": "Áudio salvo como {{name}}. Tente salvar apenas o texto novamente.",
+      "invalid": "Confira a amostra ou a origem novamente.",
+      "name": "Novo nome",
+      "required": "Exige texto de referência",
+      "unsupported": "O motor atual não permite clonagem local"
+    }
+  },
+  "fr": {
+    "cloneGuide": {
+      "retry": "Réessayer d’enregistrer le texte",
+      "title": "Cloner une voix",
+      "tr": "Guide en turc · Motor tablosunda önce yerel çalışan, hedef dili ve ses klonlamayı destekleyen bir motor seçin. Hazır sesler klon değildir. Model yüklü değilse metni elle hazırlayabilirsiniz. İzinli, müziksiz, tek konuşmacılı kısa bir kayıt dinleyin. Kitaplıktaki kaydı yerel olarak tanıyın veya dosyadaki sözleri aynen yazın. Seçtiğiniz bölümü tekrar dinleyip metni düzeltin. Yeni bir ad verin ve yalnızca kontrol ettikten sonra kaydedin.",
+      "hint": "Vérifiez la disponibilité locale, la langue et le clonage dans le tableau des moteurs. Utilisez un enregistrement court et clair d’une seule personne sans musique.",
+      "rights": "J’ai le droit de cloner cette voix.",
+      "manual": "Pour un fichier ou si la reconnaissance est indisponible, saisissez les paroles à la main.",
+      "review": "J’ai comparé le texte à l’enregistrement.",
+      "save": "Enregistrer une nouvelle voix",
+      "partial": "Audio enregistré sous {{name}}. Réessayez d’enregistrer uniquement le texte.",
+      "invalid": "Vérifiez à nouveau l’échantillon ou la source.",
+      "name": "Nouveau nom",
+      "required": "Texte de référence requis",
+      "unsupported": "Le moteur actuel ne permet pas le clonage local"
+    }
+  }
+}

@@ -5,6 +5,7 @@ import { DONATE } from "../../lib/links";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import EngineTable from "./EngineTable";
+import CloneWalkthrough from "../voices/CloneWalkthrough";
 import VoiceTransferArticle from "./VoiceTransferArticle";
 
 function HelpSection({ title, children }: { title: string; children: React.ReactNode }) {
@@ -84,6 +85,8 @@ export default function HelpModal({ onClose }: { onClose: () => void }) {
           </HelpSection>
 
           <HelpSection title={t("engineTable.title")}>
+            <p lang="tr" className="mb-2 text-[13px] leading-relaxed">{t("cloneGuide.tr")}</p>
+            <CloneWalkthrough />
             <p className="text-[12px] leading-relaxed text-[var(--color-muted)] mb-2">{t("engineTable.hint")}</p>
             <div role="region" aria-label={t("engineTable.title")} tabIndex={0}
               className="overflow-x-auto overscroll-x-contain wrap-normal [&>div]:min-w-max">
