@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::engines::acpp::{PendingUnloads, UnloadPool, Unloading, PENDING_UNLOADS};
-use crate::engines::{acpp, models, qwen_tts};
+use crate::engines::{acpp, drama_abi, models, qwen_tts};
 pub(crate) use super::prepared_host::*;
 use crate::jobs::ENGINE_STUCK;
 
@@ -605,7 +605,7 @@ impl VersionedSnapshot {
 
 #[derive(Clone, PartialEq)]
 enum HostKey {
-    Drama { root: PathBuf, limit: u32, mode: super::drama_abi::Mode },
+    Drama(drama_abi::Identity),
     Model(Model),
     Audio8 { repo: PathBuf, root: PathBuf, build: Build, weights: speech_setup::FileIdentity,
         profile: Option<super::profiles::synthesis::Session> },
@@ -822,6 +822,11 @@ fn load_or_reuse<T>(
             if cached.current.key == key && cached.current.backend == backend {
                 return Ok(cached.current.clone());
             }
+            if matches!(cached.current.key, HostKey::Drama(_)) && matches!(key, HostKey::Drama(_))
+                && Arc::strong_count(&cached.current) > 1
+            {
+                return Err(format!("{ENGINE_STUCK}: Drama 3 ({})", Operation::Load));
+            }
         }
         if !pool.is_idle() {
             drop(slot);
@@ -993,33 +998,67 @@ impl OperationGate {
 static DRAMA_GATE: OperationGate = OperationGate(Mutex::new(Weak::new()));
 
 pub fn drama(models_root: &Path) -> Result<Tts, String> {
-    drama_with_mode(models_root, super::drama_abi::Mode::default())
+    drama_with_mode(models_root, drama_abi::Mode::default())
 }
 
-pub(crate) fn drama_with_mode(models_root: &Path, mode: super::drama_abi::Mode) -> Result<Tts, String> {
-    let limit = crate::engines::models::drama_vram_limit_mb(models_root);
-    let want = HostKey::Drama { root: models_root.into(), limit, mode };
-    let engine = load_or_reuse(&HOST, want, Backend::Cuda, &PENDING_UNLOADS, || {
+fn acquire_drama<T>(
+    host: &Mutex<Option<Slot<T>>>, pending: &PendingUnloads, gate: &OperationGate,
+    prepare: impl FnOnce() -> Result<drama_abi::Prepared, String>,
+    load: impl FnOnce(&drama_abi::Prepared) -> Result<T, String>,
+) -> Result<Arc<Resident<T>>, String> {
+    crate::jobs::check_cancelled()?;
+    let _lease = gate.reserve("Drama 3", Operation::Load)?;
+    let prepared = prepare()?;
+    let key = HostKey::Drama(prepared.key.clone());
+    let engine = load_or_reuse(host, key, Backend::Cuda, pending, crate::jobs::check_cancelled, || {
+        let loaded = load(&prepared)?;
         crate::jobs::check_cancelled()?;
-        DRAMA_GATE.available().map(drop)
-    }, || {
-        let _lease = DRAMA_GATE.reserve("Drama 3", Operation::Load)?;
-        load_drama(models_root, limit, mode)
+        Ok(loaded)
+    })?;
+    if let Err(error) = crate::jobs::check_cancelled() {
+        retire_if_current(host, &engine);
+        return Err(error);
+    }
+    Ok(engine)
+}
+
+fn check_drama_job(mode: drama_abi::Mode) -> Result<(), String> {
+    if mode != drama_abi::Mode::default() && !crate::jobs::current().is_some_and(|job| job.probe) {
+        return Err("drama_probe_required".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn drama_with_mode(models_root: &Path, mode: drama_abi::Mode) -> Result<Tts, String> {
+    check_drama_job(mode)?;
+    let engine = acquire_drama(&HOST, &PENDING_UNLOADS, &DRAMA_GATE, || {
+        if cfg!(windows) && mode == drama_abi::Mode::default() && !models::drama_installed(models_root) {
+            return Err(t!("render-drama-missing"));
+        }
+        let limit = models::drama_vram_limit_mb(models_root);
+        drama_abi::Prepared::capture(models_root, limit, mode)
+    }, |prepared| {
+        check_drama_resources(models_root)?;
+        let limit = prepared.key.limit;
+        let engine = prepared.load(DRAMA_MAX_LEN)?;
+        if models::drama_vram_limit_mb(models_root) != limit {
+            return Err(t!("render-model-changed"));
+        }
+        tracing::info!("voicing: Drama 3 on CUDA, VRAM limit {limit} MB (0: auto)");
+        Ok(Voice::Drama(engine))
     })?;
     touch();
     Ok(Tts(engine, None))
 }
 
-fn load_drama(models_root: &Path, limit: u32, mode: super::drama_abi::Mode) -> Result<Voice, String> {
+fn check_drama_resources(models_root: &Path) -> Result<(), String> {
     if let Some(why) = crate::engines::models::drama_unavailable(models_root) {
         return Err(why);
     }
     if !crate::engines::models::drama_installed(models_root) {
         return Err(t!("render-drama-missing"));
     }
-    let e = super::drama_abi::load(models_root, DRAMA_MAX_LEN, limit, mode)?;
-    tracing::info!("voicing: Drama 3 on CUDA, VRAM limit {limit} MB (0: auto)");
-    Ok(Voice::Drama(e))
+    Ok(())
 }
 
 /// The expert cache gets what the limit leaves after Drama's own weights: a hand limit at or under them, or a card other
@@ -1809,7 +1848,7 @@ impl Guard<'_> {
         });
 
         let mut stopping = None;
-        loop {
+        let result = loop {
             let stop_requested = cancelled();
             if stopping.is_none() && (stop_requested || attempt.remaining().is_zero()) {
                 attempt.stopped.store(true, std::sync::atomic::Ordering::Release);
@@ -1836,15 +1875,21 @@ impl Guard<'_> {
                     return Err(format!("{ENGINE_STUCK}: {error} ({operation}) [{reason}]"));
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                _ if stop_requested || cancelled() => return Err(crate::jobs::CANCELLED.into()),
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(format!("{} ({operation})", t!("render-synth-thread-ended"))),
+                _ if stop_requested || cancelled() => break Err(crate::jobs::CANCELLED.into()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break Err(format!("{} ({operation})", t!("render-synth-thread-ended"))),
                 Ok(_) if stopping.is_some() || attempt.remaining().is_zero() => {
                     let error = t!("render-synth-timeout", engine = self.name, seconds = attempt.timeout().as_secs());
-                    return Err(format!("{error} ({operation})"));
+                    break Err(format!("{error} ({operation})"));
                 }
-                Ok(result) => return result,
+                Ok(result) => break result,
             }
+        };
+        if result.is_err() && attempt.owner.as_ref().and_then(Weak::upgrade)
+            .is_some_and(|owner| matches!(owner.key, HostKey::Drama(_)))
+        {
+            retire();
         }
+        result
     }
 }
 
@@ -1930,6 +1975,14 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
             }
             (Voice::Drama(e), Some(rw)) => match rt.as_deref().filter(|t| !t.trim().is_empty()) {
                 Some(rt) => {
+                    let HostKey::Drama(key) = &eng.0.key else { return Err(t!("render-model-changed")) };
+                    check_drama_job(key.mode)?;
+                    let limit = models::drama_vram_limit_mb(&key.root);
+                    let pinned = drama_abi::Prepared::capture(&key.root, limit, key.mode)?;
+                    if pinned.key != *key || e.ipa_mode() != key.mode.ru_ipa_compat || eng.0.retired.get().is_some() {
+                        return Err(t!("render-model-changed"));
+                    }
+                    remaining(Duration::MAX)?;
                     let sr = e.sample_rate();
                     let stream = live.as_deref().filter(|_| e.supports_streaming());
                     streamed = stream.is_some();
@@ -2323,28 +2376,133 @@ pub(crate) mod tests {
     fn drama_slot_only_publishes_configured_handles_and_isolates_modes() {
         use crate::engines::drama_abi::{tests::mock, Mode};
         let root = tempfile::tempdir().unwrap();
+        drama_abi::fixture(root.path());
         let log = std::cell::RefCell::new(Vec::new());
         let host = Mutex::new(None);
         let pending = PendingUnloads::default();
+        let gate = OperationGate::default();
         let acquire = |ipa, code| {
             let mode = Mode { ru_ipa_compat: ipa, zh_pinyin: false };
-            let key = HostKey::Drama { root: root.path().into(), limit: 4096, mode };
-            load_or_reuse(&host, key, Backend::Cuda, &pending, || Ok(()), || {
-                mock(&log, mode, true, code, || Ok(()))
-            })
+            acquire_drama(&host, &pending, &gate,
+                || drama_abi::fixture_capture(root.path(), 4096, mode),
+                |prepared| mock(&log, prepared.key.mode, true, code, || Ok(())))
         };
         assert!(acquire(Some(false), 1).is_err());
         assert!(host.lock().unwrap().is_none());
         assert_eq!(log.take(), ["probe", "load", "set:0", "free"]);
-        for ipa in [Some(false), Some(false), Some(true), None] {
+        for ipa in [None, Some(false), Some(false), Some(true), None] {
             assert_eq!(acquire(ipa, 0).unwrap().engine.speak(), ipa);
         }
         drop(host);
         assert_eq!(log.take(), [
+            "load", "speak", "free",
             "probe", "load", "set:0", "speak", "speak", "free",
             "probe", "load", "set:1", "speak", "free",
             "load", "speak", "free",
         ]);
+    }
+
+    #[test]
+    fn drama_rechecks_generation_and_limit_before_a_warm_hit() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        drama_abi::fixture(root.path());
+        drama_abi::fixture(other.path());
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let gate = OperationGate::default();
+        let loads = std::cell::Cell::new(0);
+        let acquire = |path: &Path, limit, mode| {
+            acquire_drama(&host, &pending, &gate,
+                || drama_abi::fixture_capture(path, limit, mode),
+                |_| {
+                    loads.set(loads.get() + 1);
+                    Ok(loads.get())
+                })
+        };
+        let plain = drama_abi::Mode::default();
+        let zh = drama_abi::Mode { zh_pinyin: true, ..plain };
+        let first = acquire(root.path(), 0, plain).unwrap();
+        assert_eq!(acquire(root.path(), 0, zh).err().unwrap(), "drama_mode_unsupported");
+        assert_eq!(loads.get(), 1);
+        let lease = gate.reserve("Drama 3", Operation::Synth).unwrap();
+        assert!(acquire(other.path(), 0, plain).err().unwrap().starts_with(ENGINE_STUCK));
+        drop(lease);
+        assert!(acquire(other.path(), 0, plain).is_err());
+        assert!(Arc::ptr_eq(&first, &acquire(root.path(), 0, plain).unwrap()));
+        drop(first);
+        std::fs::write(models::drama_dll(root.path()), b"other").unwrap();
+        assert_eq!(acquire(root.path(), 0, plain).unwrap().engine, 2);
+        let layer = root.path().join(models::DRAMA_TTS).join("layer00.safetensors");
+        std::fs::rename(&layer, layer.with_extension("old")).unwrap();
+        std::fs::write(layer, b"test").unwrap();
+        assert_eq!(acquire(root.path(), 0, plain).unwrap().engine, 3);
+        assert_eq!(acquire(root.path(), 8192, plain).unwrap().engine, 4);
+        assert_eq!(acquire(other.path(), 8192, plain).unwrap().engine, 5);
+    }
+
+    #[test]
+    fn drama_cancelled_bridge_never_publishes_or_poisons_next_call() {
+        let root = tempfile::tempdir().unwrap();
+        drama_abi::fixture(root.path());
+        let mode = drama_abi::Mode { ru_ipa_compat: Some(true), zh_pinyin: false };
+        let log = std::cell::RefCell::new(Vec::new());
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let gate = OperationGate::default();
+        let acquire = |stop| {
+            let checks = std::cell::Cell::new(0);
+            acquire_drama(&host, &pending, &gate,
+                || drama_abi::fixture_capture(root.path(), 4096, mode),
+                |_| drama_abi::tests::mock(&log, mode, true, 0, || {
+                    let index = checks.get();
+                    checks.set(index + 1);
+                    if index == stop { Err(crate::jobs::CANCELLED.into()) } else { Ok(()) }
+                }))
+        };
+        for stop in [0, 1] {
+            assert_eq!(acquire(stop).err().unwrap(), crate::jobs::CANCELLED);
+            assert!(host.lock().unwrap().is_none());
+        }
+        assert_eq!(log.take(), ["probe", "load", "set:1", "free"]);
+        assert_eq!(acquire(2).unwrap().engine.speak(), Some(true));
+        drop(host);
+        assert_eq!(log.take(), ["probe", "load", "set:1", "speak", "free"]);
+    }
+
+    #[test]
+    fn late_drama_result_cannot_replace_plain_after_retirement() {
+        let root = tempfile::tempdir().unwrap();
+        drama_abi::fixture(root.path());
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let gate = OperationGate::default();
+        let acquire = |mode| acquire_drama(&host, &pending, &gate,
+            || drama_abi::fixture_capture(root.path(), 4096, mode),
+            |prepared| Ok(prepared.key.mode));
+        let plain = drama_abi::Mode::default();
+        let ipa = drama_abi::Mode { ru_ipa_compat: Some(false), ..plain };
+        let old = acquire(ipa).unwrap();
+        let worker = old.clone();
+        let (release, wait) = mpsc::channel();
+        let guard = Guard { timeout: Duration::ZERO, ..test_guard(&gate) };
+        let result = guard.run(None, || false, || {}, || retire_if_current(&host, &old), move |_| {
+            wait.recv_timeout(TEST_WAIT).unwrap();
+            Ok(worker.engine)
+        });
+        assert!(result.unwrap_err().starts_with(ENGINE_STUCK));
+        assert!(host.lock().unwrap().is_none());
+        assert!(acquire(plain).err().unwrap().starts_with(ENGINE_STUCK));
+        drop(old);
+        release.send(()).unwrap();
+        let deadline = Instant::now() + TEST_WAIT;
+        while gate.available().is_err() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let next = acquire(plain).unwrap();
+        assert_eq!(next.engine, plain);
+        assert!(Arc::ptr_eq(&next, &acquire(plain).unwrap()));
     }
 
     #[test]

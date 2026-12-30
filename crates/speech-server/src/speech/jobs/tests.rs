@@ -1,6 +1,41 @@
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ordinary_drama_bind_after_rejected_probe_uses_plain_admission() {
+        use crate::engines::{drama_abi, models::DRAMA_TTS};
+        use crate::jobs::{JobKind, JobMeta, JobQueue};
+
+        let temp = tempfile::tempdir().unwrap();
+        let (paths, _, _) = manual_choice_tests::fixture(temp.path());
+        let models = paths.models_root.clone();
+        let queue = JobQueue::new();
+        let (_, probe) = queue.enqueue_awaitable(JobMeta::probe(None), Box::new(move |_| {
+            let mode = drama_abi::Mode { ru_ipa_compat: Some(false), zh_pinyin: false };
+            let before = drama_abi::NATIVE_LOADS.get();
+            let error = tts_host::drama_with_mode(&models, mode).err().unwrap();
+            assert_eq!(error, "drama_runtime_unverified");
+            assert_eq!(drama_abi::NATIVE_LOADS.get(), before);
+            Ok(Value::Null)
+        })).await.unwrap();
+        probe.await.unwrap().unwrap();
+
+        let (_, ordinary) = queue.enqueue_awaitable(JobMeta::new(JobKind::Synth, None), Box::new(move |_| {
+            let mut book = sp::from_lines("Book", "Hello.", "Narrator");
+            book.settings.engine = DRAMA_TTS.into();
+            let block = book.blocks().next().unwrap();
+            let selected = JobSnapshot::capture(&paths, &book, block, &mut VoxInputs::default())?.unwrap();
+            let JobSnapshot::Host(host) = selected else { panic!("expected Drama host") };
+            let before = drama_abi::NATIVE_LOADS.get();
+            let error = host.bind(&paths.repo_root, DRAMA_TTS, None).err().unwrap();
+            assert_eq!(error, t!("render-drama-missing"));
+            assert_eq!(drama_abi::NATIVE_LOADS.get(), before);
+            Ok(Value::Null)
+        })).await.unwrap();
+        ordinary.await.unwrap().unwrap();
+    }
+
     #[test]
     fn seed_base_drives_cached_keys_and_confirmed_next_attempt() {
         let root = tempfile::tempdir().unwrap();
