@@ -3,6 +3,10 @@ import { createRoot } from "react-dom/client";
 import type { Options } from "modern-screenshot";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { PRONUNCIATION, readPage, startBridge } from "../src/lib/mcpBridge";
+import PinyinReceipt from "../src/components/speech/PinyinReceipt";
+import { stressClient } from "../src/lib/stressAudition";
+import type { SpeechProject, Take } from "../src/lib/speech";
+import { mount } from "./support/mounted";
 
 const token = "synthetic-once-427";
 const api = vi.hoisted(() => ({
@@ -96,6 +100,25 @@ it("keeps all four fresh values for the person but none in either MCP view", asy
     await act(async () => { root.unmount(); });
     container.remove();
   }
+});
+
+it("keeps the listener's pinyin out of copy, page and screenshot", async () => {
+  const marker = "hang4";
+  const client = stressClient({ pid: "p", bid: "b", installed: { revision: 8, current: () => true, project: {} as SpeechProject },
+    request: async () => ({ rev: 8, pinyin_receipt: { pid: "p", bid: "b", take: 2, start: 0, end: 1,
+      literal: "行", requested_pinyin: "xing2", lexical_hint: null, assessment: { kind: "reading", pinyin: marker } } }),
+  }, { n: 2 } as Take, "行", () => true);
+  const { container } = await mount(createElement(PinyinReceipt, { client, reload: vi.fn() }));
+  const personal = container.querySelector("fieldset")!;
+  expect(personal.textContent).toContain(marker);
+  document.getSelection()!.selectAllChildren(personal);
+  const copy = new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: new DataTransfer() });
+  personal.dispatchEvent(copy);
+  expect(copy.defaultPrevented).toBe(true);
+  expect(copy.clipboardData!.getData("text/plain")).not.toContain(marker);
+  document.getSelection()!.removeAllRanges();
+  expect(readPage()).not.toContain(marker);
+  expect((await screenshot(document.documentElement)).outerHTML).not.toContain(marker);
 });
 
 it("scrubs a marked clone root including its attributes and nested text", async () => {

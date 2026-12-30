@@ -124,6 +124,36 @@ async fn performance_reply(request: axum::extract::Request) -> Result<(axum::htt
 }
 
 impl AppState {
+    /// Call only after the native shell verifies the main author webview.
+    pub async fn dispatch_author_stress(
+        pid: &str, bid: &str, revision: u64, operation: &str, body: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use tower::ServiceExt;
+
+        let port = service::bound_port().ok_or("acting_unavailable")?;
+        let request = Self::author_stress_audition_request(port, pid, bid, revision, operation, body)?;
+        let api = PERFORMANCE_API.get().ok_or("acting_unavailable")?;
+        let response = api.clone().oneshot(request).await.expect("infallible router");
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, 16 * 1024 * 1024).await.map_err(|_| "acting_response")?;
+        if parts.status.is_success() && operation == "audio" {
+            if bytes.is_empty() || !parts.headers.get("content-type").is_some_and(|v| v == "audio/flac") {
+                return Err("acting_response".into());
+            }
+            return Ok(serde_json::json!({"audio": STANDARD.encode(bytes)}));
+        }
+        let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "acting_response")?;
+        if !parts.status.is_success() {
+            return Err(value["error"].as_str().or_else(|| value["reason"].as_str())
+                .ok_or("acting_response")?.to_owned());
+        }
+        if !value.is_object() {
+            return Err("acting_response".into());
+        }
+        Ok(value)
+    }
+
     /// Native IPC must verify the main author webview before calling this.
     pub async fn author_ipa(
         pid: &str, bid: &str, revision: u64, action: Option<serde_json::Value>,
