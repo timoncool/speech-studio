@@ -69,7 +69,7 @@ impl Registry {
         registry
     }
 
-    fn register(&mut self, owner: Option<&'static str>, kind: Kind, family: &str, protocol: &str,
+    pub(super) fn register(&mut self, owner: Option<&'static str>, kind: Kind, family: &str, protocol: &str,
         abi: &str, variant: &str, file: FileRule)
     {
         self.owners.push(owner);

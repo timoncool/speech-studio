@@ -54,6 +54,11 @@ impl Catalogue {
     pub fn units(&self) -> &[Unit] {
         &self.0.units
     }
+
+    /// Validated, pinned objects. Hosts still impose their own layout and ABI rules.
+    pub fn files(&self) -> &[FileEntry] {
+        &self.0.files
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]

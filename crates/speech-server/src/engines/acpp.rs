@@ -520,7 +520,7 @@ tokio::task_local! {
     pub(super) static GIGA_ENTRY: ModelEntry;
 }
 
-pub(super) fn server_unit(build: Build) -> &'static str {
+pub(crate) fn server_unit(build: Build) -> &'static str {
     match build {
         Build::Cuda13 => "audiocpp-cuda13",
         Build::Cuda12 => "audiocpp-cuda12",

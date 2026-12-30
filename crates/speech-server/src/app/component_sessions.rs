@@ -1,4 +1,5 @@
 use crate::components::amphion;
+use crate::components::packages::compatible;
 use crate::{components::packages::{Selection, Snapshot}, model_storage, setup::DlError};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,8 @@ use tokio::sync::OwnedRwLockReadGuard;
 mod tests;
 #[cfg(test)]
 mod upgrade_tests;
+#[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod compatible_tests;
 #[cfg(test)]
 mod device_flow_tests;
 pub(crate) mod devices;
@@ -41,6 +44,10 @@ struct Member {
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Receipt {
     unit: String,
+    // The slot is derived from the validated interface, never taken from a client.
+    // Older receipts keep exactly their original on-disk representation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding: Option<compatible::Binding>,
     release: String,
     variant: String,
     key: String,
@@ -57,10 +64,16 @@ fn hash(value: impl Serialize) -> Result<String> {
 pub(crate) mod tinyasr;
 
 impl Receipt {
+    fn slot(&self) -> &String {
+        self.binding.as_ref().map_or(&self.unit, |b| &b.slot)
+    }
+
     fn resolve(snapshot: &Snapshot, unit: &str, release: &str, variant: &str) -> Result<(Self, Selection)> {
         let backend = if cfg!(test) && unit == amphion::UNIT {
             acpp_server::asset::Build::Cuda13
-        } else if variant == "cpu" || variant == "q8_0" {
+        } else if variant.starts_with("bundle-") {
+            compatible::backend(variant)?
+        } else if matches!(variant, "cpu" | "q8_0" | "portable-q8_0") {
             acpp_server::asset::Build::Cpu
         } else {
             speech_setup::build::build()
@@ -94,9 +107,16 @@ impl Receipt {
                 }
             }
         }
-        restart |= files.iter().any(|f| f.path.to_ascii_lowercase().ends_with(".dll"));
+        let root = selection.choices().iter().find(|c| c.unit_id == unit).context("missing_unit")?;
+        let binding = compatible::binding(root, backend);
+        if let Some(b) = &binding {
+            ensure!(files.iter().any(|f| f.path == b.member), "missing_entrypoint");
+        }
+        // Native server libraries live in the isolated child process and in a
+        // per-generation directory. Only in-process DLLs require restarting Speech.
+        restart |= binding.is_none() && files.iter().any(|f| f.path.to_ascii_lowercase().ends_with(".dll"));
         let key = hash((unit, &units))?;
-        let receipt = Self { unit: unit.into(), release: release.into(), variant: variant.into(), key, units, files, restart };
+        let receipt = Self { unit: unit.into(), binding, release: release.into(), variant: variant.into(), key, units, files, restart };
         if let Some(approved) = tinyasr::approval(&receipt)? {
             for (choice, build) in selection.choices().iter().zip(selection.builds()) {
                 ensure!(build.os == approved.os && build.arch == approved.arch &&
@@ -138,7 +158,8 @@ impl Receipt {
     }
 
     fn conflicts(&self, other: &Self) -> bool {
-        self.units.iter().any(|(id, key)| other.units.get(id).is_some_and(|old| old != key))
+        (self.slot() == other.slot() && self.key != other.key)
+            || self.units.iter().any(|(id, key)| other.units.get(id).is_some_and(|old| old != key))
     }
 }
 
@@ -234,7 +255,7 @@ impl Sessions {
                 Ok((live.index.clone(), running, live.resident.clone()))
             })?;
             for (unit, key) in index.selected.iter().chain(&index.pending).chain(&index.previous) {
-                ensure!(index.installed.get(key).is_some_and(|r| &r.unit == unit), "invalid_index");
+                ensure!(index.installed.get(key).is_some_and(|r| r.slot() == unit), "invalid_index");
             }
             let snapshot = self.catalogue();
             let mut generations = Vec::new();
@@ -245,15 +266,15 @@ impl Sessions {
                 receipt.validate(&snapshot).map_err(|_| anyhow::anyhow!("incompatible"))?;
                 let path = checked(&self.root, &format!("{BASE}/{key}/receipt.json"))?;
                 ensure!(std::fs::read(path)? == serde_json::to_vec(receipt)?, "invalid_receipt");
-                let unit = &receipt.unit;
+                let unit = receipt.slot();
                 let pending = index.pending.get(unit) == Some(key);
                 let restart = pending && (receipt.restart || resident.iter().any(|old|
                     index.installed.get(old).is_some_and(|r| receipt.conflicts(r))));
                 generations.push(json!({
-                    "unit": unit, "release": receipt.release, "variant": receipt.variant,
+                    "unit": receipt.unit, "release": receipt.release, "variant": receipt.variant,
                     "installed": true, "selected": index.selected.get(unit) == Some(key),
                     "running": running.contains(key), "held": index.held.contains(unit),
-                    "busy": running.iter().any(|old| index.installed.get(old).is_some_and(|r| r.units.contains_key(unit))),
+                    "busy": running.iter().any(|old| index.installed.get(old).is_some_and(|r| r.slot() == unit || r.units.contains_key(unit))),
                     "pending": pending, "restartRequired": restart,
                     "action": if restart { "restart" } else if pending { "wait" } else { "none" }
                 }));
@@ -348,6 +369,7 @@ impl Sessions {
             }
         }
         let revision = self.access(|live| {
+            let id = receipt.slot();
             if request.action == Action::Rollback {
                 ensure!(live.index.previous.get(id) == Some(&receipt.key), "rollback_unavailable");
             }
@@ -393,7 +415,7 @@ impl Sessions {
         self.verify_candidate(receipt, digest)?;
         self.access(|live| {
             let mut index = live.index.clone();
-            let id = &receipt.unit;
+            let id = receipt.slot();
             let key = &receipt.key;
             let mut proposal = None;
             ensure!(index.installed.get(key) == Some(receipt), "not_installed");
@@ -503,7 +525,7 @@ impl Sessions {
             ensure!(live.removing.is_empty(), "busy");
             let selected = live.index.selected.iter().map(|(unit, key)| {
                 let receipt = live.index.installed.get(key).context("missing_receipt")?;
-                ensure!(receipt.unit == *unit && receipt.key == *key, "invalid_receipt");
+                ensure!(receipt.slot() == unit && receipt.key == *key, "invalid_receipt");
                 Ok((unit.clone(), receipt.clone()))
             }).collect::<Result<Map<_, _>>>()?;
             Ok((selected, live.devices.plans.clone()))
@@ -538,7 +560,7 @@ impl Plan {
     }
 
     pub(crate) fn profile_selected(&self, route: &str) -> Result<bool> {
-        self.owner.access(|live| Ok(live.index.selected.get(&self.receipt.unit) == Some(&self.receipt.key)
+        self.owner.access(|live| Ok(live.index.selected.get(self.receipt.slot()) == Some(&self.receipt.key)
             && live.index.profiles.get(route) == Some(&self.receipt.key)))
     }
 
@@ -630,7 +652,7 @@ impl Plan {
         let receipt = &self.receipt;
         let status = self.owner.access(|live| {
             let index = &live.index;
-            let id = &receipt.unit;
+            let id = receipt.slot();
             let pending = index.pending.get(id).cloned();
             Ok(Status {
                 available: receipt.key.clone(), verified: index.installed.get(&receipt.key) == Some(receipt),
@@ -638,7 +660,10 @@ impl Plan {
                 restart_required: pending.as_ref().is_some_and(|key| index.installed[key].restart ||
                     live.resident.iter().any(|old| index.installed[old].conflicts(&index.installed[key]))),
                 pending, held: index.held.contains(id),
-                in_use: live.users.keys().chain(&live.resident).filter(|key| index.installed[*key].units.contains_key(id)).cloned().collect(),
+                in_use: live.users.keys().chain(&live.resident).filter(|key| {
+                    let running = &index.installed[*key];
+                    running.slot() == id || running.units.contains_key(id)
+                }).cloned().collect(),
             })
         })?;
         if status.verified { self.owner.verify(receipt)?; }
@@ -856,6 +881,8 @@ impl Lease {
     pub(crate) fn generation(&self) -> &str { &self.receipt.key }
 
     pub(crate) fn lookup(&self, relative: &str) -> Result<PathBuf> {
+        let relative = self.receipt.binding.as_ref().filter(|b| b.logical == relative)
+            .map_or(relative, |b| b.member.as_str());
         let file = self.receipt.files.iter().find(|file| file.path == relative).context("unknown_member")?;
         self.receipt.member_path(&self.owner.root, file)
     }

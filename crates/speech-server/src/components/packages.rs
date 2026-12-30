@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+pub(crate) mod compatible;
+
 pub(super) fn present<'de, D: serde::Deserializer<'de>>(input: D)
     -> Result<Option<pkg::Catalogue>, D::Error>
 {
@@ -101,11 +103,13 @@ fn resolve(doc: &pkg::Catalogue, backend: Build, ids: &[String], releases: &BTre
     ensure!(!ids.is_empty(), "empty_selection");
     ensure!(variants.keys().all(|id| ids.contains(id)), "unknown_unit");
     let mut registry = Registry::new(backend, doc.units());
+    compatible::register(&mut registry, doc, backend);
     registry.host.variants = variants;
     registry.require_drama_runtime(ids)?;
     let plan = doc.resolve_scoped(&registry.host, ids, releases, |i, unit| registry.accepts(i, unit))?;
     registry.check_drama(&plan)?;
     super::amphion::check(&plan)?;
+    compatible::check(&plan, &registry.host, backend)?;
     Ok(Selection::from_plan(plan, digest))
 }
 

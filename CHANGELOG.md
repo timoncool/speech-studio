@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Compatible standalone audio servers and Audio8 model packages can have new catalogue IDs. Switching providers keeps running jobs pinned to their original files and preserves the previous generation for rollback.
+
 - Project and line language menus follow the selected speech engine. Existing unsupported choices stay visible with a warning.
 - Chinese, Japanese and Korean reference clips keep complete phrases even when word timestamps overlap or the last phrase falls just outside the sample grid.
 - Turkish readers can use the localized website, examples and in-app news.
