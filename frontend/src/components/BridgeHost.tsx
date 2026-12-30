@@ -11,6 +11,9 @@ import { speechApi } from "../lib/speech";
 import { requestOpen } from "../lib/openProject";
 import { openEditor, publicEditorState } from "../lib/editorBridge";
 import AgentProposals from "./performance/AgentProposals";
+import PronunciationRequests from "./speech/PronunciationRequests";
+import { watchPronunciation, type Card } from "../lib/pronunciationRequests";
+import { PRONUNCIATION_REVIEW } from "../lib/mcpBridge";
 import { usePerformanceReview } from "../lib/performance/proposals";
 import { AGENT_ACTION, JOBS_CHANGED, bridgeError, isMine, boolArg, numberArg, settle, takeArgs, textArg, useBridgeCommand, type BridgeArgs, type ChangeNotice } from "../lib/mcpBridge";
 
@@ -291,7 +294,21 @@ export default function BridgeHost() {
   });
 
   const proposal = usePerformanceReview();
-  if (proposal) return <AgentProposals key={proposal.id} row={proposal} />;
+  const [card, setCard] = useState<Card>();
+  const inbox = useRef<ReturnType<typeof watchPronunciation> | undefined>(undefined);
+  useEffect(() => {
+    const watcher = watchPronunciation(setCard);
+    inbox.current = watcher;
+    return () => {
+      inbox.current = undefined;
+      watcher.stop();
+    };
+  }, []);
+  useBridgeCommand(PRONUNCIATION_REVIEW, () => inbox.current?.tick());
+  if (card || proposal) return <>
+    {proposal && <AgentProposals key={proposal.id} row={proposal} />}
+    {card && <PronunciationRequests key={card.code} card={card} />}
+  </>;
   if (!shown) return null;
   const ring = shown.tone === "error" ? "border-[var(--color-warn)]" : "border-[var(--color-accent)]";
   return (

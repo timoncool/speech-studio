@@ -21,6 +21,7 @@ const handlers = new Map<string, Handler>();
 let streamWindow: number | undefined;
 export const bridgeWindow = () => streamWindow;
 export const PERFORMANCE_REVIEW = "performance_review";
+export const PRONUNCIATION_REVIEW = "pronunciation_review";
 const streamListeners = new Set<() => void>();
 export function subscribeWindow(listener: () => void) {
   streamListeners.add(listener);
@@ -366,7 +367,8 @@ function copyBaseText(event: ClipboardEvent): void {
   const range = selection.getRangeAt(0);
   const common = range.commonAncestorContainer;
   const root = common instanceof Element ? common : common.parentElement;
-  if (!root || !(root.closest(annotated) || Array.from(root.querySelectorAll(annotated)).some((node) => range.intersectsNode(node)))) return;
+  const privateText = `${annotated}, [data-author-request]`;
+  if (!root || !(root.closest(privateText) || Array.from(root.querySelectorAll(privateText)).some((node) => range.intersectsNode(node)))) return;
   // A cloned fragment loses ancestor selectors and inherited visibility at both endpoints.
   const text = baseText(root, "", false, range);
   event.clipboardData.setData("text/plain", text);
@@ -614,6 +616,7 @@ const builtIn: Record<string, Handler> = {
     takeArgs("ui_press_key", args, ["key"]);
     if (typeof args.key !== "string" || !args.key.trim()) throw bridgeError("missing", { command: "ui_press_key", field: "key" });
     const target = (document.activeElement as HTMLElement | null) ?? document.body;
+    if (target.closest("[data-mcp-secret], [data-person-only]") || document.querySelector("[data-author-request]")) throw bridgeError("person_only");
     if (target.closest("[data-author-unlink]")) throw bridgeError("author_only");
     const combo = args.key;
     // Ctrl+K, Shift+Tab: modifiers before the key, joined by +
@@ -698,6 +701,16 @@ const EVENTS: Record<string, string[]> = {
 const EVERYTHING = [PROJECT_CHANGED, PROJECTS_CHANGED, SETTINGS_CHANGED, VOICES_CHANGED, JOURNAL_CHANGED];
 
 function changed(notice: ChangeNotice): void {
+  if (notice.changed === "dictionary") {
+    const { rev, by, pid } = notice;
+    if (pid != null || typeof rev !== "string" || !/^[a-f0-9]{64}$/.test(rev)) return;
+    window.dispatchEvent(new CustomEvent(PROJECT_CHANGED, { detail: { changed: "dictionary", rev, by } }));
+    return;
+  }
+  if (notice.changed === "project") {
+    const { changed, pid, by, rev, deleted, job } = notice;
+    notice = { changed, pid, by, rev, deleted, job };
+  }
   // a job this window started is followed by the window itself; its own list and settings changes it already shows
   if (isMine(notice) && notice.changed !== "project") return;
   for (const name of EVENTS[notice.changed] ?? EVERYTHING) window.dispatchEvent(new CustomEvent(name, { detail: notice }));
@@ -733,8 +746,8 @@ export function startBridge(): void {
       let data: ChangeNotice & { window?: number; id?: string; command?: string; args?: BridgeArgs };
       try {
         data = JSON.parse(message.data);
-      } catch (problem) {
-        console.error("[ERROR] the studio sent the window a message that is not JSON:", message.data, problem);
+      } catch {
+        console.error("[ERROR] invalid window message");
         return;
       }
       if (data.changed) {
@@ -758,6 +771,10 @@ export function startBridge(): void {
       }
       if (ours === null || data.window !== ours || !data.command) return;
       const { id, command } = data;
+      if (command === PRONUNCIATION_REVIEW) {
+        if (streamWindow === ours && data.args && Object.keys(data.args).length === 0) handlers.get(command)?.({});
+        return;
+      }
       const handler = handlers.get(command) ?? (Object.hasOwn(builtIn, command) ? builtIn[command] : undefined);
       if (command === PERFORMANCE_REVIEW) {
         // Delivery and decisions go only over the native editor lease, never window/result.

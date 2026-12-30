@@ -39,6 +39,25 @@ afterAll(() => {
 });
 
 describe("the page's side of the bridge", () => {
+  it("never forwards dictionary payloads or keys into a private author panel", async () => {
+    const stream = FakeStream.last!;
+    await stream.send({ window: 7 });
+    const seen: unknown[] = [];
+    const listener = (event: Event) => seen.push((event as CustomEvent).detail);
+    window.addEventListener(PROJECT_CHANGED, listener);
+    const notice = { changed: "dictionary", rev: "a".repeat(64), by: "window:other" };
+    await stream.send({ ...notice, entries: ["private"] });
+    window.removeEventListener(PROJECT_CHANGED, listener);
+    expect(seen).toEqual([notice]);
+    document.body.innerHTML = '<section data-mcp-secret><button>Allow</button></section>';
+    const button = document.querySelector("button")!;
+    button.focus();
+    const key = vi.fn();
+    button.addEventListener("keydown", key);
+    await stream.send({ window: 7, id: "key", command: "press_key", args: { key: "Enter" } });
+    expect(key).not.toHaveBeenCalled();
+  });
+
   it("answers a command for its window by the command's id, and ignores another window's", async () => {
     const stream = FakeStream.last!;
     expect(stream.url.endsWith("/mcp/window")).toBe(true);

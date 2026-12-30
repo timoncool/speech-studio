@@ -1,5 +1,11 @@
 import type { SpeechProject, UnlinkBody, UnlinkTransport } from "../speech";
 import type { AuthorIpaRequest } from "../ipaAnnotations";
+import type { PronunciationAccess, PronunciationLease } from "../pronunciationRequests";
+
+let pronunciation: PronunciationLease | undefined;
+export function pronunciationLease() {
+  return pronunciation?.current() ? pronunciation : undefined;
+}
 import type { StyleProvider, StyleRequest } from "./roleStyles";
 import type { SceneRequest } from "./sceneTransitions";
 import type { BatchDriver, BatchOperation, BatchBody } from "./batch";
@@ -122,6 +128,8 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   let batchEnabled = false;
   let lineEnabled = false;
   let linePrivateAuditionEnabled = false;
+  let access: PronunciationAccess | undefined;
+  let published: PronunciationLease | undefined;
   const lineListeners = new Set<() => void>();
   const notifyLines = () => { for (const listener of lineListeners) listener(); };
   let pending: PendingTrial | undefined;
@@ -169,6 +177,9 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
     async open(revision: number) {
       if (!current()) throw new Error("acting_window_only");
       const serial = ++discovery;
+      access = undefined;
+      if (published === pronunciation) pronunciation = undefined;
+      published = undefined;
       batchEnabled = false;
       lineEnabled = false;
       linePrivateAuditionEnabled = false;
@@ -189,6 +200,9 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
         throw new Error("acting_window_only");
       }
       const data = response as { pid: string; rev: number; capture: boolean; batchEnabled?: boolean; blocks: { id: string; role_id: string | null }[] };
+      if (data?.pid === pid && data.rev === revision && "pronunciation" in data && typeof data.pronunciation === "function") {
+        access = response as PronunciationAccess;
+      }
       batchEnabled = data?.batchEnabled === true && data.pid === pid && data.rev === revision
         && Number.isSafeInteger(revision) && revision >= 0;
       if (data?.capture === true && data.pid === pid && data.rev === revision && Array.isArray(data.blocks)) {
@@ -284,6 +298,12 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
       if (channel?.pid === pid && channel.revision === revision && channel.current()) channel.project = project;
       const serial = discovery;
       const live = () => current() && opened && serial === discovery && revisionAtOpen === revision && valid();
+      if (access && live()) {
+        const { pronunciation: send, ipa, suggest, stress, localHints } = access;
+        published = { pid, revision, project, pronunciation: send, ipa, suggest, stress, localHints,
+          current: () => live() && Date.now() < expires };
+        pronunciation = published;
+      }
       if (!window.ipc.previewReading || !window.ipc.commitReading || !live()) return;
       const plans = new Map(defaults);
       if (readingUndo?.revision === revision && !plans.has(readingUndo.bid)) {
@@ -472,6 +492,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
       return driver;
     },
     close() {
+      if (published === pronunciation) pronunciation = undefined;
       closed = true;
       notifyLines();
       void release();
