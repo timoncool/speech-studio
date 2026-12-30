@@ -160,12 +160,17 @@ pub(crate) struct Resources {
 }
 
 impl Resources {
+    pub(crate) fn claim_audio(&self) -> Result<PhysicalLease> {
+        PhysicalLease::claim(Some(self.pool.clone()), false)
+    }
+
     pub(crate) fn read(inventory: &LocalInventory, target: &str, ram: Option<u64>) -> Result<Self> {
         let device = target_device(inventory, target).map_err(anyhow::Error::msg)?;
         match inventory.resolve(&device).map_err(|_| anyhow::anyhow!("device_missing"))? {
             LocalDevice::Cuda(card) => {
                 ensure!(card.cuda_build.is_some(), "backend_unavailable");
-                ensure!(card.ordinal == 0, "device_selection_unsupported");
+                crate::engines::hw::cards::child_mask(card.id.as_ref().context("identity_unknown")?)
+                    .map_err(|_| anyhow::anyhow!("visibility_changed"))?;
             }
             LocalDevice::Vulkan(card) => ensure!(card.visible_index == 0, "device_selection_unsupported"),
             _ => {}
@@ -441,11 +446,60 @@ impl Sessions {
 }
 
 impl JobSnapshot {
+    pub(crate) fn audio_stage_binding(&self, stage: &str) -> Result<serde_json::Value> {
+        Ok(models::stage_binding(&self.0.owner.models, stage)?)
+    }
+
+    pub(crate) fn audio_assignment(&self, route: &str) -> Result<Option<&Assignment>> {
+        let plan = self.0.devices.get(route);
+        if let Some(plan) = plan {
+            ensure!(self.0.owner.catalogue().digest() == plan.candidate.digest, "digest_changed");
+            if let Some((key, expected)) = &plan.stage {
+                ensure!(self.audio_stage_binding(key)? == *expected, "selection_changed");
+            }
+        }
+        self.0.owner.access(|live| {
+            if let Some(plan) = plan {
+                plan.check(live)?;
+                ensure!(live.devices.plans.get(route).is_some_and(|p| p.token == plan.token), "selection_changed");
+            } else {
+                ensure!(!live.index.devices.contains_key(route), "not_planned");
+            }
+            Ok(())
+        })?;
+        Ok(plan)
+    }
+
     pub(crate) fn device(&self, route: &str) -> Result<&Assignment> {
         self.0.devices.get(route).context("not_planned")
     }
 
     pub(crate) fn start_device(&self, route: &str, probe: impl FnOnce(&str) -> Result<Resources>) -> Result<DeviceLease> {
+        self.reserve_device(route, |target| {
+            let sample = probe(target)?;
+            if let Some(key @ DeviceKey::Cuda(_)) = &sample.device {
+                let inventory = crate::engines::hw::local_inventory();
+                ensure!(matches!(inventory.resolve(key), Ok(LocalDevice::Cuda(card)) if card.ordinal == 0),
+                    "device_selection_unsupported");
+            }
+            Ok(sample)
+        })
+    }
+
+    pub(crate) fn start_audio_device(&self, route: &str, expected: &DeviceKey,
+        mask: Option<&crate::engines::hw::cards::ChildMask>) -> Result<DeviceLease>
+    {
+        ensure!(matches!(expected, DeviceKey::Cuda(_)) == mask.is_some(), "visibility_changed");
+        self.reserve_device(route, |target| {
+            let inventory = crate::engines::hw::refresh_local_inventory();
+            let ram = crate::engines::hw::snapshot();
+            let sample = Resources::read(&inventory, target, ram.total_ram.checked_sub(ram.used_ram))?;
+            ensure!(sample.device.as_ref() == Some(expected), "device_changed");
+            Ok(sample)
+        })
+    }
+
+    fn reserve_device(&self, route: &str, probe: impl FnOnce(&str) -> Result<Resources>) -> Result<DeviceLease> {
         let plan = self.device(route)?;
         let owner = &self.0.owner;
         let epoch = owner.access(|live| Ok(live.devices.materializations))?;
@@ -482,6 +536,12 @@ pub(crate) struct DeviceLease {
 }
 
 impl DeviceLease {
+    pub(crate) fn confirm_audio(&mut self, target: &str, generation: &str) -> Result<()> {
+        self.confirm(target, generation)?;
+        self.job = None;
+        Ok(())
+    }
+
     pub(crate) fn component(&self) -> &Lease { &self.lease }
     pub(crate) fn assignment(&self) -> &Assignment { &self.assignment }
     pub(crate) fn device(&self) -> Option<&DeviceKey> { self.device.as_ref() }

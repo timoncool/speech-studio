@@ -1,5 +1,5 @@
-//! The studio's audiocpp_server (audio.cpp, through Dub Studio's crate `acpp-server`: `SERVERS`, one process per
-//! build): CrisperWhisper, Parakeet TDT v3 and Nemotron 3.5 recognition, Nemotron 3 Diarization, and Higgs Audio v3
+//! The studio's audiocpp_server (audio.cpp, through Dub Studio's crate `acpp-server`):
+//! CrisperWhisper, Parakeet TDT v3 and Nemotron 3.5 recognition, Nemotron 3 Diarization, and Higgs Audio v3
 //! and Supertonic 3 voicing, with the models on disk now. The same server and
 //! layout as Dub Studio's, so a model of one program serves the other.
 
@@ -14,6 +14,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 pub use speech_engines::acpp::*;
+mod placement;
+#[cfg(test)]
+mod device_tests;
+pub(crate) use placement::{instance_config, open_device, DeviceSession};
 pub(crate) use super::prepared_server::{server_root, server_under_gate};
 
 /// How long a start may take before the server answers `/health` (it loads no model at start).
@@ -111,7 +115,7 @@ fn gates() -> &'static std::sync::Mutex<std::collections::HashMap<String, &'stat
     })
 }
 
-/// The name of a backend's server gate: one process per backend, whatever build (`cuda13`/`cuda12`) started it.
+/// Wire backend name, not a physical device identity.
 pub(crate) fn backend_key(backend: Backend) -> &'static str {
     match backend {
         Backend::Cuda => "cuda",
@@ -343,7 +347,14 @@ pub fn server(repo_root: &Path, models_root: &Path, build: Build, model: &str) -
 pub(crate) fn server_or_cancel(
     repo_root: &Path, models_root: &Path, build: Build, model: &str, stop: Option<&AtomicBool>,
 ) -> Result<Arc<Server>, String> {
-    with_server_gate(build.backend(), stop, |held| server_under_gate(repo_root, models_root, build, model, held))
+    let root = server_root(repo_root, models_root, build, model)?;
+    let snapshot = audio_snapshot(&root)?;
+    let fallback = AtomicBool::new(false);
+    let job = crate::jobs::current();
+    let stop = stop.or_else(|| job.as_ref().and_then(|j| j.probe_stop())).unwrap_or(&fallback);
+    let _held = one_at_a_time_or_cancel(backend_key(build.backend()), stop)?;
+    launch_bound(&root, config(&root, models(models_root), build), build, model, &snapshot, None,
+        Some(&placement::Call::backend(stop)))
 }
 
 fn with_server_gate<T>(
@@ -397,12 +408,18 @@ pub(super) fn open_pinned(
 fn launch(repo: &Path, config: ServerConfig, build: Build, model: &str, snapshot: &JobSnapshot)
     -> Result<Arc<Server>, String>
 {
-    launch_bound(repo, config, build, model, snapshot, None)
+    launch_bound(repo, config, build, model, snapshot, None, None)
 }
 
 fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str, snapshot: &JobSnapshot,
-    profile: Option<&super::profiles::synthesis::Session>) -> Result<Arc<Server>, String>
+    profile: Option<&super::profiles::synthesis::Session>, call: Option<&placement::Call<'_>>) -> Result<Arc<Server>, String>
 {
+    let placement = placement::resolve(&config, model, snapshot, call)?;
+    let build = placement.as_ref().map_or(build, |p| p.build);
+    if placement.is_some() {
+        config.exe = exe(repo, build);
+        config.data_dir = repo.join("logs").join(build.folder());
+    }
     let mut leases = Vec::new();
     if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
         let unit = match build {
@@ -443,11 +460,15 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
     }
     if let Some(profile) = profile {
         let entry = config.models.iter_mut().find(|m| m.id == model).ok_or("model_missing")?;
-        if entry.path != profile.path || model != AUDIO8 || build != profile.build {
+        if entry.path != profile.path || model != AUDIO8 || build.backend() != profile.build.backend() {
             return Err("generation_changed".into());
         }
         *entry = profile.entry();
         profile.verify()?;
+    }
+    if let Some(placement) = placement {
+        validate_config(repo, &config, build, model)?;
+        return placement.start(config, model, snapshot, leases, call);
     }
     let server = shared_or_start(config, model, acpp_server::SERVERS.running(build.backend()),
         Server::config, Server::alive, |config| configured_server(repo, config, build, model))?;
@@ -506,7 +527,7 @@ pub(crate) fn shared_or_start<S>(
     start(requested)
 }
 
-fn configured_server(repo_root: &Path, config: ServerConfig, build: Build, model: &str) -> Result<Arc<Server>, String> {
+fn validate_config(repo_root: &Path, config: &ServerConfig, build: Build, model: &str) -> Result<(), String> {
     if !config.exe.is_file() {
         return Err(t!("acpp-no-server", path = config.exe.display().to_string()));
     }
@@ -519,6 +540,11 @@ fn configured_server(repo_root: &Path, config: ServerConfig, build: Build, model
     if !config.models.iter().any(|m| m.id == model) {
         return Err(t!("acpp-no-model", model = model.to_string()));
     }
+    Ok(())
+}
+
+fn configured_server(repo_root: &Path, config: ServerConfig, build: Build, model: &str) -> Result<Arc<Server>, String> {
+    validate_config(repo_root, &config, build, model)?;
     if tts_host::controlled() && !acpp_server::SERVERS.running(build.backend())
         .is_some_and(|running| running.config() == &config && running.alive())
     {
@@ -578,6 +604,7 @@ fn unload_under_gate(server: &Arc<Server>, ids: &[&str]) -> Result<(), String> {
 
 /// Frees the memory of these models on every running server; their next request loads them again.
 pub fn unload(ids: &[&str]) {
+    placement::unload(ids);
     // The unload is a request to each running server: freeing a model while a phrase streams drops that phrase. Each
     // server is unloaded under its own gate, which is released before the next one is waited for, so an idle card does
     // not sit behind a busy processor.
@@ -679,6 +706,10 @@ pub(crate) fn defer_unload_one(server: Arc<Server>, id: &'static str) {
 }
 
 fn defer_unload_owned(server: Arc<Server>, ids: Vec<impl AsRef<str> + Send + 'static>) {
+    if let Some(address) = placement::address(&server) {
+        placement::defer(address, server, ids);
+        return;
+    }
     let backend = server.config().backend;
     let pid = server.pid();
     let unload = move || {
@@ -739,7 +770,7 @@ impl SpeechServer {
         let held = one_at_a_time_or_cancel(backend_key(profile.build.backend()), cancel)?;
         crate::jobs::check_cancelled()?;
         let server = launch_bound(repo, config(repo, models(library), profile.build), profile.build,
-            AUDIO8, &audio_snapshot(repo)?, Some(profile))?;
+            AUDIO8, &audio_snapshot(repo)?, Some(profile), Some(&placement::Call::backend(cancel)))?;
         if cancel.load(Ordering::SeqCst) { return Err(crate::jobs::CANCELLED.into()); }
         let rate = server.speech_rate(AUDIO8).map_err(|e| localize(&e))?;
         drop(held);
@@ -751,7 +782,8 @@ impl SpeechServer {
         profile: &super::profiles::synthesis::Session) -> Result<Arc<Server>, String>
     {
         self.refresh_with(held, stop, |repo, library, build, model, _| {
-            launch_bound(repo, config(repo, models(library), build), build, model, &audio_snapshot(repo)?, Some(profile))
+            launch_bound(repo, config(repo, models(library), build), build, model, &audio_snapshot(repo)?,
+                Some(profile), Some(&placement::Call::backend(stop)))
         })
     }
 
@@ -2299,13 +2331,18 @@ impl Higgs {
     pub(super) fn load_expected(repo_root: &Path, models_root: &Path, model: Model) -> Result<Higgs, String> {
         let build = model.build();
         let inputs = HiggsInputs::prepare(repo_root, &model)?;
-        let (server, rate) = with_server_gate(build.backend(), None, |held| {
-            let server = open_higgs(repo_root, models_root, &model, held, |repo, config, build, id| {
-                launch(repo, inputs.configure(config, id)?, build, id, &audio_snapshot(repo)?)
+        let (server, rate) = {
+            let snapshot = audio_snapshot(repo_root)?;
+            let job = crate::jobs::current();
+            let fallback = AtomicBool::new(false);
+            let stop = job.as_ref().and_then(|j| j.probe_stop()).unwrap_or(&fallback);
+            let (held, call) = placement::acquire(&config(repo_root, Vec::new(), build), HIGGS, &snapshot, stop)?;
+            let server = open_higgs(repo_root, models_root, &model, &held, |repo, config, build, id| {
+                launch_bound(repo, inputs.configure(config, id)?, build, id, &snapshot, None, Some(&call))
             })?;
             let rate = server.speech_rate(&higgs_id(model.higgs_entry().1)).map_err(|e| localize(&e))?;
-            Ok((server, rate))
-        })?;
+            (server, rate)
+        };
         let connection = SpeechServer {
             repo_root: repo_root.to_owned(),
             models_root: models_root.to_owned(),
@@ -2354,7 +2391,9 @@ impl Higgs {
     pub(super) fn speak(&self, text: &str, reference: Option<&Path>, reference_text: Option<&str>, options: Map<String, Value>, piece: &mut dyn FnMut(&[f32]), aloud: bool, rewind: &dyn Fn(), render: Option<&HiggsRender>, language: Option<&str>) -> Result<Vec<f32>, String> {
         self.cancel.store(false, Ordering::SeqCst);
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
-        let speaking = one_at_a_time_or_cancel(backend_key(self.backend()), &self.cancel)?;
+        let snapshot = audio_snapshot(&self.connection.repo_root)?;
+        let (speaking, call) = placement::acquire(
+            &config(&self.connection.repo_root, Vec::new(), self.connection.build), HIGGS, &snapshot, &self.cancel)?;
         tts_host::admitted()?;
         let reference = reference.map(|r| prepared_reference(&reference_cache(&self.connection.repo_root), r)).transpose()?;
         let req = SpeechRequest {
@@ -2369,13 +2408,13 @@ impl Higgs {
         let standalone = HiggsRender { private_inputs: self.inputs.watch.clone(), ..HiggsRender::default() };
         let operation = render.unwrap_or(&standalone);
         higgs_phrase(speaking, &self.cancel, piece, aloud, rewind, |speaking, first, receive| {
-            let running = if first && render.is_some() {
+            let running = if first && render.is_some() && !call.targeted() {
                 acpp_server::SERVERS.running(self.backend()).filter(|server| server.alive())
             } else {
                 None
             };
             let server = self.connection.refresh_higgs(speaking, &self.cancel, Some(operation), running, |repo, config, build, id| {
-                launch(repo, self.inputs.configure(config, id)?, build, id, &audio_snapshot(repo)?)
+                launch_bound(repo, self.inputs.configure(config, id)?, build, id, &snapshot, None, Some(&call))
             })?;
             if self.cancel.load(Ordering::SeqCst) {
                 return Err(crate::jobs::CANCELLED.into());
