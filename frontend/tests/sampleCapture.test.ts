@@ -3,9 +3,12 @@ import "./support/initialLanguage";
 import { act, createElement } from "react";
 import { expect, it, vi } from "vitest";
 import { mount } from "./support/mounted";
-import { block, take } from "./support/factories";
+import { block, project, take } from "./support/factories";
 import { ActingContext, type ActingScope } from "../src/lib/performance/editor";
-import { connectPerformance, currentWindow, ownerFor } from "../src/lib/performance/transport";
+import { currentWindow, ownerFor } from "../src/lib/performance/transport";
+import { useActingSession } from "../src/lib/performance/session";
+import { connectActing } from "../src/acting-editor";
+import { useStore } from "../src/store";
 import BlockRow, { type BlockActions } from "../src/components/speech/BlockRow";
 
 vi.mock("../src/lib/person", async original => ({
@@ -21,7 +24,28 @@ vi.mock("../src/components/speech/EngineSelect", () => ({ default: () => null })
 
 const click = (el: HTMLElement) => act(async () => { el.click(); });
 const ipc = { open: vi.fn(), close: vi.fn(), unlink: vi.fn(), capture: vi.fn() };
-connectPerformance(ipc, () => true);
+useStore.setState({ stage: "ready", mode: "speech" });
+connectActing({ ...ipc, read: vi.fn(), save: vi.fn() });
+
+it("installs a stable capture grant only for the discovered editor and revokes it on departure", async () => {
+  const installed = { project: project([block("a", "one")]), revision: 4, current: () => true, sending: () => false };
+  ipc.open.mockResolvedValue({ pid: "p", rev: 4, ttl_seconds: 600, capture: true, m1: true, m2: false,
+    roles: [], blocks: [{ id: "a", role_id: null }] });
+  let scope: ActingScope | undefined;
+  function Editor() {
+    scope = useActingSession("p", installed)?.context.scopes.get("a");
+    return null;
+  }
+  const view = await mount(createElement(Editor));
+  const driver = scope?.capture;
+  expect(driver).toBeDefined();
+  await view.rerender(createElement(Editor));
+  expect(scope?.capture).toBe(driver);
+  expect(ipc.capture).not.toHaveBeenCalled();
+  await view.unmount();
+  await expect(driver!.start({ purpose: "style", storage: "session", lang: "en" }, new AbortController().signal))
+    .rejects.toThrow("acting_forbidden");
+});
 async function panel(allowed = true) {
   const ticket = crypto.randomUUID();
   const capture = vi.fn(async (_pid: string, _editor: string, _revision: number, op: string, body: Record<string, unknown>) => {
@@ -50,7 +74,7 @@ async function panel(allowed = true) {
   const view = await mount(ui("p"));
   const control = (name: string) => document.querySelector<HTMLButtonElement>(`[data-sample="${name}"]`)!;
   const opener = view.container.querySelector<HTMLButtonElement>("[data-sample=open]")!;
-  return { ...view, ui, capture, ticket, control, opener, owner };
+  return { ...view, ui, capture, ticket, control, opener, owner, scope };
 }
 
 it("opens without capture and requires consent", async () => {
@@ -164,6 +188,38 @@ it.each(["start", "stop", "confirm"])("releases only the old owner during %s", a
     ticket: view.ticket, request_id: expect.any(String),
   }]]);
   expect(second.control("stop")).not.toBeNull();
+});
+
+it("opens only a confirmed line and never exposes the ticket after owner loss", async () => {
+  const view = await panel();
+  const driver = view.scope.capture!;
+  expect(driver.lineEnabled).toBe(false);
+  await expect(driver.openLine()).rejects.toThrow("acting_forbidden");
+  const recording = await driver.start({ purpose: "line", storage: "session", lang: "en" }, new AbortController().signal);
+  await recording.stop();
+  await expect(recording.saveSample(7, 8, false)).rejects.toThrow("bad_request");
+  expect(driver.lineEnabled).toBe(false);
+  await recording.saveSample(7, 8, true);
+  expect(driver.lineEnabled).toBe(true);
+  expect(await driver.openLine()).toMatchObject({ sample_id: view.ticket, storage: "session", from: 7, to: 8,
+    reading: { id: "a", rev: 1 } });
+  view.owner.close();
+  expect(driver.lineEnabled).toBe(false);
+  await expect(driver.openLine()).rejects.toThrow("acting_forbidden");
+  expect(view.capture.mock.calls.map(call => call[3])).toEqual(["start", "stop", "confirm"]);
+});
+
+it("rejects stale selected text before acquiring the device", async () => {
+  const view = await panel();
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("one"))),
+    value => value.toString(16).padStart(2, "0")).join("");
+  const original = { id: "a", rev: 1, digest };
+  const driver = view.owner.capture("a", null, 4, "one", {
+    original, selected: original, approved: true, preparedDigest: digest, requiresTranslation: false,
+  }, () => true, "other")!;
+  await expect(driver.start({ purpose: "line", storage: "session", lang: "en" }, new AbortController().signal))
+    .rejects.toThrow("acting_forbidden");
+  expect(view.capture).not.toHaveBeenCalled();
 });
 
 it("Escape cancels once and restores focus", async () => {

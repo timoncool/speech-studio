@@ -16,7 +16,7 @@ function projectScopes(pid: string, { project, revision }: Installed, response: 
   const data = response as Discovery;
   const invalid = new Error("acting_response");
   if (!data || data.pid !== pid || data.rev !== revision || data.ttl_seconds !== 600
-    || data.m1 !== true || data.m2 !== false || data.capture !== false
+    || data.m1 !== true || data.m2 !== false || typeof data.capture !== "boolean"
     || !Array.isArray(data.roles) || !Array.isArray(data.blocks)) throw invalid;
   const roles = new Set(data.roles);
   const blocks = new Map(project.chapters.flatMap(chapter => chapter.blocks.map(block => [block.id, block] as const)));
@@ -74,20 +74,25 @@ export function useActingSession(pid: string, installed: Installed | undefined) 
           detail: { changed: "project", pid, rev },
         }));
         const current = () => valid() && installed.current();
-        const { styles = [], bindings } = installed.project.performance ?? {};
+        const { styles = [], bindings, samples } = installed.project.performance ?? {};
         context.style = owner.style(installed.revision, styles, current, refresh);
         const previous = owner.pending();
         const send = owner.audition(installed.revision, current, installed.revision);
-        if (send && context.style) {
+        if ((response as Discovery).capture || (send && context.style)) {
           const byBlock = new Map(bindings?.map(binding => [binding.blockId, binding]));
+          const bySample = new Map(samples?.map(sample => [sample.id, sample]));
           for (const chapter of installed.project.chapters) for (const block of chapter.blocks) {
             const scope = context.scopes.get(block.id);
-            if (!scope?.role || scope.source === "off" || block.hidden || !block.text.trim()) continue;
-            const pending = previous?.block.id === block.id && previous.role === scope.role
-              && previous.block.text === block.text && previous.block.active === block.active ? previous : undefined;
+            if (!scope || block.hidden || !block.text.trim()) continue;
             const binding = byBlock.get(block.id);
             const selected = binding?.reading?.selected;
             const text = selected && installed.project.reading_revisions?.[`${selected.id}@${selected.rev}`];
+            const sample = binding?.sample;
+            scope.capture = owner.capture(block.id, scope.role, installed.revision, block.text, binding?.reading,
+              current, text, refresh, sample?.purpose === "line" ? bySample.get(sample.id) : undefined);
+            if (!scope.role || scope.source === "off" || !send || !context.style) continue;
+            const pending = previous?.block.id === block.id && previous.role === scope.role
+              && previous.block.text === block.text && previous.block.active === block.active ? previous : undefined;
             if (binding?.reading?.approved && binding.languagePlan && text?.trim()) {
               const request = pending ? owner.audition(installed.revision, current, pending.revision) : send;
               if (request) scope.audition = createAudition(pid, pending?.revision ?? installed.revision, pending?.block ?? block,

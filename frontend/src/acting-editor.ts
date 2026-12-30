@@ -8,7 +8,7 @@ export type ActingSnapshot = {
   pending: ActingSettings;
   restart_required: boolean;
 };
-export type ActingAdapter = Pick<PerformanceIPC, "stylePlan" | "audition"> & {
+export type ActingAdapter = Pick<PerformanceIPC, "stylePlan" | "audition" | "capture"> & {
   read(): Promise<ActingSnapshot>;
   save(settings: ActingSettings): Promise<ActingSnapshot>;
   open?(pid: string, editor: string, revision?: number, resume?: boolean): Promise<unknown>;
@@ -63,10 +63,10 @@ export function connectActing(api: ActingAdapter): void {
     read: api.read.bind(api), save: api.save.bind(api),
     open: api.open?.bind(api), close: api.close?.bind(api), unlink: api.unlink?.bind(api),
     restart: api.restart?.bind(api),
-    stylePlan: api.stylePlan?.bind(api), audition: api.audition?.bind(api),
+    stylePlan: api.stylePlan?.bind(api), audition: api.audition?.bind(api), capture: api.capture?.bind(api),
   };
-  const { open, close, unlink, stylePlan, audition } = adapter;
-  if (open && close && unlink) connectPerformance({ open, close, unlink, stylePlan, audition }, speechReady);
+  const { open, close, unlink, stylePlan, audition, capture } = adapter;
+  if (open && close && unlink) connectPerformance({ open, close, unlink, stylePlan, audition, capture }, speechReady);
 }
 
 let restartCheck: (() => boolean) | undefined;

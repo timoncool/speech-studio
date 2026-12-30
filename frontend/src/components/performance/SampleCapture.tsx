@@ -18,8 +18,10 @@ export default function SampleCapture({ pid, block, lang, locked }: {
   const editor = useContext(ActingContext);
   const driver = editor?.scopes.get(block.id)?.capture;
   const [open, setOpen] = useState<CaptureDriver>();
+  if (open && (locked || driver !== open || editor?.pid !== pid || editor?.revision !== open.revision
+    || open.text !== block.text || block.hidden)) setOpen(undefined);
   if (!editor || editor.pid !== pid) return null;
-  if (!driver || driver.pid !== pid || driver.bid !== block.id || driver.revision !== editor.revision
+  if (!driver || block.hidden || driver.pid !== pid || driver.bid !== block.id || driver.revision !== editor.revision
     || driver.text !== block.text) return <p className="text-xs">{t("sample.denied")}</p>;
   return <>
     <button type="button" className={button + " text-xs"} aria-haspopup="dialog" disabled={locked}
@@ -97,7 +99,8 @@ function CaptureDialog({ driver, lang, take, close }: {
       }
     } catch (problem) {
       if (operation !== active.current) {
-        if (!operation.recording) console.error("acting_capture_start_or_cleanup_failed");
+        if (!operation.recording && !(problem instanceof Error && problem.message === "AbortError"))
+          console.error("acting_capture_start_or_cleanup_failed");
         return;
       }
       discard();
@@ -125,7 +128,7 @@ function CaptureDialog({ driver, lang, take, close }: {
           <option value="line" disabled={!driver.lineAllowed}>{t("sample.line")}</option>
         </select>
       </label>
-      {purpose === "line" && <p className="whitespace-pre-wrap">{driver.text}</p>}
+      {purpose === "line" && <p data-mcp-secret="" className="whitespace-pre-wrap">{driver.lineText}</p>}
       <label className="block">{t("sample.storage")}
         <select className="block w-full" data-sample="storage" value={storage} disabled={phase !== "idle"}
           onChange={event => { setPermission(false); setStorage(event.target.value as typeof storage); }}>

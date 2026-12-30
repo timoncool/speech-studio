@@ -4,17 +4,29 @@ import type { StyleProvider, StyleRequest } from "./roleStyles";
 import type { SceneRequest } from "./sceneTransitions";
 import type { AuditionOperation, PendingTrial } from "./managedTake";
 import { checkReply, readingTargets, type Commit, type Draft, type ReadingSession, type ReadingTarget } from "./readingEditor";
-import type { LanguagePlan, Purpose, Reading, Storage } from "./types";
+import type { LanguagePlan, PerformanceSample, Purpose, Reading, Storage, TextRevision } from "./types";
 
 type CaptureAction = "start" | "stop" | "cancel" | "confirm";
 type Retention = Exclude<Storage, "parameters">;
 type Target = { purpose: Purpose; storage: Retention; lang: string };
+export type ConfirmedLine = {
+  sample_id: string; rev: number; storage: Retention; from: number; to: number; reading: TextRevision;
+};
+
+async function textDigest(text: string) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+}
+
 export type CaptureDriver = {
   pid: string;
   bid: string;
   revision: number;
   text: string;
   lineAllowed: boolean;
+  lineText?: string;
+  readonly lineEnabled: boolean;
+  openLine(): Promise<ConfirmedLine>;
   start(target: Target, signal: AbortSignal): Promise<{
     stop(): Promise<number>;
     saveSample(from: number, to: number, consent: boolean): Promise<void>;
@@ -186,27 +198,49 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
       return window.ipc.commitReading(pid, editor, bid, body);
     },
     capture(bid: string, role: string | null, revision: number, text: string, reading: Reading | undefined,
-      valid: () => boolean): CaptureDriver | undefined {
+      valid: () => boolean, selectedText?: string, refresh?: (revision: number) => void,
+      saved?: PerformanceSample): CaptureDriver | undefined {
       const lease = grant;
       const send = window.ipc.capture?.bind(window.ipc);
       if (!send || !lease || lease.revision !== revision || lease.blocks.get(bid) !== role || !current()) return;
-      const lineAllowed = !!text.trim() && (!reading || reading.approved);
+      const lineText = reading ? selectedText : text;
+      const lineAllowed = !!lineText?.trim() && (!reading || reading.approved);
+      let published = false;
+      const live = () => current() && opened && grant === lease && !published && Date.now() < expires && valid();
+      let line: ConfirmedLine | undefined;
+      if (saved?.purpose === "line" && saved.consent && saved.storage === "project" && saved.availability === "available"
+        && saved.reading && reading && saved.reading.id === reading.selected.id && saved.reading.rev === reading.selected.rev
+        && saved.reading.digest === reading.selected.digest && saved.audio.from >= 0 && saved.audio.from < saved.audio.to) {
+        line = { sample_id: saved.id, rev: saved.rev, storage: saved.storage, from: saved.audio.from,
+          to: saved.audio.to, reading: { ...saved.reading } };
+      }
+      const sourceForLine = async () => {
+        if (!lineAllowed || !lineText) throw Error("acting_forbidden");
+        const digest = await textDigest(text);
+        if (reading && (reading.original.id !== bid || reading.original.digest !== digest
+          || reading.selected.digest !== await textDigest(lineText))) throw Error("acting_forbidden");
+        const source = reading ? reading.selected : { id: bid, rev: 1, digest };
+        return { id: source.id, rev: source.rev, digest: source.digest };
+      };
       return {
-        pid, bid, revision, text, lineAllowed,
+        pid, bid, revision, text, lineAllowed, lineText,
+        get lineEnabled() { return lineAllowed && !!line && live(); },
+        async openLine() {
+          const confirmed = line;
+          if (!confirmed || !live()) throw Error("acting_forbidden");
+          const source = await sourceForLine();
+          if (!live() || confirmed !== line || confirmed.reading.id !== source.id
+            || confirmed.reading.rev !== source.rev || confirmed.reading.digest !== source.digest) throw Error("stale_source");
+          return { ...confirmed, reading: source };
+        },
         async start({ purpose, storage, lang }, signal) {
           const check = () => {
-            if (!current() || !opened || grant !== lease || signal.aborted || !valid()) throw new Error("acting_forbidden");
+            if (!live() || signal.aborted) throw new Error("acting_forbidden");
           };
           check();
-          let selected;
-          if (purpose === "line") {
-            if (!lineAllowed) throw new Error("acting_forbidden");
-            const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-            const digest = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
-            if (reading && (reading.original.id !== bid || reading.original.digest !== digest)) throw new Error("acting_forbidden");
-            const source = reading ? reading.selected : { id: bid, rev: 1, digest };
-            selected = { id: source.id, rev: source.rev, digest: source.digest };
-          }
+          if ((purpose !== "line" && purpose !== "style") || (storage !== "session" && storage !== "project")
+            || !/^[a-zA-Z0-9-]{1,35}$/.test(lang)) throw Error("bad_request");
+          const selected = purpose === "line" ? await sourceForLine() : undefined;
           check();
           const reply = await send(pid, editor, revision, "start", {
             request_id: crypto.randomUUID(), block_id: bid, role_id: role, purpose, storage, sample_lang: lang,
@@ -215,6 +249,11 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
           const ticket = reply?.ticket;
           if (typeof ticket !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(ticket)) throw new Error("acting_response");
           const control = () => ({ request_id: crypto.randomUUID(), ticket });
+          if (!live() || signal.aborted) {
+            const result = await send(pid, editor, revision, "cancel", control()) as { cancelled: boolean };
+            if (result?.cancelled !== true) throw Error("acting_response");
+            throw Error(signal.aborted ? "AbortError" : "acting_forbidden");
+          }
           let phase: "recording" | "pending" | "draft" | "released" = "recording";
           let frames = 0;
           return {
@@ -246,6 +285,12 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
               }) as { sample_id: string; storage: Storage };
               if (result?.sample_id !== ticket || result.storage !== storage) throw new Error("acting_response");
               phase = "released";
+              if (storage === "project") {
+                published = true;
+                refresh?.(revision + 1);
+              } else if (selected && live() && !signal.aborted) {
+                line = { sample_id: ticket, rev: 1, storage, from, to, reading: selected };
+              }
             },
           };
         },
