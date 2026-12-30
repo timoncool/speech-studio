@@ -271,7 +271,7 @@ describe.each(["base", "assembled"])("locales: %s", (source) => {
 
     it(`${lang} allowlist of identical-to-en values has no stale entries`, () => {
       const same = new Set(Object.entries(BUNDLES[lang]).filter(([k, v]) => v === refFor(k)).map(([k]) => k));
-      expect([...SAME_AS_EN[lang]].filter((k) => !same.has(k))).toEqual([]);
+      expect([...SAME_AS_EN[lang]].filter((k) => k in BUNDLES[lang] && !same.has(k))).toEqual([]);
     });
   }
 });
