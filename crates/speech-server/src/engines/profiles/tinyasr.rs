@@ -4,6 +4,12 @@ use crate::app::component_sessions::{tinyasr as pack, Lease};
 use crate::engines::tinyasr::{File10, FILE_LANGUAGES};
 use serde_json::Value;
 use std::sync::Arc;
+use std::sync::mpsc;
+use super::slots::{LiveFrame, LiveResult};
+use crate::engines::tinyasr::{self, LiveDecoder, LiveEvent};
+
+#[cfg(test)]
+mod live_tests;
 
 pub(super) fn register() -> Vec<slots::Registration> {
     vec![slots::Registration {
@@ -19,7 +25,223 @@ pub(super) fn register() -> Vec<slots::Registration> {
         abi: "10",
         verify,
         handler: slots::Handler::Asr(plan),
+    }, slots::Registration {
+        route: slots::Route {
+            engine: "tinyasr",
+            family: "tinyasr",
+            model: pack::FILE_MODEL,
+            task: "asr",
+            mode: acpp_server::Mode::Streaming,
+        },
+        unit: slots::Unit::Unpackaged,
+        protocol: "tinyasr",
+        abi: "10",
+        verify: verify_live,
+        handler: slots::Handler::Live(plan_live),
     }]
+}
+
+fn verify_live(row: &Value) -> Check<()> {
+    tinyasr::live_decoder()?;
+    verify(row)
+}
+
+#[derive(Default)]
+struct Hypothesis {
+    committed: Vec<String>,
+    sealed: usize,
+    partial: String,
+}
+
+impl Hypothesis {
+    fn apply(&mut self, events: Vec<LiveEvent>, markup: bool) -> Check<()> {
+        for event in events {
+            match event {
+                LiveEvent::Partial { open, tail } => {
+                    self.partial = [open, tail].join(" ").trim().to_owned();
+                }
+                LiveEvent::Commit { first, words } => {
+                    let prior = self.committed.get(first..).ok_or("invalid_commit")?;
+                    let overlap = prior.len().min(words.len());
+                    if prior[..overlap] != words[..overlap] || words.iter().any(|w| w.trim().is_empty()) {
+                        return Err("invalid_commit");
+                    }
+                    if overlap < words.len() {
+                        self.committed.extend(words.into_iter().skip(overlap));
+                        self.partial.clear();
+                    }
+                }
+                LiveEvent::Replace(words) => {
+                    if !markup { return Err("unsupported_markup"); }
+                    // A correction must never move words across a voice-gate decision.
+                    if !words.starts_with(&self.committed[..self.sealed])
+                        || words.iter().any(|w| w.trim().is_empty()) {
+                        return Err("invalid_replacement");
+                    }
+                    self.committed = words;
+                    self.partial.clear();
+                }
+                LiveEvent::Eou => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn text(&mut self, seal: bool) -> String {
+        let mut text = self.committed[self.sealed..].join(" ");
+        if seal {
+            self.sealed = self.committed.len();
+            self.partial.clear();
+        } else if !self.partial.is_empty() {
+            if !text.is_empty() { text.push(' '); }
+            text.push_str(&self.partial);
+        }
+        text
+    }
+}
+
+trait Stream {
+    fn push(&mut self, pcm: &[f32]) -> Result<Vec<Value>, String>;
+    fn finish(self) -> Result<Vec<Value>, String>;
+}
+
+impl Stream for tinyasr::Recognition<'_> {
+    fn push(&mut self, pcm: &[f32]) -> Result<Vec<Value>, String> {
+        self.push_mono_16khz(pcm)
+    }
+    fn finish(self) -> Result<Vec<Value>, String> {
+        self.finish()
+    }
+}
+
+type Message = (LiveFrame, mpsc::Sender<Check<String>>);
+
+// The native session borrows its runtime. Both stay on the same thread, including on reset.
+struct Streaming {
+    sender: Option<mpsc::Sender<Message>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+fn plan_live(profile: &ProfileSnapshot, cancelled: Cancel<'_>) -> Check<Box<dyn slots::Session<slots::Live>>> {
+    if cancelled() { return Err("cancelled"); }
+    let decoder = tinyasr::live_decoder()?;
+    let release = profile.binding[0].as_str().ok_or("missing_release")?.to_owned();
+    let generation = profile.binding[3].as_str().ok_or("identity_unknown")?;
+    let lease = approved_lease(&release, generation)?;
+    let (ready, opened) = mpsc::channel();
+    let session = Streaming::start(move |receiver| {
+        let mut runtime = match pack::open_file_model(&lease, &release) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                tracing::error!("TinyASR Live: {error:#}");
+                if ready.send(Err("unavailable")).is_err() {
+                    tracing::debug!("TinyASR Live request closed during load");
+                }
+                return;
+            }
+        };
+        if ready.send(Ok(())).is_err() { return; }
+        let model = &mut runtime;
+        serve(receiver, decoder, move |lang| model.session(lang).map_err(native_failure));
+    })?;
+    opened.recv().map_err(|_| "worker_failed")??;
+    if cancelled() { return Err("cancelled"); }
+    Ok(Box::new(session))
+}
+
+fn native_failure(error: String) -> &'static str {
+    tracing::error!("TinyASR Live: {error}");
+    "recognition_failed"
+}
+
+fn serve<S: Stream>(receiver: mpsc::Receiver<Message>, decoder: LiveDecoder,
+    open: impl FnOnce(&str) -> Check<S>) {
+    let mut hypothesis = Hypothesis::default();
+    let mut turn = 0u64..0u64;
+    let mut open = Some(open);
+    let mut active: Option<(String, S)> = None;
+    for (frame, reply) in receiver {
+        let terminal = matches!(frame, LiveFrame::Flush);
+        let result = (|| {
+            match frame {
+                LiveFrame::Recognize { lang, pcm16k } => {
+                    tinyasr::live_language(&lang)?;
+                    if active.as_ref().is_some_and(|(current, _)| current != &lang) {
+                        return Err("language_changed");
+                    }
+                    // An empty frame seals a Live turn without flushing the native stream.
+                    if pcm16k.is_empty() {
+                        turn.start = turn.end;
+                        return Ok(hypothesis.text(true));
+                    }
+                    if pcm16k.len() > 16_000 || !pcm16k.iter().all(|x| (-1.0..=1.0).contains(x)) {
+                        return Err("invalid_frame");
+                    }
+                    if let Some(start) = open.take() {
+                        let stream = start(&lang)?;
+                        active = Some((lang, stream));
+                    }
+                    let (_, stream) = active.as_mut().ok_or("session_closed")?;
+                    let raw = stream.push(&pcm16k).map_err(native_failure)?;
+                    turn.end += pcm16k.len() as u64;
+                    hypothesis.apply((decoder.decode)(raw, turn.clone())?, decoder.markup)?;
+                    Ok(hypothesis.text(false))
+                }
+                LiveFrame::Flush => {
+                    if let Some((_, stream)) = active.take() {
+                        let raw = stream.finish().map_err(native_failure)?;
+                        hypothesis.apply((decoder.decode)(raw, turn.clone())?, decoder.markup)?;
+                    }
+                    Ok(hypothesis.text(true))
+                }
+                _ => Err("invalid_frame"),
+            }
+        })();
+        let done = terminal || result.is_err();
+        if reply.send(result).is_err() || done { break; }
+    }
+}
+
+impl Streaming {
+    fn start(run: impl FnOnce(mpsc::Receiver<Message>) + Send + 'static) -> Check<Self> {
+        let (sender, receiver) = mpsc::channel();
+        let worker = std::thread::Builder::new().spawn(move || run(receiver))
+            .map_err(|_| "worker_unavailable")?;
+        Ok(Self { sender: Some(sender), worker: Some(worker) })
+    }
+
+    fn close(&mut self) -> Check<()> {
+        self.sender.take();
+        if let Some(worker) = self.worker.take() {
+            worker.join().map_err(|_| "worker_failed")?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Streaming {
+    fn drop(&mut self) {
+        if let Err(reason) = self.close() {
+            tracing::error!("TinyASR Live: {reason}");
+        }
+    }
+}
+
+impl slots::Session<slots::Live> for Streaming {
+    fn process(&mut self, frame: LiveFrame, cancelled: Cancel<'_>) -> Check<LiveResult> {
+        if matches!(frame, LiveFrame::Reset) || cancelled() {
+            self.close()?;
+            return if matches!(frame, LiveFrame::Reset) { Ok(LiveResult::Done) } else { Err("cancelled") };
+        }
+        let terminal = matches!(frame, LiveFrame::Flush);
+        let (reply, answer) = mpsc::channel();
+        self.sender.as_ref().ok_or("session_closed")?.send((frame, reply)).map_err(|_| "session_closed")?;
+        let result = answer.recv().map_err(|_| "worker_failed")?;
+        let interrupted = cancelled();
+        if interrupted || terminal || result.is_err() { self.close()?; }
+        if interrupted { return Err("cancelled"); }
+        result.map(|text| LiveResult::Text(text, Vec::new()))
+    }
 }
 
 fn verify(row: &Value) -> Check<()> {
@@ -126,7 +348,7 @@ mod tests {
         let selection: ProfileSelection = serde_json::from_value(json!({"route_id":row["route_id"]})).unwrap();
         assert!(selection.checked(None).is_ok());
         assert!(matches!(slots::resolve::<Asr>("tinyasr", &routes, &selection, None), Err("missing_release")));
-        assert!(slots::resolve::<slots::Live>("tinyasr", &routes, &selection, None).unwrap().is_none());
+        assert!(matches!(slots::resolve::<slots::Live>("tinyasr", &routes, &selection, None), Err("missing_release")));
 
         let row = &mut routes[0];
         for key in ["installed", "available", "running", "usable"] { row[key] = true.into(); }

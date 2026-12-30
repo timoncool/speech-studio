@@ -38,8 +38,12 @@ struct StageSession {
 
 impl StageSession {
     fn process(&self, frame: LiveFrame, stop: &LiveStop) -> Result<LiveResult, String> {
-        let invalidated = || self.cancelled.load(Ordering::Acquire) || stop.switched();
         let draining = matches!(&frame, LiveFrame::Flush | LiveFrame::OpenGiga { .. });
+        self.process_frame(frame, stop, draining)
+    }
+
+    fn process_frame(&self, frame: LiveFrame, stop: &LiveStop, draining: bool) -> Result<LiveResult, String> {
+        let invalidated = || self.cancelled.load(Ordering::Acquire) || stop.switched();
         let cancelled = || invalidated() || (!draining && stop.stopped.load(Ordering::Acquire));
         if invalidated() { return Err(crate::jobs::CANCELLED.into()); }
         let mut session = self.session.try_lock().map_err(|_| "busy")?;
@@ -372,8 +376,15 @@ pub fn switch(repo_root: &Path, models_root: &Path, engine: &str) -> Result<Stri
 }
 
 fn stage(row: &Value) -> Value {
-    json!({"route_id":row["route_id"], "generation":row["generation"], "model":row["model"],
-        "engine":row["engine"], "backend":row["planned_backend"], "reason":row["reason"]})
+    let mut stage = json!({"route_id":row["route_id"], "generation":row["generation"], "model":row["model"],
+        "engine":row["engine"], "backend":row["planned_backend"], "reason":row["reason"]});
+    if row["engine"] == "tinyasr" {
+        for key in ["release_id", "requested_backend", "requested_device", "actual_device",
+            "requestedTargetId", "plannedTargetId", "runningTargetId", "revision"] {
+            stage[key] = row[key].clone();
+        }
+    }
+    stage
 }
 
 pub(crate) fn validate_profile(root: &Path, models: &Path, lang: &str, profile: &LiveProfile,
@@ -401,6 +412,10 @@ pub(crate) fn validate_profile(root: &Path, models: &Path, lang: &str, profile: 
         }
     }
     let Some(id) = profile.asr.as_deref() else { return Ok(None) };
+    if crate::engines::profiles::route_id(&crate::engines::tinyasr::live_candidate()) == id {
+        crate::engines::tinyasr::live_language(lang)?;
+        crate::engines::tinyasr::live_decoder()?;
+    }
     let (row, snapshot, _) = profile.handler(routes, id, "asr")?;
     if row["engine"] != "audio.cpp" || row["family"] != "gigaam_asr"
         || (row["profile_stage"] == "live" && row["profile_slug"] != "delta_giga_asr") {
@@ -443,7 +458,7 @@ pub(crate) fn configure(root: &Path, models: &Path, pid: Option<&str>, expected:
     }).flatten().ok_or_else(|| t!("listen-live-not-running"))?;
     if expected.is_some_and(|v| v != generation) { return Err("generation_changed".into()); }
     let _change = Change::reserve(&previous, generation)?;
-    if engine.is_some() && binding.asr_route.is_some()
+    if engine.is_some() && binding.asr_route.as_ref().is_some_and(|r| r["engine"] != "tinyasr")
         && binding.backend != crate::engines::models::stage_backend(models, "asr_backend") {
         return Err("backend_conflict".into());
     }
@@ -548,7 +563,12 @@ pub(crate) fn configure(root: &Path, models: &Path, pid: Option<&str>, expected:
             let row = route.as_ref().ok_or("route_missing")?;
             binding.model = row["model"].as_str().ok_or("unsupported_model")?.into();
             binding.label = binding.model.clone();
-            binding.backend = backend.into();
+            if row["engine"] == "tinyasr" {
+                binding.engine = "tinyasr";
+                binding.backend = "cpu".into();
+            } else {
+                binding.backend = backend.into();
+            }
             binding.recognizer = Some(session);
             None
         } else {
@@ -687,6 +707,10 @@ fn run(repo_root: &Path, models_root: &Path, lang: &str, stop: Arc<LiveStop>) ->
                 if !Arc::ptr_eq(&l.stop, &stop) || stop.switched() { return None; }
                 crate::voices::record::tap(None);
                 l.error = Some(e);
+                if l.worker.as_ref().is_some_and(|w| w.binding.engine == "tinyasr") {
+                    l.partial = None;
+                    l.draft = None;
+                }
                 l.worker.take()
             });
             JOINED.notify_all();
@@ -1141,6 +1165,7 @@ pub fn finish() -> Result<Vec<Heard>, String> {
 /// ended with it.
 enum PhraseStream {
     Profile(Arc<StageSession>, String, Arc<LiveStop>),
+    TinyAsr(Arc<StageSession>, String, Arc<LiveStop>),
     Tcpp(dub_asr::tcpp::TcppStream),
     Server(ServerStream<GigaAm>),
 }
@@ -1280,12 +1305,13 @@ impl PhraseStream {
     /// Gives the phrase's next samples (16 kHz); answers what it says so far and the speech segments closed so far
     /// (seconds from the start of the phrase, empty for Nemotron in transcribe.cpp).
     fn feed(&mut self, pcm: &[f32], stop: &LiveStop) -> Result<StreamText, String> {
+        let drain = matches!(self, PhraseStream::TinyAsr(..));
         match self {
-            PhraseStream::Profile(session, lang, _) => {
+            PhraseStream::Profile(session, lang, _) | PhraseStream::TinyAsr(session, lang, _) => {
                 let mut text = (String::new(), Vec::new());
                 for frame in pcm.chunks(16_000) {
                     if !frame.iter().all(|x| x.is_finite()) { return Err("invalid_frame".into()); }
-                    match session.process(LiveFrame::Recognize { pcm16k: frame.to_vec(), lang: lang.clone() }, stop)? {
+                    match session.process_frame(LiveFrame::Recognize { pcm16k: frame.to_vec(), lang: lang.clone() }, stop, drain)? {
                         LiveResult::Text(part, spans) if spans.iter().all(|&(a, z)| a >= 0.0 && a <= z && z.is_finite()) =>
                             text = (part, spans),
                         _ => return Err("invalid_frame".into()),
@@ -1301,7 +1327,7 @@ impl PhraseStream {
     /// Ends the phrase: its whole text, and the stream ready for the next one.
     fn finish(&mut self) -> Result<String, String> {
         match self {
-            PhraseStream::Profile(session, _, stop) => match session.process(LiveFrame::Flush, stop)? {
+            PhraseStream::Profile(session, _, stop) | PhraseStream::TinyAsr(session, _, stop) => match session.process(LiveFrame::Flush, stop)? {
                 LiveResult::Text(text, _) => Ok(text),
                 _ => Err("invalid_frame".into()),
             },
@@ -1350,14 +1376,21 @@ fn listen(
     // under Auto the stream opens once the language of the first speech is heard (Nemotron told none loses its first
     // word); until then nothing is shown of the phrase
     let giga_profile = devices.stream.as_ref().is_some_and(ServerPlan::has_giga_profile);
+    let mut first_words_ms = None;
+    let mut finished = false;
     let mut stream = match &streaming {
         _ if choice.is_none() => {
-            let session = with(|l| l.worker.as_ref()?.binding.recognizer.clone()).flatten().ok_or("missing_contract")?;
-            Some(PhraseStream::Profile(session, lang.into(), stop.clone()))
+            let (session, tiny) = with(|l| {
+                let binding = &l.worker.as_ref()?.binding;
+                Some((binding.recognizer.clone()?, binding.asr_route.as_ref().is_some_and(|r| r["engine"] == "tinyasr")))
+            }).flatten().ok_or("missing_contract")?;
+            Some(if tiny { PhraseStream::TinyAsr(session, lang.into(), stop.clone()) }
+                else { PhraseStream::Profile(session, lang.into(), stop.clone()) })
         }
         Some(_) if giga_profile || !lang.is_empty() => Some(open_stream(lang)?),
         _ => None,
     };
+    let tiny = matches!(stream, Some(PhraseStream::TinyAsr(..)));
     // samples of `audio` the stream already has
     let mut streamed = 0usize;
     let mut asr = choice.filter(|_| !giga_profile && (devices.stream.is_none() || lang.is_empty())).map(|choice|
@@ -1468,6 +1501,8 @@ fn listen(
         match from.recv_timeout(Duration::from_millis(300)) {
             Ok(chunk) => append(take(chunk), delay, pending, guarded, awaiting_cleanup)?,
             Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) if tiny && !stop.stopped.load(Ordering::Acquire) =>
+                return Err("disconnected".into()),
             Err(RecvTimeoutError::Disconnected) => ended = true,
         }
         while !stop.switched() && (stop.stopped.load(Ordering::Acquire) || pending.len() < rate().max(1) as usize * 21) {
@@ -1594,9 +1629,15 @@ fn listen(
             let draft = secs - last >= DRAFT_SECS && *drafted != Some(last);
             let show = |text, segments| publish_partial(stop, offset + a, text, segments, draft);
             if let Some(s) = stream.as_mut() {
+                if tiny && streamed >= audio.len() { continue; }
                 let (so_far, segments) = s.feed(&audio[streamed.max(from_a).min(audio.len())..], stop)?;
                 streamed = audio.len();
-                show(so_far, segments);
+                if tiny && !so_far.is_empty() && first_words_ms.is_none() {
+                    first_words_ms = heard_at(offset + first).map(|at| at.elapsed().as_millis() as u64);
+                }
+                if !tiny || !crate::voice_gate::is_armed() {
+                    show(so_far, segments);
+                }
             } else if draft || (secs - interim_at >= INTERIM_SECS && last - first >= INTERIM_SECS) {
                 interim_at = secs;
                 let (so_far, _) = hear(&audio[from_a..])?;
@@ -1613,8 +1654,19 @@ fn listen(
         let (text, words) = match stream.as_mut() {
             Some(s) => {
                 s.feed(&audio[streamed.max(from_a).min(to_z)..to_z], stop)?;
-                streamed = 0;
-                (s.finish()?, Vec::new())
+                // TinyASR keeps the samples past a retroactive cut in its native context.
+                streamed = if tiny { streamed.saturating_sub(to_z) } else { 0 };
+                let text = if tiny && !ended {
+                    let PhraseStream::TinyAsr(session, lang, _) = s else { return Err("missing_contract".into()) };
+                    match session.process_frame(LiveFrame::Recognize { pcm16k: Vec::new(), lang: lang.clone() }, stop, true)? {
+                        LiveResult::Text(text, _) => text,
+                        _ => return Err("invalid_frame".into()),
+                    }
+                } else {
+                    finished = ended;
+                    s.finish()?
+                };
+                (text, Vec::new())
             }
             None => hear(&audio[from_a..to_z])?,
         };
@@ -1628,10 +1680,19 @@ fn listen(
         let recognise_ms = recognising.elapsed().as_millis() as u64;
         // from the end of the person's speech to the text: the pause that ends a phrase, then recognising it
         let after_speech_ms = ((secs - last).max(0.0) * 1000.0) as u64 + recognise_ms;
-        crate::app::note("asr", json!({
+        let mut metrics = json!({
             "engine": label, "lang": if lang.is_empty() { "auto" } else { lang }, "speech_secs": ((z - a) * 100.0).round() / 100.0,
             "recognise_ms": recognise_ms, "after_speech_ms": after_speech_ms, "words": text.split_whitespace().count(),
-        }));
+        });
+        if tiny {
+            if first_words_ms.is_none() && !text.is_empty() {
+                first_words_ms = heard_at(offset + first).map(|at| at.elapsed().as_millis() as u64);
+            }
+            metrics["first_words_ms"] = json!(first_words_ms.take());
+            metrics["full_context_ms"] = Value::Null;
+            metrics["full_context_reason"] = "streaming_only".into();
+        }
+        crate::app::note("asr", metrics);
         if !text.is_empty() {
             let line = (((offset + a) * 100.0).round() / 100.0, ((offset + z) * 100.0).round() / 100.0, text);
             // under an armed voice gate, judge whether this phrase reaches the agent (owner's voice and, if a wake
@@ -1671,6 +1732,9 @@ fn listen(
         idle = true;
         speech_started = false;
         next_refresh = std::time::Instant::now();
+    }
+    if tiny && !finished {
+        stream.as_mut().ok_or("missing_contract")?.finish()?;
     }
     if let Some((detector, giga)) = with(|l| {
         let binding = &l.worker.as_ref()?.binding;

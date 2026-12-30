@@ -26,6 +26,46 @@ pub(crate) fn file_contract_verified() -> bool {
     VERIFIED_RESOLVER.is_some()
 }
 
+// Normalized by the pinned event decoder, not a declaration of the native JSON layout.
+pub(crate) enum LiveEvent {
+    Partial { open: String, tail: String },
+    Commit { first: usize, words: Vec<String> },
+    Replace(Vec<String>),
+    Eou,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LiveDecoder {
+    // Newly emitted words must belong to this turn's sample range, not a previous speaker.
+    pub decode: fn(Vec<Value>, std::ops::Range<u64>) -> Result<Vec<LiveEvent>, &'static str>,
+    pub markup: bool,
+}
+
+const VERIFIED_EVENTS: Option<LiveDecoder> = None;
+
+pub(crate) fn live_decoder() -> Result<LiveDecoder, &'static str> {
+    VERIFIED_RESOLVER.and(VERIFIED_EVENTS).ok_or("live_resolver_unverified")
+}
+
+pub(crate) fn live_candidate() -> Value {
+    let mut row = crate::components::capabilities::route("tinyasr", "tinyasr",
+        crate::app::component_sessions::tinyasr::FILE_MODEL, "asr", acpp_server::Mode::Streaming, false);
+    row["languages"] = serde_json::json!(FILE_LANGUAGES);
+    row["planned_backend"] = "cpu".into();
+    let reason = live_decoder().err().unwrap_or("probe_required");
+    row["reason"] = reason.into();
+    row["live_reason"] = reason.into();
+    row["live_stage"] = Value::Null;
+    row
+}
+
+pub(crate) fn live_language(language: &str) -> Result<(), &'static str> {
+    match language {
+        "ru" | "en" | "uk" => Ok(()),
+        _ => Err("unsupported_language"),
+    }
+}
+
 // Rust side of the resolver: no assumptions about C event layout or pointer ownership.
 type OpenFile = for<'a> fn(&'a mut Runtime, &str) -> Result<Box<dyn File10 + 'a>, &'static str>;
 
