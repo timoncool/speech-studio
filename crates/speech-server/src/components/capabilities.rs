@@ -10,35 +10,40 @@ pub(crate) mod targets;
 #[cfg(test)]
 mod tests;
 
-// Source specifications (audio.cpp 26fecbb9, transcribe.cpp 490110a7), not installation records.
+// Source inventory, not installation records: audio.cpp e222e264 (189 JSON model_specs plus the
+// two natively registered Speech analysis families in CMakeLists.txt), transcribe.cpp 490110a7.
 const AUDIO: &[&str] = &[
-    "ace_music", "ace_step", "apollo", "ast_audioset", "audio8_asr", "audio8_tts", "audio_flamingo",
-    "audiosr", "auk", "beat_this", "breeze_tts", "bs_roformer", "builtin_audio_utils", "canary_asr",
-    "ced", "chatterbox", "chatterbox_turbo", "chotu_tts", "citrinet_asr", "cohere_asr", "cohere_asr2",
-    "confucius4_r2t2", "confucius4_tts", "controlfoley", "cosyvoice3", "crisperwhisper", "dbs",
-    "deformer", "dettato", "dialogue_sidon2", "ditto", "dots_tts", "dramabox", "echo_tts", "edda_asr",
-    "f5_tts", "firered_audio", "firered_vad", "fireredtts3", "fish_atd", "fish_audio", "fish_drama3",
+    "ace_music", "ace_step", "amphionlive_9b_fp8", "apollo", "ast_audioset", "audio8_asr",
+    "audio8_tts", "audio_flamingo", "audiosr", "auk", "beat_this", "breeze_tts", "bs_roformer",
+    "builtin_audio_utils", "canary_asr", "ced", "chatterbox", "chatterbox_turbo", "chotu_tts",
+    "citrinet_asr", "cohere_asr", "cohere_asr2", "confucius4_r2t2", "confucius4_tts",
+    "controlfoley", "cosyvoice3", "crisperwhisper", "dbs", "deformer", "dettato",
+    "dialogue_sidon2", "ditto", "dots_tts", "dramabox", "echo_tts", "edda_asr", "f5_tts",
+    "firered_audio", "firered_vad", "fireredtts3", "fish_atd", "fish_audio", "fish_drama3",
     "fish_realtime", "fluid_speech", "foundation_1", "fun_asr_nano", "gigaam_asr", "gigaam_vad",
-    "gigaedge_tts", "glm_tts", "gradium_phonon", "granite5asr", "granite_speech5", "haas_asr", "haru",
-    "heartmula", "higgs_audio_stt", "higgs_audio_tts", "htdemucs", "htdemucs_6stems", "hviske_asr",
-    "hviske_asr_v6", "index_echo", "index_tts2", "inflect_v2", "irodori_tts", "irodori_tts_v5",
-    "kale_tts", "kitten_tts", "kitten_tts2", "kokoro_tts", "kroko_asr", "kugelaudio", "latentsync",
-    "lfm2_audio", "lfm3_audio", "lfm_d1_omni", "libra_tts", "liveavatar", "longcat_audiodit2", "m5_tts",
-    "magenta_realtime_2", "magenta_realtime_3", "magpie_tts", "maya1", "meanvc2", "mel_band_roformer",
-    "micro_wake_word", "midashenglm_gen", "ming3_audio", "ming3_tts", "minimax_h3", "minimax_music3",
-    "miocodec", "miotts", "mira_tts", "mms_forced_aligner", "moonshine_asr", "moss_soundeffect",
-    "moss_transcribe_diarize", "moss_tts_local", "moss_tts_nano", "moss_tts_v15", "moss_ttsd",
-    "moss_voicegen", "mossformer2", "mulacover", "muscriptor", "nemo_conformer_ctc", "nemotron_3_diar",
-    "nemotron_asr", "nemotron_transcribe", "neutts", "neutts_mini", "niagara_asr", "omnivoice",
-    "open_wake_word", "outetts", "overtone", "owsm", "owsm_ctc", "parakeet_tdt", "personaplex",
-    "phonon2_asr", "piper_tts", "plapre", "pocket_tts", "pocket_tts_small", "pulsevad", "qwen3_asr",
-    "qwen3_forced_aligner", "qwen3_tts", "qwen_audio_jev", "realtime_reuse", "redimnet", "reuse",
-    "reverb", "rosvot", "rvc", "sam_audio", "samsone", "sanotts", "seed_vc", "sense_asr", "sheetsage2",
-    "sherpa_kws", "sidon", "smart_turn", "soprano_tts", "sopro_tts", "sortformer_diar",
-    "sortformer_diar_v2", "soulx_flashhead", "soulx_singer", "stable_audio", "supertonic", "talkinghead",
-    "tf_gridnet", "tiny_voca", "tone_color_vc", "underdog_bark3", "universr", "vevo2", "vibeasr",
-    "vibevoice", "vibevoice_asr", "vibevoice_asr_streaming", "vieneu_v3_turbo", "voice_isolator",
-    "voxcpm1", "voxcpm2", "voxmel_tts", "voxtral_realtime", "voxtral_tts", "voxtream3", "wespeaker",
+    "gigaedge_tts", "glm_tts", "gradium_phonon", "granite5asr", "granite_speech5", "haas_asr",
+    "haru", "heartmula", "higgs_audio_stt", "higgs_audio_tts", "htdemucs", "htdemucs_6stems",
+    "hviske_asr", "hviske_asr_v6", "index_echo", "index_tts2", "inflect_v2", "irodori_tts",
+    "irodori_tts_v5", "kale_tts", "kitten_tts", "kitten_tts2", "kokoro_tts", "kroko_asr",
+    "kugelaudio", "latentsync", "lfm2_audio", "lfm3_audio", "lfm_d1_omni", "libra_tts",
+    "liveavatar", "longcat_audiodit2", "m5_tts", "magenta_realtime_2", "magenta_realtime_3",
+    "magpie_tts", "mat_tts_v3", "maya1", "meanvc2", "mel_band_roformer", "mesm_tts",
+    "micro_wake_word", "midashenglm_gen", "ming3_audio", "ming3_tts", "minimax_h3",
+    "minimax_music3", "miocodec", "miotts", "mira_tts", "mms_forced_aligner", "moonshine_asr",
+    "moss_soundeffect", "moss_transcribe_diarize", "moss_tts_local", "moss_tts_nano",
+    "moss_tts_v15", "moss_ttsd", "moss_voicegen", "mossformer2", "mulacover", "muscriptor",
+    "musicgen", "nemo_conformer_ctc", "nemotron_3_diar", "nemotron_asr", "nemotron_transcribe",
+    "neutts", "neutts_mini", "niagara_asr", "omnivoice", "open_wake_word", "outetts",
+    "overtone", "owsm", "owsm_ctc", "parakeet_tdt", "personaplex", "phonon2_asr", "piper_tts",
+    "plapre", "pocket_tts", "pocket_tts_small", "pulsevad", "qwen3_asr", "qwen3_forced_aligner",
+    "qwen3_tts", "qwen_audio_jev", "realtime_reuse", "redimnet", "reuse", "reverb", "rosvot",
+    "rvc", "sam_audio", "samsone", "sanotts", "seed_vc", "sense_asr", "sheetsage2",
+    "sherpa_kws", "sidon", "silero_vad", "smart_turn", "soprano_tts", "sopro_tts",
+    "sortformer_diar", "sortformer_diar_v2", "soulx_flashhead", "soulx_singer", "stable_audio",
+    "supertonic", "talkinghead", "tf_gridnet", "tiny_voca", "tinyasr", "tone_color_vc",
+    "underdog_bark3", "universr", "vevo2", "vibeasr", "vibevoice", "vibevoice_asr",
+    "vibevoice_asr_streaming", "vieneu_v3_turbo", "voice_isolator", "voxcpm1", "voxcpm2",
+    "voxlingua107", "voxmel_tts", "voxtral_realtime", "voxtral_tts", "voxtream3", "wespeaker",
     "whistle_asr", "xtts_v2", "yingmusic_singer_plus", "yue2", "zipvoice", "zonos2", "zonos3",
     "zonos3_small",
 ];
@@ -304,6 +309,8 @@ pub(crate) fn audio_specs() -> Vec<(&'static str, &'static str, &'static str, Mo
     use Mode::{Offline, Streaming};
     let mut specs = vec![
         (CRISPERWHISPER, "crisperwhisper", "asr", Offline),
+        ("langid", "voxlingua107", "cls", Offline),
+        ("silero-vad", "silero_vad", "vad", Streaming),
         (DIAR, "nemotron_3_diar", "diar", Offline),
         (HIGGS, "higgs_audio_tts", "clon", Streaming),
         (SUPERTONIC, "supertonic", "tts", Streaming),
@@ -435,11 +442,15 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
     };
     let asr = resolve("asr_backend");
     let diarization = resolve("diar_backend");
+    let vad = resolve("vad_backend");
+    let language = resolve("langid_backend");
     let speech = resolve("tts_backend");
     let mut observations = Vec::<(Build, bool, Check<Observation>)>::new();
     let stage = |task: &str| match task {
         "asr" => asr,
         "diar" => diarization,
+        "cls" => language,
+        "vad" => vad,
         _ => speech,
     };
     for (id, family, task, mode) in audio_specs() {

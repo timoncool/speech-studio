@@ -1,5 +1,4 @@
-//! Silero VAD of the studio: the shared module of `dub_asr::vad` (Dub Studio takes the same) on the transcribe.cpp
-//! build of the recognition device chosen in the settings.
+//! Silero probabilities come from audio.cpp. Segmentation uses the shared frame grid.
 
 use std::path::Path;
 
@@ -10,9 +9,13 @@ pub fn installed(models_root: &Path) -> bool {
     missing(models_root).is_empty()
 }
 
-/// Компоненты разметки речи, которых нет на диске: модель Silero VAD и сборка transcribe.cpp устройства распознавания.
+/// Missing weights and the server/runtime for the independent VAD stage.
 pub fn missing(models_root: &Path) -> Vec<String> {
-    dub_asr::vad::missing(models_root, super::models::helper_build(models_root, "vad"))
+    super::asr::HelperPlan::new(models_root, "vad", &dub_tcpp::VAD).and_then(|p| p.missing())
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot resolve VAD");
+            vec!["silero-vad".into()]
+        })
 }
 
 /// Вероятность речи на каждый кадр в 32 мс (16 кГц моно).
@@ -28,13 +31,15 @@ mod tests {
     #[test]
     fn nothing_downloaded_is_not_installed() {
         let root = tempfile::tempdir().unwrap();
-        let build = crate::engines::models::tcpp_build(root.path());
-        assert_eq!(missing(root.path()), vec!["silero-vad".to_string(), build.dir().to_string()]);
-        assert!(!installed(root.path()));
+        let models = root.path().join("models");
+        std::fs::create_dir(&models).unwrap();
+        std::fs::write(models.join("active.json"), r#"{"vad_backend":"cpu"}"#).unwrap();
+        assert_eq!(missing(&models), vec!["silero-vad".to_string(), super::super::acpp::component(acpp_server::asset::Build::Cpu).to_string()]);
+        assert!(!installed(&models));
     }
 
     #[test]
-    #[ignore = "needs a models folder with transcribe.cpp and Silero VAD and a 16 kHz mono WAV: SPEECH_VAD_MODELS, SPEECH_VAD_IN"]
+    #[ignore = "needs audio.cpp, Silero VAD and 16 kHz mono WAV: SPEECH_VAD_MODELS, SPEECH_VAD_IN"]
     fn probabilities_of_a_file_for_comparison_with_the_python_wrapper() {
         let var = |k: &str| std::path::PathBuf::from(std::env::var(k).unwrap());
         let (x, _) = crate::audio::wavio::read_mono_f32(&var("SPEECH_VAD_IN")).unwrap();

@@ -11,7 +11,9 @@ pub fn adapter(engine: &str) -> speech_text::adapter::Adapter {
             acute: true,
             own: speech_text::adapter::SUPERTONIC_TAGS[0].1,
         },
-        crate::qwen::ENGINE_STRESS => speech_text::adapter::Adapter::Plain { acute: true, own: &[] },
+        // Mat's server wire adapter serializes these marks as + before the vowel.
+        // Preserve them in preparation, including dictionary and manual overrides.
+        catalog::MAT3 | crate::qwen::ENGINE_STRESS => speech_text::adapter::Adapter::Plain { acute: true, own: &[] },
         crate::qwen::ENGINE => speech_text::adapter::Adapter::Plain { acute: false, own: &[] },
         crate::audio8::ENGINE | crate::voxcpm::ENGINE => speech_text::adapter::Adapter::Plain { acute: false, own: &[] },
         _ => speech_text::adapter::Adapter::Higgs,
@@ -110,7 +112,7 @@ mod tests {
             let id = engine.id;
             let options = Opts { entries: &entries, normalize: true, ..opts("ru", id, true) };
             let expected = match id {
-                "supertonic" | "qwen3-tts-ru" => "за́мок замо́к замо́к но́чи все всё",
+                "supertonic" | "qwen3-tts-ru" | catalog::MAT3 => "за́мок замо́к замо́к но́чи все всё",
                 _ => "замок замок замок ночи все всё",
             };
             let prepared = prepare(input, &options, stressed).unwrap();
@@ -159,7 +161,7 @@ mod tests {
         for engine in catalog::all() {
             let id = engine.id;
             let reads = match id {
-                "supertonic" | "qwen3-tts-ru" => true,
+                "supertonic" | "qwen3-tts-ru" | catalog::MAT3 => true,
                 "higgs" | "drama3" | "qwen3-tts" | "audio8" | "voxcpm2"
                 | "openrouter" | "google" | "fal" | "runware" => false,
                 _ => panic!("Missing RUAccent audit for {id}"),

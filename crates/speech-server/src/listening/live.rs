@@ -818,8 +818,8 @@ struct LiveDevices {
 }
 
 impl LiveDevices {
-    fn speech(&self, audio: &[f32]) -> Result<Vec<(f64, f64)>, String> {
-        let probs = self.vad.probabilities(audio)?;
+    fn speech(&self, audio: &[f32], stop: &LiveStop) -> Result<Vec<(f64, f64)>, String> {
+        let probs = self.vad.live_probabilities(audio, Some(stop))?;
         Ok(crate::engines::vad::speech(&probs, audio.len(), &crate::engines::vad::VadConfig::default()))
     }
 }
@@ -837,16 +837,6 @@ impl Binding {
         let auto = self.giga_settings.is_none() && matches!(lang, "" | "auto");
         let choice = self.choice.as_ref().map(|c| c.live_choice(&selection, &snapshot, auto)).transpose()?;
         let vad = HelperPlan::pinned(models, "vad", &dub_asr::tcpp::VAD, snapshot.clone())?;
-        let dll = |choice: &Option<AsrChoice>| match choice {
-            Some(AsrChoice::Ggml { build, .. }) => Some(*build),
-            Some(AsrChoice::Server { build, model, .. }) if auto && dub_asr::tcpp::told_the_language(model) => Some(*build),
-            Some(AsrChoice::CrisperWhisper { build, .. }) if auto => Some(*build),
-            _ => None,
-        };
-        if old.is_some_and(|d| d.vad.build != vad.build
-            || dll(&d.choice).zip(dll(&choice)).is_some_and(|(before, after)| before != after)) {
-            return Err("restart_required".into());
-        }
         let open = |id, backend: &str, previous: Option<&ServerPlan>, task: &str| -> Result<ServerPlan, String> {
             let build = acpp::build_for(backend)?;
             let plan = ServerPlan::new(root, models, build, id, snapshot.clone())?;
@@ -883,9 +873,8 @@ impl Binding {
             Some(open(acpp::SMART_TURN, backend, old.and_then(|d| d.turn.as_ref()), "turn")?)
         } else { None };
         let backend = crate::engines::models::stage_backend(models, "asr_backend");
-        let legacy = vad.build != crate::engines::tcpp_asr::Build::Cpu
-            || (auto && choice.is_some() && crate::engines::models::tcpp_stage(&selection, "langid_backend")
-                != crate::engines::tcpp_asr::Build::Cpu)
+        let legacy = vad.uses_legacy_gpu()
+            || (auto && choice.is_some() && crate::engines::models::server_choice(models,"langid_backend") != "cpu")
             || (backend != "cpu" && choice.is_some()
                 && stream.as_ref().or(file.as_ref()).and_then(ServerPlan::target).is_none());
         let physical = legacy.then(PhysicalLease::live).transpose().map_err(|e| e.to_string())?;
@@ -1427,7 +1416,7 @@ fn listen(
     devices: &Arc<LiveDevices>,
     repo_root: &Path,
     models_root: &Path, lang: &str, buffer: &mut Audio, stop: &Arc<LiveStop>, rate: &dyn Fn() -> u32,
-    speech: impl Fn(&LiveDevices, &[f32]) -> Result<Vec<(f64, f64)>, String>) -> Result<(), String> {
+    speech: impl Fn(&LiveDevices, &[f32], &LiveStop) -> Result<Vec<(f64, f64)>, String>) -> Result<(), String> {
     let choice = devices.choice.as_ref();
     let label = match choice {
         Some(choice) => choice.label(),
@@ -1605,7 +1594,7 @@ fn listen(
             if pending.len() > buffered { idle = false; }
             continue;
         }
-        let spans = speech(devices, &audio)?;
+        let spans = speech(devices, &audio, stop)?;
         let Some(&(first, _)) = spans.first() else {
             idle = !speech_started;
             // silence: keep only its last half second, where speech may be starting
@@ -1692,10 +1681,11 @@ fn listen(
         };
         let a = (first - EDGE_SECS).max(0.0);
         let from_a = (a * 16_000.0) as usize;
-        if let (Some((root, build, model, _)), true) = (&streaming, stream.is_none()) {
+        if let (Some((root, _, model, _)), true) = (&streaming, stream.is_none()) {
             let speech = &audio[from_a.min(audio.len())..];
             if speech.len() >= HEAR_LANGUAGE_SAMPLES || cut.is_some() {
-                match dub_asr::tcpp::heard_language(root, *build, model, speech)? {
+                let detector = HelperPlan::pinned(root, "langid", &dub_tcpp::LANGID, devices.snapshot.clone())?;
+                match dub_asr::tcpp::hear(model, speech, |head, codes| detector.detect_with_stop(head,codes,Some(stop)))? {
                     Some(told) => stream = Some(open_stream(&told)?),
                     None if speech.len() >= HEAR_LANGUAGE_SAMPLES => stream = Some(open_stream("")?),
                     None => {}

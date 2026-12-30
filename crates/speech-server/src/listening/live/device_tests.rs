@@ -104,7 +104,7 @@ fn pcm_finishes_once_before_handover_and_stop_interrupts_pending_change() {
         start_with(root, &models, "ru", || Ok((binding, move |stop: Arc<LiveStop>| {
             Ok(std::thread::spawn(move || {
                 let mut audio = Audio::new(from, std::time::Instant::now());
-                listen(&devices, &repo, &library, "ru", &mut audio, &stop, &|| 16_000, |plan, _| {
+                listen(&devices, &repo, &library, "ru", &mut audio, &stop, &|| 16_000, |plan, _, _| {
                     assert_eq!(plan.key[0][3][0], "cpu");
                     Ok(vec![(0.0, 1.0)])
                 }).unwrap();

@@ -170,11 +170,9 @@ fn confident_language(ranked: &[(String, f32)]) -> Result<String, String> {
     Ok(first.clone())
 }
 
-fn detect_reference(repo: &Path, root: &Path, audio: &Path) -> Result<Vec<(String, f32)>, String> {
+fn detect_reference(_repo: &Path, root: &Path, audio: &Path) -> Result<Vec<(String, f32)>, String> {
     let plan = crate::engines::asr::HelperPlan::new(root, "langid", &dub_asr::tcpp::LANGID)?;
-    let build = plan.build;
-    let model = dub_asr::tcpp::helper_path(root, &dub_asr::tcpp::LANGID);
-    if !model.is_file() || !tcpp_ready(repo, build, "langid") {
+    if !plan.missing()?.is_empty() {
         return Err(t!("voice-reference-language-needed"));
     }
     let work = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -542,6 +540,13 @@ fn missing_for_selection(repo_root: &Path, models_root: &Path, engine: &str, mut
             // the model, the server build of the recognition device and its CUDA runtime
             crate::engines::models::AsrChoice::Server { model, choice, .. } => {
                 ids.push(model.component.to_string());
+                if dub_asr::tcpp::told_the_language(model) {
+                    ids.push("langid".into());
+                    if let Ok(build) = crate::engines::acpp::build_for(models::backend(&sel, "langid_backend")) {
+                        ids.push(crate::engines::acpp::component(build).into());
+                        ids.extend(crate::engines::acpp::runtime_component(build).map(str::to_string));
+                    }
+                }
                 if let Ok(build) = crate::engines::acpp::build_for(choice) {
                     ids.push(crate::engines::acpp::component(build).to_string());
                     ids.extend(crate::engines::acpp::runtime_component(build).map(str::to_string));
@@ -606,19 +611,14 @@ pub(crate) fn spoken_language(models_root: &Path, wav: &Path, known: &[&str], hi
     let Some(pcm) = language_samples(wav)? else { return Ok(None) };
     let pcm = pcm.as_slice();
     let plan = crate::engines::asr::HelperPlan::new(models_root, "langid", &dub_asr::tcpp::LANGID)?;
-    let hinted = !hint.is_empty() && hint != "auto";
-    let all = if hinted { Some(plan.detect(pcm, &[])?) } else { None };
-    if let Some(lang) = all.as_ref().and_then(|all| hinted_language(&all.ranked, hint)) {
-        return Ok(Some(lang));
+    let all = plan.detect(pcm, &[])?;
+    if !hint.is_empty() && hint != "auto" {
+        if let Some(lang) = hinted_language(&all.ranked, hint) { return Ok(Some(lang)); }
     }
-    let own = plan.detect(pcm, known)?;
-    if own.allowed_mass >= OWN_LANGUAGES_MIN {
-        return Ok(own.ranked.into_iter().next().map(|(code, _)| code));
+    let mass = all.ranked.iter().filter(|(code,_)| known.contains(&code.as_str())).map(|(_,p)| *p).sum::<f32>();
+    if mass >= OWN_LANGUAGES_MIN {
+        return Ok(all.ranked.iter().find(|(code,_)| known.contains(&code.as_str())).map(|(code,_)| code.clone()));
     }
-    let all = match all {
-        Some(all) => all,
-        None => plan.detect(pcm, &[])?,
-    };
     Ok(routed_language(&all.ranked, known))
 }
 

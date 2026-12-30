@@ -63,7 +63,7 @@ fn invalid_device(reason: &'static str) -> Error {
 pub(crate) fn audio_stage(task: &str) -> &'static str {
     match task {
         "asr" => "asr_backend",
-        "langid" => "langid_backend",
+        "langid" | "cls" => "langid_backend",
         "vad" => "vad_backend",
         "align" => "align_backend",
         "diar" => "diar_backend",
@@ -73,14 +73,14 @@ pub(crate) fn audio_stage(task: &str) -> &'static str {
 
 pub(crate) fn stage_binding(root: &Path, key: &str) -> std::io::Result<Value> {
     let selection = try_load_selection(root)?;
-    if matches!(key, "langid_backend" | "vad_backend") && selection.get(key).is_some() {
-        let mode = pick(&selection, key).ok_or_else(|| invalid_device("invalid_backend"))?;
-        if !matches!(mode, "auto" | "cpu") {
-            return Err(invalid_device("unverified_route"));
-        }
+    if matches!(key, "langid_backend" | "vad_backend") && selection.get(key).is_some()
+        && pick(&selection, key).is_none_or(|mode| !is_selection_value(key, mode))
+    {
+        return Err(invalid_device("invalid_backend"));
     }
     let mode = backend(&selection, key);
-    let saved = &selection["device_selection"][key];
+    let inherited = matches!(key, "langid_backend" | "vad_backend") && selection.get(key).is_none();
+    let saved = &selection["device_selection"][if inherited { "asr_backend" } else { key }];
     if matches!(key, "asr_backend" | "diar_backend") && matches!(mode, "gpu" | "auto")
         && saved.is_null() && selection.get("gpu_index").is_some_and(|index| index != "auto") {
         return Err(invalid_device("identity_unknown"));
@@ -469,7 +469,7 @@ pub fn is_selection_key(key: &str) -> bool {
 pub fn is_selection_value(key: &str, value: &str) -> bool {
     match key {
         "mat3_openrail" => matches!(value, "0" | "1"),
-        "langid_backend" | "vad_backend" => matches!(value, "cpu" | "auto"),
+
         key if BACKENDS.contains(&key) => matches!(value, "auto" | "cpu" | "gpu" | "cuda" | "vulkan"),
         "higgs_model" => value == "none" || custom_higgs::local(value),
         "tts" => matches!(value, "q8_0" | "q6_k" | "q4_k_m"),

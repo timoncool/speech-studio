@@ -80,9 +80,11 @@ fn same_model_on_two_cards_keeps_the_helper_on_cpu_and_the_process_unchanged() {
         std::fs::create_dir(&root).unwrap();
         save(&root, card, "cpu");
         let helper = HelperPlan::new(&root, "langid", &dub_tcpp::LANGID).unwrap();
-        assert_eq!(helper.build, tcpp_asr::Build::Cpu);
+        assert_eq!(helper.plan.build, Build::Cpu);
+        assert_eq!(helper.plan.id, "langid");
         let vad = HelperPlan::new(&root, "vad", &dub_tcpp::VAD).unwrap();
-        assert_eq!(vad.build, tcpp_asr::Build::Cpu);
+        assert_eq!(vad.plan.build, Build::Cpu);
+        assert_eq!(vad.plan.id, "silero-vad");
         ServerPlan::new(repo, &root, Build::Cuda13, acpp::NEMOTRON, acpp::audio_snapshot(repo).unwrap()).unwrap()
     }).collect::<Vec<_>>();
     save(&plans[0].models_root, "cuda-a", "vulkan");
@@ -131,12 +133,18 @@ fn unverified_abi_never_binds_the_first_card() {
     let root = studio.path().join("models");
     std::fs::create_dir(&root).unwrap();
     save(&root, "cuda-b", "cpu");
-    let route = TcppRoute::new("asr", "parakeet-ultra", tcpp_asr::Build::Cuda);
-    let report = json!(route);
-    assert_eq!(report["plannedTargetId"], serde_json::Value::Null);
-    assert_eq!(report["reason_code"], "unverified_route");
-    let snapshot = acpp::audio_snapshot(studio.path()).unwrap();
-    assert_eq!(route.check(&snapshot, "asr", tcpp_asr::Build::Cuda).unwrap_err(), "asr: unverified_route");
+        let mut selection = super::super::models::load_selection(&root);
+        selection["device_selection"]["vad_backend"] = json!({"backend":"gpu","target":"wrong","indexed":true});
+        std::fs::write(root.join("active.json"), selection.to_string()).unwrap();
+        let err = HelperPlan::new(&root,"vad",&dub_tcpp::VAD).err().expect("no silent fallback");
+        assert_eq!(err, "selection_changed");
+        selection["vad_backend"] = json!("gpu");
+        selection["device_selection"]["vad_backend"] = json!({"backend":"gpu","indexed":true});
+        std::fs::write(root.join("active.json"), selection.to_string()).unwrap();
+        let snapshot = acpp::audio_snapshot(studio.path()).unwrap();
+        let err = ServerPlan::new(studio.path(), &root, Build::Cuda13, "silero-vad", snapshot)
+            .err().expect("missing identity may not bind device #0");
+        assert_eq!(err, "device_missing");
 }
 
 #[test]

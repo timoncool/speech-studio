@@ -481,20 +481,21 @@ fn recognise_by_pauses(
     pass: LocalPass<'_>, progress: &dyn Fn(Value),
 ) -> Result<Vec<dub_asr::Segment>, String> {
     let detector = crate::engines::asr::HelperPlan::new(&p.models_root, "vad", &dub_tcpp::VAD)?;
-    let lacking = detector.missing_vad();
+    let lacking = detector.missing()?;
     match pass {
         LocalPass::Full(_) => crate::app::ensure_components(&p.repo_root, &lacking.iter().map(String::as_str).collect::<Vec<_>>(), &|ev| progress(ev))?,
         LocalPass::Preview if !lacking.is_empty() => return Err(format!("Missing VAD: {}", lacking.join(", "))),
         LocalPass::Preview => {}
         LocalPass::Interval => return Err("Unexpected VAD on selected interval".into()),
     }
-    let (samples, sr) = crate::audio::wavio::read_mono_f32(wav)?;
+    crate::jobs::check_cancelled()?;
+    let mut reader = MonoReader::open(wav)?;
+    let sr = reader.rate();
     if sr as usize != crate::engines::vad::SR {
         return Err(format!("{}: {sr} Hz, the speech finder takes {} Hz", wav.display(), crate::engines::vad::SR));
     }
-    let probs = detector.probabilities(&samples)?;
-    let spans = crate::engines::vad::speech(&probs, samples.len(), vad);
-    let windows = crate::engines::vad::windows(&spans, &probs, &[], crate::engines::vad::MAX_WINDOW_SECS);
+    let windows = wav_windows::pause_windows(&mut reader, vad, crate::jobs::check_cancelled,
+        |total, read| detector.probabilities_from(total, read))?;
     if windows.is_empty() {
         if matches!(pass, LocalPass::Preview) {
             return Ok(Vec::new());
@@ -503,21 +504,12 @@ fn recognise_by_pauses(
     }
     let mut asr = planned_engine(choice, None, plan, lang)?;
     let mut all = Vec::new();
+    let piece = work.join("piece.wav");
     for (k, &(a, b)) in windows.iter().enumerate() {
         crate::jobs::check_cancelled()?;
         step(progress, t!("listen-step-asr-piece", n = (k + 1) as i64, total = windows.len() as i64), 45 + (k * 40 / windows.len().max(1)) as i64);
-        let piece = work.join("piece.wav");
-        let (from, to) = ((a * sr as f64) as usize, ((b * sr as f64) as usize).min(samples.len()));
-        crate::audio::wavio::write_mono_f32(&piece, &samples[from..to], sr)?;
-        for mut s in asr.transcribe(&piece, lang).map_err(|e| e.localize())? {
-            s.start += a;
-            s.end += a;
-            for w in &mut s.words {
-                w.start += a;
-                w.end += a;
-            }
-            all.push(s);
-        }
+        all.extend(wav_windows::transcribe_piece(&mut reader, a, b, &piece,
+            |path| asr.transcribe(path, lang).map_err(|e| e.localize()))?);
     }
     Ok(all)
 }

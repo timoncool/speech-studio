@@ -592,6 +592,8 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
                 _ => None,
             }
         }
+        "silero-vad" => Some(("silero-vad", format!("{}/{}", dub_tcpp::VAD.dir, dub_tcpp::VAD.file))),
+        "langid" => Some(("langid", format!("{}/{}", dub_tcpp::LANGID.dir, dub_tcpp::LANGID.file))),
         AUDIO8 => Some(("audio8", format!("audio8/{}", speech_engines::audio8::GGUF))),
         CRISPERWHISPER if std::env::var_os("SPEECH_STUDIO_CRISPERWHISPER").is_none() =>
             Some(("crisperwhisper-turbo", format!("{CRISPERWHISPER_DIR}/model.safetensors"))),

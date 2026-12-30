@@ -14,44 +14,8 @@ use crate::engines::tcpp_asr;
 #[cfg(test)]
 mod device_tests;
 
-#[derive(Debug, serde::Serialize)]
-pub(crate) struct TcppRoute {
-    route_id: String,
-    #[serde(rename = "plannedTargetId")]
-    target: Option<String>,
-    reason_code: &'static str,
-}
-
-impl TcppRoute {
-    fn new(task: &str, model: &str, build: tcpp_asr::Build) -> Self {
-        let row = serde_json::json!({"engine":"transcribe.cpp","family":model,"model":model,
-            "task":task,"mode":acpp_server::Mode::Offline,"planned_backend":build.dir()});
-        Self { route_id: super::profiles::route_id(&row), target: None, reason_code: "unverified_route" }
-    }
-
-    fn check(&self, snapshot: &JobSnapshot, task: &str, build: tcpp_asr::Build) -> Result<(), String> {
-        tracing::debug!(route = %serde_json::json!(self), "transcribe.cpp placement");
-        let binding = snapshot.audio_stage_binding(super::models::audio_stage(task)).map_err(|e| e.to_string())?;
-        let saved = &binding[1];
-        if !saved.is_null() && saved["backend"] != binding[0] {
-            return Err("selection_changed".into());
-        }
-        let explicit = saved["indexed"] == true || matches!(saved["backend"].as_str(), Some("gpu" | "vulkan"));
-        if snapshot.audio_assignment(&self.route_id).map_err(|e| e.to_string())?.is_some()
-            || explicit || (binding[0] == "cpu" && build != tcpp_asr::Build::Cpu)
-        {
-            return Err(format!("{task}: {}", self.reason_code));
-        }
-        Ok(())
-    }
-}
-
-pub(crate) struct HelperPlan {
-    pub(crate) build: tcpp_asr::Build,
-    root: PathBuf,
-    language_inputs: Option<(PathBuf, PathBuf)>,
-    _snapshot: JobSnapshot,
-}
+mod analysis;
+pub(crate) use analysis::HelperPlan;
 
 fn helper_request<T>(
     check: impl Fn() -> Result<(), String>, request: impl FnOnce() -> Result<T, String>,
@@ -62,80 +26,22 @@ fn helper_request<T>(
     result
 }
 
-impl HelperPlan {
-    pub(crate) fn missing_vad(&self) -> Vec<String> {
-        dub_asr::vad::missing(&self.root, self.build)
-    }
-
-    pub(crate) fn new(root: &Path, task: &str, helper: &dub_asr::tcpp::Helper) -> Result<Self, String> {
-        let snapshot = acpp::audio_snapshot(root.parent().ok_or("transcribe: missing studio root")?)?;
-        Self::pinned(root, task, helper, snapshot)
-    }
-
-    pub(crate) fn pinned(root: &Path, task: &str, helper: &dub_asr::tcpp::Helper, snapshot: JobSnapshot) -> Result<Self, String> {
-        let build = super::models::helper_build(root, task);
-        TcppRoute::new(task, helper.id, build).check(&snapshot, task, build)?;
-        if helper.id == dub_tcpp::LANGID.id {
-            let inputs = tcpp_asr::inputs(&snapshot, root, build, None)?;
-            return Ok(Self { root: root.into(), build, language_inputs: Some(inputs), _snapshot: snapshot });
-        }
-        let root = {
-            let engine = match acpp::selected(&snapshot, build.dir())? {
-                Some(lease) => {
-                    let path = lease.lookup(&format!("models/{}/{}", build.dir(), dub_tcpp::LIBRARY))
-                        .map_err(|e| e.to_string())?;
-                    if let Some(ggml) = dub_tcpp::OWN_GGML {
-                        lease.lookup(&format!("models/{}/{ggml}", build.dir())).map_err(|e| e.to_string())?;
-                    }
-                    lease.confirm(lease.generation(), false).map_err(|e| e.to_string())?;
-                    path.parent().and_then(Path::parent).ok_or("invalid_layout")?.to_owned()
-                }
-                None => root.to_owned(),
-            };
-            let weights = match acpp::selected(&snapshot, helper.id)? {
-                Some(lease) => lease.lookup(&format!("models/{}/{}", helper.dir, helper.file)).map_err(|e| e.to_string())?,
-                None => dub_tcpp::helper_path(root, helper),
-            };
-            if weights != dub_tcpp::helper_path(&engine, helper) {
-                return Err("transcribe: separate VAD and engine generations".into());
-            }
-            engine
-        };
-        Ok(Self { root, build, language_inputs: None, _snapshot: snapshot })
-    }
-
-    pub(crate) fn probabilities(&self, samples: &[f32]) -> Result<Vec<f32>, String> {
-        helper_request(crate::jobs::check_cancelled, || {
-            if self.language_inputs.is_some() {
-                return Err("VAD requires a VAD plan".into());
-            }
-            let probs = dub_asr::vad::probabilities(&self.root, self.build, samples)?;
-            dub_asr::vad::validate_frames(&probs, samples.len())?;
-            Ok(probs)
-        })
-    }
-
-    pub(crate) fn detect(&self, pcm: &[f32], allowed: &[&str]) -> Result<dub_tcpp::LangGuess, String> {
-        helper_request(crate::jobs::check_cancelled, || {
-            let head = acpp_server::language::language_head(pcm, acpp_server::language::LANGUAGE_ID_MIN_SAMPLES)
-                .map_err(|e| e.to_string())?;
-            let (engine, weights) = self.language_inputs.as_ref().ok_or("language detection requires a language plan")?;
-            let guess = dub_tcpp::detect_language(engine, weights, head, allowed)?;
-            acpp_server::language::validate_ranking(&guess.ranked).map_err(|e| e.to_string())?;
-            if !allowed.is_empty() && guess.ranked.iter().any(|(code, _)| !allowed.contains(&code.as_str())) {
-                return Err("language id returned a language outside the requested set".into());
-            }
-            Ok(guess)
-        })
+fn stage(id: &str) -> &'static str {
+    match id {
+        acpp::DIAR => "diar_backend",
+        acpp::SMART_TURN => "tts_backend",
+        "silero-vad" => "vad_backend",
+        "langid" => "langid_backend",
+        _ => "asr_backend",
     }
 }
+
 
 #[derive(Debug, Clone)]
 pub enum AsrChoice {
     /// A GGUF model run by transcribe.cpp on the GPU.
     Ggml { models_root: PathBuf, build: crate::engines::tcpp_asr::Build, model: &'static crate::engines::tcpp_asr::Model },
-    /// CrisperWhisper 2.0 turbo in the studio's audiocpp_server on the build of the recognition device (`choice`, see
-    /// `acpp::build_for`); the language of «auto» is heard by VoxLingua107 on the transcribe.cpp build of that device.
+    /// Whisper captioning with automatic language detection on its own audio.cpp device.
     CrisperWhisper { repo_root: PathBuf, models_root: PathBuf, choice: &'static str, build: crate::engines::tcpp_asr::Build },
     /// Server ASR uses the original GGUF. Only language detection uses `build`.
     Server { repo_root: PathBuf, models_root: PathBuf, choice: &'static str, build: crate::engines::tcpp_asr::Build, model: &'static crate::engines::tcpp_asr::Model },
@@ -168,7 +74,11 @@ impl AsrChoice {
         }
         if auto && !matches!(&next, Self::Server { model, .. }
             if !dub_asr::tcpp::told_the_language(model)) {
-            TcppRoute::new("langid", "langid", language).check(snapshot, "langid", language)?;
+            let root = match &next {
+                Self::CrisperWhisper { models_root, .. } | Self::Server { models_root, .. } => models_root,
+                _ => return Err("unsupported_model".into()),
+            };
+            HelperPlan::pinned(root, "langid", &dub_tcpp::LANGID, snapshot.clone())?;
         }
         Ok(next)
     }
@@ -257,8 +167,6 @@ pub(crate) fn giga_language(id: &str, language: &str) -> Result<(), &'static str
 }
 
 struct WhisperInputs {
-    engine_dir: PathBuf,
-    langid: PathBuf,
     prompt: Option<String>,
 }
 
@@ -399,11 +307,7 @@ impl ServerPlan {
     pub(crate) fn new(repo: &Path, root: &Path, build: acpp_server::asset::Build, id: &'static str,
         snapshot: JobSnapshot) -> Result<Self, String>
     {
-        let stage = match id {
-            acpp::DIAR => "diar_backend",
-            acpp::SMART_TURN => "tts_backend",
-            _ => "asr_backend",
-        };
+        let stage = stage(id);
         let binding = snapshot.audio_stage_binding(stage).map_err(|e| e.to_string())?;
         let target = acpp::recognition_target(repo, build, id, &snapshot)?;
         Ok(Self { repo_root: repo.into(), models_root: root.into(), build, id, snapshot, target, binding,
@@ -507,11 +411,7 @@ impl ServerPlan {
 
     pub(crate) fn dispatch<T>(&self, receive: impl FnOnce(&Self) -> Result<T, String>) -> Result<T, String> {
         crate::jobs::check_cancelled()?;
-        let stage = match self.id {
-            acpp::DIAR => "diar_backend",
-            acpp::SMART_TURN => "tts_backend",
-            _ => "asr_backend",
-        };
+        let stage = stage(self.id);
         if self.snapshot.audio_stage_binding(stage).map_err(|e| e.to_string())? != self.binding ||
             acpp::recognition_target(&self.repo_root, self.build, self.id, &self.snapshot)? != self.target {
             return Err("selection_changed".into());
@@ -666,9 +566,10 @@ fn recognition_options(
 ) -> Result<(Language, Option<String>), dub_asr::AsrError> {
     match id {
         acpp::CRISPERWHISPER => {
-            let WhisperInputs { engine_dir, langid, prompt } = whisper.ok_or_else(||
-                dub_asr::AsrError::Parakeet("missing Whisper language inputs".into()))?;
-            Ok((Language::Whisper { engine_dir: engine_dir.clone(), langid: langid.clone() }, prompt.clone()))
+            let whisper = whisper.ok_or_else(||
+                dub_asr::AsrError::Parakeet("missing Whisper language plan".into()))?;
+            // Language has already been normalized or detected before the ASR gate.
+            Ok((Language::Told, whisper.prompt.clone()))
         }
         acpp::NEMOTRON | acpp::GIGAAM_MULTILINGUAL => Ok((Language::Told, None)),
         acpp::PARAKEET | acpp::ULTRA | acpp::GIGAAM => Ok((Language::Own, None)),
@@ -683,12 +584,14 @@ impl ServerUnloading {
     ) -> Result<T, dub_asr::AsrError> {
         // Resolve once before taking the ASR gate: both stages may share a device.
         let heard;
-        let lang = if self.whisper.is_some() && (lang.trim().is_empty() || lang.trim().eq_ignore_ascii_case("auto")) {
-            if self.stop.as_deref().is_some_and(LiveStop::switched) {
-                return Err(dub_asr::AsrError::Parakeet(crate::jobs::CANCELLED.into()));
-            }
-            let plan = self.detector.as_ref().ok_or_else(|| dub_asr::AsrError::Parakeet("missing language plan".into()))?;
-            heard = dub_asr::acpp::detect_whisper(wav, |head| plan.detect(head, &[]).map(|guess| guess.ranked))?;
+        let lang = if self.whisper.is_some() {
+            heard = dub_asr::acpp::whisper_language(lang.trim(), || {
+                if self.stop.as_deref().is_some_and(LiveStop::switched) {
+                    return Err(dub_asr::AsrError::Parakeet(crate::jobs::CANCELLED.into()));
+                }
+                let plan = self.detector.as_ref().ok_or_else(|| dub_asr::AsrError::Parakeet("missing language plan".into()))?;
+                dub_asr::acpp::detect_whisper(wav, |head| plan.detect_with_stop(head, &[], self.stop.as_deref()).map(|g| g.ranked))
+            })?;
             heard.as_str()
         } else {
             lang
@@ -782,23 +685,14 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
             }
             let detector = if id == acpp::CRISPERWHISPER && auto {
                 let detector = HelperPlan::pinned(models_root, "langid", &dub_tcpp::LANGID, snapshot.clone())?;
-                if detector.build != *language_build {
+                if super::models::helper_build(models_root,"langid") != *language_build {
                     return Err("selection_changed".into());
                 }
                 Some(detector)
             } else {
                 None
             };
-            let whisper = if id == acpp::CRISPERWHISPER {
-                let (engine_dir, langid) = if let Some(detector) = &detector {
-                    detector.language_inputs.clone().ok_or("missing language inputs")?
-                } else {
-                    (dub_tcpp::engine_dir(models_root, *language_build), dub_tcpp::helper_path(models_root, &dub_tcpp::LANGID))
-                };
-                Some(WhisperInputs { engine_dir, langid, prompt })
-            } else {
-                None
-            };
+            let whisper = (id == acpp::CRISPERWHISPER).then_some(WhisperInputs { prompt });
             if stop.is_none() {
                 plan.wait()?;
             }
@@ -818,10 +712,13 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
         }
     };
     let engine = match choice {
-        AsrChoice::Server { models_root, build, model, .. } if auto && dub_asr::tcpp::told_the_language(model) => {
-            TcppRoute::new("langid", "langid", *build).check(&snapshot, "langid", *build)?;
-            let root = tcpp_asr::common_root(&snapshot, models_root, *build, None)?;
-            dub_asr::tcpp::with_heard_language(engine, &root, *build, model)
+        AsrChoice::Server { models_root, model, .. } if auto && dub_asr::tcpp::told_the_language(model) => {
+            let detector = HelperPlan::pinned(models_root, "langid", &dub_tcpp::LANGID, snapshot.clone())?;
+            let model = *model;
+            let stop = stop.clone();
+            dub_asr::tcpp::wrap_language(engine, model, move |samples| {
+                dub_asr::tcpp::hear(model, samples, |head, codes| detector.detect_with_stop(head, codes, stop.as_deref()))
+            })
         }
         _ => engine,
     };
@@ -1097,17 +994,12 @@ mod tests {
 
     #[test]
     fn reconnect_preserves_language_inputs_and_whisper_prompt() {
-        let whisper = WhisperInputs {
-            engine_dir: "engine".into(),
-            langid: "langid".into(),
-            prompt: Some("studio".to_string()),
-        };
+        let whisper = WhisperInputs { prompt: Some("studio".to_string()) };
         let mut attempts = 0;
         server_recognition("test-asr-whisper-reconnect", None, &mut None, |_| Ok(Arc::new(())), |_| {
             let (language, prompt) = recognition_options(acpp::CRISPERWHISPER, Some(&whisper))?;
-            let Language::Whisper { engine_dir, langid } = language else { panic!("wrong language mode") };
-            assert_eq!(engine_dir, whisper.engine_dir);
-            assert_eq!(langid, whisper.langid);
+            assert!(matches!(language, Language::Told));
+            assert_eq!(dub_asr::acpp::whisper_language("ru", || panic!("unexpected detection"))?, "ru");
             assert_eq!(prompt, whisper.prompt);
             attempts += 1;
             if attempts == 1 { Err(dub_asr::AsrError::Parakeet("connection closed".into())) } else { Ok(()) }

@@ -76,6 +76,13 @@ pub fn smart_turn_gguf(models_root: &Path) -> std::path::PathBuf {
 /// model's contract when it starts, and one missing file would stop all of them.
 pub fn server_models(models_root: &Path, higgs: Option<&Path>, diar: Option<&Path>) -> Vec<ModelEntry> {
     let mut out = Vec::new();
+    for helper in [&dub_tcpp::LANGID, &dub_tcpp::VAD] {
+        let path = dub_tcpp::helper_path(models_root, helper);
+        if path.is_file() {
+            out.push(if helper.id == "langid" { ModelEntry::voxlingua107(helper.id, &path) }
+                else { ModelEntry::silero_vad(helper.id, &path) });
+        }
+    }
     if crisperwhisper_installed(models_root) {
         out.push(ModelEntry::crisperwhisper(CRISPERWHISPER, &crisperwhisper_dir(models_root)));
     }

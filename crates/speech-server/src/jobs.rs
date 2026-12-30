@@ -388,6 +388,8 @@ impl JobCtl {
         self.cancel.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn cancellation(&self) -> &AtomicBool { &self.cancel }
+
     pub(crate) fn probe_stop(&self) -> Option<&AtomicBool> {
         self.probe.then_some(&self.cancel)
     }

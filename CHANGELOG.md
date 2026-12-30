@@ -6,6 +6,9 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Route file and Live language detection and speech activity through the selected audio.cpp server. Stream long recordings in bounded windows without restarting Silero at each boundary, and keep the original language probability mass when restricting choices.
+- Preserve manual and dictionary stress in Mat-TTS preparation and include the new audio.cpp model families in the capability inventory.
+
 - Voice training now links to the exact trainer and model in Settings, separates downloads from activation, and rechecks signed versions before starting.
 
 - The component catalogue can deliver a separately pinned voxr training and comparison pair for the qualified Windows CUDA 13 / SM 8.9 host. Selection takes effect after restart; a damaged pair can be repaired or rolled back without replacing the base model.

@@ -232,7 +232,7 @@ pub fn heard_language_selected(root: &Path, target: &Target, model: &Model, pcm:
     hear(model, pcm, |head, allowed| detect_language_selected(root, target, head, allowed))
 }
 
-fn hear(
+pub fn hear(
     model: &Model, pcm16k: &[f32],
     detect: impl FnOnce(&[f32], &[&str]) -> Result<LangGuess, String>,
 ) -> Result<Option<String>, String> {
@@ -267,7 +267,7 @@ pub fn with_heard_language_selected(inner: Box<dyn AsrEngine>, root: &Path, help
     wrap_language(inner, model, move |pcm| heard_language_selected(&root, &helper, model, pcm))
 }
 
-fn wrap_language(
+pub fn wrap_language(
     inner: Box<dyn AsrEngine>, model: &Model, detect: impl Fn(&[f32]) -> Result<Option<String>, String> + 'static,
 ) -> Box<dyn AsrEngine> {
     if !told_the_language(model) {

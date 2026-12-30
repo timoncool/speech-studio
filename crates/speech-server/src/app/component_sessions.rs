@@ -933,6 +933,8 @@ impl JobSnapshot {
         receipt.lookup(root, logical).map(Some)
     }
 
+    pub(crate) fn studio_root(&self) -> &Path { &self.0.owner.root }
+
     pub(crate) fn belongs_to(&self, root: &Path, models: &Path) -> bool {
         self.0.owner.root == root && self.0.owner.models == models
     }
