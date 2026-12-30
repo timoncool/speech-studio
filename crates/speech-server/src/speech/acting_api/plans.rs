@@ -1,4 +1,5 @@
 use super::{capture::Access, lease::Ticket, AppState, Expected, HeaderMap};
+use super::reference_review;
 use crate::app;
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
@@ -35,6 +36,7 @@ struct Prepared {
 }
 
 pub(super) struct Recipe {
+    reference: Option<Arc<reference_review::Review>>,
     pub candidate: Candidate,
     pub plan: PerformancePlan,
     pub keys: compile::Keys,
@@ -63,8 +65,10 @@ impl Recipe {
         // snapshot cannot be used to verify external inputs after the job finishes.
         let mut candidate = self.candidate.clone();
         candidate.expected_revision = revision;
-        let fresh = acting::Inputs::preview(&paths, pid, bid, &candidate, reading, &rows, book)
-            .map_err(|_| Stale)?;
+        let fresh = match &self.reference {
+            Some(review) => review.inputs(state, pid, &candidate, reading, &rows, book),
+            None => acting::Inputs::preview(&paths, pid, bid, &candidate, reading, &rows, book),
+        }.map_err(|_| Stale)?;
         let old = &self.plan.snapshot;
         if fresh.snapshot.dictionary_hash != old.dictionary_hash
             || fresh.snapshot.voice_fingerprint != old.voice_fingerprint
@@ -86,12 +90,16 @@ impl Preview {
         let (pid, bid) = prepared.access.target();
         self.recheck(state, headers, pid, bid, &prepared.candidate).map_err(|_| "stale plan")?;
         let Prepared { access, calculation, candidate } = self.prepared.ok_or("incomplete plan")?;
-        let Calculation { inputs, rows, plan, keys } = calculation;
+        let Calculation { inputs, rows, plan, keys, reference } = calculation;
         let recipe = Recipe {
+            reference,
             candidate, plan: plan.clone(), artifacts: inputs.artifacts.clone(),
             keys: compile::Keys { render_key: keys.render_key.clone(), target_key: keys.target_key.clone() },
         };
         let ticket = inputs.ticket(state.clone(), headers.clone(), access, plan, rows, keys, losses)?;
+        if let Some(reference) = &recipe.reference {
+            state.acting_leases.references.consume(headers, &recipe.plan.snapshot.project_id, reference)?;
+        }
         Ok((recipe, ticket))
     }
 
@@ -121,7 +129,13 @@ impl Preview {
         prior.inputs.check_plan(&paths, &prior.plan, &prior.rows).map_err(|_| Stale)?;
         let book = acting::read_book(&paths, pid, candidate.expected_revision).map_err(|_| Stale)?;
         let fresh = assemble(state, headers, &old.access, candidate, &book).map_err(|_| Stale)?;
-        if fresh.plan != prior.plan || fresh.keys != prior.keys || fresh.rows != prior.rows {
+        if fresh.plan != prior.plan || fresh.keys != prior.keys || fresh.rows != prior.rows
+            || !match (&fresh.reference, &prior.reference) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+        {
             return Err(Stale);
         }
         old.access.check_block(state, headers, None).map_err(|_| Stale)
@@ -1077,6 +1091,7 @@ pub(crate) async fn style_plan(
 }
 
 struct Calculation {
+    reference: Option<Arc<reference_review::Review>>,
     inputs: acting::Inputs,
     rows: Vec<scenes::Row>,
     plan: PerformancePlan,
@@ -1154,8 +1169,13 @@ fn assemble_for(
         return Err(Stale);
     }
     let permitted = permitted(&paths, book, block, &choice)?;
-    let inputs = acting::Inputs::preview(&paths, pid, bid, candidate, reading, &rows, book)
+    let reference = reference_review::approved(state, headers, pid, bid, candidate, book)
         .map_err(|_| Inapplicable)?;
+    let inputs = match &reference {
+        Some(review) if proposed.is_none() => review.inputs(state, pid, candidate, reading, &rows, book),
+        Some(_) => return Err(Inapplicable),
+        None => acting::Inputs::preview(&paths, pid, bid, candidate, reading, &rows, book),
+    }.map_err(|_| Inapplicable)?;
     let snapshot = &inputs.snapshot;
     let mapped = inputs.mapped();
     let engine = crate::engines::get(&inputs.engine).ok_or(Inapplicable)?;
@@ -1209,7 +1229,7 @@ fn assemble_for(
     let keys = sound_keys(&plan, &inputs.render_base, &inputs.artifacts, inputs.seed, candidate.rate)?;
     inputs.check_plan(&paths, &plan, &rows)?;
     access.check_block(state, headers, None).map_err(|_| Stale)?;
-    Ok(Calculation { inputs, rows, plan, keys })
+    Ok(Calculation { inputs, rows, plan, keys, reference })
 }
 
 fn sound_keys(
@@ -1227,6 +1247,125 @@ mod tests {
     use crate::speech::{self, acting_api::capture, project};
     use serde_json::{json, Value};
     use std::fs;
+
+    #[test]
+    fn reference_limit_counts_the_last_frame_and_rejects_incomplete_wav() {
+        use reference_review::whole_wav;
+        let mut wav = crate::audio::wavio::encode_wav(&[0.2; 24000], 24000, 1);
+        assert_eq!(whole_wav(&wav, 1.0), Ok((24000, 24000)));
+        assert_eq!(whole_wav(&wav, 23999.0 / 24000.0), Err("reference_duration"));
+        assert!(whole_wav(&wav[..wav.len() - 2], 1.0).is_err());
+        wav[0] = 0;
+        assert!(whole_wav(&wav, 1.0).is_err());
+    }
+
+    #[tokio::test]
+    async fn leased_reference_review() {
+        use crate::engines::qwen_tts;
+        use axum::http::StatusCode;
+        use tower::ServiceExt;
+        if !crate::mcp::isolated_test("speech::acting_api::plans::tests::leased_reference_review") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        fs::write(workspace.join("acting.json"), br#"{"m1":true,"m2":false}"#).unwrap();
+        let state = AppState::new(root.path());
+        let dir = &state.voices_dir;
+        fs::create_dir_all(dir).unwrap();
+        let pcm = vec![0.2; 2400];
+        let wav = crate::audio::wavio::encode_wav(&pcm, 24000, 1);
+        let reset = || {
+            fs::write(dir.join("Parent.wav"), &wav).unwrap();
+            fs::write(dir.join("Parent.json"), br#"{"consent":"own"}"#).unwrap();
+            fs::write(dir.join("Child.wav"), &wav).unwrap();
+            fs::write(dir.join("Child.json"), br#"{"consent":"own","variant_of":"Parent","variant":"soft"}"#).unwrap();
+            fs::write(dir.join("Child.txt"), "Exact.").unwrap();
+        };
+        reset();
+        let mut book = project::from_text("book", "Hello.", "A");
+        book.settings.one_voice = true;
+        book.settings.voice = Some("Child".into());
+        book.settings.engine = qwen_tts::ENGINE.into();
+        let block = book.chapters[0].blocks[0].clone();
+        book.performance = Some(serde_json::from_value(json!({
+            "schema":1,"characters":[{"id":"reader","speaker":block.speaker,"traits":[],
+                "moods":{},"locks":[],"overrides":{},"calibrations":[]}],
+            "bindings":[{"schema":1,"blockId":block.id,"mode":"off"}]
+        })).unwrap());
+        speech::save(&workspace, "book", &book).unwrap();
+        let file = speech::project_path(&workspace, "book");
+        let before = fs::read(&file).unwrap();
+        app::service::record_port(8797);
+        let router = crate::build_router(state.clone());
+        let open = AppState::author_performance_request(8797, "book", "one", None, Some(1), false).unwrap();
+        let response = router.clone().oneshot(open).await.unwrap();
+        let nonce = response.headers()["x-acting-nonce"].to_str().unwrap();
+        let post = |body| AppState::author_audition_request(8797, "book", "one", nonce, 1, "reference", body).unwrap();
+        let listen = |mode: Requested| json!({"action":"reference_audio","request_id":Uuid::new_v4().to_string(),
+            "block_id":block.id,"role_id":"reader","mode":mode});
+        for case in ["absent", "agent", "spoof", "context"] {
+            let mut request = post(listen(Requested::InContext));
+            match case {
+                "absent" => { request.headers_mut().remove("x-acting-nonce"); }
+                "agent" => { request.headers_mut().insert("x-speech-agent", "1".parse().unwrap()); }
+                "spoof" => { request.headers_mut().insert("x-speech-window", "live".parse().unwrap()); }
+                _ => (),
+            }
+            let actor = if case == "context" { "agent" } else { "studio" };
+            let reply = app::RequestContext::new(actor.into(), None).run(router.clone().oneshot(request)).await.unwrap();
+            assert_eq!(reply.status(), StatusCode::FORBIDDEN, "{case}");
+        }
+        let send = |body| router.clone().oneshot(post(body));
+        assert_eq!(send(listen(Requested::Auto)).await.unwrap().status(), StatusCode::CONFLICT);
+        for (case, mode) in [
+            ("seek", Requested::InContext), ("wrong", Requested::InContext),
+            ("audio", Requested::InContext), ("rights", Requested::XVectorOnly),
+            ("text", Requested::XVectorOnly), ("parent", Requested::InContext),
+        ] {
+            reset();
+            let mut body = listen(mode);
+            let audio = send(body.clone()).await.unwrap();
+            assert_eq!(audio.status(), StatusCode::OK);
+            assert_eq!(axum::body::to_bytes(audio.into_body(), 8192).await.unwrap().as_ref(), wav.as_slice());
+            tokio::time::sleep(std::time::Duration::from_millis(110)).await;
+            let transcript = (mode == Requested::InContext).then_some("Exact.");
+            body["action"] = json!("confirm");
+            body["decision"] = json!({"played":[[0,2400]],"consent":true,"transcript":transcript});
+            if case == "seek" { body["decision"]["played"] = json!([[2399,2400]]); }
+            if case == "wrong" { body["decision"]["transcript"] = json!("exact."); }
+            let reply = send(body.clone()).await.unwrap();
+            if matches!(case, "seek" | "wrong") {
+                assert_eq!(reply.status(), StatusCode::CONFLICT);
+                continue;
+            }
+            assert_eq!(reply.status(), StatusCode::OK);
+            let reply: Value = serde_json::from_slice(&axum::body::to_bytes(reply.into_body(), 4096).await.unwrap()).unwrap();
+            assert_eq!(reply["plan_mode"], json!(mode));
+            let proof = state.acting_leases.references.confirmed(Uuid::parse_str(nonce).unwrap());
+            proof.verify(&state, &book).unwrap();
+            let (heard, rate) = crate::audio::wavio::read_mono_f32(&dir.join("Child.wav")).unwrap();
+            assert_eq!(rate, qwen_tts::SAMPLE_RATE);
+            let (samples, prepared) = proof.adapter_input().unwrap();
+            let request = qwen_tts::Say {
+                text: "Hello.", lang: "en", speaker: None, reference: Some((samples, prepared.ref_text)),
+                instruct: None, seed: 1, temperature: 0.7, top_k: 50, top_p: 0.9, max_new_tokens: 10,
+            };
+            assert_eq!(request.reference, Some((heard.as_slice(), transcript)));
+            assert_eq!(prepared.x_vector_only_mode, transcript.is_none().then_some(true));
+            assert_eq!(send(listen(Requested::Auto)).await.unwrap().status(), StatusCode::CONFLICT);
+            assert_eq!(send(body).await.unwrap().status(), StatusCode::CONFLICT);
+            match case {
+                "rights" => fs::write(dir.join("Child.json"), br#"{"consent":"","variant_of":"Parent"}"#),
+                "text" => fs::write(dir.join("Child.txt"), "Other."),
+                "parent" => fs::write(dir.join("Parent.json"), br#"{"consent":"permitted"}"#),
+                _ => fs::write(dir.join("Child.wav"), crate::audio::wavio::encode_wav(&[-0.2; 2400], 24000, 1)),
+            }.unwrap();
+            assert!(proof.verify(&state, &book).is_err());
+        }
+        assert_eq!(fs::read(file).unwrap(), before);
+    }
 
     #[tokio::test]
     async fn native_reading_uses_the_draft_revision_and_editor_lease() {

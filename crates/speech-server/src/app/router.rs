@@ -415,6 +415,9 @@ impl AppState {
     pub fn author_audition_request(
         port: u16, pid: &str, editor: &str, nonce: &str, revision: u64, operation: &str, body: serde_json::Value,
     ) -> Result<axum::extract::Request, &'static str> {
+        if operation == "reference" || (operation == "audio" && body["action"] == "reference_audio") {
+            return Self::performance_post(port, pid, editor, nonce, revision, "reference-review", body);
+        }
         if operation == "prosody" || (operation == "audio" && body.get("action").is_some()) {
             let mut payload = body;
             let block = payload.as_object_mut().and_then(|map| map.remove("block_id")).ok_or("bad_request")?;
@@ -1001,6 +1004,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/projects/{pid}/performance/audition/accept",
             post(acting_api::audition::handle)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/reference-review",
+            post(acting_api::reference_review::handle)
                 .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
                 .route_layer(axum::middleware::from_fn(acting_window))
                 .route_layer(axum::middleware::from_fn(acting_settings::author_only))

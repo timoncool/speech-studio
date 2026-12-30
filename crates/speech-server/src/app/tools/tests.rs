@@ -673,6 +673,7 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/projects/{pid}/performance/audition/recheck", "only the leased author window may obtain fresh evidence for its candidate"),
     ("POST", "/projects/{pid}/performance/audition/accept", "only the leased author window may activate a verified performance take"),
     ("POST", "/projects/{pid}/performance/style-plan", "only the owning author may change private style bindings"),
+    ("POST", "/projects/{pid}/performance/reference-review", "only the owning author window may hear and authorize the complete Qwen voice reference"),
     ("POST", "/projects/{pid}/blocks/{bid}/performance/prosody", "only the leased author window may audition, reveal or discard its blind pause pair"),
     ("POST", "/projects/{pid}/blocks/{bid}/performance/reading/preview", "only the owning author may inspect a private reading"),
     ("POST", "/projects/{pid}/blocks/{bid}/performance/reading", "only the owning author may confirm or undo a reading"),

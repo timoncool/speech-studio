@@ -155,6 +155,7 @@ pub(crate) mod audition {
 pub(crate) mod batch;
 pub(crate) mod batch_route;
 mod render;
+pub(crate) mod reference_review;
 mod reattest;
 mod plans {
     include!("acting_api/plans.rs");
@@ -168,9 +169,10 @@ mod plans {
             self.recheck(state, headers, pid, bid, &prepared.candidate).map_err(|_| "stale preview")?;
             let book = acting::read_book(&api::paths(state), pid, prepared.candidate.expected_revision)?;
             let Prepared { calculation, candidate, .. } = self.prepared.ok_or("incomplete preview")?;
-            let Calculation { inputs, rows, plan, keys } = calculation;
+            let Calculation { inputs, rows, plan, keys, reference } = calculation;
+            if inputs.policy.is_some() { return Err("reference review required".into()); }
             let recorded = inputs.recorded_plan(&book, &rows, plan, &keys, number)?;
-            let recipe = Recipe { candidate, plan: recorded, keys, artifacts: inputs.artifacts };
+            let recipe = Recipe { candidate, plan: recorded, keys, artifacts: inputs.artifacts, reference };
             super::render::Published::from_book(&api::paths(state), recipe, &book, number, true)
         }
     }
@@ -204,6 +206,7 @@ pub(crate) struct Leases {
     gaps: prosody_cancel::Gaps,
     readings: reading::History,
     styles: plans::StyleHistory,
+    references: reference_review::Reviews,
     lines: line::History,
     auditions: audition::History,
     batches: batch_route::History,
@@ -362,6 +365,7 @@ pub(crate) async fn close(
     state.acting_leases.gaps.forget(nonce)?;
     state.acting_leases.readings.forget(nonce)?;
     state.acting_leases.styles.forget(nonce)?;
+    state.acting_leases.references.forget(nonce)?;
     state.acting_leases.lines.forget(nonce)?;
     state.acting_leases.auditions.forget(nonce).await;
     Ok(StatusCode::NO_CONTENT)

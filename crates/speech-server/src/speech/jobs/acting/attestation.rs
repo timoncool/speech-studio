@@ -50,6 +50,40 @@ pub(super) fn commit(
 }
 
 impl Inputs {
+    pub(in crate::speech) fn bind_reviewed_qwen(
+        &mut self, mode: pt::Requested, pcm: &[f32], rate: u32, text: Option<&str>,
+    ) -> Result<(), String> {
+        use sha2::{Digest, Sha256};
+        if !crate::engines::qwen_tts::is_engine(&self.engine) || self.voice_kind != pt::VoiceKind::Clone
+            || self.reference.transition.source != pt::Source::Library || mode == pt::Requested::Auto
+            || rate == 0 || pcm.is_empty() || pcm.len() as f64 / rate as f64 > self.limit
+        {
+            return Err("invalid reviewed reference".into());
+        }
+        // Capture owns the live generation guard. Only the PCM heard by the author,
+        // never the ordinary clone's faded or rounded excerpt, may reach synthesis.
+        let piece = self.reference.piece.as_mut().ok_or("missing library reference")?;
+        let mut digest = Sha256::new();
+        for sample in pcm { digest.update(sample.to_le_bytes()); }
+        piece.audio = pt::AudioSlice {
+            hash: digest.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+            format: "f32le".into(), from: 0, to: u32::try_from(pcm.len()).map_err(|e| e.to_string())?,
+            sample_rate: rate,
+        };
+        piece.pcm = pcm.to_vec();
+        piece.text = text.map(str::to_owned);
+        let snap = &mut self.snapshot;
+        snap.references = vec![piece.audio.hash.clone()];
+        snap.reference_mode = mode;
+        self.policy = self.reference.policy(&self.engine, self.voice_kind, Some(mode), &snap.language_plan)?;
+        snap.settings_hash = hash(&(&snap.settings_hash, &self.policy))?;
+        snap.proposed_key = hash(&(&snap.original_key, &snap.settings_hash, &snap.neighbors_hash,
+            &snap.dictionary_hash, &snap.map_version, &snap.voice_fingerprint, &self.policy))?;
+        self.identity = hash(&(&self.render_base, &*snap, &self.engine, &self.adapter_version,
+            &self.voice_id, self.voice_kind, &self.policy, self.seed, &self.artifacts))?;
+        Ok(())
+    }
+
     pub(in crate::speech) fn recorded_plan(
         &self, book: &SpeechProject, rows: &[Row], mut fresh: pt::PerformancePlan,
         keys: &compile::Keys, number: u32,
