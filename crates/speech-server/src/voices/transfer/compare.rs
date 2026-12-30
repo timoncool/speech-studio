@@ -21,6 +21,8 @@ pub(super) struct Ticket {
     audio: blake3::Hash,
     metadata: blake3::Hash,
     legacy: Option<VoiceSnapshot>,
+    pub(super) conversion: Option<super::conversion::Binding>,
+    sampled: std::sync::atomic::AtomicBool,
     saved: Mutex<bool>,
 }
 
@@ -33,6 +35,8 @@ impl Ticket {
             audio: blake3::hash(&audio),
             metadata: blake3::hash(metadata),
             legacy,
+            conversion: None,
+            sampled: Default::default(),
             saved: Mutex::new(false),
         })
     }
@@ -58,6 +62,7 @@ pub(super) fn register(
             return Err(lib::CHANGED.into());
         }
     }
+    let _locks = ticket.conversion.as_ref().map(|binding| binding.locks()).transpose()?;
     let path = dir.path().to_owned();
     let mut tickets = TICKETS.lock().map_err(|e| e.to_string())?;
     tickets.retain(|_, t| Instant::now() < t.expires);
@@ -179,6 +184,10 @@ fn checked<T>(
     let dir = preview_root(&p.voices_dir).join(id);
     let ticket = TICKETS.lock().map_err(|e| e.to_string())?.get(&dir).cloned().ok_or_else(gone)?;
     let (preview, audio) = ticket.read(owner, &dir)?;
+    if let Some(binding) = &ticket.conversion {
+        let _locks = binding.locks()?;
+        return action(&ticket, &binding.source, preview, audio);
+    }
     if let Some(source) = &ticket.legacy {
         let _namespace = lib::namespace_access(&p.voices_dir)?;
         let _child = lib::read_lock(&p.voices_dir, &source.name)?;
@@ -203,6 +212,18 @@ fn checked<T>(
     })
 }
 
+pub(in crate::voices) fn sampled(p: &VoicePaths, owner: &str, id: &str) -> Result<(), String> {
+    if super::valid_id(id) {
+        let tickets = TICKETS.lock().map_err(|e| e.to_string())?;
+        if let Some(ticket) = tickets.get(&preview_root(&p.voices_dir).join(id)) {
+            if ticket.owner == owner && ticket.conversion.is_some() {
+                ticket.sampled.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(in crate::voices) fn sample(p: &VoicePaths, owner: &str, id: &str, path: &Path) -> Result<(), String> {
     if super::valid_id(id) {
         checked(p, owner, id, |_, _, _, bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()))
@@ -225,6 +246,11 @@ pub(in crate::voices) fn keep_selected(
     binding: Option<(&str, &str)>,
 ) -> Result<Value, String> {
     checked(p, owner, id, |ticket, source, mut preview, audio| {
+        if ticket.conversion.is_some() && (variant.is_some()
+            || !ticket.sampled.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return Err(gone());
+        }
         match (&preview.recipe, binding) {
             (None, None) => {}
             (Some(recipe), Some((reference, generation)))
@@ -246,7 +272,18 @@ pub(in crate::voices) fn keep_selected(
         }
         let dir = preview_root(&p.voices_dir).join(id);
         let result = lib::save_transfer(&p.voices_dir, name, &preview.card, &preview.text, &audio,
-            preview.recipe.is_some(), source, || ticket.read(owner, &dir).map(|_| ()))?;
+            preview.recipe.is_some() && ticket.conversion.is_none(), source, || {
+                if let Some(binding) = &ticket.conversion {
+                    binding.verify()?;
+                }
+                ticket.read(owner, &dir).map(|_| ())
+            }, || {
+                if let Some(binding) = &ticket.conversion {
+                    binding.verify()?;
+                    ticket.read(owner, &dir)?;
+                }
+                Ok(())
+            })?;
         *saved = true;
         Ok(result)
     })

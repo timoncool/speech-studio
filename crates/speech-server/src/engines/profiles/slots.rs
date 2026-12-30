@@ -103,7 +103,7 @@ tasks! {
     Ops: "ops", Vec<f32> => Vec<f32>;
     Beats: "ops", std::path::PathBuf => Vec<super::Marker>;
     Live: "live", LiveFrame => LiveResult;
-    Vc: "vc", Vec<f32> => Vec<f32>;
+    Vc: "vc", ConversionInput => Recording;
     Duplex: "duplex", Vec<f32> => Vec<f32>;
 }
 
@@ -162,6 +162,58 @@ struct Slot {
     slug: &'static str,
     family: &'static str,
     registration: Registration,
+}
+
+pub(crate) struct Recording {
+    pub samples: Vec<f32>,
+    pub rate: u32,
+}
+
+pub(crate) struct ConversionInput {
+    pub source: Recording,
+    pub target: Recording,
+}
+
+pub(crate) fn has_conversion() -> bool {
+    SLOTS.iter().any(|slot| matches!(slot.registration.handler, Handler::Vc(_)))
+}
+
+#[cfg(test)]
+pub(crate) mod conversion_fixture {
+    use super::*;
+
+    pub static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+    struct Converter;
+    impl Session<Vc> for Converter {
+        fn process(&mut self, input: ConversionInput, _: Cancel<'_>) -> Check<Recording> {
+            let mut output = input.source;
+            for sample in &mut output.samples {
+                *sample *= input.target.samples[0];
+            }
+            Ok(output)
+        }
+    }
+
+    pub(super) static TEST: LazyLock<Vec<Slot>> = LazyLock::new(|| vec![Slot {
+        slug: "fixture_vc", family: "audio",
+        registration: Registration {
+            route: Route { engine: "fixture", family: "fixture", model: "base", task: "vc", mode: Mode::Offline },
+            unit: Unit::Unpackaged, protocol: "pcm", abi: "test",
+            verify: |_| Ok(()), handler: Handler::Vc(|_, _| Ok(Box::new(Converter))),
+        },
+    }]);
+
+    pub fn row() -> Value {
+        let mut row = serde_json::json!({
+            "engine":"fixture","family":"fixture","model":"base","task":"vc","mode":Mode::Offline,
+            "planned_backend":"cpu","backend":"cpu","available":true,"installed":true,"running":true,
+            "usable":true,"release_id":"base","generation":"g1","protocol":"pcm","abi":"test","files":["test"]
+        });
+        row["route_id"] = super::super::route_id(&row).into();
+        annotate(&TEST, std::slice::from_mut(&mut row));
+        row
+    }
 }
 
 static SLOTS: LazyLock<Vec<Slot>> = LazyLock::new(|| {
@@ -403,6 +455,10 @@ pub(crate) struct Bound<'s, T: Task> {
 pub(crate) fn resolve<'a, T: Task>(slug: &str, routes: &'a [Value], selection: &ProfileSelection,
     previous: Option<&ProfileSnapshot>) -> Result<Option<Bound<'static, T>>, &'a str>
 {
+    #[cfg(test)]
+    if slug == "fixture_vc" {
+        return bind(&conversion_fixture::TEST, slug, routes, selection, previous);
+    }
     bind(&SLOTS, slug, routes, selection, previous)
 }
 

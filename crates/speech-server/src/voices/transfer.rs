@@ -7,10 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{library as lib, prepare_reference};
-use crate::engines::{qwen_tts, tts_host};
+use crate::engines::{profiles::slots::Recording, qwen_tts, tts_host};
 
 pub(super) mod assistant;
 pub(super) mod compare;
+pub(super) mod conversion;
 pub(super) mod modes;
 pub(super) mod render;
 pub(super) mod snapshot;
@@ -128,25 +129,31 @@ pub(super) fn generate(
         },
         TRANSFER,
     )?;
-    finish_bound(voices, original, lang, text, audio, progress, None, Some(snapshot), || Ok(()))
+    finish_bound(voices, original, lang, text, synthesized(audio)?, progress, None, Some(snapshot), None, || Ok(()))
 }
 
 fn finish<G>(
     voices: &Path, original: lib::VoiceCard, lang: &str, text: &str, audio: tts_host::Synth,
     progress: &dyn Fn(Value), recipe: Option<Value>, verify: impl FnOnce() -> Result<G, String>,
 ) -> Result<Value, String> {
-    finish_bound(voices, original, lang, text, audio, progress, recipe, None, verify)
+    finish_bound(voices, original, lang, text, synthesized(audio)?, progress, recipe, None, None, verify)
 }
 
-fn finish_bound<G>(
-    voices: &Path, original: lib::VoiceCard, lang: &str, text: &str, audio: tts_host::Synth,
-    progress: &dyn Fn(Value), recipe: Option<Value>, source: Option<super::snapshot::VoiceSnapshot>,
-    verify: impl FnOnce() -> Result<G, String>,
-) -> Result<Value, String> {
+fn synthesized(audio: tts_host::Synth) -> Result<Recording, String> {
     if let Some(defect) = audio.flawed {
         return Err(tts_host::defect_name(defect));
     }
-    if audio.sr <= 0 || audio.samples.is_empty() || audio.samples.iter().any(|s| !s.is_finite())
+    let rate = u32::try_from(audio.sr).map_err(|_| t!("voice-ref-invalid"))?;
+    Ok(Recording { samples: audio.samples, rate })
+}
+
+fn finish_bound<G>(
+    voices: &Path, original: lib::VoiceCard, lang: &str, text: &str, audio: Recording,
+    progress: &dyn Fn(Value), recipe: Option<Value>, source: Option<super::snapshot::VoiceSnapshot>,
+    conversion: Option<conversion::Binding>,
+    verify: impl FnOnce() -> Result<G, String>,
+) -> Result<Value, String> {
+    if audio.rate == 0 || audio.samples.is_empty() || audio.samples.iter().any(|s| !s.is_finite())
         || audio.samples.iter().all(|s| *s == 0.0)
     {
         return Err(t!("voice-ref-invalid"));
@@ -167,17 +174,17 @@ fn finish_bound<G>(
         .tempdir_in(&root)
         .map_err(|e| format!("{}: {e}", root.display()))?;
     let sample = dir.path().join(AUDIO_FILE);
-    let duration = audio.samples.len() as f64 / f64::from(audio.sr);
+    let duration = audio.samples.len() as f64 / f64::from(audio.rate);
     if recipe.is_some() {
-        crate::audio::wavio::write_mono_f32(&sample, &audio.samples, audio.sr as u32)?;
+        crate::audio::wavio::write_mono_f32(&sample, &audio.samples, audio.rate)?;
         let (decoded, rate) = crate::audio::wavio::read_mono_f32(&sample)?;
-        if rate != audio.sr as u32 || decoded != audio.samples {
+        if rate != audio.rate || decoded != audio.samples {
             return Err(t!("voice-ref-invalid"));
         }
     } else {
         let raw_dir = tempfile::tempdir_in(&root).map_err(|e| format!("{}: {e}", root.display()))?;
         let raw = raw_dir.path().join(AUDIO_FILE);
-        crate::audio::wavio::write_mono_f32(&raw, &audio.samples, audio.sr as u32)?;
+        crate::audio::wavio::write_mono_f32(&raw, &audio.samples, audio.rate)?;
         lib::normalize_reference(&raw, &sample)?;
     }
 
@@ -202,14 +209,15 @@ fn finish_bound<G>(
     .map_err(|e| e.to_string())?;
     let path = dir.path().join(METADATA_FILE);
     fs::write(&path, &metadata).map_err(|e| format!("{}: {e}", path.display()))?;
-    let ticket = compare::Ticket::new(&sample, &metadata, source)?;
+    let mut ticket = compare::Ticket::new(&sample, &metadata, source)?;
+    ticket.conversion = conversion;
     let _guards = verify()?;
     let mut result = compare::register(voices, dir, ticket)?;
     if let Some(recipe) = recipe {
         result["recipe"] = recipe;
         result["format"] = json!("wav_f32");
         result["channels"] = json!(1);
-        result["rate"] = json!(audio.sr);
+        result["rate"] = json!(audio.rate);
         result["duration_s"] = json!(duration);
     }
     Ok(result)

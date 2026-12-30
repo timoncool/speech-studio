@@ -1,4 +1,6 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { ConversionRequest, TransferBinding } from "../../lib/api";
+import ConversionProfile from "./ConversionProfile";
 import ConfirmDialog from "../ConfirmDialog";
 import FieldDictation from "../FieldDictation";
 import type { ClipDraft, TransferDrafts, Trial } from "./transferDraft";
@@ -30,7 +32,8 @@ function suggestedName(voice: string, lang: TransferLanguage) {
 
 type Props = { source: VoiceEntry; onClose: () => void; onKept: (name: string) => void; drafts?: TransferDrafts };
 
-function Player({ audio, id, positions, label, onError }: {
+function Player({ audio, id, positions, label, onError, onEnded }: {
+  onEnded?: () => void;
   audio: Blob; id: string; positions: Map<string, number>; label: string; onError: () => void;
 }) {
   const ref = useRef<HTMLAudioElement>(null);
@@ -52,7 +55,7 @@ function Player({ audio, id, positions, label, onError }: {
     };
   }, [audio, id, positions]);
   return <audio ref={ref} controls preload="metadata" aria-label={label} className="block w-full"
-    onError={onError} onPlay={e => {
+    onEnded={onEnded} onError={onError} onPlay={e => {
       for (const player of e.currentTarget.closest('[role="dialog"]')!.querySelectorAll("audio")) {
         if (player !== e.currentTarget) player.pause();
       }
@@ -63,22 +66,29 @@ export default function VoiceTransfer(props: Props) {
   const { name, revision, audio_revision } = props.source;
   const [local] = useState<TransferDrafts>(() => new Map());
   const [generation, setGeneration] = useState(0);
+  const [conversion, setConversion] = useState(false);
   const identity = JSON.stringify([name, revision, audio_revision]);
-  return <TransferSession key={identity + generation} {...props} drafts={props.drafts ?? local}
+  return <TransferSession key={identity + generation + String(conversion)} {...props} drafts={props.drafts ?? local}
+    conversion={conversion} switchMode={() => setConversion(value => !value)}
     identity={identity} reset={() => setGeneration(n => n + 1)} />;
 }
 
-function TransferSession({ source, onClose, onKept, drafts, identity, reset }: Props & {
+function TransferSession({ source, onClose, onKept, drafts, identity, reset, conversion, switchMode }: Props & {
+  conversion: boolean; switchMode: () => void;
   drafts: TransferDrafts; identity: string; reset: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const label = voiceLabel(source);
   const display = new Intl.DisplayNames([i18n.resolvedLanguage ?? i18n.language], { type: "language" });
-  const [saved] = useState(() => drafts.get(identity));
+  const [saved] = useState(() => conversion ? undefined : drafts.get(identity));
+  const [request, setRequest] = useState<ConversionRequest | null>(null);
+  const activeRequest = useRef<ConversionRequest | null>(null);
+  const [receipt, setReceipt] = useState<TransferBinding>();
+  const [heard, setHeard] = useState(false);
   const [lang, setLang] = useState<TransferLanguage>(saved?.lang ?? (source.card.lang === "zh" ? "en" : "zh"));
   const [text, setText] = useState(saved?.text ?? samples[lang]);
   const sampleArea = useRef<HTMLTextAreaElement>(null);
-  const [name, setName] = useState(() => saved?.name ?? suggestedName(label, lang));
+  const [name, setName] = useState(() => conversion ? "" : saved?.name ?? suggestedName(label, lang));
   const [selected, setSelected] = useState(saved?.selected ?? null);
   const [trials, setTrials] = useState<(Trial & { recipe?: TransferChoice })[]>(() => saved ? saved.trials : []);
   const [sounds, setSounds] = useState(() => new Map<string, Blob>());
@@ -89,7 +99,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
   const [modeIndex, setModeIndex] = useState<number>();
   const [automatic, setAutomatic] = useState(false);
   const reference = fragment?.reference;
-  const binding = reference && { reference_id: reference.reference_id, generation: reference.generation };
+  const binding = conversion ? receipt : reference && { reference_id: reference.reference_id, generation: reference.generation };
   const preferred = reference?.modes.findIndex(item => item.mode === "ref_text");
   const index = modeIndex ?? Math.max(0, preferred ?? -1);
   const mode = reference?.modes[index];
@@ -172,10 +182,10 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
     name !== suggestedName(label, lang) || linked || !!variant;
   const dirty = edited || !!trials.length;
   useLayoutEffect(() => {
-    if (restoring) return;
+    if (restoring || conversion) return;
     if (dirty) drafts.set(identity, { lang, text, name, linked, variant, fragment, editingClip, trials, selected, positions });
     else drafts.delete(identity);
-  }, [dirty, drafts, identity, restoring, lang, text, name, linked, variant, fragment, editingClip, trials, selected, positions]);
+  }, [conversion, dirty, drafts, identity, restoring, lang, text, name, linked, variant, fragment, editingClip, trials, selected, positions]);
   const close = () => {
     if (busy === "save" || confirm) return;
     setComparing(false);
@@ -183,12 +193,22 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
   };
   useEscapeLayer(close);
 
-  function clearTrials() {
+  const clearTrials = useCallback(() => {
     setComparing(false);
     setTrials([]);
     setSounds(new Map());
     setSelected(null);
-  }
+  }, []);
+
+  const changeConversion = useCallback((next: ConversionRequest | null) => {
+    activeRequest.current = next;
+    setRequest(next);
+    setReceipt(undefined);
+    setHeard(false);
+    setError(null);
+    setStatus("");
+    clearTrials();
+  }, [clearTrials]);
 
   function editText(value: string) {
     setText(value);
@@ -212,6 +232,12 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
   const generate = async () => {
     const controller = session.current;
     if (!controller || controller.signal.aborted || inFlight.current) return;
+    if (conversion) {
+      if (!request) return;
+      clearTrials();
+      setReceipt(undefined);
+      setHeard(false);
+    }
     inFlight.current = true;
     setBusy("generate");
     setStatus("");
@@ -233,7 +259,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
         automatic_stress: mode.engine === "qwen3-tts-ru" && automatic,
         seed: trials[0]?.recipe?.seed,
       };
-      const { job_id } = await api.voiceTransfer(source.name, lang, text.trim(), choice);
+      const { job_id } = request ? await api.voiceTransfer(request) : await api.voiceTransfer(source.name, lang, text.trim(), choice);
       if (typeof job_id !== "string" || !job_id.trim()) throw new ApiError("invalid_response", "job_id");
       admitted = job_id;
       const store = useStore.getState();
@@ -256,9 +282,17 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
           reported = useStore.getState().terminalJobs.has(job_id);
           store.recordTerminal(job_id, event.type, event.result, event.error, kind);
         }
-      })) as { id: string; recipe?: TransferChoice };
+      })) as { id: string; recipe?: TransferChoice | (ConversionRequest & TransferBinding) };
+      const recipe = result?.recipe;
+      if (request && (recipe?.mode !== "conversion" || !recipe.reference_id || recipe.generation !== request.generation ||
+          recipe.method !== request.method || recipe.source !== request.source || recipe.source_revision !== request.source_revision ||
+          recipe.target !== request.target || recipe.target_revision !== request.target_revision ||
+          recipe.span?.start !== request.span?.start || recipe.span?.end !== request.span?.end)) {
+        throw new ApiError("invalid_response", "recipe");
+      }
+      if (!request && recipe?.mode === "conversion") throw new ApiError("invalid_response", "recipe");
       if (choice && (result?.recipe?.reference_id !== choice.reference_id || result.recipe.generation !== choice.generation ||
-          result.recipe.engine !== choice.engine || result.recipe.mode !== choice.mode)) {
+          result.recipe.mode !== choice.mode || result.recipe.engine !== choice.engine)) {
         throw new ApiError("invalid_response", "recipe");
       }
       if (!result || typeof result.id !== "string" || !result.id.trim()) throw new ApiError("invalid_response", "id");
@@ -266,9 +300,12 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
         setJobId(null);
         loadingAudio = true;
         const blob = await api.voiceTransferAudio(result.id, "sample", signal);
-        if (!signal.aborted) {
+        if (!signal.aborted && request === activeRequest.current) {
+          if (recipe?.mode === "conversion") {
+            setReceipt({ reference_id: recipe.reference_id, generation: recipe.generation });
+          }
           setSounds(previous => new Map(previous).set(result.id, blob));
-          const next = { id: result.id, recipe: result.recipe, sampleFirst: Math.random() < 0.5, revealed: false };
+          const next = { id: result.id, recipe: recipe?.mode === "conversion" ? undefined : recipe, sampleFirst: Math.random() < 0.5, revealed: false };
           setTrials(previous => [...previous.filter(item => item.id !== result.id), next]);
           setSelected(result.id);
         }
@@ -284,7 +321,9 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
         message = t("bridge.jobFailed", { kind: jobLabel, error: detail });
         if (!signal.aborted) {
           setStatus("");
-          setError({ detail: errorText(e), missingModel: e instanceof ApiError && e.code === "transfer_model_missing" });
+          const unavailable = conversion && e instanceof ApiError && ["missing_contract", "unavailable"].includes(e.code);
+          setError({ detail: unavailable ? t("conversion.unavailable") : errorText(e),
+            missingModel: unavailable || (e instanceof ApiError && e.code === "transfer_model_missing") });
         }
       }
     }
@@ -346,6 +385,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
   }
 
   const save = async () => {
+    if (conversion && (!heard || !receipt || !request || activeRequest.current !== request)) return;
     if (!preview || blind || inFlight.current || !name.trim() || (linked && !variant.trim())) return;
     inFlight.current = true;
     setBusy("save");
@@ -354,7 +394,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
       const link = linked ? { variant_of: parent, variant: variant.trim() } : undefined;
       const { voice } = await api.voiceTransferKeep(preview, name.trim(), link, binding);
       if (session.current && !session.current.signal.aborted) {
-        drafts.delete(identity);
+        if (!conversion) drafts.delete(identity);
         onKept(voice.name);
       }
     } catch (e) {
@@ -389,7 +429,9 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
           <h2 id="voice-transfer-title" className="flex items-center gap-2 font-semibold"><Languages size={17} className="text-[var(--color-accent)]" />{t("voices.transfer")}</h2>
           <button type="button" onClick={close} disabled={busy === "save"} {...named(t("a11y.close"))} className="p-1 text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40"><X size={16} /></button>
         </div>
-        {dirty && <div className="flex items-center gap-2 text-[12px]">
+        {!blind && !comparing && !restoring && <button type="button" disabled={!!busy} className={secondary}
+          onClick={switchMode}>{t(conversion ? "conversion.read" : "conversion.convert")}</button>}
+        {!conversion && dirty && <div className="flex items-center gap-2 text-[12px]">
           <span>{t("voices.draftWindow")}</span>
           <button ref={resetButton} type="button" disabled={!!busy} className={secondary} onClick={() => setConfirm(true)}>{t("voices.resetTransfer")}</button>
         </div>}
@@ -400,6 +442,8 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
           onCancel={() => setComparing(false)}
           onApply={id => { setSelected(id); setComparing(false); }} />}
         {!restoring && !blind && !comparing && <>
+        {conversion ? <ConversionProfile source={source} field={field} secondary={secondary} busy={!!busy}
+          change={changeConversion} onClose={close} /> : <>
         <p className="text-[12px] text-[var(--color-muted)]">{t("voices.transferHint", { name: label })}</p>
         <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
           <span>{t("voices.transferLanguage")}</span>
@@ -439,8 +483,9 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
           <input type="checkbox" disabled={!!busy} checked={automatic} onChange={e => setAutomatic(e.target.checked)} />
           {t("speech.autoStress")}
         </label>}
+        </>}
         {!editingClip && <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => void generate()} disabled={!!busy || !text.trim() || (!!fragment && !mode)} className={preview ? secondary : primary}>
+          <button type="button" onClick={() => void generate()} disabled={!!busy || (conversion ? !request : !text.trim() || (!!fragment && !mode))} className={preview ? secondary : primary}>
             {busy === "generate" ? <Loader2 size={14} className="animate-spin" /> : <Languages size={14} />}{t(preview ? "voices.designAgain" : "voices.transferGenerate")}
           </button>
           {jobId && <button type="button" onClick={() => void stop()} disabled={stopping} className={secondary}>{t(stopping ? "jobs.cancelling" : "jobs.cancel")}</button>}
@@ -474,21 +519,23 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
         {preview && !blind && (
           <div className="space-y-3 border-t border-[var(--color-border)] pt-3">
             {!clip && <Player audio={sounds.get(preview)!} id={preview} positions={positions}
+              onEnded={conversion ? () => setHeard(true) : undefined}
               label={t("voices.transferPreview")} onError={() => playbackError(preview)} />}
             <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
               <span>{t("voices.designName")}</span>
               <input value={name} onChange={(e) => setName(e.target.value)} maxLength={48} disabled={!!busy} className={field} />
             </label>
-            <label className="flex items-center gap-2 text-[12px]">
+            {!conversion && <label className="flex items-center gap-2 text-[12px]">
               <input type="checkbox" checked={linked} disabled={!!busy} onChange={e => setLinked(e.target.checked)} />
               {t("voices.variantOf")} {parent}
-            </label>
+            </label>}
             {linked && <label className="block space-y-1 text-[12px]">
               <span>{t("voices.variantName")}</span>
               <input className={field} value={variant} disabled={!!busy} maxLength={32} onChange={e => setVariant(e.target.value)} />
             </label>}
-            <button type="button" onClick={() => void save()} disabled={!!busy || !name.trim() || (linked && !variant.trim())} className={primary}>
-              {busy === "save" ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}{t("voices.designKeep")}
+            {conversion && !heard && <p className="text-[12px]">{t("conversion.listen")}</p>}
+            <button type="button" onClick={() => void save()} disabled={!!busy || !name.trim() || (conversion && !heard) || (linked && !variant.trim())} className={primary}>
+              {busy === "save" ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}{t(conversion ? "conversion.keep" : "voices.designKeep")}
             </button>
           </div>
         )}

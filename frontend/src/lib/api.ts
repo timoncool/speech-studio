@@ -336,6 +336,7 @@ export const slot = (sel: Selection | undefined, key: string): string | undefine
   return typeof v === "string" ? v : undefined;
 };
 export type EngineRoute = {
+  profile_stage?: string; profile_slug?: string; running?: boolean; usable?: boolean; generation?: string | null;
   route_id: string; model: string; task: string; family: string; mode: string;
   selectable: boolean; selection_reason?: string; planned_backend?: string;
   requestedTargetId?: string; plannedTargetId?: string; packageReason?: string;
@@ -473,6 +474,10 @@ export type TransferReferenceRequest = {
   name: string; source: "current" | "original"; span: { start: number; end: number }; lang: string; draft?: string;
 };
 export type TransferBinding = { reference_id: string; generation: string };
+export type ConversionRequest = {
+  mode: "conversion"; source: string; source_revision: string; span?: { start: number; end: number };
+  target: string; target_revision: string; method: string; generation: string;
+};
 export type TransferChoice = TransferBinding & {
   engine: string; mode: "timbre" | "ref_text"; automatic_stress: boolean; seed?: number;
 };
@@ -1263,8 +1268,11 @@ export const api = {
   voiceDesign: (description: string, sample: string, lang: string, count: number) => postCoded<{ job_id: string }>("/voices/design", { description, sample, lang, count }),
   voiceDesignSampleUrl: (id: string, k: number) => `${BASE}/voices/design/sample?id=${encodeURIComponent(id)}&k=${k}`,
   voiceDesignKeep: (body: { id: string; k: number; name: string; description: string; sample: string; lang: string }) => postCoded<{ voice: VoiceEntry }>("/voices/design/keep", body),
-  voiceTransfer: (source: string, lang: string, text: string, choice?: TransferChoice) =>
-    postCoded<{ job_id: string }>("/voices/transfer", { source, lang, text, ...choice }),
+  voiceTransfer: (...args: [source: string, lang: string, text: string, choice?: TransferChoice] | [ConversionRequest]) => {
+    const [source, lang, text, choice] = args;
+    return postCoded<{ job_id: string }>("/voices/transfer",
+      typeof source === "string" ? { source, lang, text, ...choice } : source);
+  },
   voiceTransferSampleUrl: (id: string) => `${BASE}/voices/transfer/sample?id=${encodeURIComponent(id)}`,
   voiceTransferReference: (body: TransferReferenceRequest) => postCoded<TransferReference>("/voices/transfer/reference", body),
   voiceTransferAudio: async (id: string, kind: "reference" | "sample", signal: AbortSignal): Promise<Blob> => {

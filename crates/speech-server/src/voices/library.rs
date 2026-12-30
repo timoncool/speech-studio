@@ -1793,6 +1793,7 @@ pub(super) fn prepare_import<'a, R: std::io::Read>(
 pub(super) fn save_transfer(
     dir: &Path, name: &str, card: &VoiceCard, text: &str, audio: &[u8], normalize: bool,
     source: &super::snapshot::VoiceSnapshot, verify: impl FnOnce() -> Result<(), String>,
+    after_install: impl FnOnce() -> Result<(), String>,
 ) -> Result<Value, String> {
     if sanitize(name) != name || !name.chars().any(char::is_alphanumeric) {
         return Err(t!("voice-transfer-name"));
@@ -1812,7 +1813,7 @@ pub(super) fn save_transfer(
     let parent = source.parent.as_ref().map(|p| p.name.as_str());
     let _writers = namespace::writers(dir, [name, &source.name].into_iter().chain(parent))?;
     let _moves = edit_access(dir)?;
-    tx.commit_checked(Change::Import, |from, to| std::fs::rename(from, to), || {
+    tx.commit_verified(Change::Import, |from, to| std::fs::rename(from, to), || {
         check_pending(dir, name)?;
         namespace::vacant(dir, name)?;
         check_variant(dir, name, card)?;
@@ -1822,7 +1823,7 @@ pub(super) fn save_transfer(
             return Err(CHANGED.into());
         }
         verify()
-    })
+    }, after_install)
 }
 
 pub(super) fn normalize_reference(src: &Path, dst: &Path) -> Result<(), String> {

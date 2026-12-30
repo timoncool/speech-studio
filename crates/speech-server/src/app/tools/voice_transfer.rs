@@ -53,11 +53,33 @@ pub(super) fn tools() -> [Tool; 5] {
         },
         Tool {
             name: "voice_transfer",
-            description: "Generate a local Qwen library voice preview. Retain preview_key privately and wait for job_id. Does not save.",
-            schema: || object(json!({"source":{"type":"string"},"lang":{"type":"string"},
-                "text":{"type":"string","maxLength":240}}), &["source","lang","text"]),
+            description: "Preview a local reading (lang, text) or convert authorized local audio (mode conversion, both names and revisions, VC method route_id and generation, optional native frame span). Keep preview_key private. Does not save.",
+            schema: || {
+                let mut schema = object(json!({"source":{"type":"string"},"lang":{"type":"string"},
+                    "text":{"type":"string","maxLength":240},"mode":{"type":"string","enum":["conversion"]},
+                    "source_revision":{"type":"string"},"target":{"type":"string"},"target_revision":{"type":"string"},
+                    "method":{"type":"string"},"generation":{"type":"string"},
+                    "span":{"type":"object","additionalProperties":false,"required":["start","end"],
+                        "properties":{"start":{"type":"integer","minimum":0},"end":{"type":"integer","minimum":1}}}
+                }), &["source"]);
+                schema["oneOf"] = json!([
+                    {"required":["lang","text"]},
+                    {"required":["mode","source_revision","target","target_revision","method","generation"]}
+                ]);
+                schema
+            },
             call: |args| {
-                fields(args, &["source","lang","text"])?;
+                if args["mode"] == "conversion" {
+                    fields(args, &["source","source_revision","span","target","target_revision","method","generation","mode"])?;
+                    for key in ["source","target"] {
+                        crate::voices::check_name(&text(args, key)?)?;
+                    }
+                    if let Some(span) = args.get("span") {
+                        fields(span, &["start","end"])?;
+                    }
+                } else {
+                    fields(args, &["source","lang","text"])?;
+                }
                 Ok(Call {
                     method: Method::POST,
                     path: "/voices/transfer".into(),
@@ -83,9 +105,10 @@ pub(super) fn tools() -> [Tool; 5] {
             name: "voice_transfer_keep",
             description: "Only after the person listens and explicitly requests saving, keep one preview once with a fresh name.",
             schema: || object(json!({"id":{"type":"string"},"preview_key":{"type":"string","format":"uuid"},
+                "reference_id":{"type":"string"},"generation":{"type":"string"},
                 "name":{"type":"string"}}), &["id","preview_key","name"]),
             call: |args| {
-                fields(args, &["id","preview_key","name"])?;
+                fields(args, &["id","preview_key","name","reference_id","generation"])?;
                 Ok(Call {
                     method: Method::POST,
                     path: "/voices/transfer/keep".into(),
@@ -94,4 +117,98 @@ pub(super) fn tools() -> [Tool; 5] {
             },
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engines::profiles::slots::conversion_fixture as fixture;
+    use crate::voices;
+    use std::fs;
+
+    async fn rpc(api: &Router, profile: &str, name: &str, arguments: Value) -> Value {
+        let request = Request::post(format!("/mcp?profile={profile}"))
+            .header("host","localhost").header("content-type","application/json")
+            .body(Body::from(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":arguments}}).to_string())).unwrap();
+        let response = api.clone().oneshot(request).await.unwrap();
+        serde_json::from_slice(&reply_of(response).await.unwrap().bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn conversion_roundtrip() {
+        if !crate::mcp::isolated_test("app::tools::voice_transfer::tests::conversion_roundtrip") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut state = crate::AppState::new(root.path());
+        state.models_root = root.path().join("models");
+        state.voices_dir = root.path().join("voices");
+        let dir = &state.voices_dir;
+        fs::create_dir_all(dir).unwrap();
+        fixture::ROOT.set(dir.clone()).unwrap();
+        for (name, value) in [("A", 0.25), ("B", 0.5)] {
+            let mut samples = vec![value; 32000];
+            if name == "A" {
+                samples[10] = -0.5;
+                samples[16010] = -0.75;
+            }
+            crate::audio::wavio::write_mono_f32(&dir.join(format!("{name}.wav")), &samples, 16000).unwrap();
+            voices::write_card(dir, name, &voices::VoiceCard { consent:"own".into(), ..Default::default() }).unwrap();
+        }
+        let original = fs::read(dir.join("A.wav")).unwrap();
+        let api = crate::build_router(state.clone());
+        let listing = voices::http::listing(dir);
+        let revision = |name: &str| listing["voices"].as_array().unwrap().iter()
+            .find(|entry| entry["name"] == name).unwrap()["revision"].clone();
+        let args = json!({"mode":"conversion","source":"A","source_revision":revision("A"),
+            "target":"B","target_revision":revision("B"),"method":fixture::row()["route_id"],
+            "generation":"g1","span":{"start":10,"end":16010}});
+        let mut events = crate::app::subscribe_project_events();
+        let before = fs::read_dir(dir).unwrap().count();
+        let denied = rpc(&api,"live","voice_transfer",args.clone()).await;
+        assert_eq!(denied["error"]["code"], -32602);
+        assert!(state.jobs.list(None).await.is_empty());
+        assert_eq!(fs::read_dir(dir).unwrap().count(), before);
+        assert!(!dir.join(".work/transfers").exists());
+        assert!(events.try_recv().is_err());
+        for (key,value) in [("source","../A"),("source","missing"),("target","A"),("generation","old"),
+            ("method","tts"),("text","private"),("adapter","weights")] {
+            let mut invalid = args.clone();
+            invalid[key] = value.into();
+            let response = rpc(&api,"full","voice_transfer",invalid).await;
+            assert_eq!(response["result"]["isError"],true,"{response}");
+        }
+        assert!(state.jobs.list(None).await.is_empty());
+        let response = rpc(&api,"full","voice_transfer",args).await;
+        let started = &response["result"]["structuredContent"];
+        assert!(started["job_id"].is_string(), "{response}");
+        let job = state.jobs.wait(started["job_id"].as_str().unwrap(), 5).await.unwrap();
+        let result = &job["result"];
+        assert_eq!(result["duration_s"], 1.0, "{job}");
+        let mut sample = json!({"id":result["id"],"preview_key":Uuid::new_v4().to_string()});
+        assert_eq!(rpc(&api,"full","voice_transfer_sample",sample.clone()).await["result"]["isError"],true);
+        sample["preview_key"] = started["preview_key"].clone();
+        let keep = json!({"name":"Copy","id":sample["id"],"preview_key":sample["preview_key"],
+            "reference_id":result["recipe"]["reference_id"],"generation":"g1"});
+        assert_eq!(rpc(&api,"full","voice_transfer_keep",keep.clone()).await["result"]["isError"],true);
+        let tool = tools().into_iter().find(|tool| tool.name == "voice_transfer_sample").unwrap();
+        let audio = respond_with(api.clone(), (tool.call)(&sample).unwrap()).await.unwrap();
+        assert_eq!(audio.status(), StatusCode::OK);
+        let expected = reply_of(audio).await.unwrap().bytes;
+        let mut stale = keep.clone();
+        stale["reference_id"] = "old".into();
+        assert_eq!(rpc(&api,"full","voice_transfer_keep",stale).await["result"]["isError"],true);
+        assert!(!dir.join("Copy.wav").exists());
+        let saved = rpc(&api,"full","voice_transfer_keep",keep.clone()).await;
+        assert!(dir.join("Copy.wav").is_file(), "{saved}");
+        assert_eq!(fs::read(dir.join("Copy.wav")).unwrap().as_slice(), expected.as_ref());
+        assert_eq!(fs::read(dir.join("A.wav")).unwrap(), original);
+        let (samples, rate) = crate::audio::wavio::read_mono_f32(&dir.join("Copy.wav")).unwrap();
+        assert_eq!(rate, 16000);
+        assert_eq!(samples.len(), 16000);
+        assert_eq!(samples[0], -0.25);
+        assert!(samples[1..].iter().all(|sample| *sample == 0.125));
+        assert_eq!(rpc(&api,"full","voice_transfer_keep",keep).await["result"]["isError"],true);
+    }
 }

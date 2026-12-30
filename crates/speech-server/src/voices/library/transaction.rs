@@ -206,6 +206,13 @@ impl Transaction {
         self, change: Change, move_file: impl FnMut(&Path, &Path) -> std::io::Result<()>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<Value, String> {
+        self.commit_verified(change, move_file, check, || Ok(()))
+    }
+
+    pub(super) fn commit_verified(
+        self, change: Change, move_file: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+        check: impl FnOnce() -> Result<(), String>, verify: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Value, String> {
         let Self { stage, next, dir, name, expected } = self;
         let previous = stage.path().join("previous");
         fs::create_dir(&previous).map_err(|e| format!("{}: {e}", previous.display()))?;
@@ -277,6 +284,10 @@ impl Transaction {
             let target = dir.join(path.file_name().expect("voice file"));
             install.push((path, target));
         }
-        publish(stage, save.into_iter().chain(install), move_file, || versioned(&dir, &name))
+        publish(stage, save.into_iter().chain(install), move_file, || {
+            let result = versioned(&dir, &name)?;
+            verify()?;
+            Ok(result)
+        })
     }
 }

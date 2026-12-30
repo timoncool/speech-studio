@@ -106,6 +106,14 @@ connected and the address to paste.
   Only the originating window can submit its own job_id and original zero-based index; a shared assistant cannot
   apply preview IDs. Do not substitute manual trimming. On a changed source (409), stop and review fresh candidates;
   do not retry. A separately requested manual trim takes only name and start/end in seconds.
+  To convert recorded audio instead of reading text, use `voice_transfer` with mode
+  "conversion", source and target (distinct authorized local library names), source_revision
+  and target_revision (their current revision values), method (verified base vc route_id)
+  and generation from that route. Optional span is {start,end} in native source frames,
+  end exclusive. Duration and source sample rate are preserved. No text, paths,
+  private window references or uploads. With missing_contract or unavailable, stop;
+  never substitute a reading. Use the same preview flow below; for conversion also pass
+  the result recipe's reference_id and generation to `voice_transfer_keep`.
   For an authorized local library voice, `voice_transfer` takes source (exact name), lang and
   text (up to 240 characters). Keep its private preview_key for this job only. Never share it.
   Use `job_get`, `studio_wait` or `job_cancel` with its

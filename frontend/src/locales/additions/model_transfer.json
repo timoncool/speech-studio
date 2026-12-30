@@ -1,0 +1,86 @@
+{
+  "en": {
+    "conversion": {
+      "convert": "Convert recording",
+      "read": "Read text",
+      "hint": "Convert the original performance without reading text. Leave the end blank for the entire recording. The duration and sample rate stay unchanged.",
+      "target": "Target voice",
+      "method": "Conversion model",
+      "missing": "No verified local voice conversion model is available.",
+      "unavailable": "The conversion model is unavailable or has changed. Check installed models.",
+      "consent": "Choose two different recordings with permission to use both.",
+      "listen": "Listen to the preview to the end before saving.",
+      "keep": "Save a copy"
+    }
+  },
+  "ru": {
+    "conversion": {
+      "convert": "Преобразовать запись",
+      "read": "Прочитать текст",
+      "hint": "Меняется голос в исходной записи без нового чтения. Для всей записи оставьте конец пустым. Длительность и частота дискретизации сохраняются.",
+      "target": "Голос-образец",
+      "method": "Модель преобразования",
+      "missing": "Нет проверенной локальной модели преобразования голоса.",
+      "unavailable": "Модель недоступна или изменилась. Проверьте установленные модели.",
+      "consent": "Нужны две разные записи с разрешением на использование каждой.",
+      "listen": "Перед сохранением дослушайте пробу до конца.",
+      "keep": "Сохранить копию"
+    }
+  },
+  "fr": {
+    "conversion": {
+      "convert": "Convertir l’enregistrement",
+      "read": "Lire le texte",
+      "hint": "Modifiez la voix sans relire le texte. Laissez la fin vide pour tout convertir. La durée et la fréquence d’échantillonnage sont conservées.",
+      "target": "Voix cible",
+      "method": "Modèle de conversion",
+      "missing": "Aucun modèle local de conversion vocale vérifié n’est disponible.",
+      "unavailable": "Le modèle a changé ou est indisponible. Vérifiez les modèles installés.",
+      "consent": "Choisissez deux enregistrements distincts dont l’utilisation est autorisée.",
+      "listen": "Écoutez l’aperçu jusqu’au bout avant d’enregistrer.",
+      "keep": "Enregistrer une copie"
+    }
+  },
+  "es": {
+    "conversion": {
+      "convert": "Convertir grabación",
+      "read": "Leer texto",
+      "hint": "Cambia la voz sin volver a leer el texto. Deja el final en blanco para usar toda la grabación. Se conservan la duración y la frecuencia de muestreo.",
+      "target": "Voz de destino",
+      "method": "Modelo de conversión",
+      "missing": "No hay ningún modelo local verificado de conversión de voz.",
+      "unavailable": "El modelo ha cambiado o no está disponible. Revisa los modelos instalados.",
+      "consent": "Elige dos grabaciones distintas con permiso para usar ambas.",
+      "listen": "Escucha la prueba hasta el final antes de guardar.",
+      "keep": "Guardar una copia"
+    }
+  },
+  "pt": {
+    "conversion": {
+      "convert": "Converter gravação",
+      "read": "Ler texto",
+      "hint": "Altere a voz sem reler o texto. Deixe o fim em branco para usar a gravação inteira. A duração e a taxa de amostragem são mantidas.",
+      "target": "Voz de destino",
+      "method": "Modelo de conversão",
+      "missing": "Não há modelo local verificado de conversão de voz disponível.",
+      "unavailable": "O modelo mudou ou está indisponível. Confira os modelos instalados.",
+      "consent": "Escolha duas gravações diferentes com permissão de uso para ambas.",
+      "listen": "Ouça a prévia até o fim antes de salvar.",
+      "keep": "Salvar uma cópia"
+    }
+  },
+  "zh": {
+    "conversion": {
+      "convert": "转换录音",
+      "read": "朗读文本",
+      "hint": "直接转换原录音中的声音，不重新朗读。结束位置留空即可转换整段录音。时长和采样率保持不变。",
+      "target": "目标音色",
+      "method": "声音转换模型",
+      "missing": "没有可用且已验证的本地声音转换模型。",
+      "unavailable": "模型不可用或已更改。请检查已安装的模型。",
+      "consent": "请选择两段不同且均已获授权的录音。",
+      "listen": "保存前请听完试听音频。",
+      "keep": "保存副本"
+    }
+  }
+}

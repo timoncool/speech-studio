@@ -694,6 +694,33 @@ fn prepare_trial(p: &VoicePaths, owner: &str, input: &TrialRequest) -> Result<vo
 }
 
 pub async fn transfer(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    if body["mode"] == "conversion" {
+        let owner = crate::app::current_actor();
+        if !owner.starts_with("window:") && !owner.starts_with("transfer:") {
+            return refuse(StatusCode::FORBIDDEN, "transfer_window_only", "window");
+        }
+        let state = st.clone();
+        let prepared = tokio::task::spawn_blocking(move || voice_transfer::conversion::prepare(state, body)).await;
+        let binding = match joined(prepared) {
+            Ok(Ok(binding)) => binding,
+            Ok(Err(code)) if matches!(code.as_str(), "missing_contract" | "unavailable") => {
+                return (StatusCode::CONFLICT, Json(json!({
+                    "error":code, "reason_code":code, "method":null, "detail":code
+                }))).into_response();
+            }
+            Ok(Err(e)) => return bad(e),
+            Err(response) => return response,
+        };
+        let job: jobs::JobFn = Box::new(move |progress| binding.generate(&|event| progress(event)));
+        let meta = jobs::JobMeta::new(jobs::JobKind::VoiceTransfer, Some("voice:transfer"));
+        return match st.jobs.enqueue(meta, job).await {
+            Ok(job_id) => Json(json!({"job_id":job_id})).into_response(),
+            Err(e) => crate::app::enqueue_error(e),
+        };
+    }
+    if ["method", "source_revision", "target", "target_revision", "span"].iter().any(|key| body.get(*key).is_some()) {
+        return bad(t!("voice-ref-invalid"));
+    }
     let source = match exact_name(&body, "source") { Ok(n) => n, Err(e) => return bad(e) };
     let lang = body["lang"].as_str().unwrap_or("").trim().to_string();
     let text = body["text"].as_str().unwrap_or("").trim().to_string();
@@ -757,10 +784,16 @@ pub async fn transfer_sample(
         let work = tempfile::tempdir().map_err(|e| e.to_string())?;
         let path = work.path().join("sample.wav");
         voice_transfer::compare::sample(&p, &owner, &id, &path)?;
-        Ok::<_, String>((work, path))
+        Ok::<_, String>((work, path, p, owner, id))
     }).await) {
-        Ok(Ok((_work, path))) => {
+        Ok(Ok((_work, path, p, owner, id))) => {
+            let get = req.method() == axum::http::Method::GET;
             let mut response = crate::app::serve_file_range(&path, req, None).await;
+            if get && response.status() == StatusCode::OK {
+                if let Err(error) = voice_transfer::compare::sampled(&p, &owner, &id) {
+                    return bad(error);
+                }
+            }
             response.headers_mut().insert(axum::http::header::CACHE_CONTROL, "no-store".parse().unwrap());
             response
         }
@@ -772,6 +805,11 @@ pub async fn transfer_sample(
 
 /// POST /voices/transfer/keep {id, name} — прослушанный образец становится голосом библиотеки.
 pub async fn transfer_keep(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    if body.get("reference_id").is_some() && body.get("name").and_then(Value::as_str)
+        .is_some_and(|name| lib::check_name(name).is_err())
+    {
+        return bad(t!("voice-transfer-name"));
+    }
     let id = body["id"].as_str().unwrap_or("").to_string();
     let name = match new_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
     if !name.chars().any(char::is_alphanumeric) {
