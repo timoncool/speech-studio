@@ -95,6 +95,33 @@ mod tests {
     }
 
     #[test]
+    fn ru2a_fixed_readings_at_every_engine_input() {
+        let entries = [speech_text::pron_dict::Entry {
+            id: "lock".into(),
+            find: "замок".into(),
+            say: "замо́к".into(),
+            lang: "ru".into(),
+            ..Default::default()
+        }];
+        let compiled = speech_text::pron_dict::compiled(&entries);
+        let input = "з+амок замо́к замок но́чи все всё";
+        let marked = "з+амок зам+ок зам+ок н+очи все всё";
+        for engine in catalog::all() {
+            let id = engine.id;
+            let options = Opts { entries: &entries, normalize: true, ..opts("ru", id, true) };
+            let expected = match id {
+                "supertonic" | "qwen3-tts-ru" => "за́мок замо́к замо́к но́чи все всё",
+                _ => "замок замок замок ночи все всё",
+            };
+            let prepared = prepare(input, &options, stressed).unwrap();
+            assert_eq!(prepared.text, marked, "{id}");
+            assert_eq!(prepared.engine_text, expected, "{id}");
+            let trace = prepare_mapped(input, &options, &compiled, adapter(id), stressed).unwrap();
+            assert_eq!(trace.ue.output, expected, "{id}");
+        }
+    }
+
+    #[test]
     fn ru2a_dictionary_and_manual_marks_reach_each_adapter_before_automatic_stress() {
         let entries = [speech_text::pron_dict::Entry {
             id: "user".into(),

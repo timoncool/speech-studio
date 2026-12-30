@@ -410,6 +410,34 @@ mod ru2_text {
     }
 
     #[test]
+    fn ru2a_fixed_readings_reach_mat_phonemes() {
+        use crate::mat_v3::{Part, phonemize_stressed, prepare_with};
+
+        let rules = fixture_with(Options {
+            custom_dict: Dict::from([
+                ("замок".into(), "зам+ок".into()),
+                ("ночи".into(), "н+очи".into()),
+                ("все".into(), "все".into()),
+            ]),
+            ..Default::default()
+        }).unwrap();
+        let raw = "з+амок замо́к замок ночи все всё";
+        let turn = prepare_with(raw, "ru", "1", |text| {
+            assert_eq!(text, "з+амок зам+ок замок ночи все всё");
+            let analysis = rules.annotate(text, &NoModels)?;
+            assert_eq!(analysis.words[2].source, "custom");
+            assert_eq!(analysis.words[3].source, "custom");
+            Ok(analysis.into_stressed())
+        }).unwrap().unwrap();
+        let [Part::Say(line)] = turn.parts() else { panic!("expected one phrase") };
+        assert_eq!(line.stressed_text, "з+амок зам+ок зам+ок н+очи все всё");
+        for (first, second) in [("н+очи", "ноч+и"), ("все", "всё")] {
+            assert_ne!(phonemize_stressed(first).unwrap().phoneme_ids,
+                       phonemize_stressed(second).unwrap().phoneme_ids);
+        }
+    }
+
+    #[test]
     fn ru2a_manual_and_custom_stress_precede_patch_and_yo() {
         let rules = fixture_with(Options {
             custom_dict: Dict::from([("замки".into(), "з+амки".into())]),
