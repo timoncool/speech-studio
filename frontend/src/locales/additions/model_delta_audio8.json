@@ -1,0 +1,44 @@
+{
+  "en": {
+    "audio8Session": {
+      "latency": "Low latency is off by default. Changing it starts a new session.",
+      "hint": "Audio8 can send audio before a text segment ends. Chunk size is separate. This does not change whole WAV output.",
+      "unavailable": "This session does not offer low latency."
+    }
+  },
+  "ru": {
+    "audio8Session": {
+      "latency": "Низкая задержка по умолчанию выключена. Изменение запускает новый сеанс.",
+      "hint": "Audio8 может передавать звук до конца фрагмента текста. Размер порции задаётся отдельно. Вывод целого WAV не меняется.",
+      "unavailable": "В этом сеансе режим низкой задержки недоступен."
+    }
+  },
+  "zh": {
+    "audio8Session": {
+      "latency": "低延迟默认关闭。更改此设置会启动新会话。",
+      "hint": "Audio8 可在一段文本合成完毕前发送音频。音频块大小单独设置，完整 WAV 输出不受影响。",
+      "unavailable": "此会话不支持低延迟。"
+    }
+  },
+  "es": {
+    "audio8Session": {
+      "latency": "La baja latencia está desactivada por defecto. Cambiarla inicia una sesión nueva.",
+      "hint": "Audio8 puede enviar audio antes de terminar un segmento de texto. El tamaño de los bloques se ajusta por separado. La salida WAV completa no cambia.",
+      "unavailable": "Esta sesión no admite baja latencia."
+    }
+  },
+  "fr": {
+    "audio8Session": {
+      "latency": "La faible latence est désactivée par défaut. Toute modification démarre une nouvelle session.",
+      "hint": "Audio8 peut envoyer du son avant la fin d’un segment de texte. La taille des blocs se règle séparément. La sortie WAV complète reste inchangée.",
+      "unavailable": "La faible latence est indisponible dans cette session."
+    }
+  },
+  "pt": {
+    "audio8Session": {
+      "latency": "A baixa latência vem desativada. Alterar essa opção inicia uma nova sessão.",
+      "hint": "O Audio8 pode enviar áudio antes de terminar um trecho de texto. O tamanho dos blocos é ajustado separadamente. A saída WAV completa não muda.",
+      "unavailable": "Esta sessão não oferece baixa latência."
+    }
+  }
+}

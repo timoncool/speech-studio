@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import Hint from "../Hint";
 import { parameters, validRule, validValue, type ProfileProps } from "../../lib/modelRoutes";
 
 // eslint-disable-next-line react-refresh/only-export-components -- The slot registry reads identity and Renderer from the same module.
@@ -7,15 +8,23 @@ export const identity = { slug: "delta_audio8", stages: ["tts"] } as const;
 const keys = { session: ["incremental_streaming"], request: ["seed", "stream_chunk_frames"] } as const;
 const field = "min-w-0 w-full rounded-md border border-border bg-surface px-2 py-1 focus-visible:outline-accent";
 
-export function Renderer({ allowed, rules, session, request, onChange }: ProfileProps) {
+export function Renderer({ stage, allowed, rules, session, request, onChange }: ProfileProps) {
   const { t, i18n } = useTranslation();
+  if (stage !== "tts") return <p role="status" className="text-warn">{t("speech.engineUnavailable")}</p>;
+  const incremental = rules.session?.incremental_streaming;
   const scopes = ["session", "request"] as const;
-  return <>{scopes.map(scope => {
+  return <>
+    {incremental?.type !== "boolean" || !validRule(incremental)
+      ? <p role="status" className="text-warn">{t("audio8Session.unavailable")}</p>
+      : <p className="text-muted">{t("audio8Session.latency")} <Hint text={t("audio8Session.hint")} /></p>}
+    {scopes.map(scope => {
       const fields = keys[scope].map(key => {
         const rule = rules[scope]?.[key];
         if (!rule || !validRule(rule) || rule.type !== (key === "incremental_streaming" ? "boolean" : "integer")) return null;
         const change = (raw: string) => {
+          if (!allowed) return;
           if (!raw) { onChange(scope, key, undefined); return; }
+          if (rule.type === "boolean" && raw !== "true" && raw !== "false") return;
           const next = rule.type === "boolean" ? raw === "true" : Number(raw);
           if (validValue(rule, next)) onChange(scope, key, next);
         };

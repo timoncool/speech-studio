@@ -54,32 +54,12 @@ pub(super) fn request(
 ) -> Result<(), String> {
     let models = acpp::request_local(&format!("{base}/v1/models?include_params=true"), None, tts_host::remaining(req.stall)?, cancel)?;
     let chunks = supports_chunks(&models)?;
+    if chunks {
+        return codec_stream(req, cancel, emit, stream);
+    }
     req.stall = tts_host::remaining(req.stall)?;
     if cancel.load(Ordering::SeqCst) {
         return Err(crate::jobs::CANCELLED.into());
-    }
-    if chunks {
-        req.options.insert(CHUNK_FRAMES.into(), json!(8));
-        let mut received = 0;
-        let mut invalid = false;
-        let reported = stream(&req, &mut |delta| {
-            if invalid || delta.iter().any(|s| !s.is_finite()) {
-                invalid = true;
-                return Flow::Stop;
-            }
-            received += delta.len();
-            emit(delta)
-        }).map_err(|e| match e {
-            AcppError::Io(_) | AcppError::Stalled { .. } | AcppError::Exited { .. } => format!("{}{e}", acpp::TRANSPORT_ERROR),
-            _ => acpp::localize(&e),
-        })?;
-        if cancel.load(Ordering::SeqCst) {
-            return Err(crate::jobs::CANCELLED.into());
-        }
-        if invalid || reported != received || received <= TERMINAL_FRAME {
-            return Err(format!("Audio8: invalid codec stream ({received}/{reported} samples)"));
-        }
-        return Ok(());
     }
     if req.options.contains_key(CHUNK_FRAMES) {
         return Err("unsupported_mode".into());
@@ -106,6 +86,41 @@ pub(super) fn request(
         return Err(format!("Audio8: invalid WAV ({} samples at {rate} Hz)", samples.len()));
     }
     emit(&samples);
+    Ok(())
+}
+
+pub(super) fn codec_stream(
+    mut req: SpeechRequest, cancel: &AtomicBool, emit: &mut dyn FnMut(&[f32]) -> Flow,
+    stream: impl FnOnce(&SpeechRequest, &mut dyn FnMut(&[f32]) -> Flow) -> Result<usize, AcppError>,
+) -> Result<(), String> {
+    req.stall = tts_host::remaining(req.stall)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(crate::jobs::CANCELLED.into());
+    }
+    req.options.insert(CHUNK_FRAMES.into(), json!(8));
+    let mut received = 0;
+    let mut invalid = false;
+    let result = stream(&req, &mut |delta| {
+        if invalid || cancel.load(Ordering::SeqCst) {
+            return Flow::Stop;
+        }
+        if delta.iter().any(|s| !s.is_finite()) {
+            invalid = true;
+            return Flow::Stop;
+        }
+        received += delta.len();
+        emit(delta)
+    });
+    if cancel.load(Ordering::SeqCst) {
+        return Err(crate::jobs::CANCELLED.into());
+    }
+    let reported = result.map_err(|e| match e {
+        AcppError::Io(_) | AcppError::Stalled { .. } | AcppError::Exited { .. } => format!("{}{e}", acpp::TRANSPORT_ERROR),
+        _ => acpp::localize(&e),
+    })?;
+    if invalid || reported != received || received <= TERMINAL_FRAME {
+        return Err(format!("Audio8: invalid codec stream ({received}/{reported} samples)"));
+    }
     Ok(())
 }
 
@@ -240,6 +255,13 @@ impl Model {
                 _ => return Err("route_changed".into()),
             };
             acpp::speech_session(&server, acpp::AUDIO8)?;
+            // profile.request has already verified both session support and the codec
+            // transport on this server. A second probe must not downgrade it to WAV.
+            if selection.is_some_and(ProfileSelection::audio8_incremental) {
+                return codec_stream(req, &token, emit, |req, emit| {
+                    server.speech_stream(req, &token, emit).map(|done| done.samples)
+                });
+            }
             let base = Self::base(&server.config().config_path())?;
             request(&base, req, &token, emit, |req, emit| {
                 server.speech_stream(req, &token, emit).map(|done| done.samples)
