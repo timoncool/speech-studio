@@ -1,0 +1,68 @@
+{
+  "en": {
+    "fk044": {
+      "mode": "Qwen Base reference: {{voice}}",
+      "auto": "Automatic",
+      "context": "In context · with transcript",
+      "vector": "X-vector · audio only",
+      "listen": "Listen to the full reference",
+      "confirm": "I approve this full recording for the plan",
+      "failed": "Reference review failed or expired. Select the mode again."
+    }
+  },
+  "ru": {
+    "fk044": {
+      "mode": "Референс Qwen Base: {{voice}}",
+      "auto": "Автоматически",
+      "context": "В контексте · с расшифровкой",
+      "vector": "X-вектор · только звук",
+      "listen": "Прослушать референс целиком",
+      "confirm": "Подтверждаю использование всей записи в плане",
+      "failed": "Проверка не удалась или срок доступа истёк. Выберите режим заново."
+    }
+  },
+  "zh": {
+    "fk044": {
+      "mode": "Qwen Base 参考音频：{{voice}}",
+      "auto": "自动",
+      "context": "上下文模式 · 含转写文本",
+      "vector": "X 向量 · 仅音频",
+      "listen": "试听完整参考音频",
+      "confirm": "我同意在计划中使用整段录音",
+      "failed": "参考音频审核失败或已过期。请重新选择模式。"
+    }
+  },
+  "es": {
+    "fk044": {
+      "mode": "Referencia de Qwen Base: {{voice}}",
+      "auto": "Automático",
+      "context": "En contexto · con transcripción",
+      "vector": "Vector X · solo audio",
+      "listen": "Escuchar la referencia completa",
+      "confirm": "Autorizo el uso de toda la grabación en el plan",
+      "failed": "La revisión falló o caducó. Vuelve a elegir el modo."
+    }
+  },
+  "pt": {
+    "fk044": {
+      "mode": "Referência do Qwen Base: {{voice}}",
+      "auto": "Automático",
+      "context": "Em contexto · com transcrição",
+      "vector": "Vetor X · apenas áudio",
+      "listen": "Ouvir a referência completa",
+      "confirm": "Autorizo o uso da gravação inteira no plano",
+      "failed": "A revisão falhou ou expirou. Selecione o modo novamente."
+    }
+  },
+  "fr": {
+    "fk044": {
+      "mode": "Référence Qwen Base : {{voice}}",
+      "auto": "Automatique",
+      "context": "En contexte · avec transcription",
+      "vector": "Vecteur X · audio seul",
+      "listen": "Écouter la référence en entier",
+      "confirm": "J’autorise l’utilisation de tout l’enregistrement dans le plan",
+      "failed": "La vérification a échoué ou a expiré. Sélectionnez à nouveau le mode."
+    }
+  }
+}

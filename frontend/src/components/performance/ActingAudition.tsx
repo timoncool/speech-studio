@@ -1,4 +1,7 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
+import { ActingContext } from "../../lib/performance/editor";
+import { referenceTarget } from "../../lib/performance/referenceReview";
+import ReviewedReferencePlayer from "./ReviewedReferencePlayer";
 import { useTranslation } from "react-i18next";
 import { speechApi } from "../../lib/speech";
 import type { Audition, Published, Review, Trial } from "../../lib/performance/managedTake";
@@ -8,8 +11,18 @@ type Phase = "draft" | "review" | "running" | "recover" | "cancelled" | "error" 
 type Player = { audio: HTMLAudioElement; url?: string };
 
 export default function ActingAudition({ driver, writing, onClose }: Props) {
+  const editor = useContext(ActingContext);
+  const target = referenceTarget(editor, driver);
+  const [session, setSession] = useState({ driver, generation: 0 });
+  if (session.driver !== driver) setSession({ driver, generation: session.generation + 1 });
+  return <AuditionSession key={JSON.stringify([session.generation, driver.pid, editor?.revision, driver.block?.id, target?.voice, target?.role_id])}
+    driver={driver} writing={writing} onClose={onClose} target={target} />;
+}
+
+function AuditionSession({ driver, writing, onClose, target }: Props & { target: ReturnType<typeof referenceTarget> }) {
   const { t, i18n } = useTranslation();
-  const [trial] = useState<Trial>(() => driver.trial());
+  const [trial, setTrial] = useState<Trial>(() => driver.trial());
+  const [explicit, setExplicit] = useState(false);
   const [phase, setPhase] = useState<Phase>(driver.pending ? "recover" : "draft");
   const [plan, setPlan] = useState<Review | undefined>(driver.pending?.plan);
   const [confirmed, setConfirmed] = useState(false);
@@ -106,6 +119,7 @@ export default function ActingAudition({ driver, writing, onClose }: Props) {
 
   async function start(serial: number) {
     if (!confirmed || !plan || run.current.started) return;
+    if (explicit && !target?.channel.current()) throw Error("stale_source");
     run.current.started = true;
     setPhase("running");
     try {
@@ -170,6 +184,17 @@ export default function ActingAudition({ driver, writing, onClose }: Props) {
   }
 
   const number = new Intl.NumberFormat(i18n.language);
+  const resetReference = useCallback(() => {
+    setTrial(driver.trial());
+    setExplicit(false);
+    setConfirmed(false);
+    setPlan(undefined);
+    setPhase("draft");
+  }, [driver]);
+  const autoPlan = () => void perform(async serial => {
+    const review = await trial.plan();
+    if (live(serial)) { setPlan(review); setPhase("review"); }
+  });
   return <section className="grid gap-2 border-t border-[var(--color-border)] pt-2">
     <p>{t("fk040.saved", { language: driver.language })}</p>
     <p>{driver.text}</p>
@@ -191,10 +216,16 @@ export default function ActingAudition({ driver, writing, onClose }: Props) {
     </div>
     {playing && <button type="button" onClick={stop}>{t("speech.stopPlaying")}</button>}
     <fieldset disabled={busy || playing} className="grid gap-2 disabled:opacity-60">
-      {phase === "draft" && <button type="button" onClick={() => void perform(async serial => {
-        const review = await trial.plan();
-        if (live(serial)) { setPlan(review); setPhase("review"); }
-      })}>{t("fk040.plan")}</button>}
+      {target && (phase === "draft" || (explicit && phase === "review")) ?
+        <ReviewedReferencePlayer driver={driver} target={target} reviewed={phase === "review"} onAuto={autoPlan}
+          onPlan={(next, review) => {
+            setTrial(next);
+            setExplicit(true);
+            setPlan(review);
+            setPhase("review");
+          }}
+          onReset={resetReference} />
+        : phase === "draft" && <button type="button" onClick={autoPlan}>{t("fk040.plan")}</button>}
       {plan && <>
         <p>{t("fk040.constraints")} {plan.constraints.join(", ") || t("manner.none")}</p>
         <p>{t("manner.losses")} {plan.losses.join(", ") || t("manner.none")}</p>

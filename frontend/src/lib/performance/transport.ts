@@ -4,7 +4,7 @@ import type { StyleProvider, StyleRequest } from "./roleStyles";
 import type { SceneRequest } from "./sceneTransitions";
 import type { BatchDriver, BatchOperation, BatchBody } from "./batch";
 import type { LineDriver, LineOperation } from "./lineEditor";
-import type { Audition, AuditionOperation, PendingTrial } from "./managedTake";
+import type { Audition, AuditionOperation, PendingTrial, Trial } from "./managedTake";
 import { checkReply, readingTargets, type Commit, type Draft, type ReadingSession, type ReadingTarget } from "./readingEditor";
 import type { LanguagePlan, PerformanceSample, Purpose, Reading, Storage, TextRevision } from "./types";
 
@@ -41,7 +41,7 @@ export type CaptureDriver = {
 export type PerformanceIPC = {
   line?(pid: string, editor: string, revision: number, bid: string, operation: LineOperation, body: unknown): Promise<unknown>;
   batch?(pid: string, editor: string, revision: number, operation: BatchOperation, body: BatchBody): Promise<unknown>;
-  audition?(pid: string, editor: string, revision: number, operation: AuditionOperation | "prosody", body: unknown): Promise<unknown>;
+  audition?(pid: string, editor: string, revision: number, operation: AuditionOperation | "prosody" | "reference", body: unknown): Promise<unknown>;
   stylePlan?(pid: string, editor: string, body: StyleRequest | SceneRequest | ProposalRequest): Promise<unknown>;
   previewReading?(pid: string, editor: string, bid: string, draft: Draft): Promise<unknown>;
   commitReading?(pid: string, editor: string, bid: string, body: Commit): Promise<unknown>;
@@ -87,7 +87,11 @@ type PairChannel = {
 
 // The session passes the same validity closure to owner.audition and createAudition.
 // A project ID or revision alone cannot identify the editor holding the lease.
+type BeforePlan = (id: string, send: (operation: "audio" | "reference", body: unknown) => Promise<unknown>) => Promise<void>;
 const historyChannels = new WeakMap<Audition["current"], Omit<PairChannel, "send"> & {
+  project?: SpeechProject;
+  onInvalidate(listener: () => void): () => void;
+  reviewedPlan(trial: Trial, before: BeforePlan): ReturnType<Trial["plan"]>;
   send(operation: AuditionOperation, body: unknown): Promise<unknown>;
 }>();
 
@@ -122,6 +126,17 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   const notifyLines = () => { for (const listener of lineListeners) listener(); };
   let pending: PendingTrial | undefined;
   let expires = 0;
+  function watchLease(valid: () => boolean, listener: () => void) {
+    const check = () => { if (!valid()) listener(); };
+    lineListeners.add(check);
+    const unsubscribe = subscribe(check);
+    const timer = globalThis.setTimeout(check, Math.max(0, expires - Date.now()));
+    return () => {
+      globalThis.clearTimeout(timer);
+      unsubscribe();
+      lineListeners.delete(check);
+    };
+  }
   let grant: { revision: number; blocks: Map<string, string | null> } | undefined;
   const current = () => !closed && active === window && window.ready();
   const release = async () => {
@@ -204,7 +219,8 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
       const serial = discovery;
       const live = () => current() && opened && serial === discovery && revisionAtOpen === revision && Date.now() < expires && valid();
       if (!send || !live()) return;
-      const dispatch = async (operation: AuditionOperation | "prosody", body: unknown, expected: number) => {
+      let preflight: BeforePlan | undefined;
+      const dispatch = async (operation: AuditionOperation | "prosody" | "reference", body: unknown, expected: number) => {
         if (!live()) throw Error("stale_source");
         const result = await send(pid, editor, expected, operation, body);
         if (!live()) throw Error("stale_source");
@@ -213,6 +229,13 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
       // Neither private pairs nor historical rechecks publish an intermediate revision.
       if (base === revision && !historyChannels.has(valid)) historyChannels.set(valid, {
         pid, revision, current: live, send: (operation, body) => dispatch(operation, body, revision),
+        onInvalidate: listener => watchLease(live, listener),
+        reviewedPlan(trial, before) {
+          // trial.plan constructs and submits its private request_id synchronously before its first await.
+          preflight = before;
+          try { return trial.plan(); }
+          finally { preflight = undefined; }
+        },
         gap: async (block_id, request_id, command) => {
           const body = { block_id, request_id, ...command };
           // A row can go stale before its cleanup. Only revoke that exact lease's request.
@@ -221,7 +244,13 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
           return dispatch(command.action === "audio" ? "audio" : "prosody", body, revision);
         },
       });
-      return (operation: AuditionOperation, body: unknown) => {
+      return async (operation: AuditionOperation, body: unknown) => {
+        if (operation === "plan" && preflight) {
+          const before = preflight;
+          preflight = undefined;
+          const { candidate } = body as { candidate: { request_id: string } };
+          await before(candidate.request_id, (op, payload) => dispatch(op, payload, revision));
+        }
         const published = operation === "audio" || operation === "recheck" || operation === "accept";
         return dispatch(operation, body, base + Number(published));
       };
@@ -251,6 +280,8 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
     },
     reading(project: SpeechProject, revision: number, defaults: ReadonlyMap<string, LanguagePlan>,
       recipe: string, valid: () => boolean, refresh: (revision: number) => void): ReadingSession | undefined {
+      const channel = historyChannels.get(valid);
+      if (channel?.pid === pid && channel.revision === revision && channel.current()) channel.project = project;
       const serial = discovery;
       const live = () => current() && opened && serial === discovery && revisionAtOpen === revision && valid();
       if (!window.ipc.previewReading || !window.ipc.commitReading || !live()) return;
@@ -335,17 +366,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
             channel = {
               key: crypto.randomUUID(), capture: driver, text: lineText, reading, current, sampleLang, sampleRate,
               linePrivateAuditionEnabled,
-              onInvalidate(listener) {
-                const check = () => { if (!current()) listener(); };
-                lineListeners.add(check);
-                const unsubscribe = subscribe(check);
-                const timeout = globalThis.setTimeout(check, Math.max(0, expires - Date.now()));
-                return () => {
-                  globalThis.clearTimeout(timeout);
-                  unsubscribe();
-                  lineListeners.delete(check);
-                };
-              },
+              onInvalidate: listener => watchLease(current, listener),
               async request(operation, body) {
                 if (!current()) throw Error("stale_source");
                 const session = sample.storage === "session";
