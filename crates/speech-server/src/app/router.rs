@@ -290,6 +290,21 @@ async fn profiles_window(request: axum::extract::Request, next: axum::middleware
 
 impl AppState {
     /// Native IPC must verify the main author webview before calling this.
+    pub fn author_stress_audition_request(
+        port: u16, pid: &str, bid: &str, revision: u64, operation: &str, body: serde_json::Value,
+    ) -> Result<axum::extract::Request, &'static str> {
+        if !matches!(operation, "words" | "preview") || matches!(bid, "." | "..")
+            || bid.contains(['/', '\\']) || bid.chars().any(char::is_control)
+        {
+            return Err("bad_request");
+        }
+        let mut request = Self::author_ipa_request(port, pid, bid, revision, Some(body))?;
+        let base = request.uri().path().strip_suffix("/ipa-annotations").ok_or("invalid_target")?;
+        *request.uri_mut() = format!("{base}/stress-audition/{operation}").parse().map_err(|_| "invalid_target")?;
+        Ok(request)
+    }
+
+    /// Native IPC must verify the main author webview before calling this.
     pub fn author_ipa_request(
         port: u16, pid: &str, bid: &str, revision: u64, action: Option<serde_json::Value>,
     ) -> Result<axum::extract::Request, &'static str> {
@@ -861,6 +876,21 @@ pub fn build_router(state: AppState) -> Router {
         .fallback(spa_fallback)
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn(track_request))
+        .route(
+            "/projects/{pid}/blocks/{bid}/stress-audition/words",
+            post(speech_api::stress_words)
+                .layer(axum::extract::DefaultBodyLimit::max(16384))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/stress-audition/preview",
+            post(speech_api::stress_preview)
+                .layer::<_, std::convert::Infallible>(axum::Extension(speech_api::Plans::default()))
+                .layer(axum::extract::DefaultBodyLimit::max(16384))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
         .route(
             "/projects/{pid}/duplicate-blocks",
             post(speech_api::duplicate_blocks)

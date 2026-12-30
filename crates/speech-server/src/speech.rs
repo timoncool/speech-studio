@@ -38,6 +38,7 @@ mod live;
 mod metrics;
 mod package;
 mod preparation;
+mod stress_audition;
 mod project;
 mod read_along;
 mod roles;
@@ -72,6 +73,8 @@ pub(crate) use project::from_text;
 pub(crate) use director::{casting_rules, podcast_rules};
 
 pub(crate) mod http {
+    pub(crate) use super::api::{stress_words, stress_preview};
+    pub(crate) use super::stress_audition::Plans;
     pub(crate) use super::duplicate::duplicate_blocks;
     pub(crate) use super::api::{ipa_get, ipa_post, ipa_suggestions};
     pub(crate) use super::api::{

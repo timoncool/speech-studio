@@ -30,6 +30,7 @@ mod actions;
 mod books;
 pub(super) mod exports;
 mod ipa_annotations;
+pub(crate) use super::stress_audition::{stress_preview, stress_words};
 pub(crate) use ipa_annotations::{get as ipa_get, post as ipa_post};
 mod package_upload;
 mod project_input;

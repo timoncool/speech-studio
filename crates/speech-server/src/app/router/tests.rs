@@ -5,6 +5,61 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn stress_audition_is_native_author_only() {
+    if !mcp::isolated_test("app::router::tests::stress_audition_is_native_author_only") { return; }
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new(root.path());
+    let mut book = crate::speech::from_text("Book", "замок", "Reader");
+    book.settings.lang = "ru".into();
+    book.chapters[0].blocks[0].id = "line".into();
+    crate::speech::save(&state.workspace, "book", &book).unwrap();
+    let api = build_router(state);
+    for operation in ["words", "preview"] {
+        let mut body = json!({"take":1});
+        if operation == "preview" {
+            body["selection"] = json!({"start":0,"end":5,"literal":"замок","vowel":0});
+        }
+        let request = || AppState::author_stress_audition_request(
+            8797, "book", "line", 1, operation, body.clone(),
+        ).unwrap();
+        assert_eq!(request().uri().path(), format!("/projects/book/blocks/line/stress-audition/{operation}"));
+        let mut spoof = request();
+        spoof.extensions_mut().clear();
+        let mut other = request();
+        other.headers_mut().insert("x-speech-window", "other".parse().unwrap());
+        let mut agent = request();
+        agent.headers_mut().insert("x-speech-agent", "1".parse().unwrap());
+        let mut duplicate = request();
+        duplicate.headers_mut().append("x-speech-window", "main".parse().unwrap());
+        for denied in [spoof, other, agent, duplicate] {
+            assert_eq!(api.clone().oneshot(denied).await.unwrap().status(), StatusCode::FORBIDDEN);
+        }
+        let mut wrong = request();
+        *wrong.method_mut() = Method::GET;
+        assert_eq!(api.clone().oneshot(wrong).await.unwrap().status(), StatusCode::METHOD_NOT_ALLOWED);
+        let mut duplicate = request();
+        duplicate.headers_mut().append("x-project-rev", "1".parse().unwrap());
+        let mut missing = request();
+        missing.headers_mut().remove("x-project-rev");
+        for invalid in [missing, duplicate] {
+            assert_eq!(api.clone().oneshot(invalid).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        }
+        let stale = AppState::author_stress_audition_request(8797, "book", "line", 0, operation, body.clone()).unwrap();
+        assert_eq!(api.clone().oneshot(stale).await.unwrap().status(), StatusCode::CONFLICT);
+        let response = api.clone().oneshot(request()).await.unwrap();
+        let status = response.status();
+        let reply: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+        if operation == "words" {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(reply["reason"], "missing_source");
+        } else {
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(reply["error"], "missing_source");
+        }
+    }
+}
+
+#[tokio::test]
 async fn unlink_requires_native_author_and_live_editor_lease() {
     if !mcp::isolated_test("app::router::tests::unlink_requires_native_author_and_live_editor_lease") {
         return;

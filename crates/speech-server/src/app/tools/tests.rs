@@ -637,6 +637,8 @@ fn route_of(pattern: &str, path: &str) -> bool {
 
 /// Routes an agent is not given, and why.
 const NOT_TOOLS: &[(&str, &str, &str)] = &[
+    ("POST", "/projects/{pid}/blocks/{bid}/stress-audition/words", "only the native author may inspect occurrences of a private take"),
+    ("POST", "/projects/{pid}/blocks/{bid}/stress-audition/preview", "the audition token belongs exclusively to the issuing author window"),
     ("POST", "/text/drama-ipa/preview", "Only the native author can inspect a saved Drama fixture at its exact revision."),
     ("POST", "/setup/ipa-dictionaries/confirm", "Only the native author can accept a specific IPA dictionary licence and pin."),
     ("POST", "/projects/{pid}/blocks/{bid}/ipa-annotations/suggestions", "only the native author may inspect private drafts for a saved occurrence"),
@@ -1142,6 +1144,26 @@ fn book_tools_reach_only_the_public_book_routes() {
     for name in ["book_import_cancel", "cancel_book_import"] {
         assert!(!tools().iter().any(|tool| tool.name == name));
         assert!(!chat_tools().iter().any(|tool| tool["function"]["name"] == name));
+    }
+}
+
+#[tokio::test]
+async fn stress_routes_are_not_direct_or_batch_tools() {
+    for operation in ["words", "preview"] {
+        let pattern = format!("/projects/{{pid}}/blocks/{{bid}}/stress-audition/{operation}");
+        let routes: Vec<_> = router_routes().into_iter().filter(|(_, path)| path == &pattern).collect();
+        assert_eq!(routes, vec![("POST".to_owned(), pattern.clone())]);
+        let exceptions: Vec<_> = NOT_TOOLS.iter().filter(|(_, path, _)| *path == pattern).collect();
+        assert_eq!(exceptions.len(), 1);
+        assert_eq!(exceptions[0].0, "POST");
+        assert!(!exceptions[0].2.is_empty());
+        let args = json!({"pid":"book","bid":"line","caller":"window","take":1});
+        for name in [format!("stress_audition_{operation}"), format!("project_stress_audition_{operation}"),
+            format!("/projects/book/blocks/line/stress-audition/{operation}")] {
+            assert!(chat_call(&name, &args).await.is_err());
+            let nested = batch(&json!({"calls":[{"name":name,"arguments":args}]}), Caller::Agent).await.unwrap();
+            assert!(nested["calls"][0]["error"].as_str().unwrap().starts_with("Unknown tool:"));
+        }
     }
 }
 
