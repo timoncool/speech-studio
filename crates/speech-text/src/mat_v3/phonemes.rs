@@ -266,7 +266,8 @@ impl Word {
         let mut parts = lower.split('-').enumerate().peekable();
         while let Some((part_index, part)) = parts.next() {
             let mut stress = None;
-            let mut yo = None;
+            // RUAccent передаёт ё без плюса; явная метка в той же части слова приоритетнее.
+            let explicit = part.contains('+');
             let mut count = 0;
             let mut letters = part.chars().peekable();
             while let Some(ch) = letters.next() {
@@ -276,13 +277,12 @@ impl Word {
                     }
                     stress = Some(count);
                 } else if is_vowel(ch) {
-                    if ch == 'ё' {
-                        yo.get_or_insert(count);
+                    if !explicit && ch == 'ё' {
+                        stress.get_or_insert(count);
                     }
                     count += 1;
                 }
             }
-            let stress = stress.or(yo);
             let clean = rewrite(&part.replace('+', ""));
             let word = clean.as_str();
             let prep = PREPOSITIONS.contains(&word);

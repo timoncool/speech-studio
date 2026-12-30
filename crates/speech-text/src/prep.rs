@@ -141,6 +141,18 @@ fn prepare_inner(text: &str, o: &Opts, compiled: &pron_dict::Compiled, mut origi
 }
 
 impl Draft {
+    pub fn annotate_if_russian(
+        mut self,
+        enabled: bool,
+        annotate: impl FnOnce(&str) -> Result<Stressed, String>,
+    ) -> Result<Self, String> {
+        if enabled && self.lang == "ru" {
+            let stressed = annotate(&self.prepared.text)?;
+            self.apply_stress(stressed);
+        }
+        Ok(self)
+    }
+
     pub fn apply_stress(&mut self, s: Stressed) {
         for w in s
             .words

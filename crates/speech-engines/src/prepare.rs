@@ -48,11 +48,7 @@ pub fn prepare(
     o: &Opts,
     annotate: impl FnOnce(&str) -> Result<speech_text::stress::Stressed, String>,
 ) -> Result<speech_text::prep::Prepared, String> {
-    let mut draft = speech_text::prep::prepare(text, &o.rules());
-    if draft.lang == "ru" && o.stress {
-        let stressed = annotate(&draft.prepared.text)?;
-        draft.apply_stress(stressed);
-    }
+    let draft = speech_text::prep::prepare(text, &o.rules()).annotate_if_russian(o.stress, annotate)?;
     let manual_stress = draft.manual_stress;
     let mut prepared = draft.finish(adapter(o.engine));
     prepared.ignored.stress = ignored_stress(o.engine, manual_stress);

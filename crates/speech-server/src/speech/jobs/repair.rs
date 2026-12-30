@@ -438,10 +438,10 @@ struct PreparedFragment {
 }
 
 fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, old: &Take, from: usize, to: usize, new_text: &str) -> Result<PreparedFragment, String> {
-    let stress = sp::stress_applies(project, b, &b.text);
     let entries = checked_dictionary(p, project)?;
     let voice = effective_voice(p, project, b)?;
     let prepare = |text: &str| {
+        let stress = sp::stress_applies(project, b, text);
         preparation::prepare(text, &prep_opts(p, project, project.lang_of(b), project.engine_of(b), voice.as_deref(), &entries, stress))
             .map(|d| d.text)
             .map_err(|e| t!("stress-failed", detail = e))
@@ -453,7 +453,7 @@ fn prepared_in_context(p: &SpeechPaths, project: &SpeechProject, b: &Block, old:
     let tail = prepare(&after)?;
     // the splice keeps the take's audio outside the range: if the block's own preparation of that part changed, the
     // retained sound no longer says what the corrected text asks
-    let old_full = prepare(&b.text)?;
+    let old_full = if new_text == b.text { full.clone() } else { prepare(&b.text)? };
     if !old_full.starts_with(&head) || !old_full.ends_with(&tail) || old_full.len() < head.len() + tail.len() {
         return Err(t!("speech-fragment-context"));
     }

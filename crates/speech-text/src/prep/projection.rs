@@ -355,11 +355,9 @@ pub fn prepare(
     annotate: impl FnOnce(&str) -> Result<Stressed, String>,
 ) -> Result<Trace, String> {
     let mut map = Origins::new(source);
-    let mut draft = super::prepare_inner(source, opts, compiled, Some(&mut map));
+    let draft = super::prepare_inner(source, opts, compiled, Some(&mut map));
     let sn = map.transition(source, &draft.prepared.text)?;
-    if draft.lang == "ru" && stress {
-        draft.apply_stress(annotate(&sn.output)?);
-    }
+    let draft = draft.annotate_if_russian(stress, annotate)?;
     let stress_map = Origins { bytes: stress_origins(&sn.output, &draft.prepared.text)?, ..Origins::default() };
     let nu = stress_map.transition(&sn.output, &draft.prepared.text)?;
     let mut engine = Origins::new(&nu.output);

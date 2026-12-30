@@ -189,7 +189,6 @@ impl Turn {
     }
 }
 
-static LETTERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[а-яА-ЯёЁ+]+").expect("Russian word"));
 static MIXED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-zа-яА-ЯёЁ]+").expect("mixed word"));
 static LATIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z]+(?:-[A-Za-z]+)*").expect("Latin word"));
 static DOTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.{2,}").expect("ellipsis"));
@@ -352,118 +351,7 @@ fn normalize_phrase(text: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn mark_word(word: &str) -> String {
-    let lower = word.to_lowercase();
-    if lower.contains(['+', 'ё']) || phonemes::function_word(&lower) {
-        return word.into();
-    }
-    let marked = match lower.as_str() {
-        "синтез" => "с+интез",
-        "синтеза" => "с+интеза",
-        "синтезу" => "с+интезу",
-        "синтезом" => "с+интезом",
-        "синтезе" => "с+интезе",
-        "синтезатор" => "синтез+атор",
-        "синтезатора" => "синтез+атора",
-        "синтезировать" => "синтез+ировать",
-        "нейросеть" => "нейрос+еть",
-        "нейросети" => "нейрос+ети",
-        "нейросетью" => "нейрос+етью",
-        "нейросетей" => "нейросет+ей",
-        "нейросетям" => "нейросет+ям",
-        "нейросетями" => "нейросет+ями",
-        "нейросетях" => "нейросет+ях",
-        "скачалась" => "скач+алась",
-        "скачался" => "скач+ался",
-        "скачалось" => "скач+алось",
-        "скачались" => "скач+ались",
-        "скачать" => "скач+ать",
-        "скачивание" => "ск+ачивание",
-        "декодер" => "дек+одер",
-        "декодера" => "дек+одера",
-        "энкодер" => "энк+одер",
-        "энкодера" => "энк+одера",
-        "вокодер" => "вок+одер",
-        "вокодера" => "вок+одера",
-        "кодек" => "к+одек",
-        "кодека" => "к+одека",
-        "токен" => "т+окен",
-        "токена" => "т+окена",
-        "токены" => "т+окены",
-        "токенов" => "т+окенов",
-        "тензор" => "т+ензор",
-        "тензора" => "т+ензора",
-        "тензоры" => "т+ензоры",
-        "тензоров" => "т+ензоров",
-        "инференс" => "+инференс",
-        "инференса" => "+инференса",
-        "инференсе" => "+инференсе",
-        "датасет" => "датас+ет",
-        "датасета" => "датас+ета",
-        "датасете" => "датас+ете",
-        "датасеты" => "датас+еты",
-        "чекпоинт" => "чекп+оинт",
-        "чекпоинта" => "чекп+оинта",
-        "чекпоинты" => "чекп+оинты",
-        "промпт" => "пр+омпт",
-        "промпта" => "пр+омпта",
-        "промпты" => "пр+омпты",
-        "фонема" => "фон+ема",
-        "фонемы" => "фон+емы",
-        "фонем" => "фон+ем",
-        "фонемам" => "фон+емам",
-        "фонемами" => "фон+емами",
-        "файнтюн" => "файнт+юн",
-        "пайтон" => "п+айтон",
-        "пайторч" => "пайт+орч",
-        "вокос" => "в+окос",
-        "колаб" => "кол+аб",
-        "гитхаб" => "гитх+аб",
-        "вайфай" => "вайф+ай",
-        "блютуз" => "блют+уз",
-        "блогер" => "бл+огер",
-        "стример" => "стр+имер",
-        "геймер" => "г+еймер",
-        "девайс" => "дев+айс",
-        "контент" => "конт+ент",
-        "контента" => "конт+ента",
-        "интерфейс" => "интерф+ейс",
-        "интерфейса" => "интерф+ейса",
-        "интернет" => "интерн+ет",
-        "интернета" => "интерн+ета",
-        "интернете" => "интерн+ете",
-        "компьютер" => "компь+ютер",
-        "компьютера" => "компь+ютера",
-        "компьютере" => "компь+ютере",
-        "компьютеры" => "компь+ютеры",
-        "подкаст" => "подк+аст",
-        "подкаста" => "подк+аста",
-        "подкасты" => "подк+асты",
-        "окей" => "ок+ей",
-        "энсиэм" => "энси+эм",
-        "эртэикс" => "эртэ+икс",
-        "джипию" => "джипи+ю",
-        "сипию" => "сипи+ю",
-        "эйпиай" => "эйпи+ай",
-        "тэтээс" => "тэтэ+эс",
-        "своему" => "своем+у",
-        _ => "",
-    };
-    let position = if !marked.is_empty() {
-        marked.find('+')
-    } else {
-        let mut vowels = word.match_indices(stress::is_vowel);
-        let first = vowels.next();
-        first.filter(|_| vowels.next().is_none()).map(|(i, _)| i)
-    };
-    let mut result = word.to_owned();
-    if let Some(at) = position {
-        result.insert(at, '+');
-    }
-    result
-}
-
-/// Один вызов Stresser::annotate на весь блок. None оставляет блок его движку.
+/// Только для исходного блока. Для подготовленного текста используйте Turn::from_stressed.
 pub fn prepare(
     text: &str,
     lang: &str,
@@ -473,7 +361,7 @@ pub fn prepare(
     prepare_with(text, lang, scene, |input| stresser.annotate(input))
 }
 
-fn prepare_with(
+pub fn prepare_with(
     text: &str,
     lang: &str,
     scene: &str,
@@ -491,14 +379,28 @@ fn prepare_with(
     }
     normalized.push(normalize_phrase(&text[cursor..])?);
     let joined = normalized.join(" ");
-    let marked = LETTERS.replace_all(&joined, |caps: &regex::Captures| mark_word(&caps[0]));
-    let stressed = annotate(&marked)?;
+    let stressed = annotate(&joined)?;
     Turn::from_stressed(text, &stressed.text, lang, scene)
 }
 
 #[cfg(test)]
 mod mat3_text {
     use super::*;
+
+    #[test]
+    fn ru2a_mat_uses_one_annotation_without_local_word_overrides() {
+        let raw = "синтез дом елка замо́к";
+        let prepared = "синт+ез д+ом ёлка зам+ок";
+        let turn = prepare_with(raw, "ru", "1", |input| {
+            assert_eq!(input, "синтез дом елка зам+ок");
+            Ok(stress::Stressed { text: prepared.into(), words: Vec::new() })
+        }).unwrap().unwrap();
+        let reused = Turn::from_stressed(raw, prepared, "ru", "1").unwrap().unwrap();
+        let [Part::Say(line)] = turn.parts() else { panic!("expected one phrase") };
+        assert_eq!(line.stressed_text, prepared);
+        assert_eq!(turn.encode_dialog(0, None).unwrap().token_ids, reused.encode_dialog(0, None).unwrap().token_ids);
+        assert_eq!(phonemize_stressed("ёлка").unwrap().phoneme_ids, phonemize_stressed("+ёлка").unwrap().phoneme_ids);
+    }
 
     #[test]
     fn ru2a_mat_normalizes_the_acute_before_phonemization() {
@@ -535,8 +437,8 @@ mod mat3_text {
     fn scene_context_reuses_stress_and_preserves_pauses() {
         let raw = "Дом [pause 0.25s] замо́к!";
         let cur = prepare_with(raw, "auto", "1", |marked| {
-            assert_eq!(marked, "Д+ом [pause 0.25s] зам+ок!");
-            Ok(stress::Stressed { text: marked.into(), words: vec![] })
+            assert_eq!(marked, "Дом [pause 0.25s] зам+ок!");
+            Ok(stress::Stressed { text: marked.replace("Дом", "Д+ом"), words: vec![] })
         }).unwrap().unwrap();
         assert_eq!(cur.original, raw);
         assert!(matches!(cur.parts(), [Part::Say(_), Part::Pause(250), Part::Say(_)]));

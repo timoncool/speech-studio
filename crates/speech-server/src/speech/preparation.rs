@@ -107,6 +107,14 @@ pub(crate) struct TextPreview {
 }
 
 pub(crate) fn prepare_text(p: &SpeechPaths, request: PrepareText) -> Result<TextPreview, String> {
+    prepare_text_with(p, request, |text| stress_engine::shared(&p.models_root)?.annotate(text))
+}
+
+fn prepare_text_with(
+    p: &SpeechPaths,
+    request: PrepareText,
+    annotate: impl FnOnce(&str) -> Result<stress::Stressed, String>,
+) -> Result<TextPreview, String> {
     let mut project = match &request.pid {
         Some(pid) => crate::speech::load(&p.workspace, pid)?,
         None => SpeechProject::default(),
@@ -138,7 +146,7 @@ pub(crate) fn prepare_text(p: &SpeechPaths, request: PrepareText) -> Result<Text
     let options = opts(p, &project, lang, &engine, voice.as_deref(), &entries, stress);
     let mut words = Vec::new();
     let prepared = prepare_with(&request.text, &options, |text| {
-        let annotated = stress_engine::shared(options.models_root)?.annotate(text)?;
+        let annotated = annotate(text)?;
         words.clone_from(&annotated.words);
         Ok(annotated)
     })?;
@@ -254,6 +262,50 @@ mod tests {
             find: find.into(),
             say: say.into(),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ru2a_preview_book_and_regeneration_annotate_the_same_draft_once() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        fs::create_dir(&p.models_root).unwrap();
+        crate::engines::models::set_selection(&p.models_root, "ruaccent_version", "v2").unwrap();
+        let mut project = sp::from_text("Book", "ИИ за́мок елка 5 книг", "Narrator");
+        project.settings.lang = "ru".into();
+        project.settings.auto_stress = true;
+        project.settings.normalize = true;
+        project.dictionary = vec![rule("project", "ИИ", "интелле́кт")];
+        for engine in ["qwen3-tts-ru", "supertonic", "qwen3-tts", "higgs", "drama3"] {
+            project.settings.engine = engine.into();
+            let pid = save_fixture(&p, &project);
+            let block = project.blocks().next().unwrap();
+            let calls = std::cell::Cell::new(0);
+            let annotate = |text: &str| {
+                calls.set(calls.get() + 1);
+                assert_eq!(text, "интелл+ект з+амок елка пять книг");
+                Ok(stress::Stressed { text: text.replace("елка", "ёлка"), words: Vec::new() })
+            };
+            let preview = prepare_text_with(&p, PrepareText {
+                text: block.text.clone(), pid: Some(pid), block: Some(block.id.clone()), lang: None, engine: None,
+            }, annotate).unwrap();
+            assert_eq!(calls.get(), 1);
+            let entries = jobs::checked_dictionary(&p, &project).unwrap();
+            let voice = project.voice_of(block);
+            let options = opts(&p, &project, project.lang_of(block), project.engine_of(block),
+                voice.as_deref(), &entries, sp::stress_applies(&project, block, &block.text));
+            for expected_calls in [2, 3] {
+                let book = prepare_with(&block.text, &options, annotate).unwrap();
+                assert_eq!(calls.get(), expected_calls);
+                assert_eq!(book, preview.prepared, "{engine}");
+                assert_eq!(book.text, "интелл+ект з+амок ёлка пять книг");
+                let expected = if matches!(engine, "qwen3-tts-ru" | "supertonic") {
+                    "интелле́кт за́мок ёлка пять книг"
+                } else {
+                    "интеллект замок ёлка пять книг"
+                };
+                assert_eq!(book.engine_text, expected, "{engine}");
+            }
         }
     }
 
