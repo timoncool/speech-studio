@@ -1,6 +1,8 @@
 use super::*;
 use crate::app::component_sessions::tinyasr as packs;
 
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+mod next_acpp;
 mod next_transcribe;
 mod release_acpp;
 mod release_transcribe;
