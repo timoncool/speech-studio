@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ASR_VARIANT_I18N, GIGAAM_VARIANT_I18N, activeVariantId, type VariantI18n } from "../../lib/modelVariants";
+import { ASR_VARIANT_I18N, GIGAAM_VARIANT_I18N, activeVariantId, audioSetup, retiredEngine, type VariantI18n } from "../../lib/modelVariants";
 import { useTranslation } from "react-i18next";
 import { Download, FolderDown, RefreshCw, Undo2, Users, X } from "lucide-react";
 import SettingSwitch from "../settings/SettingSwitch";
@@ -290,6 +290,10 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     else (card?.querySelector<HTMLElement>("select:not(:disabled)") ?? card)?.focus();
   }, [asking, pending]);
   const startDownload = async (target: string[] | string, confirmed?: string, training?: string) => {
+    if (typeof target === "string" ? retiredEngine(target) : target.some(retiredEngine)) {
+      setErr(t("audioMigration.retired"));
+      return;
+    }
     setAsking(null);
     if (starting.current || legacyBusy || (!queueSupported(status) && cachedStatus()?.active?.status === "downloading")) return;
     if (typeof target === "string" ? live.some(job => job.requirement === target) : target.some(waiting)) {
@@ -563,9 +567,10 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   const orRowCls = "px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]";
   // На чём считать стадию (устройство): Авто / GPU (CUDA) / Vulkan / CPU — свои табы в каждом разделе, по
   // аналогии с провайдерами. Независимый ключ на стадию (tts_backend / sep_backend / diar_backend / asr_backend).
-  // Озвучка, распознавание, сепарация и диаризация идут на audio.cpp, transcribe.cpp и BSRoformer, у которых
+  // Озвучка, распознавание, сепарация и диаризация идут на audio.cpp и BSRoformer, у которых
   // есть сборки Vulkan и CUDA 12.9.
-  const deviceRoutes = modelRoutes(status)?.some(route => route.targets !== undefined);
+  const audio = audioSetup(status, t, statusErr || capError);
+  const deviceRoutes = modelRoutes(audio.status)?.some(route => route.targets !== undefined);
   const backendTabs = (k: string) => {
     if (deviceRoutes) return null;
     const cur = selv(k) || "auto";
@@ -604,7 +609,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       <div ref={queuePanel}>
         <DownloadQueuePanel status={status} refresh={refreshStatus} onResume={startDownload} onResumeRequirement={startDownload} />
       </div>
-      {tab === "models" && <ModelRouteSettings status={status} setup={setup} queuePanel={queuePanel}
+      {audio.notice && <p role="status" className="mb-2 text-xs text-muted">{audio.notice}</p>}
+      {tab === "models" && <ModelRouteSettings status={audio.status} setup={setup} queuePanel={queuePanel}
         disabled={requirementsDisabled || !!capError || !cap || !!asking} />}
       {statusErr && (!get("voxcpm2") || ttsProvider !== "local") && <div role="alert" className="text-[var(--color-warn)]">{t("setup.catalogError")}{" "}
         <button type="button" onClick={() => refreshStatus().catch(setupErr)}>{t("url.retry")}</button>
@@ -625,7 +631,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           <div>
             <div className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] mb-1.5">{t("engineTable.engineComponents")}</div>
             <div className="space-y-1.5">
-              {["higgs-engine", "audiocpp-cuda13", "audiocpp-cuda12", "audiocpp-vulkan", "audiocpp-cpu", "qwen3-tts-engine", "qwen3-tts-vulkan", "qwen3-tts-cuda", "transcribe-engine", "transcribe-engine-vulkan", "transcribe-engine-cpu", "bsroformer-engine", "bsroformer-engine-cpu", "bsroformer-engine-vulkan", "bsroformer-engine-cuda12", "llama"].filter((id) => get(id)).map((id) => rowOf(id))}
+              {["higgs-engine", "audiocpp-cuda13", "audiocpp-cuda12", "audiocpp-vulkan", "audiocpp-cpu", "qwen3-tts-engine", "qwen3-tts-vulkan", "qwen3-tts-cuda", "bsroformer-engine", "bsroformer-engine-cpu", "bsroformer-engine-vulkan", "bsroformer-engine-cuda12", "llama"].filter((id) => get(id)).map((id) => rowOf(id))}
             </div>
           </div>
           <div>
@@ -750,7 +756,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       </>)}
       {window.__SPEECH_DICTIONARIES__ && <IpaDictionaryDownload focus={focusId} />}
       {group(t("settings.roleAsr"), <>
-        {/* Модель ASR — одна кнопка на модель: Parakeet-TDT и Nemotron 3.5 на transcribe.cpp, CrisperWhisper в audiocpp_server, OpenRouter (облако). */}
+        {/* Модель ASR — одна кнопка на модель: Parakeet-TDT и Nemotron 3.5 на audio.cpp, CrisperWhisper в audiocpp_server, OpenRouter (облако). */}
         <div className="flex gap-1 mb-1.5">
           {[{ id: "parakeet", label: "Parakeet-TDT", cloud: false }, { id: "nemotron", label: "Nemotron 3.5", cloud: false }, { id: "gigaam", label: "GigaAM", cloud: false }, { id: "whisper", label: "CrisperWhisper", cloud: false }, { id: "openrouter", label: "OpenRouter", cloud: true }].map((e) => {
             const asrCloud = selv("or_asr_on") === "1";
@@ -773,23 +779,18 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           </div>
         ) : asrEngine === "parakeet" ? (
           <>
-            {rowOf(["transcribe-engine", "transcribe-engine-vulkan", "transcribe-engine-cpu"].find((x) => get(x)?.requirement === "required") ?? "transcribe-engine")}
             {variantPicker("Parakeet-TDT 0.6B v3", ["parakeet", "parakeet-ultra"], ASR_VARIANT_I18N)}
           </>
         ) : asrEngine === "nemotron" ? (
           <>
-            {rowOf(["transcribe-engine", "transcribe-engine-vulkan", "transcribe-engine-cpu"].find((x) => get(x)?.requirement === "required") ?? "transcribe-engine")}
             {rowOf("asr-gguf-nemotron")}
           </>
         ) : asrEngine === "gigaam" ? (
           <>
-            {rowOf(["transcribe-engine", "transcribe-engine-vulkan", "transcribe-engine-cpu"].find((x) => get(x)?.requirement === "required") ?? "transcribe-engine")}
             {variantPicker("GigaAM", ["asr-gguf-gigaam-v4", "asr-gguf-gigaam-multilingual"], GIGAAM_VARIANT_I18N)}
           </>
-        ) : (
-          <>
-            {rowOf("crisperwhisper-turbo")}
-          </>
+        ) : asrEngine === "whisper" ? rowOf("crisperwhisper-turbo") : (
+          <p role="alert" className="text-xs text-warn">{t("speech.engineUnavailable")} · {asrEngine}</p>
         )}
         {rowOf("silero-vad")}
         {rowOf("langid")}

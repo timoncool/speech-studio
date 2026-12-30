@@ -16,7 +16,7 @@ function route(multilingual: boolean, target?: string) {
   })) : undefined;
   const backend = target ? "cuda" : "cpu";
   return {
-    engine: "transcribe.cpp", family: "gigaam", model, task: "asr", mode: "offline",
+    engine: "audio.cpp", family: "gigaam", model, task: "asr", mode: "offline",
     profile_slug: "tcpp_giga", profile_stage: "asr", profile_params: { session: {}, request: {} },
     route_id, release_id, generation: "g1", running: true, usable: true, selectable: true,
     planned_backend: backend, backend, targets, requestedTargetId: target, plannedTargetId: target,

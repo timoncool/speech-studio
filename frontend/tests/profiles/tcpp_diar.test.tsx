@@ -15,7 +15,7 @@ const second = "t1-" + "2".repeat(64);
 
 function inventory(target?: string, release = revision): Capabilities {
   const row = {
-    route_id, engine: "transcribe.cpp", family: "nemotron3_diar", model: "Nemotron-3-Diarization",
+    route_id, engine: "audio.cpp", family: "nemotron3_diar", model: "Nemotron-3-Diarization",
     task: "diar", mode: "offline", profile_slug: "tcpp_diar", profile_stage: "asr",
     selectable: true, running: true, usable: true, backend: "cuda", planned_backend: "cuda",
     generation: "g1", release_id: release, profile_params: { session: {}, request: {} },

@@ -16,7 +16,7 @@ import ModelsFolder from "../ModelsFolder";
 import OpenRouterKey from "../OpenRouterKey";
 import HubTelemetryPreview from "../HubTelemetryPreview";
 import PresetsSection from "./PresetsSection";
-import { ASR_VARIANT_I18N } from "../../lib/modelVariants";
+import { ASR_VARIANT_I18N, audioBuild, audioSetup, retiredEngine } from "../../lib/modelVariants";
 import { takenFromLabel } from "../../lib/programs";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -35,7 +35,7 @@ const QUANT_GROUP: Record<string, string> = {
 // Engines, runtimes and helper models: the studio takes them for the models chosen and for this computer's card, so they
 // are not a choice on this screen.
 const SERVICE_IDS = new Set([
-  "higgs-engine", "qwen3-tts-engine", "transcribe-engine", "transcribe-engine-cpu", "transcribe-engine-vulkan",
+  "higgs-engine", "qwen3-tts-engine",
   "langid", "silero-vad", "bsroformer-engine", "bsroformer-engine-cpu", "llama", "onnxruntime", "onnxruntime-gpu",
   "ffmpeg", "cuda-runtime", "cuda12-runtime", "cudnn", "vcruntime",
 ]);
@@ -52,15 +52,10 @@ function needs(id: string, s: SetupStatus): string[] {
   };
   if (id.startsWith("higgs")) return ["higgs-engine"];
   if (id.startsWith("qwen3-tts")) return ["qwen3-tts-engine"];
-  if (id.startsWith("parakeet") || id === "asr-gguf-nemotron" || id.startsWith("asr-gguf-gigaam")) {
-    // the build the server owes for this computer (CUDA, Vulkan or the processor)
-    const owed = ["transcribe-engine", "transcribe-engine-vulkan", "transcribe-engine-cpu"].find((x) => s.components.find((c) => c.id === x)?.requirement === "required");
-    return [owed ?? build("transcribe-engine", "transcribe-engine-cpu"), "langid", "silero-vad"];
-  }
-  if (id === "crisperwhisper-turbo") {
-    // «auto» is heard by VoxLingua107 on the transcribe.cpp build the server owes for this computer
-    const owed = ["transcribe-engine", "transcribe-engine-vulkan", "transcribe-engine-cpu"].find((x) => s.components.find((c) => c.id === x)?.requirement === "required");
-    return [owed ?? build("transcribe-engine", "transcribe-engine-cpu"), "langid"];
+  if (id.startsWith("parakeet") || id === "asr-gguf-nemotron" || id.startsWith("asr-gguf-gigaam") || id === "crisperwhisper-turbo") {
+    const builds = s.components.filter(c => audioBuild(c.id) && c.requirement !== "optional");
+    const helpers = id === "crisperwhisper-turbo" ? ["langid"] : ["langid", "silero-vad"];
+    return [...builds.map(c => c.id), ...helpers];
   }
   if (id.startsWith("roformer")) return [build("bsroformer-engine", "bsroformer-engine-cpu")];
   if (id.startsWith("gemma")) return ["llama"];
@@ -75,7 +70,7 @@ const preselect = (s: SetupStatus) =>
 /** Обязательные компоненты, без которых «Первый запуск» не пускает дальше, — по именам, для подсказки. */
 
 function owedNames(s: SetupStatus): string {
-  return s.components.filter((c) => c.requirement === "required" && !c.installed && c.delivery !== "external").map((c) => c.name).join(", ");
+  return s.components.filter((c) => !retiredEngine(c.id) && c.requirement === "required" && !c.installed && c.delivery !== "external").map((c) => c.name).join(", ");
 }
 
 export default function FirstRun() {
@@ -92,7 +87,9 @@ export default function FirstRun() {
     if (job.status === "completed" && s.ready && !queueItems(s).some(item => item.status === "downloading" || item.status === "queued")) { setStage("ready"); playSfx("success"); }
     else if (job.status === "failed") useStore.getState().pushActivity(`${errText(job.errorCode)} · ${job.error ?? ""}`, "error");
   };
-  const { status, error: statusErr, refresh, adopt, downloading: busy } = useSetupStatus(onSettled);
+  const { status: inventory, error: statusErr, refresh, adopt, downloading: busy } = useSetupStatus(onSettled);
+  const audio = inventory && audioSetup(inventory, t, statusErr);
+  const status = audio ? audio.status : null;
   const owed = status && !status.ready ? owedNames(status) : "";
   const sel = picked ?? (status ? preselect(status) : new Set<string>());
   const setSel = (f: (prev: Set<string>) => Set<string>) => setPicked(f(sel));
@@ -110,6 +107,7 @@ export default function FirstRun() {
   };
 
   async function download(ids: string[]) {
+    if (ids.some(retiredEngine)) return setErr(t("audioMigration.retired"));
     if (!ids.length || starting.current || blocked || ids.some(waiting)) return;
     starting.current = true;
     setPending(true);
@@ -191,9 +189,10 @@ export default function FirstRun() {
         )}
 
         {statusErr && (
-          <div className="mt-4 rounded-lg border border-[var(--color-warn)]/40 px-3 py-2 mono text-[11px] text-[var(--color-warn)] break-words">{statusErr}</div>
+          <div role="alert" className="mt-4 rounded-lg border border-[var(--color-warn)]/40 px-3 py-2 mono text-[11px] text-[var(--color-warn)] break-words">{statusErr}</div>
         )}
 
+        {audio?.notice && <p role="status" className="mt-3 text-xs text-muted">{audio.notice}</p>}
         {status && (
           <div className="mt-4 space-y-2">
             <GpuNotice gpu={status.gpu} driverUrl={status.components.find((c) => c.delivery === "external")?.externalUrl} />

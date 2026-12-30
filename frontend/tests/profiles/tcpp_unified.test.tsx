@@ -17,7 +17,7 @@ function route(live: boolean) {
   const session: ModelRoute["profile_params"]["session"] = {};
   if (live) session[key] = { type: "integer", enum: [160, 240, 320, 560, 1120, 2080] };
   return {
-    route_id, engine: "transcribe.cpp", model, family: "parakeet", task: "asr",
+    route_id, engine: "audio.cpp", model, family: "parakeet", task: "asr",
     mode: live ? "streaming" : "offline", profile_slug: "tcpp_unified",
     profile_stage: live ? "live" as const : "asr" as const,
     running: true, usable: true, selectable: true, selection_reason: null, reason: null, identity_reason: null,

@@ -9,7 +9,7 @@ import { mount } from "../support/mounted";
 function route(): ModelRoute {
   const route_id = "r1-" + "a".repeat(64);
   return {
-    route_id, model: "parakeet-v3", engine: "transcribe.cpp", family: "parakeet-v3",
+    route_id, model: "parakeet-v3", engine: "audio.cpp", family: "parakeet-v3",
     task: "asr", mode: "offline", profile_slug: "tcpp_vocab", profile_stage: "asr",
     release_id: "release", generation: "g", backend: "cpu", requested_backend: "cpu",
     planned_backend: "cpu", requested_device: null, actual_device: "cpu",

@@ -12,7 +12,7 @@ function route(nano = false) {
   const release_id = nano ? "e964315c3683c5c767418452ccce0819f455ac11" : "c5ee570b152bafdede71a08da15a10526d889209";
   const route_id = "r1-" + (nano ? "a" : "b").repeat(64);
   return {
-    model, route_id, release_id, family: "cohere_v2", engine: "transcribe.cpp", task: "asr", mode: "offline",
+    model, route_id, release_id, family: "cohere_v2", engine: "audio.cpp", task: "asr", mode: "offline",
     profile_slug: "tcpp_cohere", profile_stage: "asr", profile_params: { session: {}, request: {} },
     running: true, usable: true, selectable: true, generation: "g1", backend: "cpu", planned_backend: "cpu",
     packages: [{ unitId: model, route_id, release_id, variant: "q8_0", installed: true, selected: true, generation: "g1" }],

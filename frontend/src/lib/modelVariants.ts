@@ -1,4 +1,39 @@
-import type { Selection } from "./api";
+import type { TFunction } from "i18next";
+import type { Selection, SetupStatus } from "./api";
+import { modelRoutes } from "./modelRoutes";
+
+export const retiredEngine = (id: string) => /^transcribe(?:-engine(?:-|$)|\.cpp$)/.test(id);
+export const audioBuild = (id: string) => /^audiocpp-(cuda13|cuda12|vulkan|cpu)$/.test(id);
+
+export function audioSetup(status: SetupStatus, t: TFunction, error: string | null) {
+  const routes = modelRoutes(status);
+  const current = routes?.filter(route => !retiredEngine(route.engine)
+    && !route.packages.some(pkg => retiredEngine(pkg.unitId)));
+  const removed = current?.length !== routes?.length;
+  const legacy = removed || status.components.some(c => retiredEngine(c.id))
+    || status.updates?.some(update => retiredEngine(update.id));
+  const builds = status.components.filter(c => audioBuild(c.id));
+  const available = new Set(current?.flatMap(route =>
+    route.engine === "audio.cpp" && route.task === "asr" && route.usable && route.backend
+      ? [route.backend] : []));
+  const installed = builds.filter(c => c.installed).map(c => c.name);
+  const messages: string[] = [];
+  if (legacy) messages.push(t("audioMigration.retired"));
+  if (!error && (legacy || builds.length || current?.some(r => r.engine === "audio.cpp" && r.task === "asr"))) {
+    if (available.size) messages.push(t("audioMigration.available", { list: [...available].join(", ") }));
+    else {
+      if (installed.length) messages.push(t("audioMigration.installed", { list: installed.join(", ") }));
+      messages.push(t("audioMigration.unavailable"));
+    }
+  }
+  const filtered = {
+    ...status,
+    components: status.components.filter(c => !retiredEngine(c.id)),
+    updates: status.updates?.filter(update => !retiredEngine(update.id)),
+    ...(removed && { engine_capabilities: { schema: 1, routes: current } }),
+  };
+  return { status: legacy ? filtered : status, notice: messages.join(" ") };
+}
 
 // Инверсия backend component_selection: id варианта -> (слот active.json, значение). Нужна, чтобы
 // показать в дропдауне РЕАЛЬНО активный вариант (а не «первый установленный»), совпадая с тем, что
@@ -18,7 +53,7 @@ export const activeVariantId = (ids: string[], sel: Selection): string | undefin
   ids.find((id) => { const m = VARIANT_SLOT[id]; return !!m && sel[m[0]] === m[1]; });
 
 export type VariantI18n = Record<string, { label: "asrVariant.int8" | "asrVariant.ultraInt8" | "asrVariant.gigaamV4" | "asrVariant.gigaamMultilingual"; hint: "asrVariant.int8Hint" | "asrVariant.ultraInt8Hint" | "asrVariant.gigaamV4Hint" | "asrVariant.gigaamMultilingualHint" }>;
-// Варианты Parakeet (GGUF Q8_0 на transcribe.cpp): базовая модель NVIDIA и Ultra — её дообученная Moondream версия.
+// Варианты Parakeet: базовая модель NVIDIA и Ultra — её дообученная Moondream версия.
 export const ASR_VARIANT_I18N: VariantI18n = {
   parakeet: { label: "asrVariant.int8", hint: "asrVariant.int8Hint" },
   "parakeet-ultra": { label: "asrVariant.ultraInt8", hint: "asrVariant.ultraInt8Hint" },

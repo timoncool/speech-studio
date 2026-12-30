@@ -19,7 +19,7 @@ const release_id = "14148ff23a26fb049b8491388b9b23c3ddd05834";
 const route_id = "turn-sava";
 const route: ModelRoute = {
   route_id, release_id, generation: "one", task: "turn", mode: "streaming",
-  engine: "transcribe.cpp", family: "sava", model: "sava", planned_backend: "cpu",
+  engine: "audio.cpp", family: "sava", model: "sava", planned_backend: "cpu",
   requested_backend: "cpu", backend: "cpu", requested_device: null, actual_device: "cpu",
   profile_stage: "live", profile_slug: "tcpp_sava", profile_params: { session: {}, request: {} },
   running: true, usable: true, selectable: true, selection_reason: null, identity_reason: null, reason: null,

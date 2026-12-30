@@ -1,0 +1,50 @@
+{
+  "en": {
+    "audioMigration": {
+      "retired": "The previous engine is no longer supported. Update the server to use audio.cpp. Your model and language choices are unchanged.",
+      "available": "Speech recognition with audio.cpp is available on: {{list}}.",
+      "installed": "Installed: {{list}}.",
+      "unavailable": "The server has not confirmed an available audio.cpp backend for speech recognition."
+    }
+  },
+  "ru": {
+    "audioMigration": {
+      "retired": "Старый движок больше не поддерживается. Обновите сервер для работы с audio.cpp. Выбор модели и языка сохранён.",
+      "available": "Распознавание речи через audio.cpp доступно на: {{list}}.",
+      "installed": "Установлено: {{list}}.",
+      "unavailable": "Сервер не подтвердил доступность распознавания речи через audio.cpp."
+    }
+  },
+  "zh": {
+    "audioMigration": {
+      "retired": "旧引擎已不再受支持。请更新服务器以使用 audio.cpp。所选模型和语言保持不变。",
+      "available": "可使用以下后端通过 audio.cpp 识别语音：{{list}}。",
+      "installed": "已安装：{{list}}。",
+      "unavailable": "服务器尚未确认有可用于语音识别的 audio.cpp 后端。"
+    }
+  },
+  "es": {
+    "audioMigration": {
+      "retired": "El motor anterior ya no es compatible. Actualiza el servidor para usar audio.cpp. Se conservan el modelo y el idioma elegidos.",
+      "available": "Reconocimiento de voz con audio.cpp disponible en: {{list}}.",
+      "installed": "Instalado: {{list}}.",
+      "unavailable": "El servidor no ha confirmado que haya un sistema disponible para reconocer voz con audio.cpp."
+    }
+  },
+  "pt": {
+    "audioMigration": {
+      "retired": "O mecanismo anterior não é mais compatível. Atualize o servidor para usar o audio.cpp. O modelo e o idioma escolhidos foram mantidos.",
+      "available": "Reconhecimento de fala com audio.cpp disponível em: {{list}}.",
+      "installed": "Instalado: {{list}}.",
+      "unavailable": "O servidor não confirmou a disponibilidade do reconhecimento de fala com audio.cpp."
+    }
+  },
+  "fr": {
+    "audioMigration": {
+      "retired": "L’ancien moteur n’est plus pris en charge. Mettez le serveur à jour pour utiliser audio.cpp. Le modèle et la langue choisis sont conservés.",
+      "available": "Reconnaissance vocale avec audio.cpp disponible sur : {{list}}.",
+      "installed": "Installé : {{list}}.",
+      "unavailable": "Le serveur n’a pas confirmé la disponibilité de la reconnaissance vocale avec audio.cpp."
+    }
+  }
+}

@@ -14,7 +14,7 @@ const id = "r1-" + "a".repeat(64);
 
 function route(): ModelRoute {
   return {
-    engine: "transcribe.cpp", family: "smart_turn", model: "smart-turn-v3.2", mode: "offline",
+    engine: "audio.cpp", family: "smart_turn", model: "smart-turn-v3.2", mode: "offline",
     route_id: id, task: "turn", profile_stage: "live", profile_slug: "tcpp_turn",
     profile_params: { session: {}, request: {} }, release_id: release, generation: "g1",
     planned_backend: "cpu", requested_backend: "cpu", backend: "cpu", requested_device: null,
@@ -47,7 +47,7 @@ it("changes only the live turn route, restores it on reopening and allows a retr
   const row = route();
   const active = {
     generation: 7, input: "default", input_id: "text", lang: "ru", label: "Parakeet",
-    asr: { engine: "transcribe.cpp", model: "parakeet-v3", route_id: null },
+    asr: { engine: "audio.cpp", model: "parakeet-v3", route_id: null },
     turn: "timer", turn_selection: "timer", turn_route: null,
   };
   const sent: unknown[] = [];
