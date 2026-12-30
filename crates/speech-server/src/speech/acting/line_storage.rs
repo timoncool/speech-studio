@@ -34,6 +34,7 @@ impl Retain {
 #[derive(Clone)]
 pub(super) struct Receipt {
     sample: PerformanceSample,
+    wav_hash: blake3::Hash,
     voice: String,
     dictionary: String,
 }
@@ -71,11 +72,11 @@ pub(super) fn publish(
     sample.audio.hash.clone_from(&review.cut_hash);
     let mut receipts = state.acting_leases.lines.1.lock().map_err(|_| "acting_unavailable")?;
     if disconnected() { return Err(crate::jobs::CANCELLED.into()); }
-    capture::save_project_sample(state, &context.project_id, book, &context.block_id,
+    let wav_hash = capture::save_project_sample(state, &context.project_id, book, &context.block_id,
         &sample, pcm, sample.audio.sample_rate)?;
     let response = reply(&sample, revision);
     receipts.insert((nonce, request), Receipt {
-        sample, voice: review.voice.clone(), dictionary: review.dictionary.clone(),
+        sample, wav_hash, voice: review.voice.clone(), dictionary: review.dictionary.clone(),
     });
     Ok(response)
 }
@@ -95,8 +96,9 @@ pub(super) fn replay(
             return Err(app::PROJECT_CHANGED.into());
         }
         let book = storage::load_snapshot(&state.workspace, pid, snapshot).map_err(|_| "request_conflict")?;
-        capture::project_line(state, headers, &access, &book, &receipt.sample)?;
-        if engine::fingerprint(&paths, &book, block).map_err(|_| "request_conflict")? != receipt.voice
+        let (_, wav_hash) = capture::project_line(state, headers, &access, &book, &receipt.sample)?;
+        if wav_hash != receipt.wav_hash
+            || engine::fingerprint(&paths, &book, block).map_err(|_| "request_conflict")? != receipt.voice
             || engine::dictionary(&paths, &book).map_err(|_| "request_conflict")? != receipt.dictionary
         {
             return Err("request_conflict".into());

@@ -144,12 +144,14 @@ editor, lease and X-Project-Rev. Use fresh canonical non-nil UUID request IDs.
   reopen_required:true}` with a new sample ID and project revision. The old
   review and rehearsal can no longer be used. No take or voice is created.
   Replay the identical body and original revision in the same lease to recover
-  the reply. Changed source, voice, dictionary or missing receipt conflicts (409).
+  the reply. Changed WAV bytes (including the container), voice, dictionary
+  or missing receipt conflict (409).
 - `reopen`: at the new revision (also after restart with a fresh lease), send
   `{request_id,sample_id,rev,reading,language,asr?,pronunciation_confirmed:true}`
   for the bound project sample. Checks the stored PCM and runs fresh recognition
   against the approved reading and transcript. Returns the analyze review shape
   with new review_id and units, canEditTranscript false. No old approval transfers.
+  The review is bound to the exact WAV bytes read during this analysis.
 - `preview`: only a reopened review can propose a separate candidate. Send
   `{review_id,candidate,confirmed}` with current expected_revision, fresh candidate
   request_id, performance route `tts_line`, variant `line`, budget 1 and the

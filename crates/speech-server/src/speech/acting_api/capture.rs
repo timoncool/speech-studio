@@ -398,7 +398,8 @@ impl Recording {
 pub(super) fn project_line(
     state: &AppState, headers: &HeaderMap, access: &Access, book: &speech::SpeechProject,
     sample: &PerformanceSample,
-) -> Result<Vec<f32>, String> {
+) -> Result<(Vec<f32>, blake3::Hash), String> {
+    use std::io::Seek;
     let doc = book.performance.as_ref().ok_or("request_conflict")?;
     if sample.storage != Storage::Project || sample.availability != Availability::Available
         || sample.purpose != Purpose::Line || !sample.consent
@@ -415,17 +416,24 @@ pub(super) fn project_line(
     if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
         return Err("request_conflict".into());
     }
-    let file = std::fs::File::open(path).map_err(|_| "request_conflict")?;
-    let pcm = storage::verify_sample_pcm(sample, std::io::BufReader::new(file),
+    let held = crate::voices::RenderInput::open(&path).map_err(|_| "request_conflict")?;
+    let mut file = held.file();
+    let pcm = storage::verify_sample_pcm(sample, std::io::BufReader::new(&mut file),
         || access.verify(state, headers), true)
         .map_err(|e| if e == "acting_forbidden" { e } else { "request_conflict".into() })?;
-    Ok(pcm.into_iter().map(|v| v as f32 / 32767.0).collect())
+    // The persistent hash authenticates PCM, but a retry also binds the WAV container.
+    file.rewind().map_err(|_| "request_conflict")?;
+    let mut wav = blake3::Hasher::new();
+    std::io::copy(&mut file, &mut wav).map_err(|_| "request_conflict")?;
+    held.verify(&path).map_err(|_| "request_conflict")?;
+    access.verify(state, headers)?;
+    Ok((pcm.into_iter().map(|v| v as f32 / 32767.0).collect(), wav.finalize()))
 }
 
 pub(crate) fn save_project_sample(
     state: &AppState, pid: &str, book: &speech::SpeechProject, block: &str,
     selected: &PerformanceSample, pcm: &[f32], rate: u32,
-) -> Result<(), String> {
+) -> Result<blake3::Hash, String> {
     let mut updated = book.clone();
     if updated.performance.is_none() {
         updated.performance = Some(serde_json::from_value(json!({"schema":1})).map_err(|e| e.to_string())?);
@@ -458,7 +466,9 @@ pub(crate) fn save_project_sample(
     }
     doc.samples.get_or_insert_with(Vec::new).push(selected.clone());
     let wav = crate::audio::wavio::encode_wav(pcm, rate as i32, 1);
-    storage::save_samples(&state.workspace, pid, &updated, &[(selected, &wav)])
+    let hash = blake3::hash(&wav);
+    storage::save_samples(&state.workspace, pid, &updated, &[(selected, &wav)])?;
+    Ok(hash)
 }
 
 impl Captures {

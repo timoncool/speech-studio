@@ -42,6 +42,7 @@ struct Review {
     voice: String,
     dictionary: String,
     cut_hash: String,
+    wav_hash: Option<blake3::Hash>,
     reopened: bool,
     transcript: Transcript,
     words: Vec<engine::Word>,
@@ -317,8 +318,8 @@ fn execute(
         return Err("line_mismatch".into());
     }
     let reopened = matches!(action, Action::Reopen(_)) || old.as_ref().is_some_and(|r| r.reopened);
-    let (sample, pcm) = captures.with_source(state, headers, &access, id, reopened, |_, sample, signal| {
-        Ok((sample.clone(), signal.to_vec()))
+    let (sample, pcm, wav_hash) = captures.with_source(state, headers, &access, id, reopened, |_, sample, signal, hash| {
+        Ok((sample.clone(), signal.to_vec(), hash))
     })?;
     let dictionary = engine::dictionary(&paths, &book).map_err(|_| "request_conflict")?;
     let cut_hash = line_storage::cut_hash(&pcm, sample.audio.sample_rate);
@@ -345,7 +346,7 @@ fn execute(
     let mut review = match (old, &action) {
         (Some(review), _) => {
             if review.context != context(&review.transcript)? || review.voice != voice || review.cut_hash != cut_hash
-                || reopened && sample.transcript.as_ref() != Some(&review.transcript)
+                || review.wav_hash != wav_hash || reopened && sample.transcript.as_ref() != Some(&review.transcript)
             {
                 return Err("request_conflict".into());
             }
@@ -366,7 +367,7 @@ fn execute(
                 transcript = saved.clone();
             }
             Review {
-                dictionary, reopened, cut_hash,
+                dictionary, reopened, cut_hash, wav_hash,
                 id: Uuid::new_v4(), sample: id, context: context(&transcript)?, voice,
                 transcript, words, units: Vec::new(), anchors: Vec::new(), focus: None, plan: None, audition: None,
             }
@@ -439,8 +440,8 @@ fn execute(
             }
         }
     };
-    captures.with_source(state, headers, &access, id, reopened, |locked, current, signal| {
-        if current != &sample || signal != pcm.as_slice()
+    captures.with_source(state, headers, &access, id, reopened, |locked, current, signal, hash| {
+        if current != &sample || signal != pcm.as_slice() || hash != review.wav_hash
             || engine::fingerprint(&paths, locked, block).map_err(|_| "request_conflict")? != review.voice
             || engine::dictionary(&paths, locked).map_err(|_| "request_conflict")? != review.dictionary
         {
@@ -985,6 +986,11 @@ mod tests {
         });
         let retain = |value: Value| AppState::author_line_request(8797, "book", "retain", &token, 2,
             &block.id, true, "retain", value).unwrap();
+        let mut substituted = body.clone();
+        substituted["request_id"] = json!(Uuid::new_v4().to_string());
+        substituted["sample_id"] = stale_result["result_id"].clone();
+        assert_eq!(router.clone().oneshot(retain(substituted)).await.unwrap().status(),
+            StatusCode::UNPROCESSABLE_ENTITY);
         for field in ["result_id", "path"] {
             let mut invalid = body.clone();
             invalid[field] = json!("neighbor.wav");
@@ -1039,6 +1045,23 @@ mod tests {
             capture::open_test(&restarted, &mut headers);
             let (owner, nonce) = credentials(&headers, "book".into()).unwrap();
             let nonce = nonce.unwrap();
+            let partial_id = Uuid::new_v4();
+            let partial_ticket = Ticket::begin(&restarted, owner.clone(), nonce, 3, "performance/line",
+                partial_id, b"partial").unwrap().unwrap();
+            let partial = Action::Reopen(Analyze {
+                request_id: partial_id.to_string(), sample_id: sample.id.clone(), rev: sample.rev,
+                reading: selected.clone(), language: "ru".into(), asr: None, pronunciation_confirmed: true,
+            });
+            let rejected = execute(&restarted, &headers, "book", &block.id, nonce, 3, Some(&partial_ticket),
+                partial, || false, |_, current, _, _| {
+                    let word = block.text.split_whitespace().next().unwrap();
+                    let words = vec![crate::voices::ref_pick::Word {
+                        word: word.into(), start: 0.0, end: 0.1,
+                    }];
+                    engine::observations(app::recognition::Heard { text: word.into(), words }, &current.audio)
+                });
+            assert_eq!(rejected.unwrap_err(), "line_mismatch");
+            assert!(restarted.acting_leases.lines.0.lock().unwrap().is_empty());
             let id = Uuid::new_v4();
             let ticket = Ticket::begin(&restarted, owner, nonce, 3, "performance/line", id, b"reopen")
                 .unwrap().unwrap();
@@ -1080,6 +1103,25 @@ mod tests {
                     |_, _, _, _| panic!("preview cannot run ASR"));
                 assert_eq!(result.unwrap_err(), error);
             }
+            let mut bytes = std::fs::read(&file).unwrap();
+            // Changing the RIFF length leaves the data chunk and decoded sample hash intact.
+            bytes[4] ^= 1;
+            speech::storage::verify_sample_pcm(sample, bytes.as_slice(), || Ok(()), false).unwrap();
+            std::fs::write(&file, &bytes).unwrap();
+            assert_eq!(router.clone().oneshot(retain(body.clone())).await.unwrap().status(), StatusCode::CONFLICT);
+            let request = Uuid::new_v4();
+            let (owner, _) = credentials(&headers, "book".into()).unwrap();
+            let ticket = Ticket::begin(&restarted, owner, nonce, 3, "performance/line", request, b"listen")
+                .unwrap().unwrap();
+            let listen = Action::Listen(Listen {
+                request_id: request.to_string(), review_id: fresh["review_id"].as_str().unwrap().into(),
+                frames: [500, 2000],
+            });
+            let stale = execute(&restarted, &headers, "book", &block.id, nonce, 3, Some(&ticket),
+                listen, || false, |_, _, _, _| panic!("listen cannot run ASR"));
+            assert_eq!(stale.unwrap_err(), "request_conflict");
+            bytes[4] ^= 1;
+            std::fs::write(&file, bytes).unwrap();
         }).await;
         let rule = crate::text::pron_dict::Entry {
             id:"changed".into(), find:"замок".into(), say:"з+амок".into(), ..Default::default()

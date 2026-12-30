@@ -24,12 +24,12 @@ pub(crate) mod capture {
             &self, state: &AppState, headers: &HeaderMap, access: &Access, id: Uuid,
             operation: impl FnOnce(&PerformanceSample, &[f32]) -> Result<T, String>,
         ) -> Result<T, String> {
-            self.with_source(state, headers, access, id, false, |_, sample, pcm| operation(sample, pcm))
+            self.with_source(state, headers, access, id, false, |_, sample, pcm, _| operation(sample, pcm))
         }
 
         pub(super) fn with_source<T>(
             &self, state: &AppState, headers: &HeaderMap, access: &Access, id: Uuid, reopened: bool,
-            operation: impl FnOnce(&speech::SpeechProject, &PerformanceSample, &[f32]) -> Result<T, String>,
+            operation: impl FnOnce(&speech::SpeechProject, &PerformanceSample, &[f32], Option<blake3::Hash>) -> Result<T, String>,
         ) -> Result<T, String> {
             let pid = &access.owner.pid;
             if reopened {
@@ -40,8 +40,8 @@ pub(crate) mod capture {
                     if !sample.transcript.as_ref().is_some_and(|t| t.confirmed) {
                         return Err("request_conflict".into());
                     }
-                    let selected = project_line(state, headers, access, book, sample)?;
-                    operation(book, sample, &selected)
+                    let (selected, hash) = project_line(state, headers, access, book, sample)?;
+                    operation(book, sample, &selected, Some(hash))
                 });
             }
             let entry = self.entry(id)?;
@@ -59,16 +59,17 @@ pub(crate) mod capture {
             access.check_target(state, headers, Purpose::Line, sample.reading.as_ref())?;
             storage::with_writer(&state.workspace, pid, access.revision, |book| {
                 let selected;
-                let pcm = if project {
-                    selected = project_line(state, headers, access, book, sample)?;
-                    selected.as_slice()
+                let (pcm, wav_hash) = if project {
+                    let (frames, hash) = project_line(state, headers, access, book, sample)?;
+                    selected = frames;
+                    (selected.as_slice(), Some(hash))
                 } else {
-                    recording.signal.as_deref().ok_or("request_conflict")?
+                    (recording.signal.as_deref().ok_or("request_conflict")?, None)
                 };
                 if sample.audio.from >= sample.audio.to || pcm.len() != (sample.audio.to - sample.audio.from) as usize {
                     return Err("request_conflict".into());
                 }
-                operation(book, sample, pcm)
+                operation(book, sample, pcm, wav_hash)
             })
         }
 
