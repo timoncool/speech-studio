@@ -1,0 +1,44 @@
+{
+  "en": {
+    "overtone": {
+      "format": "Overtone · 48 kHz stereo",
+      "hint": "Compare the original with the restored interval. Only a separate WAV copy is saved. Missing words cannot be recovered reliably.",
+      "missing": "No verified Overtone release is available."
+    }
+  },
+  "ru": {
+    "overtone": {
+      "format": "Overtone · стерео 48 кГц",
+      "hint": "Сравните исходник и восстановленный фрагмент. Сохраняется только отдельная копия WAV. Утраченные слова нельзя восстановить надёжно.",
+      "missing": "Нет проверенного выпуска Overtone."
+    }
+  },
+  "es": {
+    "overtone": {
+      "format": "Overtone · estéreo a 48 kHz",
+      "hint": "Compara el original con el fragmento restaurado. Solo se guarda una copia WAV aparte. No se pueden recuperar con fiabilidad las palabras perdidas.",
+      "missing": "No hay una versión verificada de Overtone disponible."
+    }
+  },
+  "fr": {
+    "overtone": {
+      "format": "Overtone · stéréo à 48 kHz",
+      "hint": "Comparez l’original et l’extrait restauré. Seule une copie WAV distincte est enregistrée. Les mots perdus ne peuvent pas être rétablis de façon fiable.",
+      "missing": "Aucune version vérifiée d’Overtone n’est disponible."
+    }
+  },
+  "pt": {
+    "overtone": {
+      "format": "Overtone · estéreo a 48 kHz",
+      "hint": "Compare o original com o trecho restaurado. Apenas uma cópia WAV separada é salva. Não é possível recuperar palavras perdidas com segurança.",
+      "missing": "Não há uma versão verificada do Overtone disponível."
+    }
+  },
+  "zh": {
+    "overtone": {
+      "format": "Overtone · 48 kHz 立体声",
+      "hint": "比较原始录音和修复后的片段。仅另存为 WAV 副本，无法可靠地还原丢失的字词。",
+      "missing": "暂无经过验证的 Overtone 版本。"
+    }
+  }
+}
