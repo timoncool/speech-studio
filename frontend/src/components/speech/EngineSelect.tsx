@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { useEngines } from "../../lib/engines";
 import { CLOUD_ENGINE_NAMES } from "../../lib/cloudConsent";
-import type { EngineCaps } from "../../lib/speech";
+import { MAT3, matReady, type EngineCaps } from "../../lib/speech";
 import { defaultLibraryVoice, useVoices } from "../../lib/voices";
 
 /** The engine of one speaker or block over the project's: local engines and the project's own (a cloud engine is set up
@@ -49,8 +49,9 @@ export default function EngineSelect({ value, onChange, inherit, inheritEngine, 
       <option value="">{inherit}</option>
       {choices.map((e) => {
         const instead = e.id === value ? undefined : swap(e);
-        const unsupported = e.id === "audio8" && lang !== "auto" && !!lang && !e.languages.includes(lang);
-        const blocked = e.unavailable ?? (unsupported ? t("speech.langNotByEngine", { engine: e.name })
+        const unsupported = (e.id === "audio8" || e.id === MAT3) && lang !== "auto" && !!lang && !e.languages.includes(lang);
+        const blocked = e.unavailable ?? (e.id === MAT3 && !matReady(e) ? t("mat3.blocked")
+          : unsupported ? t("speech.langNotByEngine", { engine: e.name })
           : e.id !== value && needsLibrary(e) ? t("speech.engineNeedsLibrary") : null);
         const note = blocked ?? (instead ? t("speech.engineTakesVoice", { voice: e.presets.find((p) => p.id === instead)?.name ?? instead }) : null);
         return <option key={e.id} value={e.id} disabled={!!blocked} title={note ?? undefined}>{note ? `${e.name} — ${note}` : e.name}</option>;

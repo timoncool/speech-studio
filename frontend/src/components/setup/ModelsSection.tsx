@@ -23,6 +23,7 @@ import EngineTable from "../shell/EngineTable";
 import DownloadQueuePanel from "./DownloadQueuePanel";
 import IpaDictionaryDownload from "./IpaDictionaryDownload";
 import ModelRouteSettings from "./ModelRouteSettings";
+import MatTts from "./MatTts";
 import { LegacyDevice } from "./DeviceTargets";
 import { modelRoutes } from "../../lib/modelRoutes";
 import DramaRuntimeStatus from "./DramaRuntimeStatus";
@@ -718,6 +719,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
             {rowOf("supertonic3")}
             <SetupRequirements key={"supertonic:" + requirementVersion} {...requirementsProps} />
             {rowOf("audio8")}
+            <MatTts status={status} setup={setup} accepted={selv("mat3_openrail") === "1"}
+              reload={loadCap} disabled={requirementsDisabled || !!capError || !cap || !!asking} queuePanel={queuePanel} />
             {statusErr !== null && get("voxcpm2") ? (
               <div role="alert" className="px-1 text-[11px] text-[var(--color-bad)]">
                 {get("voxcpm2")?.name} · {t("setup.catalogError")}{" "}

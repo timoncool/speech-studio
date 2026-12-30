@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Dices, X } from "lucide-react";
-import { CLOUD_ENGINES, useEngines } from "../../lib/engines";
+import { CLOUD_ENGINES, matWav, useEngines, useMatCam } from "../../lib/engines";
 import { COSTLY_SOUND_CHECKS, SOUND_CHECKS, type Loudness, type SeedMode, type SpeechProject } from "../../lib/speech";
+import { MAT3, matChoices, matReady, newEntry, speechApi, type MatOptions, type SpeechSettings } from "../../lib/speech";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import { LANG_CHOICES } from "./langs";
@@ -15,7 +16,7 @@ import OpenRouterModelSelect from "../OpenRouterModelSelect";
 import CloudModelPicker from "../cloud/CloudModelPicker";
 import CloudForm from "../cloud/CloudForm";
 import GoogleTts from "../GoogleTts";
-import { api } from "../../lib/api";
+import { api, JobCancelledError } from "../../lib/api";
 import { openSettings } from "../../lib/settingsNav";
 import Hint from "../Hint";
 import VoiceLibrary from "../voices/VoiceLibrary";
@@ -26,6 +27,56 @@ const RU_MARK = "RU";
 const LOUDNESS: Loudness[] = ["video", "podcast", "acx", "off"];
 const field = "mt-1 min-w-0 w-full max-w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[13px] mono";
 const label = "block min-w-0 text-[12px] text-[var(--color-muted)]";
+
+function MatPreview({ pid, settings, phrase }: { pid: string; settings: SpeechSettings; phrase: string }) {
+  const { t } = useTranslation();
+  const cam = useMatCam(!!settings.voice);
+  const { listing, error: voiceError } = useVoices();
+  const invalidVoice = !!settings.voice && (!cam?.ready || !!voiceError
+    || !listing?.voices.some(v => v.name === settings.voice && matWav(v))
+    || listing.broken.some(v => v.name === settings.voice));
+  const [job, setJob] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [file, setFile] = useState("");
+  async function preview() {
+    setBusy(true);
+    setError("");
+    setFile("");
+    try {
+      const [book, manifest] = await Promise.all([speechApi.get(pid), speechApi.engines()]);
+      const engine = manifest.engines.find(e => e.id === MAT3);
+      if (!matReady(engine)) throw new Error(engine?.unavailable || t("mat3.blocked"));
+      const saved = book.settings;
+      const keys = new Set([...Object.keys(saved.params.mat3 || {}), ...Object.keys(settings.params.mat3 || {})]);
+      if (saved.engine !== MAT3 || saved.lang !== settings.lang || saved.voice !== settings.voice
+        || saved.params.seed !== settings.params.seed || saved.params.seed_mode !== settings.params.seed_mode
+        || [...keys].some(key => saved.params.mat3?.[key as keyof MatOptions] !== settings.params.mat3?.[key as keyof MatOptions])) {
+        throw new Error(t("mat3.wait"));
+      }
+      // An identity pronunciation rule gives the project's unmodified, cached preview without adding a take.
+      const { job_id } = await speechApi.tryRule(pid, { phrase, voice: settings.voice, rule: newEntry(phrase, phrase) });
+      setJob(job_id);
+      const result = await api.watchJob(job_id, () => {}) as { before?: { file?: string } };
+      if (!result?.before?.file) throw new Error(t("up08.failed"));
+      setFile(result.before.file);
+    } catch (err) {
+      setError(err instanceof JobCancelledError ? t("url.cancelled") : String(err));
+    } finally {
+      setBusy(false);
+      setJob("");
+    }
+  }
+  return <div className="space-y-1">
+    <button type="button" disabled={!phrase || busy || invalidVoice} onClick={() => void preview()}
+      className="text-accent underline disabled:text-muted">{t("voice.preview")}</button>
+    {job && <button type="button" className="ml-3 text-accent" onClick={() => {
+      void api.cancelJob(job).catch(err => setError(String(err)));
+    }}>{t("queue84.stop")}</button>}
+    {file && <audio controls className="w-full" src={speechApi.tryUrl(pid, file)} onError={() => setError(t("up08.failed"))} />}
+    {error && <p role="alert" className="text-warn">{error}</p>}
+  </div>;
+}
 
 /** The project's synthesis: language, sampling, seed, pauses between lines and the loudness of the export. */
 const NORMALIZE_GROUPS = ["numbers", "dates", "time", "money", "phones", "web", "codes", "roman"] as const;
@@ -43,6 +94,9 @@ export default function ProjectSettings({ project, onChange, onClose, pid = "" }
   const s = project.settings;
   const engines = useEngines();
   const engine = engines?.find((e) => e.id === s.engine) ?? null;
+  const mat = s.engine === MAT3;
+  const russian = !s.lang || s.lang === "auto" || s.lang === "ru";
+  const matOptions = s.params.mat3;
   const local = !CLOUD_ENGINES.includes(s.engine);
   const blocks = project.chapters.flatMap((c) => c.blocks).filter((b) => !b.hidden && b.text.trim());
   const catalogEngine = s.engine === "fal" || s.engine === "runware" ? s.engine : null;
@@ -88,6 +142,7 @@ export default function ProjectSettings({ project, onChange, onClose, pid = "" }
             <select value={s.engine} onChange={(e) => set((p) => {
               p.settings.engine = e.target.value;
               delete p.settings.params.model_profile;
+              if (mat) delete p.settings.params.mat3;
               if (!local || CLOUD_ENGINES.includes(p.settings.engine)) {
                 p.settings.cloud_model = "";
                 p.settings.cloud_voice = "";
@@ -105,10 +160,18 @@ export default function ProjectSettings({ project, onChange, onClose, pid = "" }
               if (own.length && (!p.settings.voice || (next?.clone === "none" && !own.some((v) => v.id === p.settings.voice)))) p.settings.voice = own[0].id;
               if (next?.needs_voice && !own.length && !p.settings.voice) p.settings.voice = defaultLibraryVoice(listing, p.settings.lang, next.ref_text_required);
             })} className={field}>
-              {(engines ?? []).map((en) => <option key={en.id} value={en.id} disabled={!!en.unavailable && en.id !== s.engine}>{en.name}{en.unavailable ? ` — ${t("speech.engineUnavailable")}` : ""}</option>)}
+              {mat && !engine && <option value={MAT3} disabled>{t("mat3.title")} — {t("mat3.blocked")}</option>}
+              {(engines ?? []).map((en) => {
+                const blocked = en.id === MAT3 && (!russian || !matReady(en));
+                return <option key={en.id} value={en.id} disabled={blocked || (!!en.unavailable && en.id !== s.engine)}>
+                  {en.name}{blocked || en.unavailable ? ` — ${en.id === MAT3 && !russian ? t("speech.langNotByEngine", { engine: en.name }) : t("speech.engineUnavailable")}` : ""}
+                </option>;
+              })}
             </select>
           </label>
           {engine?.unavailable && <p role="alert" className="text-[11px] text-[var(--color-warn)]">{engine.unavailable}</p>}
+          {mat && !engine?.unavailable && (!russian || !matReady(engine ?? undefined)) &&
+            <p role="alert" className="text-xs text-warn">{t("mat3.blocked")}</p>}
           {!engine?.unavailable && engine?.needs_voice && !engine.presets.length && !s.voice && (
             <p className="text-[11px] text-[var(--color-warn)]">{t("speech.engineNeedsLibraryVoice")}{" "}
               <button onClick={() => setLibrary(true)} className="underline hover:text-[var(--color-text)]">{t("voice.packTitle")}</button>
@@ -199,15 +262,56 @@ export default function ProjectSettings({ project, onChange, onClose, pid = "" }
             </div>
           </fieldset>
         )}
-        <label className="flex items-start gap-2 text-[13px]">
+        {!mat && <label className="flex items-start gap-2 text-[13px]">
           <input type="checkbox" disabled={!engine?.reads?.stress} checked={!!engine?.reads?.stress && s.auto_stress} onChange={(e) => set((p) => { p.settings.auto_stress = e.target.checked; })} className="mt-0.5 w-4 h-4 accent-[var(--color-accent)]" />
           <span>{t("speech.autoStress")} <Hint text={t("speech.autoStressHint")} /></span>
-        </label>
+        </label>}
         {engine && !engine.reads?.stress && (
           <p role="status" className="ml-6 text-xs text-[var(--color-warn)]">{t("ru2a.unsupported", { engine: engine.name })}</p>
         )}
-        <button type="button" className="ml-6 text-xs underline text-[var(--color-accent-2)]"
-          onClick={() => { onClose(); openSettings("models:ruaccent2"); }}>{t("ru2.title")}</button>
+        {!mat && <button type="button" className="ml-6 text-xs underline text-[var(--color-accent-2)]"
+          onClick={() => { onClose(); openSettings("models:ruaccent2"); }}>{t("ru2.title")}</button>}
+        {mat && russian && matReady(engine ?? undefined) && <fieldset className="grid gap-2 text-xs">
+          <legend>{t("mat3.title")}</legend>
+          <VoicePicker engine={MAT3} label={t("mat3.title")} value={s.voice} onChange={voice => set(p => {
+            p.settings.voice = voice;
+            const options = p.settings.params.mat3;
+            if (options && voice) delete options.gender;
+            if (options && !voice) delete options.ref_mode;
+          })} />
+          <div className="grid gap-2 @sm:grid-cols-2">
+            {(Object.keys(matChoices) as (keyof typeof matChoices)[]).map(key => {
+              if (key === "gender" && s.voice || key === "ref_mode" && !s.voice) return null;
+              return <label key={key} className={label}>{t(`mat3.${key}`)}
+                <select className={field} value={matOptions?.[key] ?? ""} onChange={event => {
+                  const value = event.target.value;
+                  set(p => {
+                    const options = { ...p.settings.params.mat3 };
+                    if (!value) delete options[key];
+                    else if (matChoices[key].some(choice => choice === value)) Object.assign(options, { [key]: value });
+                    p.settings.params.mat3 = options;
+                  });
+                }}>
+                  <option value="">{t("setup.default")}</option>
+                  {matChoices[key].map(value => <option key={value} value={value}>{t(`mat3.${value}`)}</option>)}
+                </select>
+              </label>;
+            })}
+          </div>
+          <label className={label}>{t("mat3.previous")}
+            <input className={field} value={matOptions?.prev_text ?? ""} onChange={event => {
+              const value = event.target.value;
+              set(p => {
+                const options = { ...p.settings.params.mat3 };
+                if (value) options.prev_text = value;
+                else delete options.prev_text;
+                p.settings.params.mat3 = options;
+              });
+            }} />
+          </label>
+          {pid && blocks.length > 0 && <MatPreview key={JSON.stringify([pid, s.voice, s.params, s.lang, blocks[0].text])}
+            pid={pid} settings={s} phrase={Array.from(blocks[0].text.trim()).slice(0, engine?.max_chars).join("")} />}
+        </fieldset>}
         {local && <>
 {continuable && (
         <label className="flex items-start gap-2 text-[13px] cursor-pointer">
@@ -228,11 +332,11 @@ export default function ProjectSettings({ project, onChange, onClose, pid = "" }
               );
             })}
           </div>
-          <p className="text-[11px] text-[var(--color-muted)]">{t("speech.samplingDefaults", { values: (engine?.params ?? []).filter((spec) => spec.default > 0).map((spec) => {
+          {!mat && <p className="text-[11px] text-[var(--color-muted)]">{t("speech.samplingDefaults", { values: (engine?.params ?? []).filter((spec) => spec.default > 0).map((spec) => {
             const meta = PARAM_LABEL[spec.key];
             const name = meta.label.startsWith("speech.") ? t(meta.label as "speech.temperature").toLowerCase() : meta.label;
             return `${name} ${spec.kind === "int" ? spec.default : spec.default.toLocaleString(i18n.language, { minimumFractionDigits: 2 })}`;
-          }).join(", ") })}</p>
+          }).join(", ") })}</p>}
           <div className="flex flex-wrap items-end gap-2">
             <label className={label + " flex-[1_1_180px]"}>{t("speech.seed")} <Hint text={t("hint.seed")} />
               <select value={s.params.seed_mode} onChange={(e) => set((p) => { p.settings.params.seed_mode = e.target.value as SeedMode; })} className={field}>

@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import { speechApi, type EngineCaps } from "./speech";
+import { MAT_CAM, speechApi, type EngineCaps } from "./speech";
+import { getCoded, type SetupStatus, type VoiceEntry } from "./api";
+import { packagesFor } from "./componentUpdates";
+import type { SetupCatalogue } from "./useSetupStatus";
 import { libraryVoiceName } from "./voices";
 
 /** Engines that voice through a provider's servers: languages and voices are the chosen model's. */
@@ -12,6 +15,37 @@ let cache: EngineCaps[] | null = null;
 let loading: Promise<EngineCaps[]> | null = null;
 let generation = 0;
 const listeners = new Set<() => void>();
+
+export function matWav(voice: VoiceEntry) {
+  const seconds = voice.card.duration_s;
+  return voice.card.kind !== "preset" && voice.size > 0 && voice.audio === "wav"
+    && seconds != null && seconds >= 3 && seconds <= 10;
+}
+
+export function useMatCam(enabled: boolean) {
+  const [state, setState] = useState<{ ready: boolean; error?: string }>();
+  useEffect(() => {
+    if (!enabled) return;
+    let request = 0;
+    const read = () => {
+      const current = ++request;
+      setState(undefined);
+      Promise.all([getCoded<SetupStatus>("/setup/status"), getCoded<SetupCatalogue>("/setup/catalogue")])
+        .then(([status, catalog]) => {
+          if (current !== request) return;
+          const rows = packagesFor(status, catalog.digest)?.get(MAT_CAM);
+          setState({ ready: catalog.status !== "error" && !!rows?.some(row => row.variant === "campplus"
+            && !row.reason && row.selectedReleaseId === row.releaseId && row.installedReleaseId === row.releaseId) });
+        }, error => {
+          if (current === request) setState({ ready: false, error: String(error) });
+        });
+    };
+    read();
+    const stop = subscribeEngines(read);
+    return () => { request++; stop(); };
+  }, [enabled]);
+  return enabled ? state : undefined;
+}
 
 function load(): Promise<EngineCaps[]> {
   if (loading) return loading;

@@ -105,7 +105,24 @@ export type SeedMode = "fixed" | "random" | "inc" | "dec";
 export type NextSeed = { base: number; mode: "inc" | "dec"; take: number; seed: number };
 export type SpeechProfile = ProfileSelection & { targetId?: string };
 export type VoxChoice = { mode: "inherit" } | { mode: "off" } | { mode: "use"; adapter_id: string; scale?: number };
+export const MAT3 = "mat-tts-v3";
+export const MAT_CAM = "mat-tts-v3-campplus";
+export const matChoices = {
+  gender: ["any", "male", "female"],
+  emotion: ["neutral", "happy", "angry", "sad", "surprised", "fear", "ironic", "disgust"],
+  style: ["normal", "whisper", "shout", "cheerful", "calm", "tense", "sarcastic", "tender"],
+  ref_mode: ["auto", "speaker_only", "always_ref"],
+} as const;
+export type MatOptions = { [K in keyof typeof matChoices]?: typeof matChoices[K][number] } & { prev_text?: string };
+
+export function matReady(engine: EngineCaps | undefined) {
+  return engine?.id === MAT3 && engine.unavailable === null && engine.languages?.length === 1
+    && engine.languages[0] === "ru" && engine.clone === "timbre" && engine.streaming
+    && engine.presets?.length === 0 && engine.seed_modes?.includes("fixed");
+}
+
 export type SpeechParams = {
+  mat3?: MatOptions;
   voxcpm_adapter?: VoxChoice;
   inherit_sampling?: boolean;
   model_profile?: SpeechProfile; temperature: number; top_k: number; top_p: number; seed_mode: SeedMode; seed: number; max_tokens: number; steps: number; speed: number;
