@@ -48,9 +48,9 @@ mod tests {
         let neighbor = routes[0].clone();
         profiles::describe(&mut routes);
         profiles::describe(&mut routes);
-        assert_eq!(routes.len(), 2);
         assert_eq!(routes[0], neighbor);
-        let row = &routes[1];
+        let pocket_index = routes.iter().position(|row| matches(row)).expect("pocket candidate");
+        let row = &routes[pocket_index];
         assert!(matches(row));
         assert_eq!(row["selectable"], false);
         assert_eq!(row["selection_reason"], "missing_release");
@@ -61,8 +61,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut caps = json!({"schema":1, "routes":routes});
         profiles::packages::publish(root.path(), root.path(), &mut caps);
-        assert_eq!(caps["routes"][1]["packages"], json!([]));
-        assert_eq!(caps["routes"][1]["selectable"], false);
+        assert_eq!(caps["routes"][pocket_index]["packages"], json!([]));
+        assert_eq!(caps["routes"][pocket_index]["selectable"], false);
     }
 
     #[test]

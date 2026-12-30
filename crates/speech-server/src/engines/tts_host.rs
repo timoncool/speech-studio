@@ -1064,13 +1064,16 @@ pub fn drama(models_root: &Path) -> Result<Tts, String> {
 
 fn acquire_drama<T>(
     host: &Mutex<Option<Slot<T>>>, pending: &PendingUnloads, gate: &OperationGate,
-    device: NativeDevice,
+    device: impl FnOnce() -> Result<NativeDevice, String>,
     prepare: impl FnOnce() -> Result<drama_abi::Prepared, String>,
     load: impl FnOnce(&drama_abi::Prepared) -> Result<T, String>,
 ) -> Result<Arc<Resident<T>>, String> {
     crate::jobs::check_cancelled()?;
     let _lease = gate.reserve("Drama 3", Operation::Load)?;
     let prepared = prepare()?;
+    // Устройство разрешаем после квалификации принятой ABI: неподтверждённый рантайм
+    // Drama сообщается как drama_runtime_unverified, а не как отсутствие устройства.
+    let device = device()?;
     let key = HostKey::Drama(prepared.key.clone(), device);
     let engine = load_or_reuse(host, key, Backend::Cuda, pending, crate::jobs::check_cancelled, || {
         let loaded = load(&prepared)?;
@@ -1186,8 +1189,7 @@ pub(crate) fn bind_fixture(root: &Path, permit: &Permit) -> Result<Tts, String> 
 }
 
 fn load_drama(models_root: &Path, mode: drama_abi::Mode, fixture: Option<&FixtureBuild>) -> Result<Tts, String> {
-    let device = drama_device(models_root)?;
-    let engine = acquire_drama(&HOST, &PENDING_UNLOADS, &DRAMA_GATE, device.clone(), || {
+    let engine = acquire_drama(&HOST, &PENDING_UNLOADS, &DRAMA_GATE, || drama_device(models_root), || {
         if cfg!(windows) && mode == drama_abi::Mode::default() && !models::drama_installed(models_root) {
             return Err(t!("render-drama-missing"));
         }
@@ -1198,6 +1200,7 @@ fn load_drama(models_root: &Path, mode: drama_abi::Mode, fixture: Option<&Fixtur
         }
         Ok(prepared)
     }, |prepared| {
+        let device = drama_device(models_root)?;
         check_drama_resources(models_root, &device, prepared.key.limit)?;
         let limit = prepared.key.limit;
         let engine = prepared.load(DRAMA_MAX_LEN)?;
