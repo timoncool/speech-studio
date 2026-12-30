@@ -3,6 +3,7 @@
 
 use crate::asr::check_16k_mono;
 use crate::speech::json_or_error;
+use crate::sse::{next_event, Event};
 use crate::{AcppError, Server};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -16,26 +17,77 @@ pub struct SpeakerTurn {
 }
 
 fn speaker_number(id: &str) -> Result<u32, AcppError> {
-    let digits = id.trim_start_matches(|c: char| !c.is_ascii_digit());
-    digits.parse().map_err(|_| AcppError::Protocol(format!("a speaker turn has the speaker id {id:?}")))
+    let digits = id.strip_prefix("speaker_").unwrap_or(id);
+    digits.parse::<u32>().ok().filter(|n| *n < 8 && digits.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| AcppError::Protocol(format!("a speaker turn has the speaker id {id:?}")))
 }
 
 pub(crate) fn parse_turns(v: &Value) -> Result<Vec<SpeakerTurn>, AcppError> {
-    let Some(items) = v.get("speaker_turns").and_then(Value::as_array) else { return Ok(Vec::new()) };
+    let items = match v.get("speaker_turns") {
+        None if v["text"] == "" => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items,
+        _ => return Err(AcppError::Protocol("invalid speaker_turns".into())),
+    };
     let rate = v
         .get("sample_rate")
-        .and_then(Value::as_f64)
+        .and_then(Value::as_u64)
+        .map(|r| r as f64)
         .filter(|r| *r > 0.0)
         .ok_or_else(|| AcppError::Protocol("the answer has speaker_turns but no sample_rate".into()))?;
-    items
+    let mut turns = items
         .iter()
         .map(|t| {
-            let at = |k: &str| t.get(k).and_then(Value::as_f64).ok_or_else(|| AcppError::Protocol(format!("speaker_turns: an item without {k}")));
+            let at = |k: &str| t.get(k).and_then(Value::as_u64).ok_or_else(|| AcppError::Protocol(format!("speaker_turns: invalid {k}")));
             let id = t.get("speaker_id").and_then(Value::as_str).ok_or_else(|| AcppError::Protocol("speaker_turns: an item without speaker_id".into()))?;
-            let (start, end) = (at("start_sample")? / rate, at("end_sample")? / rate);
-            Ok(SpeakerTurn { start, end: end.max(start), speaker: speaker_number(id)? })
+            let (start, end) = (at("start_sample")? as f64 / rate, at("end_sample")? as f64 / rate);
+            if start >= end || t.get("confidence").is_some_and(|p| !p.as_f64().is_some_and(|p| (0.0..=1.0).contains(&p))) {
+                return Err(AcppError::Protocol("invalid speaker interval or confidence".into()));
+            }
+            Ok(SpeakerTurn { start, end, speaker: speaker_number(id)? })
         })
-        .collect()
+        .collect::<Result<Vec<_>, AcppError>>()?;
+    turns.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut ends = [0.0; 8];
+    for turn in &turns {
+        let previous = &mut ends[turn.speaker as usize];
+        if turn.start < *previous {
+            return Err(AcppError::Protocol("overlapping turns for one speaker".into()));
+        }
+        *previous = turn.end;
+    }
+    Ok(turns)
+}
+
+impl SpeakerTurn {
+    pub fn read_sse(mut reader: impl std::io::BufRead, model: &str) -> Result<Vec<Self>, AcppError> {
+        let mut snapshot = None;
+        let mut rate = None;
+        loop {
+            let data = match next_event(&mut reader).map_err(|e| AcppError::Io(e.to_string()))? {
+                Some(Event::Data(data)) => data,
+                Some(Event::Done) => break,
+                None => return Err(AcppError::Protocol("diarization SSE interrupted".into())),
+            };
+            let event: Value = serde_json::from_str(&data).map_err(|e| AcppError::Protocol(e.to_string()))?;
+            if !event.is_object() || event["type"] == "error" || event.get("error").is_some() {
+                return Err(AcppError::Protocol(format!("diarization SSE: {event}")));
+            }
+            if event.get("model").is_some_and(|id| id != model) {
+                return Err(AcppError::Protocol("diarization SSE model changed".into()));
+            }
+            if event.get("speaker_turns").is_some() {
+                let turns = parse_turns(&event)?;
+                let current = event["sample_rate"].as_u64();
+                if rate.is_some() && rate != current {
+                    return Err(AcppError::Protocol("diarization SSE rate changed".into()));
+                }
+                rate = current;
+                // Each snapshot replaces earlier boundaries, including corrections in overlaps.
+                snapshot = Some(turns);
+            }
+        }
+        snapshot.ok_or_else(|| AcppError::Protocol("diarization SSE without speaker_turns".into()))
+    }
 }
 
 impl Server {
@@ -46,10 +98,30 @@ impl Server {
         let resp = self
             .http
             .post(format!("{}/v1/audio/transcriptions/details", self.base))
+            .header("Accept", "text/event-stream, application/json")
             .json(&body)
             .send()
             .map_err(|e| AcppError::Io(format!("audiocpp_server diarization: {e}")))?;
-        parse_turns(&json_or_error(resp)?)
+        let turns = if resp.status().is_success() && resp.headers().get("content-type")
+            .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"))
+        {
+            SpeakerTurn::read_sse(std::io::BufReader::new(resp), model)?
+        } else {
+            let answer = json_or_error(resp)?;
+            if let Some(error) = answer.get("error") {
+                return Err(AcppError::Protocol(format!("diarization: {error}")));
+            }
+            if answer.get("model").is_some_and(|id| id != model) {
+                return Err(AcppError::Protocol("diarization model changed".into()));
+            }
+            parse_turns(&answer)?
+        };
+        let reader = hound::WavReader::open(wav)
+            .map_err(|e| AcppError::Input { path: wav.display().to_string(), why: e.to_string() })?;
+        if turns.iter().any(|t| t.end > f64::from(reader.duration()) / 16_000.0) {
+            return Err(AcppError::Protocol("speaker turn beyond recording".into()));
+        }
+        Ok(turns)
     }
 }
 

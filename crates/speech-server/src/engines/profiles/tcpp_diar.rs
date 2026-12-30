@@ -260,6 +260,29 @@ mod tests {
     }
 
     #[test]
+    fn eng_speakers_compare_sample_and_millisecond_snapshots() {
+        let temp = tempfile::tempdir().unwrap();
+        let wav = temp.path().join("sample.wav");
+        crate::audio::wavio::write_mono_f32(&wav, &[0.25; 1600], RATE).unwrap();
+        let info = DiarInfo { sample_rate: RATE, max_speakers: 8, streaming: false };
+        let expected = run(&wav, 2, &info, None, &|| false, |_, _| Ok(result())).unwrap();
+        let event = json!({
+            "model":"nemotron_3_diar_q8_0", "sample_rate":RATE,
+            "speaker_turns":[
+                {"speaker_id":"speaker_0","start_sample":0,"end_sample":960},
+                {"speaker_id":"speaker_7","start_sample":640,"end_sample":1600}
+            ]
+        });
+        let stream = format!("data: {event}\n\ndata: [DONE]\n\n");
+        let actual = acpp_server::SpeakerTurn::read_sse(stream.as_bytes(), "nemotron_3_diar_q8_0").unwrap();
+        assert_eq!(actual.len(), expected.len());
+        for (turn, reference) in actual.iter().zip(expected) {
+            assert_eq!((turn.start, turn.end, turn.speaker as i32),
+                (reference.start, reference.end, reference.speaker));
+        }
+    }
+
+    #[test]
     fn corrected_boundary_replaces_open_history_atomically() {
         let mut current = DiarSnapshot { processed_ms: 70, segments: vec![
             SpeakerSegment { open: true, p: Some(0.7), ..segment(1, 0, 70) },

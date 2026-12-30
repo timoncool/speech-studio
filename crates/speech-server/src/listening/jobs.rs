@@ -322,7 +322,77 @@ fn diar_plan(p: &ListenPaths, root: &Path, profile: Option<&crate::engines::prof
     Ok(plan)
 }
 
-fn diarize(p: &ListenPaths, wav: &Path, speakers: u8, plan: Option<&ServerPlan>) -> Result<Vec<dub_asr::Turn>, String> {
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpeakerSnapshot {
+    identity: String,
+    samples: u32,
+    turns: Vec<(u32, u32, i32)>,
+}
+
+fn speaker_checkpoint(
+    work: &Path, identity: String, samples: u32, cancelled: &dyn Fn() -> bool,
+    infer: impl FnOnce() -> Result<Vec<dub_asr::Turn>, String>,
+) -> Result<Vec<dub_asr::Turn>, String> {
+    use sha2::{Digest, Sha256};
+    let checksum_for = |snapshot: &SpeakerSnapshot| -> Result<[u8; 32], String> {
+        let payload = serde_json::to_vec(snapshot).map_err(|e| e.to_string())?;
+        let mut checksum = [0; 32];
+        checksum.copy_from_slice(&Sha256::digest(payload));
+        Ok(checksum)
+    };
+    let path = work.join("diarization-v1.json");
+    let restore = |snapshot: SpeakerSnapshot| {
+        if snapshot.samples != samples || snapshot.identity != identity {
+            return Err("diar: snapshot identity mismatch".to_string());
+        }
+        let mut previous = 0;
+        let mut turns = Vec::with_capacity(snapshot.turns.len());
+        for (start, end, speaker) in snapshot.turns {
+            if start < previous || start >= end || end > samples || speaker < 0 {
+                return Err("diar: invalid snapshot interval".into());
+            }
+            previous = start;
+            turns.push(dub_asr::Turn { start: f64::from(start) / 16000.0, end: f64::from(end) / 16000.0, speaker });
+        }
+        Ok(turns)
+    };
+    if cancelled() { return Err("cancelled".into()); }
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let (checksum, snapshot): ([u8; 32], SpeakerSnapshot) =
+                serde_json::from_slice(&bytes).map_err(|e| format!("diar: invalid snapshot: {e}"))?;
+            if checksum != checksum_for(&snapshot)? {
+                return Err("diar: damaged snapshot".into());
+            }
+            if snapshot.identity == identity {
+                if cancelled() { return Err("cancelled".into()); }
+                return restore(snapshot);
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    }
+    let turns = infer()?;
+    if cancelled() { return Err("cancelled".into()); }
+    let mut intervals = Vec::with_capacity(turns.len());
+    for turn in turns {
+        if !(turn.start >= 0.0 && turn.start < turn.end && turn.end <= f64::from(samples) / 16000.0) {
+            return Err("diar: invalid interval".into());
+        }
+        intervals.push(((turn.start * 16000.0).round() as u32, (turn.end * 16000.0).round() as u32, turn.speaker));
+    }
+    let snapshot = SpeakerSnapshot { identity: identity.clone(), samples, turns: intervals };
+    let checksum = checksum_for(&snapshot)?;
+    let mut file = tempfile::NamedTempFile::new_in(work).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut file, &(checksum, &snapshot)).map_err(|e| e.to_string())?;
+    let turns = restore(snapshot)?;
+    if cancelled() { return Err("cancelled".into()); }
+    file.persist(path).map_err(|e| e.to_string())?;
+    Ok(turns)
+}
+
+fn diarize(p: &ListenPaths, wav: &Path, work: &Path, speakers: u8, plan: Option<&ServerPlan>) -> Result<Vec<dub_asr::Turn>, String> {
     if speakers == 1 {
         return Ok(Vec::new());
     }
@@ -336,14 +406,22 @@ fn diarize(p: &ListenPaths, wav: &Path, speakers: u8, plan: Option<&ServerPlan>)
         |server, fixed| {
             tracing::info!("diarization: Nemotron 3 Diarization on audiocpp_server {}", crate::engines::models::build_name(build));
             let diarizer = dub_asr::Diarizer::Server { server: server.clone(), model: acpp::DIAR };
-            let result = match fixed {
+            let config = server.config();
+            let model = config.models.iter().find(|m| m.id == acpp::DIAR).ok_or("diar: missing model")?;
+            let digest = |path: &Path| speech_setup::sha256_file(path, &crate::jobs::cancelled)
+                .map_err(|e| format!("{}: {e}", path.display()))?.ok_or_else(|| "cancelled".to_string());
+            let voice = fixed.is_some().then(|| digest(&dub_faces::wespeaker_path(&p.models_root))).transpose()?;
+            let continuous = fixed.is_some().then(dub_asr::continuous_diarization_enabled).transpose()?;
+            let identity = json!([model, digest(&model.path)?, digest(wav)?, speakers, voice, continuous,
+                digest(&config.exe)?, config.backend, config.device, plan.key()]).to_string();
+            let samples = hound::WavReader::open(wav).map_err(|e| e.to_string())?.duration();
+            speaker_checkpoint(work, identity, samples, &crate::jobs::cancelled, || match fixed {
                 None => dub_asr::turns(wav, &diarizer, 0.8, 2.5),
                 Some((count, mut embedder)) => {
                     let mut embed = |samples: &[f32]| embedder.embed_samples(samples).map_err(|e| e.to_string());
                     dub_asr::turns_with_speaker_count(wav, &diarizer, count, &mut embed)
                 }
-            };
-            result.map(|r| r.turns).map_err(|e| e.localize())
+            }.map(|r| r.turns).map_err(|e| e.localize()))
         },
         |server| acpp::defer_unload_one(server.clone(), acpp::DIAR),
     )
@@ -652,7 +730,7 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
         if custom_diar {
             model_routes::turns(p, diar_profile.ok_or("route_missing")?, &wav, s.speakers)?
         } else {
-            diarize(p, &wav, s.speakers, diar_server.as_ref())?
+            diarize(p, &wav, &work, s.speakers, diar_server.as_ref())?
         }
     } else {
         Vec::new()
@@ -888,6 +966,89 @@ pub fn check_reference(project: &ListenProject, reference: &str) -> Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eng_speakers_overlap_resume_and_export() {
+        use crate::listening::export::{render, Opts};
+        let stream = concat!(
+            "data: {\"sample_rate\":16000,\"speaker_turns\":[]}\n\n",
+            "data: {\"model\":\"nemotron-diar\",\"sample_rate\":16000,\"speaker_turns\":[",
+            "{\"speaker_id\":\"speaker_1\",\"start_sample\":48000,\"end_sample\":112000},",
+            "{\"speaker_id\":\"speaker_0\",\"start_sample\":16000,\"end_sample\":64000}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let raw = acpp_server::SpeakerTurn::read_sse(stream.as_bytes(), acpp::DIAR).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let input = raw.into_iter().map(|t| dub_asr::Turn {
+            start: t.start, end: t.end, speaker: t.speaker as i32,
+        }).collect::<Vec<_>>();
+        speaker_checkpoint(dir.path(), acpp::DIAR.into(), 112000, &|| false,
+            || Ok(dub_asr::merge_turns(&input, 0.8, 2.5).turns)).unwrap();
+        let turns = speaker_checkpoint(dir.path(), acpp::DIAR.into(), 112000, &|| false, || panic!()).unwrap();
+        assert_eq!((turns[0].end, turns[1].start), (4.0, 3.0));
+        let mut project = ListenProject::new("test", "source.wav", "");
+        project.speakers.insert("0".into(), "Anna".into());
+        project.speakers.insert("1".into(), "Ben".into());
+        let segment = |start, end, text: &str| dub_asr::Segment { start, end, text: text.into(), words: vec![] };
+        project.lines = local_lines(vec![segment(1.0, 3.0, "Hello"), segment(4.0, 7.0, "Hi")], &turns, &project.settings);
+        let reopened = serde_json::from_slice(&serde_json::to_vec(&project).unwrap()).unwrap();
+        let opts = Opts { speakers: true, times: true, rules: None, digits: false };
+        assert_eq!(render(&reopened, "srt", &opts).unwrap(),
+            "1\n00:00:01,000 --> 00:00:03,000\nAnna: Hello\n\n2\n00:00:04,000 --> 00:00:07,000\nBen: Hi\n");
+        assert!(render(&reopened, "vtt", &opts).unwrap().contains("<v Ben>Hi"));
+        assert!(render(&reopened, "ass", &opts).unwrap().contains("0:00:04.00,0:00:07.00,Default,Ben"));
+        assert!(acpp_server::SpeakerTurn::read_sse(stream.as_bytes(), "nemotron_3_diar_q8_0").is_err());
+        assert!(acpp_server::SpeakerTurn::read_sse(stream.split("data: [DONE]").next().unwrap().as_bytes(), acpp::DIAR).is_err());
+    }
+
+    #[test]
+    fn eng_speakers_sse_replaces_boundaries_and_rejects_corruption() {
+        let first = json!({"model":acpp::DIAR, "sample_rate":16000, "speaker_turns":[
+            {"speaker_id":"speaker_0", "start_sample":160, "end_sample":1600}
+        ]});
+        let read = |next: &Value| {
+            let data = format!("data: {first}\n\ndata: {next}\n\ndata: [DONE]\n\n");
+            acpp_server::SpeakerTurn::read_sse(data.as_bytes(), acpp::DIAR)
+        };
+        let mut corrected = first.clone();
+        corrected["speaker_turns"][0]["end_sample"] = json!(800);
+        let turns = read(&corrected).unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!((turns[0].start, turns[0].end), (0.01, 0.05));
+        for (key, value) in [("sample_rate", json!(8000)), ("speaker_turns", Value::Null),
+            ("model", json!("nemotron_3_diar_q8_0")), ("error", json!("cancelled"))] {
+            let mut invalid = corrected.clone();
+            invalid[key] = value;
+            assert!(read(&invalid).is_err(), "{key}");
+        }
+        for (key, value) in [("start_sample", json!(-1)), ("end_sample", json!(160)),
+            ("confidence", json!(1.1)), ("speaker_id", json!("speaker_8"))] {
+            let mut invalid = corrected.clone();
+            invalid["speaker_turns"][0][key] = value;
+            assert!(read(&invalid).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn eng_speakers_cancel_retry_wrong_model_and_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let stop = std::cell::Cell::new(false);
+        let cancelled = || stop.get();
+        let attempt = speaker_checkpoint(dir.path(), "A".into(), 16000, &cancelled, || {
+            stop.set(true);
+            Ok(vec![])
+        });
+        assert_eq!(attempt.unwrap_err(), "cancelled");
+        stop.set(false);
+        speaker_checkpoint(dir.path(), "A".into(), 16000, &cancelled, || Ok(vec![])).unwrap();
+        let other = speaker_checkpoint(dir.path(), "B".into(), 16000, &cancelled, || Err("new inference".into()));
+        assert_eq!(other.unwrap_err(), "new inference");
+        let path = dir.path().join("diarization-v1.json");
+        let damaged = std::fs::read_to_string(&path).unwrap().replace("16000", "16001");
+        std::fs::write(path, damaged).unwrap();
+        let result = speaker_checkpoint(dir.path(), "A".into(), 16000, &cancelled, || panic!());
+        assert_eq!(result.unwrap_err(), "diar: damaged snapshot");
+    }
     use crate::engines::asr::test_recognition;
     use std::sync::mpsc::{channel, RecvTimeoutError};
     use std::time::Duration;
@@ -991,7 +1152,7 @@ mod tests {
         let paths = ListenPaths {
             repo_root: PathBuf::new(), workspace: PathBuf::new(), models_root: PathBuf::new(), sortformer_onnx: PathBuf::new(),
         };
-        assert!(diarize(&paths, Path::new("absent.wav"), 1, None).unwrap().is_empty());
+        assert!(diarize(&paths, Path::new("absent.wav"), &paths.workspace, 1, None).unwrap().is_empty());
         for failure in [None, Some("embedder"), Some("turns")] {
             let mut unloaded = Vec::new();
             let result = diarize_under_gate(KEY, 3, || Ok(()), |_| Ok(42), || {
