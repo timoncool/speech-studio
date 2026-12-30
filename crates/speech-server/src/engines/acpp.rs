@@ -429,6 +429,38 @@ fn launch(repo: &Path, config: ServerConfig, build: Build, model: &str, snapshot
     launch_bound(repo, config, build, model, snapshot, None, None)
 }
 
+pub(super) fn with_duplex_server<T>(
+    repo: &Path, library: &Path, build: Build, snapshot: &JobSnapshot, entry: &ModelEntry,
+    stop: &AtomicBool, run: impl FnOnce(&Arc<Server>) -> Result<T, String>,
+) -> Result<T, String> {
+    struct Unload(Arc<Server>, String);
+    impl Drop for Unload {
+        fn drop(&mut self) {
+            defer_unload_one(self.0.clone(), std::mem::take(&mut self.1));
+        }
+    }
+
+    let mut catalogue = models(library);
+    catalogue.push(entry.clone());
+    let config = config(repo, catalogue, build);
+    let pool = PENDING_UNLOADS.pool(build.backend());
+    let check = || {
+        if stop.load(Ordering::SeqCst) { return Err(crate::jobs::CANCELLED.into()); }
+        crate::jobs::check_cancelled()
+    };
+    // A prior owner can enqueue its unload while we are waiting for its gate.
+    let (_held, call) = loop {
+        pool.wait(check)?;
+        let reservation = placement::acquire(&config, &entry.id, snapshot, stop)?;
+        if reservation.1.targeted() || pool.is_idle() { break reservation; }
+    };
+    check()?;
+    let server = launch_bound(repo, config, build, &entry.id, snapshot, None, Some(&call))?;
+    let _unload = Unload(server.clone(), entry.id.clone());
+    check()?;
+    run(&server)
+}
+
 pub(crate) const SILERO_MEMBER: &str = "models/silero-vad/silero-vad-v6.2-F32.gguf";
 
 pub(crate) fn giga_entry(snapshot: &JobSnapshot, settings: &super::profiles::GigaSettings)
@@ -481,6 +513,11 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
         config.models.push(entry);
     }
     let placement = placement::resolve(&config, model, snapshot, call)?;
+    if placement.as_ref().is_some_and(|p| p.build != build)
+        && config.models.iter().any(|m| m.id == model && m.family == crate::components::amphion::UNIT)
+    {
+        return Err("backend_conflict".into());
+    }
     placement::Placement::verify_voice(placement.as_ref(), build, snapshot)?;
     let build = placement.as_ref().map_or(build, |p| p.build);
     if placement.is_some() {
@@ -830,7 +867,7 @@ pub(crate) fn defer_unload(server: Arc<Server>, ids: &'static [&'static str]) {
 }
 
 /// The same for one model: a recogniser let go on a Live stop knows only the id it was loaded with.
-pub(crate) fn defer_unload_one(server: Arc<Server>, id: &'static str) {
+pub(crate) fn defer_unload_one(server: Arc<Server>, id: impl AsRef<str> + Send + 'static) {
     defer_unload_owned(server, vec![id]);
 }
 
@@ -874,7 +911,7 @@ pub fn localize(e: &AcppError) -> String {
 }
 
 /// ggml names a graph or buffer it could not place in video memory this way.
-fn out_of_memory(error: &str) -> bool {
+pub(super) fn out_of_memory(error: &str) -> bool {
     let e = error.to_ascii_lowercase();
     e.contains("failed to allocate") || e.contains("out of memory") || e.contains("cudamalloc")
 }

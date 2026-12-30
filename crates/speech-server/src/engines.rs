@@ -52,6 +52,7 @@ pub(crate) mod asr;
 pub(crate) mod audio8;
 pub(crate) mod denoise;
 pub(crate) mod drama_abi;
+pub(crate) mod duplex;
 pub(crate) mod hw;
 pub(crate) mod models;
 pub(crate) mod presets;
