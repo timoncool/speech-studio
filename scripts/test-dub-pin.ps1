@@ -56,7 +56,15 @@ function Read-PinPackages($graph, [string]$lockPath) {
             @{ name = $name; version = $package['version']; source = $package['source']; id = $package['id'] }
         }
     }
-    return @{ metadata = @($packages); lock = @($locked); serverId = $servers[0]['id'] }
+    $clients = @{}
+    foreach ($package in $graph['packages']) {
+        $owner = $package['name']
+        if ($required[$owner] -cnotcontains 'acpp-server:langid') { continue }
+        $node = $graph['resolve']['nodes'] | Where-Object { $_['id'] -ceq $package['id'] }
+        $clients[$owner] = @($node['deps'] | Where-Object { $_['name'] -ceq 'acpp_server' } |
+            ForEach-Object { $_['pkg'] })
+    }
+    return @{ metadata = @($packages); lock = @($locked); serverId = $servers[0]['id']; clients = $clients }
 }
 
 function Assert-DubPin($data) {
@@ -109,6 +117,13 @@ function Assert-DubPin($data) {
                 if ($seen.Keys -cnotcontains $name) { throw "Missing package: $label $kind $name" }
             }
         }
+        foreach ($owner in $required.Keys) {
+            if ($required[$owner] -cnotcontains 'acpp-server:langid') { continue }
+            $client = $data[$label]['clients'][$owner]
+            if ($client.Count -ne 1 -or $client[0] -cne $ids['acpp-server']) {
+                throw "Wrong resolved acpp-server: $label $owner"
+            }
+        }
     }
     return 'Speech-local'
 }
@@ -150,10 +165,14 @@ try {
     }
     Write-Host "[OK] Both graphs: $(Assert-DubPin $data)"
     $baseline = $data | ConvertTo-Json -Depth 30 -Compress
-    foreach ($case in 'external path','old desktop lock','missing dependency','two revisions','missing dev') {
+    foreach ($case in 'external path','old desktop lock','missing dependency','two revisions','missing dev','different desktop client') {
         $copy = Read-GraphJson $baseline
         $changed = 'git+https://github.com/timoncool/dub-studio?rev=old'
         switch ($case) {
+            'different desktop client' {
+                $expectedError = 'Wrong resolved acpp-server: desktop speech-setup'
+                $copy['desktop']['clients']['speech-setup'] = @($changed)
+            }
             'external path' {
                 $expectedError = 'Wrong direct source: speech-server/dub-core'
                 $copy['direct']['speech-server/dub-core']['path'] = '../outside'
