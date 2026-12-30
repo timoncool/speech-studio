@@ -319,9 +319,11 @@ impl AppState {
 
     /// Native main editor only. The shell supplies the lease nonce, never the webview.
     pub async fn author_style_plan(
-        pid: &str, editor: &str, nonce: &str, body: serde_json::Value,
+        pid: &str, editor: &str, nonce: &str, revision: u64, body: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        let revision = body["expected_revision"].as_u64().ok_or("bad_request")?;
+        if body["expected_revision"].as_u64() != Some(revision) {
+            return Err("bad_request".into());
+        }
         let path = format!("/projects/{pid}/performance/style-plan");
         Self::author_editor_post(pid, editor, nonce, revision, path, body).await
     }
@@ -382,16 +384,6 @@ impl AppState {
         request.headers_mut().insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/json"));
         *request.body_mut() = axum::body::Body::from(body.to_string());
         Ok(request)
-    }
-
-    /// Native IPC must verify the main author webview before calling this.
-    pub async fn author_style_plan(
-        pid: &str, editor: &str, nonce: &str, revision: u64, body: serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        let port = service::bound_port().ok_or("acting_unavailable")?;
-        let request = Self::performance_post(port, pid, editor, nonce, revision, "style-plan", body)?;
-        let (_, value) = super::performance_reply(request).await?;
-        Ok(value)
     }
 
     /// Native IPC must verify the main author webview before calling this.

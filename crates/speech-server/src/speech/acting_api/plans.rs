@@ -1289,7 +1289,8 @@ mod tests {
         let request = |rev: u64, action: Value| json!({
             "expected_revision":rev, "request_id":Uuid::new_v4().to_string(), "action":action
         });
-        let call = |body| AppState::author_style_plan("book", "edit", &nonce, body);
+        let call = |body: Value| AppState::author_style_plan("book", "edit", &nonce, body["expected_revision"].as_u64().unwrap(), body);
+        assert_eq!(AppState::author_style_plan("book", "edit", &nonce, 2, request(1, json!("list"))).await.unwrap_err(), "bad_request");
         let preview = |role: &str| request(1, json!({"preview":{
             "character_id":role,"target":"default","style_rev":"old@1",
             "change":{"edit":{"name":"Quiet","axes":{"pace":0.8}}}
@@ -1317,7 +1318,7 @@ mod tests {
         let (_, fresh) = AppState::author_open_performance("book", "new", Some(2)).await.unwrap();
         let undo = request(2, json!({"undo":{"confirmed":true,"undo_operation":saved["undo_operation"]}}));
         assert_eq!(call(undo.clone()).await.unwrap_err(), "acting_window_only");
-        let result = AppState::author_style_plan("book", "new", &fresh, undo).await.unwrap();
+        let result = AppState::author_style_plan("book", "new", &fresh, 2, undo).await.unwrap();
         assert_eq!(result["rev"], 3);
         let restored = speech::load(&workspace, "book").unwrap().performance.unwrap();
         assert_eq!(restored.characters, book.performance.unwrap().characters);
