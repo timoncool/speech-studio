@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn installer_attestation_cannot_substitute_for_the_pinned_header() {
+    let attempts = std::cell::Cell::new(0);
+    for _ in 0..2 {
+        let result = unsafe {
+            open_cpu("cpu-a", Some("cpu-a"), true, b"asr", b"vad", || {
+                attempts.set(attempts.get() + 1);
+                Err("unexpected access to unverified/tinyasr.dll".into())
+            })
+        };
+        assert_eq!(result.err().as_deref(), Some("tinyasr_header_unverified"));
+    }
+    assert_eq!(attempts.get(), 0);
+}
+
+#[test]
 fn matching_generation_alone_does_not_authorize_loading() {
     for _ in 0..2 {
         let result = unsafe { open_cpu("cpu-a", Some("cpu-a"), false, b"asr", b"vad", || panic!("DLL load")) };
@@ -13,6 +28,8 @@ fn incomplete_pack_is_rejected() {
     assert_eq!(admit("", None, true, b"a", b"v"), Err("artifact_missing"));
     assert_eq!(admit("a", Some("a"), true, b"", b"v"), Err("artifact_missing"));
     assert_eq!(admit("a", Some("a"), true, b"a", b""), Err("artifact_missing"));
+    let result = unsafe { open_cpu("cpu-a", None, true, b"a", b"v", || panic!("DLL load")) };
+    assert_eq!(result.err().as_deref(), Some("artifact_missing"));
 }
 
 #[test]

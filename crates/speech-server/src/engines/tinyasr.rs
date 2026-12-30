@@ -1,4 +1,4 @@
-//! Streaming subset of include/tinyasr.h, dkaraush/tinyasr@39021c5372df3d311c9968583c60331e03ab097b.
+//! TinyASR target: dkaraush/tinyasr@39021c5372df3d311c9968583c60331e03ab097b.
 
 use libloading::Library;
 use std::ffi::{c_char, c_int, CStr, CString};
@@ -19,25 +19,8 @@ struct Api10 {
     session_free: unsafe extern "C" fn(*mut Session),
 }
 
-impl Api10 {
-    unsafe fn resolve(library: &Library) -> Result<Self, String> {
-        macro_rules! symbol {
-            ($name:literal) => {
-                *unsafe { library.get(concat!($name, "\0").as_bytes()) }
-                    .map_err(|e| format!("{}: {e}", $name))?
-            };
-        }
-        Ok(Self {
-            version: symbol!("tinyasr_version"),
-            load: symbol!("tinyasr_load"),
-            free: symbol!("tinyasr_free"),
-            session_new: symbol!("tinyasr_session_new"),
-            session_push: symbol!("tinyasr_session_push"),
-            session_finish: symbol!("tinyasr_session_finish"),
-            session_free: symbol!("tinyasr_session_free"),
-        })
-    }
-}
+// The streaming fixture is not evidence of the full pinned header's ABI.
+const VERIFIED_RESOLVER: Option<unsafe fn(&Library) -> Result<Api10, String>> = None;
 
 pub(crate) struct Runtime<L = Library> {
     models: NonNull<Models>,
@@ -72,8 +55,9 @@ pub(crate) unsafe fn open_cpu(
     load: impl FnOnce() -> Result<Library, String>,
 ) -> Result<Runtime, String> {
     open_cpu_with(expected, installed, verified, asr, vad, || {
+        let resolve = VERIFIED_RESOLVER.ok_or("tinyasr_header_unverified")?;
         let library = load()?;
-        let api = unsafe { Api10::resolve(&library)? };
+        let api = unsafe { resolve(&library)? };
         Ok((library, api))
     })
 }
