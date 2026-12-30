@@ -64,16 +64,8 @@
       ]
     }
   ],
-  "bindings": [
-    {
-      "platform": "all",
-      "id": "haru",
-      "alias": "haru",
-      "dest_rel": "models/Haru-4B-GGUF/Haru-4B-Q8_0.gguf",
-      "unit_id": "haru",
-      "release_id": "579922bb7e8135b6343edf9c66fc33747d59e7da",
-      "variant": "q8_0",
-      "file_id": "haru-4b-q8_0"
-    }
+  "bindings": [],
+  "extensions": [
+    "haru"
   ]
 }

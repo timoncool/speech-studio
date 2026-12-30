@@ -81,3 +81,34 @@ pub(super) fn check(plan: &pkg::Plan<'_>, host: &pkg::Host, build: Build) -> Res
         || entry.unit_id == speech_setup::llama_unit(build)), "backend_conflict");
     Ok(())
 }
+
+#[cfg(test)]
+#[test]
+fn actual_providers_resolve_the_server_and_all_its_libraries_on_each_host() {
+    let mut src: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../distribution/components-src/analysis.json"
+    )).unwrap();
+    src.as_object_mut().unwrap().retain(|k, _| matches!(k.as_str(), "format" | "units" | "files"));
+    let catalogue = pkg::parse(&serde_json::to_vec(&src).unwrap()).unwrap();
+    for os in ["linux", "windows"] {
+        for (backend, build) in [("cpu", Build::Cpu), ("cuda12", Build::Cuda12),
+                                  ("cuda13", Build::Cuda13), ("vulkan", Build::Vulkan)] {
+            let mut registry = Registry::new(build, &[]);
+            registry.host.os = os.into();
+            registry.host.arch = "x86_64".into();
+            registry.host.driver = Some(vec![580]);
+            registry.host.libc = Some(vec![2, 38]);
+            register(&mut registry, &catalogue, build);
+            let ids = [format!("ggml-llama-{backend}")];
+            let select = || catalogue.resolve_scoped(&registry.host, &ids, &Default::default(),
+                |i, unit| registry.accepts(i, unit));
+            let plan = select().unwrap_or_else(|e| panic!("{os}/{backend}: {e}"));
+            check(&plan, &registry.host, build).unwrap();
+            let f = plan.files[0];
+            assert_eq!(plan.files.len(), 1);
+            assert!(f.contents.len() > 45);
+            assert!(f.marker_bytes().is_some_and(|n| n > 0));
+            assert_eq!(f.contents.iter().find(|m| m.role == "program").unwrap().path, program(os));
+        }
+    }
+}

@@ -119,6 +119,8 @@ fn resolve(doc: &pkg::Catalogue, backend: Build, ids: &[String], releases: &BTre
     registry.require_drama_runtime(ids)?;
     let plan = doc.resolve_scoped(&registry.host, ids, releases, |i, unit| registry.accepts(i, unit))?;
     registry.check_drama(&plan)?;
+    registry.check_gemma(&plan)?;
+    registry.check_diar(&plan)?;
     super::amphion::check(&plan)?;
     super::families::trainer::check(&plan)?;
     compatible::check(&plan, &registry.host, backend)?;

@@ -67,7 +67,7 @@ impl TransferPlan {
                 Format::Pick => Extract::Pick,
                 Format::Libs => Extract::Libs,
             };
-            let written = extract_archive(&dest, &rel, extract, parent).map_err(|_| invalid())?;
+            let written = extract_package(&dest, &rel, extract, parent, true).map_err(|_| invalid())?;
             if written.len() != file.contents.len() { return Err(invalid()); }
             for member in &file.contents {
                 let target = stage.join(file.root.destination(&file.member_path(member)));

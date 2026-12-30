@@ -482,6 +482,7 @@ mod tests {
             "../../../../../distribution/components-src/tts.json"
         ))?;
         doc.as_object_mut().unwrap().remove("bindings");
+        doc.as_object_mut().unwrap().remove("extensions");
         doc.as_object_mut().unwrap().remove("proofs");
         for file in doc["files"].as_array_mut().unwrap() {
             let name = file["path"].as_str().unwrap();

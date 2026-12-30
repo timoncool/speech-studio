@@ -1,7 +1,13 @@
 use super::*;
 use sha2::{Digest, Sha256};
-use speech_setup::package_catalogue::{Extract as Mode, FileEntry};
+use speech_setup::package_catalogue::{Extract as Mode, FileEntry, Unit};
 use std::io::{BufReader, Read};
+
+mod archive_tests;
+mod real_archives;
+#[path = "publication/tar.rs"]
+mod tar_validation;
+use tar_validation::check_tar;
 
 fn read_stage(path: &Path) -> Result<Vec<u8>> {
     let meta = path.symlink_metadata()?;
@@ -27,34 +33,36 @@ fn digest(mut reader: impl Read, size: u64) -> Result<String> {
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn check_tar(file: &FileEntry, root: &Path) -> Result<()> {
-    let path = root.join(&file.sha256);
-    ensure!(path.symlink_metadata()?.is_file(), "invalid archive");
-    let mut stream = std::fs::File::open(path)?;
-    ensure!(digest(&mut stream, file.bytes)? == file.sha256, "archive hash mismatch");
-    std::io::Seek::rewind(&mut stream)?;
-    let reader: Box<dyn Read> = if file.path.ends_with(".tar.xz") {
-        Box::new(lzma_rust2::XzReader::new(BufReader::new(stream), true))
-    } else {
-        ensure!(file.path.ends_with(".tar.gz") || file.path.ends_with(".tgz"), "unsupported archive");
-        Box::new(flate2::read::GzDecoder::new(stream))
-    };
-    let mut archive = tar::Archive::new(reader);
-    let mut expected: BTreeMap<_, _> = file.contents.iter().map(|m| (m.path.as_str(), m)).collect();
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let kind = entry.header().entry_type();
-        let raw = entry.path_bytes();
-        let name = std::str::from_utf8(&raw)?;
-        if kind.is_dir() {
-            ensure!(name.ends_with('/') && file.contents.iter().any(|m| m.path.starts_with(name)), "unexpected directory");
-            continue;
+fn check_overrides(catalogue: &Catalogue, files: &[FileEntry], units: &[Unit]) -> Result<()> {
+    let mut platforms = BTreeMap::new();
+    for build in units.iter().flat_map(|u| &u.releases).flat_map(|r| &r.builds) {
+        for role in &build.roles {
+            platforms.entry(role.file_id.as_str()).or_insert_with(std::collections::BTreeSet::new)
+                .insert(build.os.as_str());
         }
-        ensure!(kind.is_file() && entry.link_name_bytes().is_none(), "non-file archive entry");
-        let member = expected.remove(name).context("unexpected archive member")?;
-        ensure!(digest(&mut entry, member.bytes)? == member.sha256, "archive member mismatch");
     }
-    ensure!(expected.is_empty(), "missing archive member");
+    let mut paths = BTreeMap::new();
+    for file in files {
+        if let Some(systems) = platforms.get(file.file_id.as_str()) {
+            paths.entry(file.root.destination(&file.path)).or_insert_with(Vec::new).push((file, systems));
+        }
+    }
+    for (key, entry) in &catalogue.components {
+        let os = match key.split_once('@') {
+            None => None,
+            Some((id, os @ ("windows" | "linux" | "macos"))) if !id.is_empty() => Some(os),
+            _ => bail!("invalid override platform: {key}"),
+        };
+        let ComponentOverride::Files { files } = entry else { bail!("ungrouped override") };
+        for (path, pin) in files {
+            let mut matches = paths.get(path).with_context(|| format!("unknown override: {key} {path}"))?.iter()
+                .filter(|(_, systems)| os.is_none_or(|os| systems.contains(os) || systems.contains("any")));
+            let (file, _) = matches.next().context("override platform mismatch")?;
+            ensure!(matches.next().is_none(), "ambiguous override: {key} {path}");
+            ensure!(pin.url == file.url && pin.mirrors == file.mirrors && pin.size == file.bytes
+                && pin.sha256 == file.sha256, "inconsistent override: {key} {path}");
+        }
+    }
     Ok(())
 }
 
@@ -72,9 +80,7 @@ fn candidate(bytes: &[u8], envelope: &Envelope, archives: Option<&Path>) -> Resu
     }
     let files = serde_json::from_slice::<Draft>(bytes)?.packages.files;
     ensure!(!files.is_empty(), "missing files");
-    let mut paths = BTreeMap::new();
     for file in &files {
-        paths.insert(file.root.destination(&file.path), file);
         if matches!(file.extract, Mode::Tree | Mode::Pick) {
             ensure!(file.marker_bytes().is_some(), "missing marker");
         }
@@ -84,15 +90,8 @@ fn candidate(bytes: &[u8], envelope: &Envelope, archives: Option<&Path>) -> Resu
             }
         }
     }
-    for entry in envelope.components.values() {
-        let ComponentOverride::Files { files } = entry else { bail!("ungrouped override") };
-        for (path, pin) in files {
-            let file = paths.get(path).context("unknown override")?;
-            ensure!(pin.url == file.url && pin.mirrors == file.mirrors && pin.size == file.bytes
-                && pin.sha256 == file.sha256, "inconsistent override");
-        }
-    }
-    Ok(())
+    // Match normalized destinations (including the legacy Drama dotfile), not wire paths.
+    check_overrides(envelope, packages.files(), packages.units())
 }
 
 fn inspect(path: &Path, phase: &str, archives: Option<&Path>) -> Result<String> {

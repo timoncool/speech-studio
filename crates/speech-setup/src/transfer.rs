@@ -1999,6 +1999,16 @@ fn archive_name(raw: &str, directory: bool) -> Result<&str, String> {
 /// Разложить архив по правилу `extract` в каталог `dir`. Символьные ссылки tar (libfoo.so -> libfoo.so.1)
 /// ведут на соседний файл: на Linux они ссылками и остаются, на Windows становятся копией цели.
 fn extract_archive(archive: &Path, name: &str, extract: Extract, dir: &Path) -> Result<Vec<PathBuf>, String> {
+    // The legacy installation can keep local SONAME symlinks. A signed
+    // generation is copied through MoveWriter, which accepts only regular,
+    // individually digest-verified files. Do not create additional aliases there.
+    let generation = name.split('/').any(|p| p == ".speech-incoming");
+    extract_package(archive, name, extract, dir, generation)
+}
+
+fn extract_package(
+    archive: &Path, name: &str, extract: Extract, dir: &Path, materialize: bool,
+) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(dir).map_err(|e| t!("common-create-dir", path = dir.display().to_string(), error = e.to_string()))?;
     let mut outputs = installation::Names::default();
     let mut entries = installation::Names::default();
@@ -2100,16 +2110,20 @@ fn extract_archive(archive: &Path, name: &str, extract: Extract, dir: &Path) -> 
             source = placed.get(target).ok_or_else(|| format!("missing archive member: {target}"))?;
         }
         #[cfg(unix)]
-        std::os::unix::fs::symlink(source.file_name().unwrap(), out).map_err(|e| t!("setup-finalize", path = out.display().to_string(), error = e.to_string()))?;
-        #[cfg(not(unix))]
-        {
-            ensure_space(dir, std::fs::metadata(source).map_err(|e| e.to_string())?.len()).map_err(|e| e.detail)?;
-            std::fs::copy(source, out).map_err(|e| t!("setup-finalize", path = out.display().to_string(), error = e.to_string()))?;
+        if !materialize {
+            std::os::unix::fs::symlink(source.file_name().unwrap(), out)
+                .map_err(|e| t!("setup-finalize", path = out.display().to_string(), error = e.to_string()))?;
+            written.push(out.clone());
+            continue;
         }
+        ensure_space(dir, std::fs::metadata(source).map_err(|e| e.to_string())?.len()).map_err(|e| e.detail)?;
+        std::fs::copy(source, out).map_err(|e| t!("setup-finalize", path = out.display().to_string(), error = e.to_string()))?;
         written.push(out.clone());
     }
+    #[cfg(not(unix))]
+    let _ = materialize;
     #[cfg(unix)]
-    if matches!(extract, Extract::Flat | Extract::Libs) {
+    if !materialize && matches!(extract, Extract::Flat | Extract::Libs) {
         add_soname_links(&mut written)?;
     }
     if written.is_empty() {

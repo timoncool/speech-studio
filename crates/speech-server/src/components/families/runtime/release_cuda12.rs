@@ -113,7 +113,8 @@ fn linux_cublas_container_is_not_a_library_pin() {
         owners: Vec::new(),
     };
     register(&mut registry);
-    assert_eq!(catalogue.resolve(&registry.host, &ids).unwrap_err().code, "unsupported_family");
+    // The real CUDA family is registered now, but no legacy single-wheel ABI is accepted.
+    assert_eq!(catalogue.resolve(&registry.host, &ids).unwrap_err().code, "unsupported_abi");
 
     // Isolated contract test: even a future verified consumer must require the complete pair.
     registry.register(Some("cuda12-runtime"), Kind::Runtime, "runtime", "cuda", "12", "cuda12",

@@ -39,6 +39,1418 @@
       "path": "bsroformer/voc_fv6-Q5_0.gguf",
       "mirrors": [],
       "extract": "none"
+    },
+    {
+      "file_id": "cuda12-runtime-windows-cudart",
+      "url": "https://files.pythonhosted.org/packages/59/df/e7c3a360be4f7b93cee39271b792669baeb3846c58a4df6dfcf187a7ffab/nvidia_cuda_runtime_cu12-12.9.79-py3-none-win_amd64.whl",
+      "bytes": 3591604,
+      "sha256": "8e018af8fa02363876860388bd10ccb89eb9ab8fb0aa749aaf58430a9f7c4891",
+      "marker": "cuda12-runtime/cudart64_12.dll",
+      "contents": [
+        {
+          "path": "cudart64_12.dll",
+          "role": "cudart64_12.dll",
+          "bytes": 583680,
+          "sha256": "760c38928bbe5759f7b31ed6692599eb7ec83cedd5702e84c2b72028a89837e1"
+        }
+      ],
+      "role": "cudart",
+      "root": "models",
+      "path": "cuda12-runtime/_cudart.whl",
+      "mirrors": [],
+      "extract": "libs"
+    },
+    {
+      "file_id": "cuda12-runtime-windows-cublas",
+      "url": "https://files.pythonhosted.org/packages/20/e2/fc9a0e985249d873150276d5afb02e39a66817fedbf1a385724393e505ed/nvidia_cublas_cu12-12.9.2.10-py3-none-win_amd64.whl",
+      "bytes": 553162896,
+      "sha256": "623f43027d40d44ceadf0043f002bd25cf353e8f13ce90b9a87057019f560661",
+      "marker": "cuda12-runtime/cublas64_12.dll",
+      "contents": [
+        {
+          "path": "cublas64_12.dll",
+          "role": "cublas64_12.dll",
+          "bytes": 102518272,
+          "sha256": "52ce5ba0ec5327d39be6021f0f9362d2ed4d64d7206f9b5afc06398d827b8e82"
+        },
+        {
+          "path": "cublasLt64_12.dll",
+          "role": "cublaslt64_12.dll",
+          "bytes": 668673536,
+          "sha256": "71705a7cf0923f4ab034d0d2620bbfc989ff669ac3d79f868b7a7c597ca559c5"
+        },
+        {
+          "path": "nvblas64_12.dll",
+          "role": "nvblas64_12.dll",
+          "bytes": 334848,
+          "sha256": "f54ac264becdb8ac866cbc0cce74f1dfe0e0c1f6e60a0629f222490d210302cd"
+        }
+      ],
+      "role": "cublas",
+      "root": "models",
+      "path": "cuda12-runtime/_cublas.whl",
+      "mirrors": [],
+      "extract": "libs"
+    },
+    {
+      "file_id": "cuda12-runtime-windows-cufft",
+      "url": "https://files.pythonhosted.org/packages/20/ee/29955203338515b940bd4f60ffdbc073428f25ef9bfbce44c9a066aedc5c/nvidia_cufft_cu12-11.4.1.4-py3-none-win_amd64.whl",
+      "bytes": 200067309,
+      "sha256": "8e5bfaac795e93f80611f807d42844e8e27e340e0cde270dcb6c65386d795b80",
+      "marker": "cuda12-runtime/cufft64_11.dll",
+      "contents": [
+        {
+          "path": "cufft64_11.dll",
+          "role": "cufft64_11.dll",
+          "bytes": 287136768,
+          "sha256": "5b90655ca9cdf5d91cbdf2c72b995ec937eed0aef2d6954370c711b45c929b35"
+        },
+        {
+          "path": "cufftw64_11.dll",
+          "role": "cufftw64_11.dll",
+          "bytes": 163328,
+          "sha256": "1c72f91689ee00f20bf606574fbc24ebd9115a3146ad359de2a2917b8de39ec6"
+        }
+      ],
+      "role": "cufft",
+      "root": "models",
+      "path": "cuda12-runtime/_cufft.whl",
+      "mirrors": [],
+      "extract": "libs"
+    },
+    {
+      "file_id": "onnxruntime-windows-runtime",
+      "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-win-x64-1.31.1.zip",
+      "bytes": 82929944,
+      "sha256": "5869e26bb25314375f2d5ef1877e3ea06b1543d6c710e6e4a1ec2f7177ab4b2c",
+      "marker": "onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll",
+      "contents": [
+        {
+          "path": "onnxruntime-win-x64-1.31.1/GIT_COMMIT_ID",
+          "role": "part-0000",
+          "bytes": 43,
+          "sha256": "c0c2a3774d92c0afecc3f279b3ce3d36809e826cf19092c91fd07024cfdabf1e"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/LICENSE",
+          "role": "part-0001",
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/Privacy.md",
+          "role": "part-0002",
+          "bytes": 6635,
+          "sha256": "8c26e1fc8581d9553e475250fe014e3d1e5ea4ae9f1cb084a068ff8601703dc9"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/README.md",
+          "role": "part-0003",
+          "bytes": 3139,
+          "sha256": "c38719ffdef4a1c49c7e9b7e63dd7aabcad784926cd7211083d2e186fb2be4b5"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/ThirdPartyNotices.txt",
+          "role": "part-0004",
+          "bytes": 344457,
+          "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/VERSION_NUMBER",
+          "role": "part-0005",
+          "bytes": 8,
+          "sha256": "5c84dfd3de98477eafa692040c2a501dbd3b056778282985daefea6eecf9e715"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/cpu_provider_factory.h",
+          "role": "part-0006",
+          "bytes": 416,
+          "sha256": "e2f658eeace78d79a8df82f233dcdeea135db498a77766156054bfc0d1d06c21"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_c_api.h",
+          "role": "part-0007",
+          "bytes": 432017,
+          "sha256": "c20cbce153df2f6db2cb3ec693c51526886aa41291c641183c9cf2bd5a16316c"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_cxx_api.h",
+          "role": "part-0008",
+          "bytes": 179349,
+          "sha256": "10209403d0b87f22dafdd3e6076b6f7eafc5fff751988b0299f093834f84dc25"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_cxx_inline.h",
+          "role": "part-0009",
+          "bytes": 169298,
+          "sha256": "0a800f3ab2363c479b02a1542e18516379534933891664f540a9fe7597c8dd11"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_env_config_keys.h",
+          "role": "part-0010",
+          "bytes": 1339,
+          "sha256": "e56d37fd1e6497e9c8e8e5bd81732cd5414b4dc0867f3e8badb60101502d0435"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_ep_c_api.h",
+          "role": "part-0011",
+          "bytes": 168564,
+          "sha256": "203cb2b6dc4a9a12697ff73059bd3e4347a807a553860c61ba91bc58c365dd7c"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h",
+          "role": "part-0012",
+          "bytes": 3728,
+          "sha256": "b98460653e7da2818190f642cd927fb876969ddbbe31e98679315c0031ccc61b"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_error_code.h",
+          "role": "part-0013",
+          "bytes": 2873,
+          "sha256": "6690bf0df3f7a7a9c4f38597dc3232042e432b48ea166cb5672f72a49d32b742"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_experimental_c_api.h",
+          "role": "part-0014",
+          "bytes": 3077,
+          "sha256": "ad8b3eeda1f9a6a6b9035ca76023799a791959b6e9b62afa9e701113578af9e0"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_experimental_c_api.inc",
+          "role": "part-0015",
+          "bytes": 2194,
+          "sha256": "bcdab85017144e45dcb803ade5c93b43446e47a84ac252b0aa0c801f8df7b522"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_experimental_cxx_api.h",
+          "role": "part-0016",
+          "bytes": 4836,
+          "sha256": "6d8ac0f3e5384e78284f36e14d891b4d17f1a9cd01b1281d7fbf00ba1d3598f1"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_float16.h",
+          "role": "part-0017",
+          "bytes": 18528,
+          "sha256": "9b45e1bc0fe19d9d53f272b168f5cab616e26eb00136c3a1b78f394c9b1b6757"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_lite_custom_op.h",
+          "role": "part-0018",
+          "bytes": 63413,
+          "sha256": "d65413bf8ca63fb71efcb0f9e14f996736367cf72ea3421d18b3370def1e483b"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_run_options_config_keys.h",
+          "role": "part-0019",
+          "bytes": 3006,
+          "sha256": "38cfec5817e67990f242bbf7177db730a4d60f5ed256b4832f02ac38c3fd6d06"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_session_options_config_keys.h",
+          "role": "part-0020",
+          "bytes": 62204,
+          "sha256": "4a1fab6b75f0f5ccf5c597187a51185c7296e11856ae3e50e6bedd2eb8f79bb1"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_training_c_api.h",
+          "role": "part-0021",
+          "bytes": 36508,
+          "sha256": "f920338841fce3ba9976882a8ec20155462298c12486a4e0bb6af29306d26330"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_training_cxx_api.h",
+          "role": "part-0022",
+          "bytes": 19993,
+          "sha256": "c4e31c020e3a087c751b31358bb97891ff1c11c5c6c47565e2fc2c1200ecf844"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_training_cxx_inline.h",
+          "role": "part-0023",
+          "bytes": 13166,
+          "sha256": "0a1b67caad64a7fc5a7aa489c8e4dc57ba11ba2d3c18b398a81ee3d864a50383"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_type_conversion.h",
+          "role": "part-0024",
+          "bytes": 1484,
+          "sha256": "d2df85a5eb207719f93dade58003c1ccb44b207a652cccebb4e288e38950f0d0"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/provider_options.h",
+          "role": "part-0025",
+          "bytes": 498,
+          "sha256": "74f8accd5b30fbfe8abb24ca279e634657b446bf5b9be520badaaebcea63cade"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll",
+          "role": "library",
+          "bytes": 17253728,
+          "sha256": "cb2fa518b18356617f6f9f460c012501da2819ec7e5c1d80bd8f5de20492db0c"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/lib/onnxruntime.lib",
+          "role": "part-0027",
+          "bytes": 2124,
+          "sha256": "8022d994b1abb84d4b8b25e37937dfa921ef1e2a2ebba66f5a9af1f8433fa05c"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/lib/onnxruntime.pdb",
+          "role": "part-0028",
+          "bytes": 428969984,
+          "sha256": "673402385eab30633857986b5c6d35a5808ab52b97b72c0fef18eb843c1f68d0"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/lib/onnxruntime_providers_shared.dll",
+          "role": "providers-shared",
+          "bytes": 21816,
+          "sha256": "8cea20be64259950cda8643af0ed42c2a424400fc3bb9bb29f9a35cee6b3419f"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/lib/onnxruntime_providers_shared.lib",
+          "role": "part-0030",
+          "bytes": 2314,
+          "sha256": "04e1ee653cbefa7ed5dd342747484d20422463710577bdc597d2b323d332bcee"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/lib/onnxruntime_providers_shared.pdb",
+          "role": "part-0031",
+          "bytes": 405504,
+          "sha256": "d68a6b3e9ed22184b322991db8f182b84383f56dfac913f49a013d10a987a93b"
+        }
+      ],
+      "role": "runtime",
+      "root": "runtime",
+      "path": "_ort.zip",
+      "mirrors": [],
+      "extract": "tree"
+    },
+    {
+      "file_id": "onnxruntime-gpu-windows-runtime",
+      "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-win-x64-gpu_cuda13-1.31.1.zip",
+      "bytes": 309101542,
+      "sha256": "6c64508de9c04f9d938297287e9d81fa47a2fbbb30cc04e6fac0db88f6cb68c1",
+      "marker": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime.dll",
+      "contents": [
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/GIT_COMMIT_ID",
+          "role": "part-0000",
+          "bytes": 43,
+          "sha256": "c0c2a3774d92c0afecc3f279b3ce3d36809e826cf19092c91fd07024cfdabf1e"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/LICENSE",
+          "role": "part-0001",
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/Privacy.md",
+          "role": "part-0002",
+          "bytes": 6635,
+          "sha256": "8c26e1fc8581d9553e475250fe014e3d1e5ea4ae9f1cb084a068ff8601703dc9"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/README.md",
+          "role": "part-0003",
+          "bytes": 3139,
+          "sha256": "c38719ffdef4a1c49c7e9b7e63dd7aabcad784926cd7211083d2e186fb2be4b5"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/ThirdPartyNotices.txt",
+          "role": "part-0004",
+          "bytes": 344457,
+          "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/VERSION_NUMBER",
+          "role": "part-0005",
+          "bytes": 8,
+          "sha256": "5c84dfd3de98477eafa692040c2a501dbd3b056778282985daefea6eecf9e715"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/core/providers/cuda/cuda_context.h",
+          "role": "part-0006",
+          "bytes": 4231,
+          "sha256": "6cfaccc034510e2f32baf56978273d54cb3539789d664db543bb9bfd043aa133"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/core/providers/cuda/cuda_resource.h",
+          "role": "part-0007",
+          "bytes": 604,
+          "sha256": "31b99cd4235f60d0da282aa467aa84cb3315bd2b6f3c150ace9de4afeba346e0"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/core/providers/custom_op_context.h",
+          "role": "part-0008",
+          "bytes": 305,
+          "sha256": "e662f11091e6b5f81651b6d0ee7be4721f146f171b20aedaa8dcf75547939a4a"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/core/providers/resource.h",
+          "role": "part-0009",
+          "bytes": 379,
+          "sha256": "c7745fb500ea28b4ade9683567c4b5f3cf49627d83b77c19e130eb7b947853b5"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/cpu_provider_factory.h",
+          "role": "part-0010",
+          "bytes": 416,
+          "sha256": "e2f658eeace78d79a8df82f233dcdeea135db498a77766156054bfc0d1d06c21"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_c_api.h",
+          "role": "part-0011",
+          "bytes": 432017,
+          "sha256": "c20cbce153df2f6db2cb3ec693c51526886aa41291c641183c9cf2bd5a16316c"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_cxx_api.h",
+          "role": "part-0012",
+          "bytes": 179349,
+          "sha256": "10209403d0b87f22dafdd3e6076b6f7eafc5fff751988b0299f093834f84dc25"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_cxx_inline.h",
+          "role": "part-0013",
+          "bytes": 169298,
+          "sha256": "0a800f3ab2363c479b02a1542e18516379534933891664f540a9fe7597c8dd11"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_env_config_keys.h",
+          "role": "part-0014",
+          "bytes": 1339,
+          "sha256": "e56d37fd1e6497e9c8e8e5bd81732cd5414b4dc0867f3e8badb60101502d0435"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_ep_c_api.h",
+          "role": "part-0015",
+          "bytes": 168564,
+          "sha256": "203cb2b6dc4a9a12697ff73059bd3e4347a807a553860c61ba91bc58c365dd7c"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h",
+          "role": "part-0016",
+          "bytes": 3728,
+          "sha256": "b98460653e7da2818190f642cd927fb876969ddbbe31e98679315c0031ccc61b"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_error_code.h",
+          "role": "part-0017",
+          "bytes": 2873,
+          "sha256": "6690bf0df3f7a7a9c4f38597dc3232042e432b48ea166cb5672f72a49d32b742"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_c_api.h",
+          "role": "part-0018",
+          "bytes": 3077,
+          "sha256": "ad8b3eeda1f9a6a6b9035ca76023799a791959b6e9b62afa9e701113578af9e0"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_c_api.inc",
+          "role": "part-0019",
+          "bytes": 2194,
+          "sha256": "bcdab85017144e45dcb803ade5c93b43446e47a84ac252b0aa0c801f8df7b522"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_cxx_api.h",
+          "role": "part-0020",
+          "bytes": 4836,
+          "sha256": "6d8ac0f3e5384e78284f36e14d891b4d17f1a9cd01b1281d7fbf00ba1d3598f1"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_float16.h",
+          "role": "part-0021",
+          "bytes": 18528,
+          "sha256": "9b45e1bc0fe19d9d53f272b168f5cab616e26eb00136c3a1b78f394c9b1b6757"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_lite_custom_op.h",
+          "role": "part-0022",
+          "bytes": 63413,
+          "sha256": "d65413bf8ca63fb71efcb0f9e14f996736367cf72ea3421d18b3370def1e483b"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_run_options_config_keys.h",
+          "role": "part-0023",
+          "bytes": 3006,
+          "sha256": "38cfec5817e67990f242bbf7177db730a4d60f5ed256b4832f02ac38c3fd6d06"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_session_options_config_keys.h",
+          "role": "part-0024",
+          "bytes": 62204,
+          "sha256": "4a1fab6b75f0f5ccf5c597187a51185c7296e11856ae3e50e6bedd2eb8f79bb1"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_training_c_api.h",
+          "role": "part-0025",
+          "bytes": 36508,
+          "sha256": "f920338841fce3ba9976882a8ec20155462298c12486a4e0bb6af29306d26330"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_training_cxx_api.h",
+          "role": "part-0026",
+          "bytes": 19993,
+          "sha256": "c4e31c020e3a087c751b31358bb97891ff1c11c5c6c47565e2fc2c1200ecf844"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_training_cxx_inline.h",
+          "role": "part-0027",
+          "bytes": 13166,
+          "sha256": "0a1b67caad64a7fc5a7aa489c8e4dc57ba11ba2d3c18b398a81ee3d864a50383"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_type_conversion.h",
+          "role": "part-0028",
+          "bytes": 1484,
+          "sha256": "d2df85a5eb207719f93dade58003c1ccb44b207a652cccebb4e288e38950f0d0"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/provider_options.h",
+          "role": "part-0029",
+          "bytes": 498,
+          "sha256": "74f8accd5b30fbfe8abb24ca279e634657b446bf5b9be520badaaebcea63cade"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime.dll",
+          "role": "library",
+          "bytes": 17719608,
+          "sha256": "e0b6cdd2b20b84c1bf75c1ddb661a1cc7ab3fca31b0d01cffd1c941e588d8637"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime.lib",
+          "role": "part-0031",
+          "bytes": 2852,
+          "sha256": "08f9ed6b702e9cbc1b8136f8d4aeb126a75708e98852116f09e6a727c777035a"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime.pdb",
+          "role": "part-0032",
+          "bytes": 427855872,
+          "sha256": "e1f8d75863a9ac412bd221669964c0ee5d2113d52484ae24bfc9314d1a4e61c9"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_cuda.dll",
+          "role": "providers-cuda",
+          "bytes": 196835128,
+          "sha256": "a4bdb2a7353876183d96bb2fedd1d6ab4ec9991652d8c30462a09a3a56299a5b"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_cuda.lib",
+          "role": "part-0034",
+          "bytes": 2492,
+          "sha256": "16ca2f41802eb8c9b6f7addf2467c7d2c8b8ac172e4c2b117591f8cda2a616c2"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_cuda.pdb",
+          "role": "part-0035",
+          "bytes": 647729152,
+          "sha256": "50ebe50bafced861b8d4be7fe0294a4147dbd3c28150f8e17091bd217a20d0b0"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_shared.dll",
+          "role": "providers-shared",
+          "bytes": 21816,
+          "sha256": "4eb58e0a90ab7f65a614a114e616367f5ff6ce54e3e23688f4ac9adebd8ce96f"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_shared.lib",
+          "role": "part-0037",
+          "bytes": 2314,
+          "sha256": "04e1ee653cbefa7ed5dd342747484d20422463710577bdc597d2b323d332bcee"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_shared.pdb",
+          "role": "part-0038",
+          "bytes": 413696,
+          "sha256": "1a1d615c3236a2556cc175fafbb218cbd2555c0bddd0f267497d7b86dbd46e75"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_tensorrt.dll",
+          "role": "providers-tensorrt",
+          "bytes": 891704,
+          "sha256": "9c79610225d7738c324fd47a90866b3114fa4ef19f0249e94aa6a6d7ef7a8526"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_tensorrt.lib",
+          "role": "part-0040",
+          "bytes": 2090,
+          "sha256": "5dc781ecf858a45ea126f6f8973c19342e895143479925c17e6cfd4dc1a4c352"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_tensorrt.pdb",
+          "role": "part-0041",
+          "bytes": 25497600,
+          "sha256": "d4bba915f3dfbbc6ac13a8d273e52694c9beca6f80460f002f10a47c0c9ab604"
+        }
+      ],
+      "role": "runtime",
+      "root": "runtime",
+      "path": "_ort_gpu.zip",
+      "mirrors": [],
+      "extract": "tree"
+    },
+    {
+      "file_id": "cuda-runtime-windows-cudart",
+      "url": "https://files.pythonhosted.org/packages/86/00/d5436004268f049214193659ebc36550b5ef3925c3d13b4cc980e13be6f5/nvidia_cuda_runtime-13.4.92-py3-none-win_amd64.whl",
+      "bytes": 2778543,
+      "sha256": "08dca5e4aba480c2fd5b55075c0fa71b84ef9dcf0521f2d58baa14a803a7311c",
+      "marker": "higgs-engine/cudart64_13.dll",
+      "contents": [
+        {
+          "path": "cudart64_13.dll",
+          "role": "cudart64_13.dll",
+          "bytes": 551024,
+          "sha256": "d26fd1c2629594759af569a5252f94e4568d4ebeca67dc323834deb141aa278a"
+        }
+      ],
+      "role": "cudart",
+      "root": "models",
+      "path": "higgs-engine/_cudart.whl",
+      "mirrors": [],
+      "extract": "libs"
+    },
+    {
+      "file_id": "cuda-runtime-windows-cublas",
+      "url": "https://files.pythonhosted.org/packages/a3/df/f1246959833e2c437db8be3e5b477f66b87f8817821ed40de6c7561c9a36/nvidia_cublas-13.8.0.4-py3-none-win_amd64.whl",
+      "bytes": 423266897,
+      "sha256": "8c5494423bb8a46822cb6b0cb95d7fa4be2d7b96a31155dff083839ec8297910",
+      "marker": "higgs-engine/cublas64_13.dll",
+      "contents": [
+        {
+          "path": "cublas64_13.dll",
+          "role": "cublas64_13.dll",
+          "bytes": 54873200,
+          "sha256": "60bbba8868290311e9c1657b2193ddec667744eb555ff843f87acb7c039f9efa"
+        },
+        {
+          "path": "cublasLt64_13.dll",
+          "role": "cublaslt64_13.dll",
+          "bytes": 493474416,
+          "sha256": "cad63434448e7141629e240ea093ad596a7ef6a0f67b468ba9bc1df6e1eeee33"
+        },
+        {
+          "path": "nvblas64_13.dll",
+          "role": "nvblas64_13.dll",
+          "bytes": 220784,
+          "sha256": "9c4a77a3f460641dcb55073d50aa832e0cefe92f11a7a5a587bde658e2d5ac4b"
+        }
+      ],
+      "role": "cublas",
+      "root": "models",
+      "path": "higgs-engine/_cublas.whl",
+      "mirrors": [],
+      "extract": "libs"
+    },
+    {
+      "file_id": "cuda-runtime-windows-cufft",
+      "url": "https://developer.download.nvidia.com/compute/cuda/redist/libcufft/windows-x86_64/libcufft-windows-x86_64-12.4.0.43-archive.zip",
+      "bytes": 159602693,
+      "sha256": "69d0ad8dc3a1be66f01a748a8206d0ceaafa56939474663fbe790dc3e91d2009",
+      "marker": "higgs-engine/cufft64_12.dll",
+      "contents": [
+        {
+          "path": "cufft64_12.dll",
+          "role": "cufft64_12.dll",
+          "bytes": 232604272,
+          "sha256": "d353fd42da7729709864731f35888aa177793d2350e56557df4c6ebaaf079ace"
+        },
+        {
+          "path": "cufftw64_12.dll",
+          "role": "cufftw64_12.dll",
+          "bytes": 198256,
+          "sha256": "003a0eb70e1e681bf006f969be613925df282f493bf67402f493f4c787c54b75"
+        }
+      ],
+      "role": "cufft",
+      "root": "models",
+      "path": "higgs-engine/_cufft.zip",
+      "mirrors": [],
+      "extract": "libs"
+    },
+    {
+      "file_id": "cudnn-windows-cudnn",
+      "url": "https://files.pythonhosted.org/packages/87/6a/e55ff0ac26a5c6e2b21f41c9d04ad096b4ed6da593fba7e25845c61b0532/nvidia_cudnn_cu13-9.27.0.42-py3-none-win_amd64.whl",
+      "bytes": 436469905,
+      "sha256": "7d96f634adafd55c72231eb0500ca77ab109ec8ebff7b33000b76e081bc4558e",
+      "marker": "higgs-engine/cudnn64_9.dll",
+      "contents": [
+        {
+          "path": "cudnn64_9.dll",
+          "role": "cudnn64_9.dll",
+          "bytes": 270448,
+          "sha256": "0016bd73ac9192537ae5af6a3f05814316726dad1d1da44f113f0a9ef00ae34c"
+        },
+        {
+          "path": "cudnn_adv64_9.dll",
+          "role": "cudnn_adv64_9.dll",
+          "bytes": 105226864,
+          "sha256": "041cab1d6439d2558b4a7073a42dd95058d0395463ffb0d37275af11ec0af8d7"
+        },
+        {
+          "path": "cudnn_cnn64_9.dll",
+          "role": "cudnn_cnn64_9.dll",
+          "bytes": 1533040,
+          "sha256": "7dd1bcc6d8f00ad635f6a8a2cd076faba21626f3412e13c61a6bece3f88eacb1"
+        },
+        {
+          "path": "cudnn_engines_precompiled64_9.dll",
+          "role": "cudnn_engines_precompiled64_9.dll",
+          "bytes": 231660656,
+          "sha256": "5d9b829228ae18594dafedf718d9612606c8ce6d199aa7151bea53e863baeefe"
+        },
+        {
+          "path": "cudnn_engines_runtime_compiled64_9.dll",
+          "role": "cudnn_engines_runtime_compiled64_9.dll",
+          "bytes": 39266928,
+          "sha256": "8e65eeb0a4a3b7afa48ea3ca71c4b88e355199f85485b6fc0badcc97ebc552ef"
+        },
+        {
+          "path": "cudnn_engines_tensor_ir64_9.dll",
+          "role": "cudnn_engines_tensor_ir64_9.dll",
+          "bytes": 156272,
+          "sha256": "51afb44ce4b901ccdac1434f9fc9d8d707b690f39ae1e2a6ffca98c5fd9dfa96"
+        },
+        {
+          "path": "cudnn_ext64_9.dll",
+          "role": "cudnn_ext64_9.dll",
+          "bytes": 130160,
+          "sha256": "a0e0e2e8e8e4678956bbef93fdccc4730bd5edf9b23d38bff49030ebba1940a6"
+        },
+        {
+          "path": "cudnn_graph64_9.dll",
+          "role": "cudnn_graph64_9.dll",
+          "bytes": 116132464,
+          "sha256": "ccc90435b2fd37b5ddd6a9fa0fd053ad8f46c2dc8b0a6256ef0ebea7f3efbace"
+        },
+        {
+          "path": "cudnn_heuristic64_9.dll",
+          "role": "cudnn_heuristic64_9.dll",
+          "bytes": 94795376,
+          "sha256": "c0439ee74a3dbec8ecf56fecbc6ac2506efcce702453e36119649545d02509c3"
+        },
+        {
+          "path": "cudnn_ops64_9.dll",
+          "role": "cudnn_ops64_9.dll",
+          "bytes": 37462128,
+          "sha256": "2bd7f4122eaeccb85538c2a6f7923d7254ad77d7b7149fed0a8139f1e3cf0b07"
+        }
+      ],
+      "role": "cudnn",
+      "root": "models",
+      "path": "higgs-engine/_cudnn.whl",
+      "mirrors": [],
+      "extract": "libs"
+    },
+    {
+      "file_id": "cuda12-runtime-linux-cudart",
+      "url": "https://files.pythonhosted.org/packages/bc/46/a92db19b8309581092a3add7e6fceb4c301a3fd233969856a8cbf042cd3c/nvidia_cuda_runtime_cu12-12.9.79-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "bytes": 3493179,
+      "sha256": "25bba2dfb01d48a9b59ca474a1ac43c6ebf7011f1b0b8cc44f54eb6ac48a96c3",
+      "marker": "cuda12-runtime/libcudart.so.12",
+      "contents": [
+        {
+          "path": "libcudart.so.12",
+          "role": "libcudart.so.12",
+          "bytes": 741088,
+          "sha256": "256e6409e4f06f618e1fb53d4844a6b81cdded1013afa8ade40c22f99eb133b7"
+        }
+      ],
+      "role": "cudart",
+      "root": "models",
+      "path": "cuda12-runtime/_cudart.whl",
+      "mirrors": [],
+      "extract": "libs"
+    },
+    {
+      "file_id": "cuda12-runtime-linux-cublas",
+      "url": "https://files.pythonhosted.org/packages/cb/c0/0a517bfe63ccd3b92eb254d264e28fca3c7cab75d07daea315250fb1bf73/nvidia_cublas_cu12-12.9.2.10-py3-none-manylinux_2_27_x86_64.whl",
+      "bytes": 581240110,
+      "sha256": "e4f53a8ca8c5d6e8c492d0d0a3d565ecb59a751b19cfdaa4f6da0ab2104c1702",
+      "marker": "cuda12-runtime/libcublas.so.12",
+      "contents": [
+        {
+          "path": "libcublas.so.12",
+          "role": "libcublas.so.12",
+          "bytes": 105140976,
+          "sha256": "5757ab5839fb4f203ca47ecb336110d10f4a5606b1e097f195fbca89774569e2"
+        },
+        {
+          "path": "libcublasLt.so.12",
+          "role": "libcublaslt.so.12",
+          "bytes": 749210000,
+          "sha256": "2c9006a75c74b3bea2dc7ae2ec38ab038b0e45ea02cb4b717a915e8a5796acb1"
+        },
+        {
+          "path": "libnvblas.so.12",
+          "role": "libnvblas.so.12",
+          "bytes": 753824,
+          "sha256": "188c9ff9a2814220ef99ae8d2ebc2b77614c1e5fb527f93bae66d011ad518fc8"
+        }
+      ],
+      "role": "cublas",
+      "root": "models",
+      "path": "cuda12-runtime/_cublas.whl",
+      "mirrors": [],
+      "extract": "libs"
+    },
+    {
+      "file_id": "cuda12-runtime-linux-cufft",
+      "url": "https://files.pythonhosted.org/packages/95/f4/61e6996dd20481ee834f57a8e9dca28b1869366a135e0d42e2aa8493bdd4/nvidia_cufft_cu12-11.4.1.4-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "bytes": 200877592,
+      "sha256": "c67884f2a7d276b4b80eb56a79322a95df592ae5e765cf1243693365ccab4e28",
+      "marker": "cuda12-runtime/libcufft.so.11",
+      "contents": [
+        {
+          "path": "libcufft.so.11",
+          "role": "libcufft.so.11",
+          "bytes": 291507928,
+          "sha256": "e1d65ebd08895f9d9883f848f3974f89e0130416252477b18835ba7f15d159bc"
+        },
+        {
+          "path": "libcufftw.so.11",
+          "role": "libcufftw.so.11",
+          "bytes": 2101488,
+          "sha256": "09db2c93073d233f0bb1730dd10c4d3b5c4ec949da8e9e7db86d6ed97fcb6c3e"
+        }
+      ],
+      "role": "cufft",
+      "root": "models",
+      "path": "cuda12-runtime/_cufft.whl",
+      "mirrors": [],
+      "extract": "libs"
+    },
+    {
+      "file_id": "onnxruntime-linux-runtime",
+      "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-linux-x64-1.31.1.tgz",
+      "bytes": 11413655,
+      "sha256": "c849e36a1ef3e22d4ff217b9d1ce4a3cf5b9467b975610913ae959ad5b16bdc9",
+      "marker": "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so.1.31.1",
+      "contents": [
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/GIT_COMMIT_ID",
+          "role": "part-0000",
+          "bytes": 41,
+          "sha256": "3cf357acce501f71d22674f889401d9402537cca37453c927a9fd914d831b3ee"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/LICENSE",
+          "role": "part-0001",
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/Privacy.md",
+          "role": "part-0002",
+          "bytes": 6571,
+          "sha256": "ea592b16d154ff2de759ba5210350c64593c378c1bbd0a2aa4ddef777edbf358"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/README.md",
+          "role": "part-0003",
+          "bytes": 3087,
+          "sha256": "d9de78283cf00a77f907f2183fb8df1dda8706b79e4ab3517f2a06c6de0c6a4c"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/ThirdPartyNotices.txt",
+          "role": "part-0004",
+          "bytes": 338088,
+          "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/VERSION_NUMBER",
+          "role": "part-0005",
+          "bytes": 7,
+          "sha256": "a047762d2cc2cf4a6818e566644f189682d8c8ece297a71dec7ce4d0fc4e79f2"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/core/providers/custom_op_context.h",
+          "role": "part-0006",
+          "bytes": 296,
+          "sha256": "c1f2a96c0de1978b0f2fbf60bf1b2d50c6412d487c1f5d68ac5ffa8e01b46ee4"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/core/providers/resource.h",
+          "role": "part-0007",
+          "bytes": 365,
+          "sha256": "65480b7886a180f09f40999aaead120e41cb872b2efa187938d610bfe1977473"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/cpu_provider_factory.h",
+          "role": "part-0008",
+          "bytes": 397,
+          "sha256": "0de52d129c718c07ee71a16b4953d8d483df019746a11caad77a0650a2f4ed47"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_c_api.h",
+          "role": "part-0009",
+          "bytes": 422790,
+          "sha256": "43d584f596ef66820421317df32a79a95fc1d39ee46cb3971a870c08d8ba4baa"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_cxx_api.h",
+          "role": "part-0010",
+          "bytes": 175424,
+          "sha256": "1e80d494c47091b07d84de60ad570326f82ed841c6de66e5b3eb7dce17bfc467"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_cxx_inline.h",
+          "role": "part-0011",
+          "bytes": 164869,
+          "sha256": "908a50414c3f67f32fd556cd16f7779fa78380e12e9d08e44f5e6f66b965a7be"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_env_config_keys.h",
+          "role": "part-0012",
+          "bytes": 1315,
+          "sha256": "2d531fef7dd4ffd22f35d219e1a795dbaa1c94a4a7fd29397c0982232e4ca332"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_ep_c_api.h",
+          "role": "part-0013",
+          "bytes": 165249,
+          "sha256": "b64036772115dbc6f06a900487ce22d34e862100db03e2ad62210758e27a19b2"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h",
+          "role": "part-0014",
+          "bytes": 3669,
+          "sha256": "99c1624ddb0550cd57a4a2c1b6009329b23dc91b20094466f7886bbe4fe5c971"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_error_code.h",
+          "role": "part-0015",
+          "bytes": 2775,
+          "sha256": "5ce3b054e798eced8d14f5b86e98692fd33470463f96194ce0700a2d53dd8721"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_experimental_c_api.h",
+          "role": "part-0016",
+          "bytes": 3009,
+          "sha256": "d9ddf75a8c7ef4b2c68cf7d548baefd35815fe60f45c8edd2b2642629bc642b2"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_experimental_c_api.inc",
+          "role": "part-0017",
+          "bytes": 2157,
+          "sha256": "7c011b6088f1eda2b993c2f52a03d48e9294a60b900bf195650ad5d12d4792d5"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_experimental_cxx_api.h",
+          "role": "part-0018",
+          "bytes": 4730,
+          "sha256": "45188821908102000eff6f640cd02c2e90aa2dfa60cd197b50de0b6db6cdb2a1"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_float16.h",
+          "role": "part-0019",
+          "bytes": 17991,
+          "sha256": "88b242845d25981633a0bbd1c148e273cf8bfb016ea3f57c4af41a06530f72b0"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_lite_custom_op.h",
+          "role": "part-0020",
+          "bytes": 62296,
+          "sha256": "5ac84897a95ee5fa5b5bbbeb84dd51f0768e83b293716b147f114e63b28fdf85"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_run_options_config_keys.h",
+          "role": "part-0021",
+          "bytes": 2952,
+          "sha256": "973037c14b0f1af0854ae25cd676776f79dbcfd2a6791f6ee17a5374c2a62550"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_session_options_config_keys.h",
+          "role": "part-0022",
+          "bytes": 61275,
+          "sha256": "2a04de255d515fd401c0fab9fa7d967e2867575683be909b2f1c633aa85e262d"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_type_conversion.h",
+          "role": "part-0023",
+          "bytes": 1441,
+          "sha256": "fdfcd75ed98b55cc423159cf42aef14b587898545be0b10d8617f49f74a62124"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/provider_options.h",
+          "role": "part-0024",
+          "bytes": 480,
+          "sha256": "cb7206ffd06ba31b9f7e5f6089a6206f0c720c10c3adcc61db7f829c86691cfc"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfig.cmake",
+          "role": "part-0025",
+          "bytes": 939,
+          "sha256": "880b8c3ceae1ac013b7442b852ae4f7674a439803a2f8dcb875f5043913e62bc"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfigVersion.cmake",
+          "role": "part-0026",
+          "bytes": 2765,
+          "sha256": "b306e5fb31344e19ca21d2fe584b4d6bb14f4cf2b995e7a31023e44d93830b2e"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets-release.cmake",
+          "role": "part-0027",
+          "bytes": 921,
+          "sha256": "0bc6648bb8e134c938cfded0fe9f078a4e539f439850b702af3383a8a501abb9"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets.cmake",
+          "role": "part-0028",
+          "bytes": 4173,
+          "sha256": "0b84a062f97cfdb408a8eb17e5a2cc72df2bb171521785ff2f67aae39310da2a"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so",
+          "role": "part-0029",
+          "bytes": 29345384,
+          "sha256": "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so.1",
+          "role": "part-0030",
+          "bytes": 29345384,
+          "sha256": "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so.1.31.1",
+          "role": "library",
+          "bytes": 29345384,
+          "sha256": "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime_providers_shared.so",
+          "role": "providers-shared",
+          "bytes": 14632,
+          "sha256": "086ec1d5388f64153d9c63470d126693db9a182c8ce236d3a1119068471b8a0d"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/pkgconfig/libonnxruntime.pc",
+          "role": "part-0033",
+          "bytes": 332,
+          "sha256": "9bc610a6abea86c7601804441e0edb6102111a29e1b037440f866dde64d65318"
+        }
+      ],
+      "role": "runtime",
+      "root": "runtime",
+      "path": "_ort.tgz",
+      "mirrors": [],
+      "extract": "tree"
+    },
+    {
+      "file_id": "onnxruntime-gpu-linux-runtime",
+      "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-linux-x64-gpu_cuda13-1.31.1.tgz",
+      "bytes": 244573709,
+      "sha256": "b2146862e691f7e338f5aff9c7a9a5567c2ca57cf01442a1adb3a13bf62d9095",
+      "marker": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime.so.1.31.1",
+      "contents": [
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/GIT_COMMIT_ID",
+          "role": "part-0000",
+          "bytes": 41,
+          "sha256": "3cf357acce501f71d22674f889401d9402537cca37453c927a9fd914d831b3ee"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/LICENSE",
+          "role": "part-0001",
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/Privacy.md",
+          "role": "part-0002",
+          "bytes": 6571,
+          "sha256": "ea592b16d154ff2de759ba5210350c64593c378c1bbd0a2aa4ddef777edbf358"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/README.md",
+          "role": "part-0003",
+          "bytes": 3087,
+          "sha256": "d9de78283cf00a77f907f2183fb8df1dda8706b79e4ab3517f2a06c6de0c6a4c"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/ThirdPartyNotices.txt",
+          "role": "part-0004",
+          "bytes": 338088,
+          "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/VERSION_NUMBER",
+          "role": "part-0005",
+          "bytes": 7,
+          "sha256": "a047762d2cc2cf4a6818e566644f189682d8c8ece297a71dec7ce4d0fc4e79f2"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/core/providers/cuda/cuda_context.h",
+          "role": "part-0006",
+          "bytes": 4123,
+          "sha256": "d34d1fa993d23b55f7964179dc94feccd566fe65c1a3e380abf2a9df620a307e"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/core/providers/cuda/cuda_resource.h",
+          "role": "part-0007",
+          "bytes": 581,
+          "sha256": "2ece8edb26f2bcca89c3fc495cd27f7ae6520bbe93fb1d55d8fe50b9be8cd82f"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/core/providers/custom_op_context.h",
+          "role": "part-0008",
+          "bytes": 296,
+          "sha256": "c1f2a96c0de1978b0f2fbf60bf1b2d50c6412d487c1f5d68ac5ffa8e01b46ee4"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/core/providers/resource.h",
+          "role": "part-0009",
+          "bytes": 365,
+          "sha256": "65480b7886a180f09f40999aaead120e41cb872b2efa187938d610bfe1977473"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/cpu_provider_factory.h",
+          "role": "part-0010",
+          "bytes": 397,
+          "sha256": "0de52d129c718c07ee71a16b4953d8d483df019746a11caad77a0650a2f4ed47"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_c_api.h",
+          "role": "part-0011",
+          "bytes": 422790,
+          "sha256": "43d584f596ef66820421317df32a79a95fc1d39ee46cb3971a870c08d8ba4baa"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_cxx_api.h",
+          "role": "part-0012",
+          "bytes": 175424,
+          "sha256": "1e80d494c47091b07d84de60ad570326f82ed841c6de66e5b3eb7dce17bfc467"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_cxx_inline.h",
+          "role": "part-0013",
+          "bytes": 164869,
+          "sha256": "908a50414c3f67f32fd556cd16f7779fa78380e12e9d08e44f5e6f66b965a7be"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_env_config_keys.h",
+          "role": "part-0014",
+          "bytes": 1315,
+          "sha256": "2d531fef7dd4ffd22f35d219e1a795dbaa1c94a4a7fd29397c0982232e4ca332"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_ep_c_api.h",
+          "role": "part-0015",
+          "bytes": 165249,
+          "sha256": "b64036772115dbc6f06a900487ce22d34e862100db03e2ad62210758e27a19b2"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h",
+          "role": "part-0016",
+          "bytes": 3669,
+          "sha256": "99c1624ddb0550cd57a4a2c1b6009329b23dc91b20094466f7886bbe4fe5c971"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_error_code.h",
+          "role": "part-0017",
+          "bytes": 2775,
+          "sha256": "5ce3b054e798eced8d14f5b86e98692fd33470463f96194ce0700a2d53dd8721"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_c_api.h",
+          "role": "part-0018",
+          "bytes": 3009,
+          "sha256": "d9ddf75a8c7ef4b2c68cf7d548baefd35815fe60f45c8edd2b2642629bc642b2"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_c_api.inc",
+          "role": "part-0019",
+          "bytes": 2157,
+          "sha256": "7c011b6088f1eda2b993c2f52a03d48e9294a60b900bf195650ad5d12d4792d5"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_cxx_api.h",
+          "role": "part-0020",
+          "bytes": 4730,
+          "sha256": "45188821908102000eff6f640cd02c2e90aa2dfa60cd197b50de0b6db6cdb2a1"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_float16.h",
+          "role": "part-0021",
+          "bytes": 17991,
+          "sha256": "88b242845d25981633a0bbd1c148e273cf8bfb016ea3f57c4af41a06530f72b0"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_lite_custom_op.h",
+          "role": "part-0022",
+          "bytes": 62296,
+          "sha256": "5ac84897a95ee5fa5b5bbbeb84dd51f0768e83b293716b147f114e63b28fdf85"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_run_options_config_keys.h",
+          "role": "part-0023",
+          "bytes": 2952,
+          "sha256": "973037c14b0f1af0854ae25cd676776f79dbcfd2a6791f6ee17a5374c2a62550"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_session_options_config_keys.h",
+          "role": "part-0024",
+          "bytes": 61275,
+          "sha256": "2a04de255d515fd401c0fab9fa7d967e2867575683be909b2f1c633aa85e262d"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_type_conversion.h",
+          "role": "part-0025",
+          "bytes": 1441,
+          "sha256": "fdfcd75ed98b55cc423159cf42aef14b587898545be0b10d8617f49f74a62124"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/provider_options.h",
+          "role": "part-0026",
+          "bytes": 480,
+          "sha256": "cb7206ffd06ba31b9f7e5f6089a6206f0c720c10c3adcc61db7f829c86691cfc"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfig.cmake",
+          "role": "part-0027",
+          "bytes": 939,
+          "sha256": "880b8c3ceae1ac013b7442b852ae4f7674a439803a2f8dcb875f5043913e62bc"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfigVersion.cmake",
+          "role": "part-0028",
+          "bytes": 2765,
+          "sha256": "b306e5fb31344e19ca21d2fe584b4d6bb14f4cf2b995e7a31023e44d93830b2e"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets-release.cmake",
+          "role": "part-0029",
+          "bytes": 921,
+          "sha256": "0bc6648bb8e134c938cfded0fe9f078a4e539f439850b702af3383a8a501abb9"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets.cmake",
+          "role": "part-0030",
+          "bytes": 4173,
+          "sha256": "0b84a062f97cfdb408a8eb17e5a2cc72df2bb171521785ff2f67aae39310da2a"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime.so",
+          "role": "part-0031",
+          "bytes": 33076832,
+          "sha256": "43c4028a88fd86be88d795b3423a7bdeddcbae6aa8e775a950e7bff1bbc1702d"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime.so.1",
+          "role": "part-0032",
+          "bytes": 33076832,
+          "sha256": "43c4028a88fd86be88d795b3423a7bdeddcbae6aa8e775a950e7bff1bbc1702d"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime.so.1.31.1",
+          "role": "library",
+          "bytes": 33076832,
+          "sha256": "43c4028a88fd86be88d795b3423a7bdeddcbae6aa8e775a950e7bff1bbc1702d"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime_providers_cuda.so",
+          "role": "providers-cuda",
+          "bytes": 284011000,
+          "sha256": "4aef328b5256ed7479ef268d5a2a157bbd64f691bdf78759a2b365f4348dd5d2"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime_providers_shared.so",
+          "role": "providers-shared",
+          "bytes": 14632,
+          "sha256": "c6a12593396095f5670160e284c35d1700b7708cf3037b7042e2a5200ccae772"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime_providers_tensorrt.so",
+          "role": "providers-tensorrt",
+          "bytes": 1084896,
+          "sha256": "e3b9abcc3a1232c43d36767d71950913ec629f9cd2ef748f2d2dfd06753f0e94"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/pkgconfig/libonnxruntime.pc",
+          "role": "part-0037",
+          "bytes": 332,
+          "sha256": "9bc610a6abea86c7601804441e0edb6102111a29e1b037440f866dde64d65318"
+        }
+      ],
+      "role": "runtime",
+      "root": "runtime",
+      "path": "_ort_gpu.tgz",
+      "mirrors": [],
+      "extract": "tree"
+    },
+    {
+      "file_id": "cuda-runtime-linux-cudart",
+      "url": "https://files.pythonhosted.org/packages/98/8a/3431271f6344874b8f1ac03f16b3d679c91493f8da63f716160403e6d0a0/nvidia_cuda_runtime-13.4.92-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "bytes": 2494438,
+      "sha256": "9641f797da20ce1dd8e779b6e96d08cf9ba564cec8e8225458811ee26423f3a5",
+      "marker": "higgs-engine/libcudart.so.13",
+      "contents": [
+        {
+          "path": "libcudart.so.13",
+          "role": "libcudart.so.13",
+          "bytes": 798496,
+          "sha256": "7fb00519a24512bf677b59e87921e5c05aac8246ceb6a57435c0d9dfeef364f6"
+        }
+      ],
+      "role": "cudart",
+      "root": "models",
+      "path": "higgs-engine/_cudart.whl",
+      "mirrors": [],
+      "extract": "libs"
+    },
+    {
+      "file_id": "cuda-runtime-linux-cublas",
+      "url": "https://files.pythonhosted.org/packages/7a/38/bdd540bf511d2c9b6f9efc71a81c60cb88e295be0b9312b61d19bbed2212/nvidia_cublas-13.8.0.4-py3-none-manylinux_2_27_x86_64.whl",
+      "bytes": 439317144,
+      "sha256": "9f17797dfcc048694461f4e47de17d2e3c25adf172ef723d2db0a07cd8744b89",
+      "marker": "higgs-engine/libcublas.so.13",
+      "contents": [
+        {
+          "path": "libcublas.so.13",
+          "role": "libcublas.so.13",
+          "bytes": 57594520,
+          "sha256": "59dd485de6657bc8e1ff5f0f73de74c15f5a3e4648747e2288e342da1f60866c"
+        },
+        {
+          "path": "libcublasLt.so.13",
+          "role": "libcublaslt.so.13",
+          "bytes": 545528240,
+          "sha256": "a1821093b6b29ff871a07532071f3eaf6996d549d54f53235763abc12b8ad19f"
+        },
+        {
+          "path": "libnvblas.so.13",
+          "role": "libnvblas.so.13",
+          "bytes": 737960,
+          "sha256": "3ba8f477cf23b639f2d4e4bce59b6499023e4e7a008c3fb45fcc049f6c41100d"
+        }
+      ],
+      "role": "cublas",
+      "root": "models",
+      "path": "higgs-engine/_cublas.whl",
+      "mirrors": [],
+      "extract": "libs"
+    },
+    {
+      "file_id": "cuda-runtime-linux-cufft",
+      "url": "https://files.pythonhosted.org/packages/76/bf/3fea3d1c6262bded26ae00e3106432d63235954965d7785f5051ac146651/nvidia_cufft-12.4.0.43-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "bytes": 161750089,
+      "sha256": "0e8385013596b112d29c9ce8c63dc575b308d77636c7169104e18714f03961a8",
+      "marker": "higgs-engine/libcufft.so.12",
+      "contents": [
+        {
+          "path": "libcufft.so.12",
+          "role": "libcufft.so.12",
+          "bytes": 234886816,
+          "sha256": "cebd2626d7f52996f0e3b7120828c7645396a1f2053cbb568ee77b80bfc414a7"
+        },
+        {
+          "path": "libcufftw.so.12",
+          "role": "libcufftw.so.12",
+          "bytes": 2102192,
+          "sha256": "802d199a8bf1b44b49928eee14cf6f4c3f56c74b776ed22c0bf1a911f431dbac"
+        }
+      ],
+      "role": "cufft",
+      "root": "models",
+      "path": "higgs-engine/_cufft.whl",
+      "mirrors": [],
+      "extract": "libs"
+    },
+    {
+      "file_id": "cudnn-linux-cudnn",
+      "url": "https://files.pythonhosted.org/packages/af/75/96ea5c5368eb595c39d629cde08a66227a864e71ccb0e593add2612bb952/nvidia_cudnn_cu13-9.27.0.42-py3-none-manylinux_2_27_x86_64.whl",
+      "bytes": 536771498,
+      "sha256": "9677e76f21862eb5da7ee5ed69d544738b2d8b5c3ce7e5ec125c5592e6cdbdc8",
+      "marker": "higgs-engine/libcudnn.so.9",
+      "contents": [
+        {
+          "path": "libcudnn.so.9",
+          "role": "libcudnn.so.9",
+          "bytes": 133336,
+          "sha256": "4c3ccb552ee0c43aacca7498e12914fbda31be4fcb52cbdc1aaa87e78fb96e19"
+        },
+        {
+          "path": "libcudnn_adv.so.9",
+          "role": "libcudnn_adv.so.9",
+          "bytes": 109169128,
+          "sha256": "a82503cddeb8560597ad01e33a12df1845e94cf1d548733b40db11c5f0fb40ef"
+        },
+        {
+          "path": "libcudnn_cnn.so.9",
+          "role": "libcudnn_cnn.so.9",
+          "bytes": 4203992,
+          "sha256": "4ca0f1d4fbb79f3a428cf4c56b98001c3e02ee254793366a9b4dee6bd6688f38"
+        },
+        {
+          "path": "libcudnn_engines_precompiled.so.9",
+          "role": "libcudnn_engines_precompiled.so.9",
+          "bytes": 272654912,
+          "sha256": "0edc16383897f60dd4466776d2421d5351e023fd2950ac62bf5cf68ee399f42b"
+        },
+        {
+          "path": "libcudnn_engines_runtime_compiled.so.9",
+          "role": "libcudnn_engines_runtime_compiled.so.9",
+          "bytes": 44075680,
+          "sha256": "334022cd6b47115ced9e3a289963d204705abfccefec052fd85234cb1d0e6355"
+        },
+        {
+          "path": "libcudnn_engines_tensor_ir.so.9",
+          "role": "libcudnn_engines_tensor_ir.so.9",
+          "bytes": 216026256,
+          "sha256": "4b47408d368863e5f37aeb019d8a05224213cf74335ce3ca6a8ba11d39ce70b3"
+        },
+        {
+          "path": "libcudnn_ext.so.9",
+          "role": "libcudnn_ext.so.9",
+          "bytes": 8402008,
+          "sha256": "baa699ebf17baa1bdb9c1720c373329a9caaab35d1050148d427186e1c7a7a00"
+        },
+        {
+          "path": "libcudnn_graph.so.9",
+          "role": "libcudnn_graph.so.9",
+          "bytes": 134437112,
+          "sha256": "67df1f319154780e3ac7ef606d838c142b96f9c1b77e0ec95d7a5139d16e2800"
+        },
+        {
+          "path": "libcudnn_heuristic.so.9",
+          "role": "libcudnn_heuristic.so.9",
+          "bytes": 96473904,
+          "sha256": "a24474ae86db461aa5ab7cc2470fb9b88e09449d8bd6a8bba5d26eff20db2e29"
+        },
+        {
+          "path": "libcudnn_ops.so.9",
+          "role": "libcudnn_ops.so.9",
+          "bytes": 39855912,
+          "sha256": "d301a6ffb44b5d8cf04f67f3b49037e1a31801a5365892b03b74f171deba19e2"
+        }
+      ],
+      "role": "cudnn",
+      "root": "models",
+      "path": "higgs-engine/_cudnn.whl",
+      "mirrors": [],
+      "extract": "libs"
+    },
+    {
+      "file_id": "cuda-runtime-linux-curand",
+      "url": "https://files.pythonhosted.org/packages/07/73/3ee8e5b4cb891401e603ffd3a59b35c6afe785fd2de123afe7c7029603dc/nvidia_curand-10.4.4.72-py3-none-manylinux_2_27_x86_64.whl",
+      "bytes": 61498332,
+      "sha256": "25c3457ae7a224fdd484dab90b0fc5dc0e842fab5db3012afa4a5bd2af4eb7e5",
+      "marker": "higgs-engine/libcurand.so.10",
+      "contents": [
+        {
+          "path": "libcurand.so.10",
+          "role": "libcurand.so.10",
+          "bytes": 126468312,
+          "sha256": "21bb4e5731e8bc3f1656b9c51f4a56ebcd27c3173e6ee80b82a2b3c0c8bd2473"
+        }
+      ],
+      "role": "curand",
+      "root": "models",
+      "path": "higgs-engine/_curand.whl",
+      "mirrors": [],
+      "extract": "libs"
     }
   ],
   "proofs": [
@@ -65,6 +1477,1323 @@
       "sha256": "85e465d209684c5269f595a2982ab21dce18d192a591b9f3309386bb57e6a86b",
       "marker": "bsroformer/voc_fv6-Q5_0.gguf",
       "contents": []
+    },
+    {
+      "file_id": "cuda12-runtime-windows-cudart",
+      "url": "https://files.pythonhosted.org/packages/59/df/e7c3a360be4f7b93cee39271b792669baeb3846c58a4df6dfcf187a7ffab/nvidia_cuda_runtime_cu12-12.9.79-py3-none-win_amd64.whl",
+      "bytes": 3591604,
+      "sha256": "8e018af8fa02363876860388bd10ccb89eb9ab8fb0aa749aaf58430a9f7c4891",
+      "marker": "cuda12-runtime/cudart64_12.dll",
+      "contents": [
+        {
+          "path": "cudart64_12.dll",
+          "role": "cudart64_12.dll",
+          "bytes": 583680,
+          "sha256": "760c38928bbe5759f7b31ed6692599eb7ec83cedd5702e84c2b72028a89837e1"
+        }
+      ]
+    },
+    {
+      "file_id": "cuda12-runtime-windows-cublas",
+      "url": "https://files.pythonhosted.org/packages/20/e2/fc9a0e985249d873150276d5afb02e39a66817fedbf1a385724393e505ed/nvidia_cublas_cu12-12.9.2.10-py3-none-win_amd64.whl",
+      "bytes": 553162896,
+      "sha256": "623f43027d40d44ceadf0043f002bd25cf353e8f13ce90b9a87057019f560661",
+      "marker": "cuda12-runtime/cublas64_12.dll",
+      "contents": [
+        {
+          "path": "cublas64_12.dll",
+          "role": "cublas64_12.dll",
+          "bytes": 102518272,
+          "sha256": "52ce5ba0ec5327d39be6021f0f9362d2ed4d64d7206f9b5afc06398d827b8e82"
+        },
+        {
+          "path": "cublasLt64_12.dll",
+          "role": "cublaslt64_12.dll",
+          "bytes": 668673536,
+          "sha256": "71705a7cf0923f4ab034d0d2620bbfc989ff669ac3d79f868b7a7c597ca559c5"
+        },
+        {
+          "path": "nvblas64_12.dll",
+          "role": "nvblas64_12.dll",
+          "bytes": 334848,
+          "sha256": "f54ac264becdb8ac866cbc0cce74f1dfe0e0c1f6e60a0629f222490d210302cd"
+        }
+      ]
+    },
+    {
+      "file_id": "cuda12-runtime-windows-cufft",
+      "url": "https://files.pythonhosted.org/packages/20/ee/29955203338515b940bd4f60ffdbc073428f25ef9bfbce44c9a066aedc5c/nvidia_cufft_cu12-11.4.1.4-py3-none-win_amd64.whl",
+      "bytes": 200067309,
+      "sha256": "8e5bfaac795e93f80611f807d42844e8e27e340e0cde270dcb6c65386d795b80",
+      "marker": "cuda12-runtime/cufft64_11.dll",
+      "contents": [
+        {
+          "path": "cufft64_11.dll",
+          "role": "cufft64_11.dll",
+          "bytes": 287136768,
+          "sha256": "5b90655ca9cdf5d91cbdf2c72b995ec937eed0aef2d6954370c711b45c929b35"
+        },
+        {
+          "path": "cufftw64_11.dll",
+          "role": "cufftw64_11.dll",
+          "bytes": 163328,
+          "sha256": "1c72f91689ee00f20bf606574fbc24ebd9115a3146ad359de2a2917b8de39ec6"
+        }
+      ]
+    },
+    {
+      "file_id": "onnxruntime-windows-runtime",
+      "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-win-x64-1.31.1.zip",
+      "bytes": 82929944,
+      "sha256": "5869e26bb25314375f2d5ef1877e3ea06b1543d6c710e6e4a1ec2f7177ab4b2c",
+      "marker": "onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll",
+      "contents": [
+        {
+          "path": "onnxruntime-win-x64-1.31.1/GIT_COMMIT_ID",
+          "role": "part-0000",
+          "bytes": 43,
+          "sha256": "c0c2a3774d92c0afecc3f279b3ce3d36809e826cf19092c91fd07024cfdabf1e"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/LICENSE",
+          "role": "part-0001",
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/Privacy.md",
+          "role": "part-0002",
+          "bytes": 6635,
+          "sha256": "8c26e1fc8581d9553e475250fe014e3d1e5ea4ae9f1cb084a068ff8601703dc9"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/README.md",
+          "role": "part-0003",
+          "bytes": 3139,
+          "sha256": "c38719ffdef4a1c49c7e9b7e63dd7aabcad784926cd7211083d2e186fb2be4b5"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/ThirdPartyNotices.txt",
+          "role": "part-0004",
+          "bytes": 344457,
+          "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/VERSION_NUMBER",
+          "role": "part-0005",
+          "bytes": 8,
+          "sha256": "5c84dfd3de98477eafa692040c2a501dbd3b056778282985daefea6eecf9e715"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/cpu_provider_factory.h",
+          "role": "part-0006",
+          "bytes": 416,
+          "sha256": "e2f658eeace78d79a8df82f233dcdeea135db498a77766156054bfc0d1d06c21"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_c_api.h",
+          "role": "part-0007",
+          "bytes": 432017,
+          "sha256": "c20cbce153df2f6db2cb3ec693c51526886aa41291c641183c9cf2bd5a16316c"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_cxx_api.h",
+          "role": "part-0008",
+          "bytes": 179349,
+          "sha256": "10209403d0b87f22dafdd3e6076b6f7eafc5fff751988b0299f093834f84dc25"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_cxx_inline.h",
+          "role": "part-0009",
+          "bytes": 169298,
+          "sha256": "0a800f3ab2363c479b02a1542e18516379534933891664f540a9fe7597c8dd11"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_env_config_keys.h",
+          "role": "part-0010",
+          "bytes": 1339,
+          "sha256": "e56d37fd1e6497e9c8e8e5bd81732cd5414b4dc0867f3e8badb60101502d0435"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_ep_c_api.h",
+          "role": "part-0011",
+          "bytes": 168564,
+          "sha256": "203cb2b6dc4a9a12697ff73059bd3e4347a807a553860c61ba91bc58c365dd7c"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h",
+          "role": "part-0012",
+          "bytes": 3728,
+          "sha256": "b98460653e7da2818190f642cd927fb876969ddbbe31e98679315c0031ccc61b"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_error_code.h",
+          "role": "part-0013",
+          "bytes": 2873,
+          "sha256": "6690bf0df3f7a7a9c4f38597dc3232042e432b48ea166cb5672f72a49d32b742"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_experimental_c_api.h",
+          "role": "part-0014",
+          "bytes": 3077,
+          "sha256": "ad8b3eeda1f9a6a6b9035ca76023799a791959b6e9b62afa9e701113578af9e0"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_experimental_c_api.inc",
+          "role": "part-0015",
+          "bytes": 2194,
+          "sha256": "bcdab85017144e45dcb803ade5c93b43446e47a84ac252b0aa0c801f8df7b522"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_experimental_cxx_api.h",
+          "role": "part-0016",
+          "bytes": 4836,
+          "sha256": "6d8ac0f3e5384e78284f36e14d891b4d17f1a9cd01b1281d7fbf00ba1d3598f1"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_float16.h",
+          "role": "part-0017",
+          "bytes": 18528,
+          "sha256": "9b45e1bc0fe19d9d53f272b168f5cab616e26eb00136c3a1b78f394c9b1b6757"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_lite_custom_op.h",
+          "role": "part-0018",
+          "bytes": 63413,
+          "sha256": "d65413bf8ca63fb71efcb0f9e14f996736367cf72ea3421d18b3370def1e483b"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_run_options_config_keys.h",
+          "role": "part-0019",
+          "bytes": 3006,
+          "sha256": "38cfec5817e67990f242bbf7177db730a4d60f5ed256b4832f02ac38c3fd6d06"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_session_options_config_keys.h",
+          "role": "part-0020",
+          "bytes": 62204,
+          "sha256": "4a1fab6b75f0f5ccf5c597187a51185c7296e11856ae3e50e6bedd2eb8f79bb1"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_training_c_api.h",
+          "role": "part-0021",
+          "bytes": 36508,
+          "sha256": "f920338841fce3ba9976882a8ec20155462298c12486a4e0bb6af29306d26330"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_training_cxx_api.h",
+          "role": "part-0022",
+          "bytes": 19993,
+          "sha256": "c4e31c020e3a087c751b31358bb97891ff1c11c5c6c47565e2fc2c1200ecf844"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_training_cxx_inline.h",
+          "role": "part-0023",
+          "bytes": 13166,
+          "sha256": "0a1b67caad64a7fc5a7aa489c8e4dc57ba11ba2d3c18b398a81ee3d864a50383"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/onnxruntime_type_conversion.h",
+          "role": "part-0024",
+          "bytes": 1484,
+          "sha256": "d2df85a5eb207719f93dade58003c1ccb44b207a652cccebb4e288e38950f0d0"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/include/provider_options.h",
+          "role": "part-0025",
+          "bytes": 498,
+          "sha256": "74f8accd5b30fbfe8abb24ca279e634657b446bf5b9be520badaaebcea63cade"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll",
+          "role": "library",
+          "bytes": 17253728,
+          "sha256": "cb2fa518b18356617f6f9f460c012501da2819ec7e5c1d80bd8f5de20492db0c"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/lib/onnxruntime.lib",
+          "role": "part-0027",
+          "bytes": 2124,
+          "sha256": "8022d994b1abb84d4b8b25e37937dfa921ef1e2a2ebba66f5a9af1f8433fa05c"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/lib/onnxruntime.pdb",
+          "role": "part-0028",
+          "bytes": 428969984,
+          "sha256": "673402385eab30633857986b5c6d35a5808ab52b97b72c0fef18eb843c1f68d0"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/lib/onnxruntime_providers_shared.dll",
+          "role": "providers-shared",
+          "bytes": 21816,
+          "sha256": "8cea20be64259950cda8643af0ed42c2a424400fc3bb9bb29f9a35cee6b3419f"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/lib/onnxruntime_providers_shared.lib",
+          "role": "part-0030",
+          "bytes": 2314,
+          "sha256": "04e1ee653cbefa7ed5dd342747484d20422463710577bdc597d2b323d332bcee"
+        },
+        {
+          "path": "onnxruntime-win-x64-1.31.1/lib/onnxruntime_providers_shared.pdb",
+          "role": "part-0031",
+          "bytes": 405504,
+          "sha256": "d68a6b3e9ed22184b322991db8f182b84383f56dfac913f49a013d10a987a93b"
+        }
+      ]
+    },
+    {
+      "file_id": "onnxruntime-gpu-windows-runtime",
+      "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-win-x64-gpu_cuda13-1.31.1.zip",
+      "bytes": 309101542,
+      "sha256": "6c64508de9c04f9d938297287e9d81fa47a2fbbb30cc04e6fac0db88f6cb68c1",
+      "marker": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime.dll",
+      "contents": [
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/GIT_COMMIT_ID",
+          "role": "part-0000",
+          "bytes": 43,
+          "sha256": "c0c2a3774d92c0afecc3f279b3ce3d36809e826cf19092c91fd07024cfdabf1e"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/LICENSE",
+          "role": "part-0001",
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/Privacy.md",
+          "role": "part-0002",
+          "bytes": 6635,
+          "sha256": "8c26e1fc8581d9553e475250fe014e3d1e5ea4ae9f1cb084a068ff8601703dc9"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/README.md",
+          "role": "part-0003",
+          "bytes": 3139,
+          "sha256": "c38719ffdef4a1c49c7e9b7e63dd7aabcad784926cd7211083d2e186fb2be4b5"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/ThirdPartyNotices.txt",
+          "role": "part-0004",
+          "bytes": 344457,
+          "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/VERSION_NUMBER",
+          "role": "part-0005",
+          "bytes": 8,
+          "sha256": "5c84dfd3de98477eafa692040c2a501dbd3b056778282985daefea6eecf9e715"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/core/providers/cuda/cuda_context.h",
+          "role": "part-0006",
+          "bytes": 4231,
+          "sha256": "6cfaccc034510e2f32baf56978273d54cb3539789d664db543bb9bfd043aa133"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/core/providers/cuda/cuda_resource.h",
+          "role": "part-0007",
+          "bytes": 604,
+          "sha256": "31b99cd4235f60d0da282aa467aa84cb3315bd2b6f3c150ace9de4afeba346e0"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/core/providers/custom_op_context.h",
+          "role": "part-0008",
+          "bytes": 305,
+          "sha256": "e662f11091e6b5f81651b6d0ee7be4721f146f171b20aedaa8dcf75547939a4a"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/core/providers/resource.h",
+          "role": "part-0009",
+          "bytes": 379,
+          "sha256": "c7745fb500ea28b4ade9683567c4b5f3cf49627d83b77c19e130eb7b947853b5"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/cpu_provider_factory.h",
+          "role": "part-0010",
+          "bytes": 416,
+          "sha256": "e2f658eeace78d79a8df82f233dcdeea135db498a77766156054bfc0d1d06c21"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_c_api.h",
+          "role": "part-0011",
+          "bytes": 432017,
+          "sha256": "c20cbce153df2f6db2cb3ec693c51526886aa41291c641183c9cf2bd5a16316c"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_cxx_api.h",
+          "role": "part-0012",
+          "bytes": 179349,
+          "sha256": "10209403d0b87f22dafdd3e6076b6f7eafc5fff751988b0299f093834f84dc25"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_cxx_inline.h",
+          "role": "part-0013",
+          "bytes": 169298,
+          "sha256": "0a800f3ab2363c479b02a1542e18516379534933891664f540a9fe7597c8dd11"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_env_config_keys.h",
+          "role": "part-0014",
+          "bytes": 1339,
+          "sha256": "e56d37fd1e6497e9c8e8e5bd81732cd5414b4dc0867f3e8badb60101502d0435"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_ep_c_api.h",
+          "role": "part-0015",
+          "bytes": 168564,
+          "sha256": "203cb2b6dc4a9a12697ff73059bd3e4347a807a553860c61ba91bc58c365dd7c"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h",
+          "role": "part-0016",
+          "bytes": 3728,
+          "sha256": "b98460653e7da2818190f642cd927fb876969ddbbe31e98679315c0031ccc61b"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_error_code.h",
+          "role": "part-0017",
+          "bytes": 2873,
+          "sha256": "6690bf0df3f7a7a9c4f38597dc3232042e432b48ea166cb5672f72a49d32b742"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_c_api.h",
+          "role": "part-0018",
+          "bytes": 3077,
+          "sha256": "ad8b3eeda1f9a6a6b9035ca76023799a791959b6e9b62afa9e701113578af9e0"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_c_api.inc",
+          "role": "part-0019",
+          "bytes": 2194,
+          "sha256": "bcdab85017144e45dcb803ade5c93b43446e47a84ac252b0aa0c801f8df7b522"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_cxx_api.h",
+          "role": "part-0020",
+          "bytes": 4836,
+          "sha256": "6d8ac0f3e5384e78284f36e14d891b4d17f1a9cd01b1281d7fbf00ba1d3598f1"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_float16.h",
+          "role": "part-0021",
+          "bytes": 18528,
+          "sha256": "9b45e1bc0fe19d9d53f272b168f5cab616e26eb00136c3a1b78f394c9b1b6757"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_lite_custom_op.h",
+          "role": "part-0022",
+          "bytes": 63413,
+          "sha256": "d65413bf8ca63fb71efcb0f9e14f996736367cf72ea3421d18b3370def1e483b"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_run_options_config_keys.h",
+          "role": "part-0023",
+          "bytes": 3006,
+          "sha256": "38cfec5817e67990f242bbf7177db730a4d60f5ed256b4832f02ac38c3fd6d06"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_session_options_config_keys.h",
+          "role": "part-0024",
+          "bytes": 62204,
+          "sha256": "4a1fab6b75f0f5ccf5c597187a51185c7296e11856ae3e50e6bedd2eb8f79bb1"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_training_c_api.h",
+          "role": "part-0025",
+          "bytes": 36508,
+          "sha256": "f920338841fce3ba9976882a8ec20155462298c12486a4e0bb6af29306d26330"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_training_cxx_api.h",
+          "role": "part-0026",
+          "bytes": 19993,
+          "sha256": "c4e31c020e3a087c751b31358bb97891ff1c11c5c6c47565e2fc2c1200ecf844"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_training_cxx_inline.h",
+          "role": "part-0027",
+          "bytes": 13166,
+          "sha256": "0a1b67caad64a7fc5a7aa489c8e4dc57ba11ba2d3c18b398a81ee3d864a50383"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_type_conversion.h",
+          "role": "part-0028",
+          "bytes": 1484,
+          "sha256": "d2df85a5eb207719f93dade58003c1ccb44b207a652cccebb4e288e38950f0d0"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/provider_options.h",
+          "role": "part-0029",
+          "bytes": 498,
+          "sha256": "74f8accd5b30fbfe8abb24ca279e634657b446bf5b9be520badaaebcea63cade"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime.dll",
+          "role": "library",
+          "bytes": 17719608,
+          "sha256": "e0b6cdd2b20b84c1bf75c1ddb661a1cc7ab3fca31b0d01cffd1c941e588d8637"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime.lib",
+          "role": "part-0031",
+          "bytes": 2852,
+          "sha256": "08f9ed6b702e9cbc1b8136f8d4aeb126a75708e98852116f09e6a727c777035a"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime.pdb",
+          "role": "part-0032",
+          "bytes": 427855872,
+          "sha256": "e1f8d75863a9ac412bd221669964c0ee5d2113d52484ae24bfc9314d1a4e61c9"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_cuda.dll",
+          "role": "providers-cuda",
+          "bytes": 196835128,
+          "sha256": "a4bdb2a7353876183d96bb2fedd1d6ab4ec9991652d8c30462a09a3a56299a5b"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_cuda.lib",
+          "role": "part-0034",
+          "bytes": 2492,
+          "sha256": "16ca2f41802eb8c9b6f7addf2467c7d2c8b8ac172e4c2b117591f8cda2a616c2"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_cuda.pdb",
+          "role": "part-0035",
+          "bytes": 647729152,
+          "sha256": "50ebe50bafced861b8d4be7fe0294a4147dbd3c28150f8e17091bd217a20d0b0"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_shared.dll",
+          "role": "providers-shared",
+          "bytes": 21816,
+          "sha256": "4eb58e0a90ab7f65a614a114e616367f5ff6ce54e3e23688f4ac9adebd8ce96f"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_shared.lib",
+          "role": "part-0037",
+          "bytes": 2314,
+          "sha256": "04e1ee653cbefa7ed5dd342747484d20422463710577bdc597d2b323d332bcee"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_shared.pdb",
+          "role": "part-0038",
+          "bytes": 413696,
+          "sha256": "1a1d615c3236a2556cc175fafbb218cbd2555c0bddd0f267497d7b86dbd46e75"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_tensorrt.dll",
+          "role": "providers-tensorrt",
+          "bytes": 891704,
+          "sha256": "9c79610225d7738c324fd47a90866b3114fa4ef19f0249e94aa6a6d7ef7a8526"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_tensorrt.lib",
+          "role": "part-0040",
+          "bytes": 2090,
+          "sha256": "5dc781ecf858a45ea126f6f8973c19342e895143479925c17e6cfd4dc1a4c352"
+        },
+        {
+          "path": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_tensorrt.pdb",
+          "role": "part-0041",
+          "bytes": 25497600,
+          "sha256": "d4bba915f3dfbbc6ac13a8d273e52694c9beca6f80460f002f10a47c0c9ab604"
+        }
+      ]
+    },
+    {
+      "file_id": "cuda-runtime-windows-cudart",
+      "url": "https://files.pythonhosted.org/packages/86/00/d5436004268f049214193659ebc36550b5ef3925c3d13b4cc980e13be6f5/nvidia_cuda_runtime-13.4.92-py3-none-win_amd64.whl",
+      "bytes": 2778543,
+      "sha256": "08dca5e4aba480c2fd5b55075c0fa71b84ef9dcf0521f2d58baa14a803a7311c",
+      "marker": "higgs-engine/cudart64_13.dll",
+      "contents": [
+        {
+          "path": "cudart64_13.dll",
+          "role": "cudart64_13.dll",
+          "bytes": 551024,
+          "sha256": "d26fd1c2629594759af569a5252f94e4568d4ebeca67dc323834deb141aa278a"
+        }
+      ]
+    },
+    {
+      "file_id": "cuda-runtime-windows-cublas",
+      "url": "https://files.pythonhosted.org/packages/a3/df/f1246959833e2c437db8be3e5b477f66b87f8817821ed40de6c7561c9a36/nvidia_cublas-13.8.0.4-py3-none-win_amd64.whl",
+      "bytes": 423266897,
+      "sha256": "8c5494423bb8a46822cb6b0cb95d7fa4be2d7b96a31155dff083839ec8297910",
+      "marker": "higgs-engine/cublas64_13.dll",
+      "contents": [
+        {
+          "path": "cublas64_13.dll",
+          "role": "cublas64_13.dll",
+          "bytes": 54873200,
+          "sha256": "60bbba8868290311e9c1657b2193ddec667744eb555ff843f87acb7c039f9efa"
+        },
+        {
+          "path": "cublasLt64_13.dll",
+          "role": "cublaslt64_13.dll",
+          "bytes": 493474416,
+          "sha256": "cad63434448e7141629e240ea093ad596a7ef6a0f67b468ba9bc1df6e1eeee33"
+        },
+        {
+          "path": "nvblas64_13.dll",
+          "role": "nvblas64_13.dll",
+          "bytes": 220784,
+          "sha256": "9c4a77a3f460641dcb55073d50aa832e0cefe92f11a7a5a587bde658e2d5ac4b"
+        }
+      ]
+    },
+    {
+      "file_id": "cuda-runtime-windows-cufft",
+      "url": "https://developer.download.nvidia.com/compute/cuda/redist/libcufft/windows-x86_64/libcufft-windows-x86_64-12.4.0.43-archive.zip",
+      "bytes": 159602693,
+      "sha256": "69d0ad8dc3a1be66f01a748a8206d0ceaafa56939474663fbe790dc3e91d2009",
+      "marker": "higgs-engine/cufft64_12.dll",
+      "contents": [
+        {
+          "path": "cufft64_12.dll",
+          "role": "cufft64_12.dll",
+          "bytes": 232604272,
+          "sha256": "d353fd42da7729709864731f35888aa177793d2350e56557df4c6ebaaf079ace"
+        },
+        {
+          "path": "cufftw64_12.dll",
+          "role": "cufftw64_12.dll",
+          "bytes": 198256,
+          "sha256": "003a0eb70e1e681bf006f969be613925df282f493bf67402f493f4c787c54b75"
+        }
+      ]
+    },
+    {
+      "file_id": "cudnn-windows-cudnn",
+      "url": "https://files.pythonhosted.org/packages/87/6a/e55ff0ac26a5c6e2b21f41c9d04ad096b4ed6da593fba7e25845c61b0532/nvidia_cudnn_cu13-9.27.0.42-py3-none-win_amd64.whl",
+      "bytes": 436469905,
+      "sha256": "7d96f634adafd55c72231eb0500ca77ab109ec8ebff7b33000b76e081bc4558e",
+      "marker": "higgs-engine/cudnn64_9.dll",
+      "contents": [
+        {
+          "path": "cudnn64_9.dll",
+          "role": "cudnn64_9.dll",
+          "bytes": 270448,
+          "sha256": "0016bd73ac9192537ae5af6a3f05814316726dad1d1da44f113f0a9ef00ae34c"
+        },
+        {
+          "path": "cudnn_adv64_9.dll",
+          "role": "cudnn_adv64_9.dll",
+          "bytes": 105226864,
+          "sha256": "041cab1d6439d2558b4a7073a42dd95058d0395463ffb0d37275af11ec0af8d7"
+        },
+        {
+          "path": "cudnn_cnn64_9.dll",
+          "role": "cudnn_cnn64_9.dll",
+          "bytes": 1533040,
+          "sha256": "7dd1bcc6d8f00ad635f6a8a2cd076faba21626f3412e13c61a6bece3f88eacb1"
+        },
+        {
+          "path": "cudnn_engines_precompiled64_9.dll",
+          "role": "cudnn_engines_precompiled64_9.dll",
+          "bytes": 231660656,
+          "sha256": "5d9b829228ae18594dafedf718d9612606c8ce6d199aa7151bea53e863baeefe"
+        },
+        {
+          "path": "cudnn_engines_runtime_compiled64_9.dll",
+          "role": "cudnn_engines_runtime_compiled64_9.dll",
+          "bytes": 39266928,
+          "sha256": "8e65eeb0a4a3b7afa48ea3ca71c4b88e355199f85485b6fc0badcc97ebc552ef"
+        },
+        {
+          "path": "cudnn_engines_tensor_ir64_9.dll",
+          "role": "cudnn_engines_tensor_ir64_9.dll",
+          "bytes": 156272,
+          "sha256": "51afb44ce4b901ccdac1434f9fc9d8d707b690f39ae1e2a6ffca98c5fd9dfa96"
+        },
+        {
+          "path": "cudnn_ext64_9.dll",
+          "role": "cudnn_ext64_9.dll",
+          "bytes": 130160,
+          "sha256": "a0e0e2e8e8e4678956bbef93fdccc4730bd5edf9b23d38bff49030ebba1940a6"
+        },
+        {
+          "path": "cudnn_graph64_9.dll",
+          "role": "cudnn_graph64_9.dll",
+          "bytes": 116132464,
+          "sha256": "ccc90435b2fd37b5ddd6a9fa0fd053ad8f46c2dc8b0a6256ef0ebea7f3efbace"
+        },
+        {
+          "path": "cudnn_heuristic64_9.dll",
+          "role": "cudnn_heuristic64_9.dll",
+          "bytes": 94795376,
+          "sha256": "c0439ee74a3dbec8ecf56fecbc6ac2506efcce702453e36119649545d02509c3"
+        },
+        {
+          "path": "cudnn_ops64_9.dll",
+          "role": "cudnn_ops64_9.dll",
+          "bytes": 37462128,
+          "sha256": "2bd7f4122eaeccb85538c2a6f7923d7254ad77d7b7149fed0a8139f1e3cf0b07"
+        }
+      ]
+    },
+    {
+      "file_id": "cuda12-runtime-linux-cudart",
+      "url": "https://files.pythonhosted.org/packages/bc/46/a92db19b8309581092a3add7e6fceb4c301a3fd233969856a8cbf042cd3c/nvidia_cuda_runtime_cu12-12.9.79-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "bytes": 3493179,
+      "sha256": "25bba2dfb01d48a9b59ca474a1ac43c6ebf7011f1b0b8cc44f54eb6ac48a96c3",
+      "marker": "cuda12-runtime/libcudart.so.12",
+      "contents": [
+        {
+          "path": "libcudart.so.12",
+          "role": "libcudart.so.12",
+          "bytes": 741088,
+          "sha256": "256e6409e4f06f618e1fb53d4844a6b81cdded1013afa8ade40c22f99eb133b7"
+        }
+      ]
+    },
+    {
+      "file_id": "cuda12-runtime-linux-cublas",
+      "url": "https://files.pythonhosted.org/packages/cb/c0/0a517bfe63ccd3b92eb254d264e28fca3c7cab75d07daea315250fb1bf73/nvidia_cublas_cu12-12.9.2.10-py3-none-manylinux_2_27_x86_64.whl",
+      "bytes": 581240110,
+      "sha256": "e4f53a8ca8c5d6e8c492d0d0a3d565ecb59a751b19cfdaa4f6da0ab2104c1702",
+      "marker": "cuda12-runtime/libcublas.so.12",
+      "contents": [
+        {
+          "path": "libcublas.so.12",
+          "role": "libcublas.so.12",
+          "bytes": 105140976,
+          "sha256": "5757ab5839fb4f203ca47ecb336110d10f4a5606b1e097f195fbca89774569e2"
+        },
+        {
+          "path": "libcublasLt.so.12",
+          "role": "libcublaslt.so.12",
+          "bytes": 749210000,
+          "sha256": "2c9006a75c74b3bea2dc7ae2ec38ab038b0e45ea02cb4b717a915e8a5796acb1"
+        },
+        {
+          "path": "libnvblas.so.12",
+          "role": "libnvblas.so.12",
+          "bytes": 753824,
+          "sha256": "188c9ff9a2814220ef99ae8d2ebc2b77614c1e5fb527f93bae66d011ad518fc8"
+        }
+      ]
+    },
+    {
+      "file_id": "cuda12-runtime-linux-cufft",
+      "url": "https://files.pythonhosted.org/packages/95/f4/61e6996dd20481ee834f57a8e9dca28b1869366a135e0d42e2aa8493bdd4/nvidia_cufft_cu12-11.4.1.4-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "bytes": 200877592,
+      "sha256": "c67884f2a7d276b4b80eb56a79322a95df592ae5e765cf1243693365ccab4e28",
+      "marker": "cuda12-runtime/libcufft.so.11",
+      "contents": [
+        {
+          "path": "libcufft.so.11",
+          "role": "libcufft.so.11",
+          "bytes": 291507928,
+          "sha256": "e1d65ebd08895f9d9883f848f3974f89e0130416252477b18835ba7f15d159bc"
+        },
+        {
+          "path": "libcufftw.so.11",
+          "role": "libcufftw.so.11",
+          "bytes": 2101488,
+          "sha256": "09db2c93073d233f0bb1730dd10c4d3b5c4ec949da8e9e7db86d6ed97fcb6c3e"
+        }
+      ]
+    },
+    {
+      "file_id": "onnxruntime-linux-runtime",
+      "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-linux-x64-1.31.1.tgz",
+      "bytes": 11413655,
+      "sha256": "c849e36a1ef3e22d4ff217b9d1ce4a3cf5b9467b975610913ae959ad5b16bdc9",
+      "marker": "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so.1.31.1",
+      "contents": [
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/GIT_COMMIT_ID",
+          "role": "part-0000",
+          "bytes": 41,
+          "sha256": "3cf357acce501f71d22674f889401d9402537cca37453c927a9fd914d831b3ee"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/LICENSE",
+          "role": "part-0001",
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/Privacy.md",
+          "role": "part-0002",
+          "bytes": 6571,
+          "sha256": "ea592b16d154ff2de759ba5210350c64593c378c1bbd0a2aa4ddef777edbf358"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/README.md",
+          "role": "part-0003",
+          "bytes": 3087,
+          "sha256": "d9de78283cf00a77f907f2183fb8df1dda8706b79e4ab3517f2a06c6de0c6a4c"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/ThirdPartyNotices.txt",
+          "role": "part-0004",
+          "bytes": 338088,
+          "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/VERSION_NUMBER",
+          "role": "part-0005",
+          "bytes": 7,
+          "sha256": "a047762d2cc2cf4a6818e566644f189682d8c8ece297a71dec7ce4d0fc4e79f2"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/core/providers/custom_op_context.h",
+          "role": "part-0006",
+          "bytes": 296,
+          "sha256": "c1f2a96c0de1978b0f2fbf60bf1b2d50c6412d487c1f5d68ac5ffa8e01b46ee4"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/core/providers/resource.h",
+          "role": "part-0007",
+          "bytes": 365,
+          "sha256": "65480b7886a180f09f40999aaead120e41cb872b2efa187938d610bfe1977473"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/cpu_provider_factory.h",
+          "role": "part-0008",
+          "bytes": 397,
+          "sha256": "0de52d129c718c07ee71a16b4953d8d483df019746a11caad77a0650a2f4ed47"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_c_api.h",
+          "role": "part-0009",
+          "bytes": 422790,
+          "sha256": "43d584f596ef66820421317df32a79a95fc1d39ee46cb3971a870c08d8ba4baa"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_cxx_api.h",
+          "role": "part-0010",
+          "bytes": 175424,
+          "sha256": "1e80d494c47091b07d84de60ad570326f82ed841c6de66e5b3eb7dce17bfc467"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_cxx_inline.h",
+          "role": "part-0011",
+          "bytes": 164869,
+          "sha256": "908a50414c3f67f32fd556cd16f7779fa78380e12e9d08e44f5e6f66b965a7be"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_env_config_keys.h",
+          "role": "part-0012",
+          "bytes": 1315,
+          "sha256": "2d531fef7dd4ffd22f35d219e1a795dbaa1c94a4a7fd29397c0982232e4ca332"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_ep_c_api.h",
+          "role": "part-0013",
+          "bytes": 165249,
+          "sha256": "b64036772115dbc6f06a900487ce22d34e862100db03e2ad62210758e27a19b2"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h",
+          "role": "part-0014",
+          "bytes": 3669,
+          "sha256": "99c1624ddb0550cd57a4a2c1b6009329b23dc91b20094466f7886bbe4fe5c971"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_error_code.h",
+          "role": "part-0015",
+          "bytes": 2775,
+          "sha256": "5ce3b054e798eced8d14f5b86e98692fd33470463f96194ce0700a2d53dd8721"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_experimental_c_api.h",
+          "role": "part-0016",
+          "bytes": 3009,
+          "sha256": "d9ddf75a8c7ef4b2c68cf7d548baefd35815fe60f45c8edd2b2642629bc642b2"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_experimental_c_api.inc",
+          "role": "part-0017",
+          "bytes": 2157,
+          "sha256": "7c011b6088f1eda2b993c2f52a03d48e9294a60b900bf195650ad5d12d4792d5"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_experimental_cxx_api.h",
+          "role": "part-0018",
+          "bytes": 4730,
+          "sha256": "45188821908102000eff6f640cd02c2e90aa2dfa60cd197b50de0b6db6cdb2a1"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_float16.h",
+          "role": "part-0019",
+          "bytes": 17991,
+          "sha256": "88b242845d25981633a0bbd1c148e273cf8bfb016ea3f57c4af41a06530f72b0"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_lite_custom_op.h",
+          "role": "part-0020",
+          "bytes": 62296,
+          "sha256": "5ac84897a95ee5fa5b5bbbeb84dd51f0768e83b293716b147f114e63b28fdf85"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_run_options_config_keys.h",
+          "role": "part-0021",
+          "bytes": 2952,
+          "sha256": "973037c14b0f1af0854ae25cd676776f79dbcfd2a6791f6ee17a5374c2a62550"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_session_options_config_keys.h",
+          "role": "part-0022",
+          "bytes": 61275,
+          "sha256": "2a04de255d515fd401c0fab9fa7d967e2867575683be909b2f1c633aa85e262d"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/onnxruntime_type_conversion.h",
+          "role": "part-0023",
+          "bytes": 1441,
+          "sha256": "fdfcd75ed98b55cc423159cf42aef14b587898545be0b10d8617f49f74a62124"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/include/provider_options.h",
+          "role": "part-0024",
+          "bytes": 480,
+          "sha256": "cb7206ffd06ba31b9f7e5f6089a6206f0c720c10c3adcc61db7f829c86691cfc"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfig.cmake",
+          "role": "part-0025",
+          "bytes": 939,
+          "sha256": "880b8c3ceae1ac013b7442b852ae4f7674a439803a2f8dcb875f5043913e62bc"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfigVersion.cmake",
+          "role": "part-0026",
+          "bytes": 2765,
+          "sha256": "b306e5fb31344e19ca21d2fe584b4d6bb14f4cf2b995e7a31023e44d93830b2e"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets-release.cmake",
+          "role": "part-0027",
+          "bytes": 921,
+          "sha256": "0bc6648bb8e134c938cfded0fe9f078a4e539f439850b702af3383a8a501abb9"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets.cmake",
+          "role": "part-0028",
+          "bytes": 4173,
+          "sha256": "0b84a062f97cfdb408a8eb17e5a2cc72df2bb171521785ff2f67aae39310da2a"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so",
+          "role": "part-0029",
+          "bytes": 29345384,
+          "sha256": "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so.1",
+          "role": "part-0030",
+          "bytes": 29345384,
+          "sha256": "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so.1.31.1",
+          "role": "library",
+          "bytes": 29345384,
+          "sha256": "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime_providers_shared.so",
+          "role": "providers-shared",
+          "bytes": 14632,
+          "sha256": "086ec1d5388f64153d9c63470d126693db9a182c8ce236d3a1119068471b8a0d"
+        },
+        {
+          "path": "onnxruntime-linux-x64-1.31.1/lib/pkgconfig/libonnxruntime.pc",
+          "role": "part-0033",
+          "bytes": 332,
+          "sha256": "9bc610a6abea86c7601804441e0edb6102111a29e1b037440f866dde64d65318"
+        }
+      ]
+    },
+    {
+      "file_id": "onnxruntime-gpu-linux-runtime",
+      "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-linux-x64-gpu_cuda13-1.31.1.tgz",
+      "bytes": 244573709,
+      "sha256": "b2146862e691f7e338f5aff9c7a9a5567c2ca57cf01442a1adb3a13bf62d9095",
+      "marker": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime.so.1.31.1",
+      "contents": [
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/GIT_COMMIT_ID",
+          "role": "part-0000",
+          "bytes": 41,
+          "sha256": "3cf357acce501f71d22674f889401d9402537cca37453c927a9fd914d831b3ee"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/LICENSE",
+          "role": "part-0001",
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/Privacy.md",
+          "role": "part-0002",
+          "bytes": 6571,
+          "sha256": "ea592b16d154ff2de759ba5210350c64593c378c1bbd0a2aa4ddef777edbf358"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/README.md",
+          "role": "part-0003",
+          "bytes": 3087,
+          "sha256": "d9de78283cf00a77f907f2183fb8df1dda8706b79e4ab3517f2a06c6de0c6a4c"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/ThirdPartyNotices.txt",
+          "role": "part-0004",
+          "bytes": 338088,
+          "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/VERSION_NUMBER",
+          "role": "part-0005",
+          "bytes": 7,
+          "sha256": "a047762d2cc2cf4a6818e566644f189682d8c8ece297a71dec7ce4d0fc4e79f2"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/core/providers/cuda/cuda_context.h",
+          "role": "part-0006",
+          "bytes": 4123,
+          "sha256": "d34d1fa993d23b55f7964179dc94feccd566fe65c1a3e380abf2a9df620a307e"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/core/providers/cuda/cuda_resource.h",
+          "role": "part-0007",
+          "bytes": 581,
+          "sha256": "2ece8edb26f2bcca89c3fc495cd27f7ae6520bbe93fb1d55d8fe50b9be8cd82f"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/core/providers/custom_op_context.h",
+          "role": "part-0008",
+          "bytes": 296,
+          "sha256": "c1f2a96c0de1978b0f2fbf60bf1b2d50c6412d487c1f5d68ac5ffa8e01b46ee4"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/core/providers/resource.h",
+          "role": "part-0009",
+          "bytes": 365,
+          "sha256": "65480b7886a180f09f40999aaead120e41cb872b2efa187938d610bfe1977473"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/cpu_provider_factory.h",
+          "role": "part-0010",
+          "bytes": 397,
+          "sha256": "0de52d129c718c07ee71a16b4953d8d483df019746a11caad77a0650a2f4ed47"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_c_api.h",
+          "role": "part-0011",
+          "bytes": 422790,
+          "sha256": "43d584f596ef66820421317df32a79a95fc1d39ee46cb3971a870c08d8ba4baa"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_cxx_api.h",
+          "role": "part-0012",
+          "bytes": 175424,
+          "sha256": "1e80d494c47091b07d84de60ad570326f82ed841c6de66e5b3eb7dce17bfc467"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_cxx_inline.h",
+          "role": "part-0013",
+          "bytes": 164869,
+          "sha256": "908a50414c3f67f32fd556cd16f7779fa78380e12e9d08e44f5e6f66b965a7be"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_env_config_keys.h",
+          "role": "part-0014",
+          "bytes": 1315,
+          "sha256": "2d531fef7dd4ffd22f35d219e1a795dbaa1c94a4a7fd29397c0982232e4ca332"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_ep_c_api.h",
+          "role": "part-0015",
+          "bytes": 165249,
+          "sha256": "b64036772115dbc6f06a900487ce22d34e862100db03e2ad62210758e27a19b2"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h",
+          "role": "part-0016",
+          "bytes": 3669,
+          "sha256": "99c1624ddb0550cd57a4a2c1b6009329b23dc91b20094466f7886bbe4fe5c971"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_error_code.h",
+          "role": "part-0017",
+          "bytes": 2775,
+          "sha256": "5ce3b054e798eced8d14f5b86e98692fd33470463f96194ce0700a2d53dd8721"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_c_api.h",
+          "role": "part-0018",
+          "bytes": 3009,
+          "sha256": "d9ddf75a8c7ef4b2c68cf7d548baefd35815fe60f45c8edd2b2642629bc642b2"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_c_api.inc",
+          "role": "part-0019",
+          "bytes": 2157,
+          "sha256": "7c011b6088f1eda2b993c2f52a03d48e9294a60b900bf195650ad5d12d4792d5"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_cxx_api.h",
+          "role": "part-0020",
+          "bytes": 4730,
+          "sha256": "45188821908102000eff6f640cd02c2e90aa2dfa60cd197b50de0b6db6cdb2a1"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_float16.h",
+          "role": "part-0021",
+          "bytes": 17991,
+          "sha256": "88b242845d25981633a0bbd1c148e273cf8bfb016ea3f57c4af41a06530f72b0"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_lite_custom_op.h",
+          "role": "part-0022",
+          "bytes": 62296,
+          "sha256": "5ac84897a95ee5fa5b5bbbeb84dd51f0768e83b293716b147f114e63b28fdf85"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_run_options_config_keys.h",
+          "role": "part-0023",
+          "bytes": 2952,
+          "sha256": "973037c14b0f1af0854ae25cd676776f79dbcfd2a6791f6ee17a5374c2a62550"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_session_options_config_keys.h",
+          "role": "part-0024",
+          "bytes": 61275,
+          "sha256": "2a04de255d515fd401c0fab9fa7d967e2867575683be909b2f1c633aa85e262d"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_type_conversion.h",
+          "role": "part-0025",
+          "bytes": 1441,
+          "sha256": "fdfcd75ed98b55cc423159cf42aef14b587898545be0b10d8617f49f74a62124"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/provider_options.h",
+          "role": "part-0026",
+          "bytes": 480,
+          "sha256": "cb7206ffd06ba31b9f7e5f6089a6206f0c720c10c3adcc61db7f829c86691cfc"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfig.cmake",
+          "role": "part-0027",
+          "bytes": 939,
+          "sha256": "880b8c3ceae1ac013b7442b852ae4f7674a439803a2f8dcb875f5043913e62bc"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfigVersion.cmake",
+          "role": "part-0028",
+          "bytes": 2765,
+          "sha256": "b306e5fb31344e19ca21d2fe584b4d6bb14f4cf2b995e7a31023e44d93830b2e"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets-release.cmake",
+          "role": "part-0029",
+          "bytes": 921,
+          "sha256": "0bc6648bb8e134c938cfded0fe9f078a4e539f439850b702af3383a8a501abb9"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets.cmake",
+          "role": "part-0030",
+          "bytes": 4173,
+          "sha256": "0b84a062f97cfdb408a8eb17e5a2cc72df2bb171521785ff2f67aae39310da2a"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime.so",
+          "role": "part-0031",
+          "bytes": 33076832,
+          "sha256": "43c4028a88fd86be88d795b3423a7bdeddcbae6aa8e775a950e7bff1bbc1702d"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime.so.1",
+          "role": "part-0032",
+          "bytes": 33076832,
+          "sha256": "43c4028a88fd86be88d795b3423a7bdeddcbae6aa8e775a950e7bff1bbc1702d"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime.so.1.31.1",
+          "role": "library",
+          "bytes": 33076832,
+          "sha256": "43c4028a88fd86be88d795b3423a7bdeddcbae6aa8e775a950e7bff1bbc1702d"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime_providers_cuda.so",
+          "role": "providers-cuda",
+          "bytes": 284011000,
+          "sha256": "4aef328b5256ed7479ef268d5a2a157bbd64f691bdf78759a2b365f4348dd5d2"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime_providers_shared.so",
+          "role": "providers-shared",
+          "bytes": 14632,
+          "sha256": "c6a12593396095f5670160e284c35d1700b7708cf3037b7042e2a5200ccae772"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime_providers_tensorrt.so",
+          "role": "providers-tensorrt",
+          "bytes": 1084896,
+          "sha256": "e3b9abcc3a1232c43d36767d71950913ec629f9cd2ef748f2d2dfd06753f0e94"
+        },
+        {
+          "path": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/pkgconfig/libonnxruntime.pc",
+          "role": "part-0037",
+          "bytes": 332,
+          "sha256": "9bc610a6abea86c7601804441e0edb6102111a29e1b037440f866dde64d65318"
+        }
+      ]
+    },
+    {
+      "file_id": "cuda-runtime-linux-cudart",
+      "url": "https://files.pythonhosted.org/packages/98/8a/3431271f6344874b8f1ac03f16b3d679c91493f8da63f716160403e6d0a0/nvidia_cuda_runtime-13.4.92-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "bytes": 2494438,
+      "sha256": "9641f797da20ce1dd8e779b6e96d08cf9ba564cec8e8225458811ee26423f3a5",
+      "marker": "higgs-engine/libcudart.so.13",
+      "contents": [
+        {
+          "path": "libcudart.so.13",
+          "role": "libcudart.so.13",
+          "bytes": 798496,
+          "sha256": "7fb00519a24512bf677b59e87921e5c05aac8246ceb6a57435c0d9dfeef364f6"
+        }
+      ]
+    },
+    {
+      "file_id": "cuda-runtime-linux-cublas",
+      "url": "https://files.pythonhosted.org/packages/7a/38/bdd540bf511d2c9b6f9efc71a81c60cb88e295be0b9312b61d19bbed2212/nvidia_cublas-13.8.0.4-py3-none-manylinux_2_27_x86_64.whl",
+      "bytes": 439317144,
+      "sha256": "9f17797dfcc048694461f4e47de17d2e3c25adf172ef723d2db0a07cd8744b89",
+      "marker": "higgs-engine/libcublas.so.13",
+      "contents": [
+        {
+          "path": "libcublas.so.13",
+          "role": "libcublas.so.13",
+          "bytes": 57594520,
+          "sha256": "59dd485de6657bc8e1ff5f0f73de74c15f5a3e4648747e2288e342da1f60866c"
+        },
+        {
+          "path": "libcublasLt.so.13",
+          "role": "libcublaslt.so.13",
+          "bytes": 545528240,
+          "sha256": "a1821093b6b29ff871a07532071f3eaf6996d549d54f53235763abc12b8ad19f"
+        },
+        {
+          "path": "libnvblas.so.13",
+          "role": "libnvblas.so.13",
+          "bytes": 737960,
+          "sha256": "3ba8f477cf23b639f2d4e4bce59b6499023e4e7a008c3fb45fcc049f6c41100d"
+        }
+      ]
+    },
+    {
+      "file_id": "cuda-runtime-linux-cufft",
+      "url": "https://files.pythonhosted.org/packages/76/bf/3fea3d1c6262bded26ae00e3106432d63235954965d7785f5051ac146651/nvidia_cufft-12.4.0.43-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "bytes": 161750089,
+      "sha256": "0e8385013596b112d29c9ce8c63dc575b308d77636c7169104e18714f03961a8",
+      "marker": "higgs-engine/libcufft.so.12",
+      "contents": [
+        {
+          "path": "libcufft.so.12",
+          "role": "libcufft.so.12",
+          "bytes": 234886816,
+          "sha256": "cebd2626d7f52996f0e3b7120828c7645396a1f2053cbb568ee77b80bfc414a7"
+        },
+        {
+          "path": "libcufftw.so.12",
+          "role": "libcufftw.so.12",
+          "bytes": 2102192,
+          "sha256": "802d199a8bf1b44b49928eee14cf6f4c3f56c74b776ed22c0bf1a911f431dbac"
+        }
+      ]
+    },
+    {
+      "file_id": "cudnn-linux-cudnn",
+      "url": "https://files.pythonhosted.org/packages/af/75/96ea5c5368eb595c39d629cde08a66227a864e71ccb0e593add2612bb952/nvidia_cudnn_cu13-9.27.0.42-py3-none-manylinux_2_27_x86_64.whl",
+      "bytes": 536771498,
+      "sha256": "9677e76f21862eb5da7ee5ed69d544738b2d8b5c3ce7e5ec125c5592e6cdbdc8",
+      "marker": "higgs-engine/libcudnn.so.9",
+      "contents": [
+        {
+          "path": "libcudnn.so.9",
+          "role": "libcudnn.so.9",
+          "bytes": 133336,
+          "sha256": "4c3ccb552ee0c43aacca7498e12914fbda31be4fcb52cbdc1aaa87e78fb96e19"
+        },
+        {
+          "path": "libcudnn_adv.so.9",
+          "role": "libcudnn_adv.so.9",
+          "bytes": 109169128,
+          "sha256": "a82503cddeb8560597ad01e33a12df1845e94cf1d548733b40db11c5f0fb40ef"
+        },
+        {
+          "path": "libcudnn_cnn.so.9",
+          "role": "libcudnn_cnn.so.9",
+          "bytes": 4203992,
+          "sha256": "4ca0f1d4fbb79f3a428cf4c56b98001c3e02ee254793366a9b4dee6bd6688f38"
+        },
+        {
+          "path": "libcudnn_engines_precompiled.so.9",
+          "role": "libcudnn_engines_precompiled.so.9",
+          "bytes": 272654912,
+          "sha256": "0edc16383897f60dd4466776d2421d5351e023fd2950ac62bf5cf68ee399f42b"
+        },
+        {
+          "path": "libcudnn_engines_runtime_compiled.so.9",
+          "role": "libcudnn_engines_runtime_compiled.so.9",
+          "bytes": 44075680,
+          "sha256": "334022cd6b47115ced9e3a289963d204705abfccefec052fd85234cb1d0e6355"
+        },
+        {
+          "path": "libcudnn_engines_tensor_ir.so.9",
+          "role": "libcudnn_engines_tensor_ir.so.9",
+          "bytes": 216026256,
+          "sha256": "4b47408d368863e5f37aeb019d8a05224213cf74335ce3ca6a8ba11d39ce70b3"
+        },
+        {
+          "path": "libcudnn_ext.so.9",
+          "role": "libcudnn_ext.so.9",
+          "bytes": 8402008,
+          "sha256": "baa699ebf17baa1bdb9c1720c373329a9caaab35d1050148d427186e1c7a7a00"
+        },
+        {
+          "path": "libcudnn_graph.so.9",
+          "role": "libcudnn_graph.so.9",
+          "bytes": 134437112,
+          "sha256": "67df1f319154780e3ac7ef606d838c142b96f9c1b77e0ec95d7a5139d16e2800"
+        },
+        {
+          "path": "libcudnn_heuristic.so.9",
+          "role": "libcudnn_heuristic.so.9",
+          "bytes": 96473904,
+          "sha256": "a24474ae86db461aa5ab7cc2470fb9b88e09449d8bd6a8bba5d26eff20db2e29"
+        },
+        {
+          "path": "libcudnn_ops.so.9",
+          "role": "libcudnn_ops.so.9",
+          "bytes": 39855912,
+          "sha256": "d301a6ffb44b5d8cf04f67f3b49037e1a31801a5365892b03b74f171deba19e2"
+        }
+      ]
+    },
+    {
+      "file_id": "cuda-runtime-linux-curand",
+      "url": "https://files.pythonhosted.org/packages/07/73/3ee8e5b4cb891401e603ffd3a59b35c6afe785fd2de123afe7c7029603dc/nvidia_curand-10.4.4.72-py3-none-manylinux_2_27_x86_64.whl",
+      "bytes": 61498332,
+      "sha256": "25c3457ae7a224fdd484dab90b0fc5dc0e842fab5db3012afa4a5bd2af4eb7e5",
+      "marker": "higgs-engine/libcurand.so.10",
+      "contents": [
+        {
+          "path": "libcurand.so.10",
+          "role": "libcurand.so.10",
+          "bytes": 126468312,
+          "sha256": "21bb4e5731e8bc3f1656b9c51f4a56ebcd27c3173e6ee80b82a2b3c0c8bd2473"
+        }
+      ]
     }
   ],
   "units": [
@@ -178,6 +2907,354 @@
           ]
         }
       ]
+    },
+    {
+      "unit_id": "cuda12-runtime",
+      "kind": "runtime",
+      "family": "runtime",
+      "label": {
+        "en": "CUDA 12 Runtime",
+        "ru": "CUDA 12 Runtime",
+        "zh": "CUDA 12 Runtime",
+        "fr": "CUDA 12 Runtime",
+        "pt": "CUDA 12 Runtime",
+        "es": "CUDA 12 Runtime"
+      },
+      "releases": [
+        {
+          "release_id": "12.9.79",
+          "version": "12.9.79",
+          "order": 1,
+          "protocol": "cuda",
+          "abi": "cuda12",
+          "builds": [
+            {
+              "variant": "bundle-cuda12",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda12",
+              "roles": [
+                {
+                  "role": "cudart",
+                  "file_id": "cuda12-runtime-windows-cudart"
+                },
+                {
+                  "role": "cublas",
+                  "file_id": "cuda12-runtime-windows-cublas"
+                },
+                {
+                  "role": "cufft",
+                  "file_id": "cuda12-runtime-windows-cufft"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  525
+                ]
+              }
+            },
+            {
+              "variant": "bundle-cuda12",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cuda12",
+              "roles": [
+                {
+                  "role": "cudart",
+                  "file_id": "cuda12-runtime-linux-cudart"
+                },
+                {
+                  "role": "cublas",
+                  "file_id": "cuda12-runtime-linux-cublas"
+                },
+                {
+                  "role": "cufft",
+                  "file_id": "cuda12-runtime-linux-cufft"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  525
+                ],
+                "min_libc": [
+                  2,
+                  27
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "onnxruntime",
+      "kind": "runtime",
+      "family": "runtime",
+      "label": {
+        "en": "ONNX Runtime CPU",
+        "ru": "ONNX Runtime CPU",
+        "zh": "ONNX Runtime CPU",
+        "fr": "ONNX Runtime CPU",
+        "pt": "ONNX Runtime CPU",
+        "es": "ONNX Runtime CPU"
+      },
+      "releases": [
+        {
+          "release_id": "1.31.1",
+          "version": "1.31.1",
+          "order": 1,
+          "protocol": "onnxruntime",
+          "abi": "1.31.1",
+          "builds": [
+            {
+              "variant": "cpu",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "runtime",
+                  "file_id": "onnxruntime-windows-runtime"
+                }
+              ],
+              "needs": []
+            },
+            {
+              "variant": "cpu",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "runtime",
+                  "file_id": "onnxruntime-linux-runtime"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_libc": [
+                  2,
+                  28
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "onnxruntime-gpu",
+      "kind": "runtime",
+      "family": "runtime",
+      "label": {
+        "en": "ONNX Runtime CUDA 13",
+        "ru": "ONNX Runtime CUDA 13",
+        "zh": "ONNX Runtime CUDA 13",
+        "fr": "ONNX Runtime CUDA 13",
+        "pt": "ONNX Runtime CUDA 13",
+        "es": "ONNX Runtime CUDA 13"
+      },
+      "releases": [
+        {
+          "release_id": "1.31.1",
+          "version": "1.31.1",
+          "order": 1,
+          "protocol": "onnxruntime",
+          "abi": "1.31.1",
+          "builds": [
+            {
+              "variant": "bundle-cuda13",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "runtime",
+                  "file_id": "onnxruntime-gpu-windows-runtime"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  580
+                ]
+              }
+            },
+            {
+              "variant": "bundle-cuda13",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "runtime",
+                  "file_id": "onnxruntime-gpu-linux-runtime"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  580
+                ],
+                "min_libc": [
+                  2,
+                  28
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "cuda-runtime",
+      "kind": "runtime",
+      "family": "runtime",
+      "label": {
+        "en": "CUDA 13 Runtime",
+        "ru": "CUDA 13 Runtime",
+        "zh": "CUDA 13 Runtime",
+        "fr": "CUDA 13 Runtime",
+        "pt": "CUDA 13 Runtime",
+        "es": "CUDA 13 Runtime"
+      },
+      "releases": [
+        {
+          "release_id": "13.4.92",
+          "version": "13.4.92",
+          "order": 1,
+          "protocol": "cuda",
+          "abi": "cuda13",
+          "builds": [
+            {
+              "variant": "bundle-cuda13",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "cudart",
+                  "file_id": "cuda-runtime-windows-cudart"
+                },
+                {
+                  "role": "cublas",
+                  "file_id": "cuda-runtime-windows-cublas"
+                },
+                {
+                  "role": "cufft",
+                  "file_id": "cuda-runtime-windows-cufft"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  580
+                ]
+              }
+            },
+            {
+              "variant": "bundle-cuda13",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "cudart",
+                  "file_id": "cuda-runtime-linux-cudart"
+                },
+                {
+                  "role": "cublas",
+                  "file_id": "cuda-runtime-linux-cublas"
+                },
+                {
+                  "role": "cufft",
+                  "file_id": "cuda-runtime-linux-cufft"
+                },
+                {
+                  "role": "curand",
+                  "file_id": "cuda-runtime-linux-curand"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  580
+                ],
+                "min_libc": [
+                  2,
+                  27
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "cudnn",
+      "kind": "runtime",
+      "family": "runtime",
+      "label": {
+        "en": "cuDNN 9 · CUDA 13",
+        "ru": "cuDNN 9 · CUDA 13",
+        "zh": "cuDNN 9 · CUDA 13",
+        "fr": "cuDNN 9 · CUDA 13",
+        "pt": "cuDNN 9 · CUDA 13",
+        "es": "cuDNN 9 · CUDA 13"
+      },
+      "releases": [
+        {
+          "release_id": "9.27.0.42",
+          "version": "9.27.0.42",
+          "order": 1,
+          "protocol": "cudnn",
+          "abi": "cu13-v9",
+          "builds": [
+            {
+              "variant": "bundle-cuda13",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "cudnn",
+                  "file_id": "cudnn-windows-cudnn"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  580
+                ]
+              }
+            },
+            {
+              "variant": "bundle-cuda13",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "cudnn",
+                  "file_id": "cudnn-linux-cudnn"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  580
+                ],
+                "min_libc": [
+                  2,
+                  27
+                ]
+              }
+            }
+          ]
+        }
+      ]
     }
   ],
   "bindings": [
@@ -189,7 +3266,8 @@
       "unit_id": "roformer",
       "release_id": "df802a6773d25ba6ef785ff619daa3e510503168",
       "variant": "q8_0",
-      "file_id": "roformer-fv6"
+      "file_id": "roformer-fv6",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -199,7 +3277,8 @@
       "unit_id": "roformer-q4",
       "release_id": "df802a6773d25ba6ef785ff619daa3e510503168",
       "variant": "q4_0",
-      "file_id": "roformer-q4-fv6"
+      "file_id": "roformer-q4-fv6",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -209,7 +3288,217 @@
       "unit_id": "roformer-q5",
       "release_id": "df802a6773d25ba6ef785ff619daa3e510503168",
       "variant": "q5_0",
-      "file_id": "roformer-q5-fv6"
+      "file_id": "roformer-q5-fv6",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "cuda12-runtime",
+      "dest_rel": "models/cuda12-runtime/_cudart.whl",
+      "alias": "cuda12-runtime@windows",
+      "unit_id": "cuda12-runtime",
+      "release_id": "12.9.79",
+      "variant": "bundle-cuda12",
+      "file_id": "cuda12-runtime-windows-cudart",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "cuda12-runtime",
+      "dest_rel": "models/cuda12-runtime/_cublas.whl",
+      "alias": "cuda12-runtime@windows",
+      "unit_id": "cuda12-runtime",
+      "release_id": "12.9.79",
+      "variant": "bundle-cuda12",
+      "file_id": "cuda12-runtime-windows-cublas",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "cuda12-runtime",
+      "dest_rel": "models/cuda12-runtime/_cufft.whl",
+      "alias": "cuda12-runtime@windows",
+      "unit_id": "cuda12-runtime",
+      "release_id": "12.9.79",
+      "variant": "bundle-cuda12",
+      "file_id": "cuda12-runtime-windows-cufft",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "onnxruntime",
+      "dest_rel": "models/runtime/_ort.zip",
+      "alias": "onnxruntime@windows",
+      "unit_id": "onnxruntime",
+      "release_id": "1.31.1",
+      "variant": "cpu",
+      "file_id": "onnxruntime-windows-runtime",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "onnxruntime-gpu",
+      "dest_rel": "models/runtime/_ort_gpu.zip",
+      "alias": "onnxruntime-gpu@windows",
+      "unit_id": "onnxruntime-gpu",
+      "release_id": "1.31.1",
+      "variant": "bundle-cuda13",
+      "file_id": "onnxruntime-gpu-windows-runtime",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "cuda-runtime",
+      "dest_rel": "models/higgs-engine/_cudart.whl",
+      "alias": "cuda-runtime@windows",
+      "unit_id": "cuda-runtime",
+      "release_id": "13.4.92",
+      "variant": "bundle-cuda13",
+      "file_id": "cuda-runtime-windows-cudart",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "cuda-runtime",
+      "dest_rel": "models/higgs-engine/_cublas.whl",
+      "alias": "cuda-runtime@windows",
+      "unit_id": "cuda-runtime",
+      "release_id": "13.4.92",
+      "variant": "bundle-cuda13",
+      "file_id": "cuda-runtime-windows-cublas",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "cuda-runtime",
+      "dest_rel": "models/higgs-engine/_cufft.zip",
+      "alias": "cuda-runtime@windows",
+      "unit_id": "cuda-runtime",
+      "release_id": "13.4.92",
+      "variant": "bundle-cuda13",
+      "file_id": "cuda-runtime-windows-cufft",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "cudnn",
+      "dest_rel": "models/higgs-engine/_cudnn.whl",
+      "alias": "cudnn@windows",
+      "unit_id": "cudnn",
+      "release_id": "9.27.0.42",
+      "variant": "bundle-cuda13",
+      "file_id": "cudnn-windows-cudnn",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "cuda12-runtime",
+      "dest_rel": "models/cuda12-runtime/_cudart.whl",
+      "alias": "cuda12-runtime@linux",
+      "unit_id": "cuda12-runtime",
+      "release_id": "12.9.79",
+      "variant": "bundle-cuda12",
+      "file_id": "cuda12-runtime-linux-cudart",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "cuda12-runtime",
+      "dest_rel": "models/cuda12-runtime/_cublas.whl",
+      "alias": "cuda12-runtime@linux",
+      "unit_id": "cuda12-runtime",
+      "release_id": "12.9.79",
+      "variant": "bundle-cuda12",
+      "file_id": "cuda12-runtime-linux-cublas",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "cuda12-runtime",
+      "dest_rel": "models/cuda12-runtime/_cufft.whl",
+      "alias": "cuda12-runtime@linux",
+      "unit_id": "cuda12-runtime",
+      "release_id": "12.9.79",
+      "variant": "bundle-cuda12",
+      "file_id": "cuda12-runtime-linux-cufft",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "onnxruntime",
+      "dest_rel": "models/runtime/_ort.tgz",
+      "alias": "onnxruntime@linux",
+      "unit_id": "onnxruntime",
+      "release_id": "1.31.1",
+      "variant": "cpu",
+      "file_id": "onnxruntime-linux-runtime",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "onnxruntime-gpu",
+      "dest_rel": "models/runtime/_ort_gpu.tgz",
+      "alias": "onnxruntime-gpu@linux",
+      "unit_id": "onnxruntime-gpu",
+      "release_id": "1.31.1",
+      "variant": "bundle-cuda13",
+      "file_id": "onnxruntime-gpu-linux-runtime",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "cuda-runtime",
+      "dest_rel": "models/higgs-engine/_cudart.whl",
+      "alias": "cuda-runtime@linux",
+      "unit_id": "cuda-runtime",
+      "release_id": "13.4.92",
+      "variant": "bundle-cuda13",
+      "file_id": "cuda-runtime-linux-cudart",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "cuda-runtime",
+      "dest_rel": "models/higgs-engine/_cublas.whl",
+      "alias": "cuda-runtime@linux",
+      "unit_id": "cuda-runtime",
+      "release_id": "13.4.92",
+      "variant": "bundle-cuda13",
+      "file_id": "cuda-runtime-linux-cublas",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "cuda-runtime",
+      "dest_rel": "models/higgs-engine/_cufft.whl",
+      "alias": "cuda-runtime@linux",
+      "unit_id": "cuda-runtime",
+      "release_id": "13.4.92",
+      "variant": "bundle-cuda13",
+      "file_id": "cuda-runtime-linux-cufft",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "cudnn",
+      "dest_rel": "models/higgs-engine/_cudnn.whl",
+      "alias": "cudnn@linux",
+      "unit_id": "cudnn",
+      "release_id": "9.27.0.42",
+      "variant": "bundle-cuda13",
+      "file_id": "cudnn-linux-cudnn",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "cuda-runtime",
+      "dest_rel": "models/higgs-engine/_curand.whl",
+      "alias": "cuda-runtime@linux",
+      "unit_id": "cuda-runtime",
+      "release_id": "13.4.92",
+      "variant": "bundle-cuda13",
+      "file_id": "cuda-runtime-linux-curand",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     }
   ]
 }

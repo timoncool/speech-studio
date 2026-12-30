@@ -80,9 +80,8 @@ mod tests {
             assert_eq!(file.url, format!("https://huggingface.co/Jmica/Haru-GGUF-audiocpp/resolve/{REVISION}/Haru-4B-Q8_0.gguf"));
             assert_eq!(source["proofs"], json!([{"file_id":file.file_id,"url":file.url,
                 "bytes":file.bytes,"sha256":file.sha256,"marker":file.path}]));
-            assert_eq!(source["bindings"], json!([{"platform":"all","id":"haru","alias":"haru",
-                "dest_rel":format!("models/{PATH}"),"unit_id":"haru","release_id":REVISION,
-                "variant":"q8_0","file_id":file.file_id}]));
+            assert_eq!(source["bindings"], json!([]));
+            assert_eq!(source["extensions"], json!(["haru"]));
         }
     }
 

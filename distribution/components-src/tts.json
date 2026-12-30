@@ -5396,56 +5396,6 @@
   ],
   "bindings": [
     {
-      "platform": "all",
-      "id": "mat-tts-v3",
-      "dest_rel": "models/mat-tts-v3/config.json",
-      "alias": "mat-tts-v3",
-      "unit_id": "mat-tts-v3",
-      "release_id": "221edba97e34718eef57f7ed257f6c8002f7acfe",
-      "variant": "int8",
-      "file_id": "mat-tts-v3-config"
-    },
-    {
-      "platform": "all",
-      "id": "mat-tts-v3",
-      "dest_rel": "models/mat-tts-v3/weights/int8.safetensors",
-      "alias": "mat-tts-v3",
-      "unit_id": "mat-tts-v3",
-      "release_id": "221edba97e34718eef57f7ed257f6c8002f7acfe",
-      "variant": "int8",
-      "file_id": "mat-tts-v3-weights"
-    },
-    {
-      "platform": "all",
-      "id": "mat-tts-v3",
-      "dest_rel": "models/mat-tts-v3/weights/vocos_ru.safetensors",
-      "alias": "mat-tts-v3",
-      "unit_id": "mat-tts-v3",
-      "release_id": "221edba97e34718eef57f7ed257f6c8002f7acfe",
-      "variant": "int8",
-      "file_id": "mat-tts-v3-vocos"
-    },
-    {
-      "platform": "all",
-      "id": "mat-tts-v3",
-      "dest_rel": "models/mat-tts-v3/weights/voice_prior_gmm.npz",
-      "alias": "mat-tts-v3",
-      "unit_id": "mat-tts-v3",
-      "release_id": "221edba97e34718eef57f7ed257f6c8002f7acfe",
-      "variant": "int8",
-      "file_id": "mat-tts-v3-prior"
-    },
-    {
-      "platform": "all",
-      "id": "mat-tts-v3-campplus",
-      "dest_rel": "models/mat-tts-v3-campplus/voxceleb_CAM++_LM.onnx",
-      "alias": "mat-tts-v3-campplus",
-      "unit_id": "mat-tts-v3-campplus",
-      "release_id": "c5e01c6fcffcce160861e7e79782828320192b5c",
-      "variant": "campplus",
-      "file_id": "mat-tts-v3-campplus"
-    },
-    {
       "platform": "windows",
       "id": "qwen3-tts-engine",
       "dest_rel": "models/qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf",
@@ -5453,7 +5403,8 @@
       "unit_id": "qwen3-tts-codec",
       "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
       "variant": "codec",
-      "file_id": "qwen3-tts-codec-codec"
+      "file_id": "qwen3-tts-codec-codec",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -5463,7 +5414,8 @@
       "unit_id": "qwen3-tts-codec",
       "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
       "variant": "codec",
-      "file_id": "qwen3-tts-codec-codec"
+      "file_id": "qwen3-tts-codec-codec",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "macos",
@@ -5473,7 +5425,8 @@
       "unit_id": "qwen3-tts-codec",
       "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
       "variant": "codec",
-      "file_id": "qwen3-tts-codec-codec"
+      "file_id": "qwen3-tts-codec-codec",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5483,7 +5436,8 @@
       "unit_id": "qwen3-tts-vulkan",
       "release_id": "engine-0.2.2",
       "variant": "vulkan",
-      "file_id": "qwen3-tts-vulkan-windows"
+      "file_id": "qwen3-tts-vulkan-windows",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -5493,7 +5447,8 @@
       "unit_id": "qwen3-tts-vulkan",
       "release_id": "engine-0.2.2",
       "variant": "vulkan",
-      "file_id": "qwen3-tts-vulkan-linux"
+      "file_id": "qwen3-tts-vulkan-linux",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5503,7 +5458,8 @@
       "unit_id": "qwen3-tts",
       "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
       "variant": "q4_k_m",
-      "file_id": "qwen3-tts-base"
+      "file_id": "qwen3-tts-base",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5513,7 +5469,8 @@
       "unit_id": "qwen3-tts-customvoice",
       "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
       "variant": "q4_k_m",
-      "file_id": "qwen3-tts-customvoice-customvoice"
+      "file_id": "qwen3-tts-customvoice-customvoice",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5523,7 +5480,8 @@
       "unit_id": "qwen3-tts-design",
       "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
       "variant": "q4_k_m",
-      "file_id": "qwen3-tts-design-voicedesign"
+      "file_id": "qwen3-tts-design-voicedesign",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5533,7 +5491,8 @@
       "unit_id": "qwen3-tts-q8_0",
       "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
       "variant": "q8_0",
-      "file_id": "qwen3-tts-q8_0-base"
+      "file_id": "qwen3-tts-q8_0-base",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5543,7 +5502,8 @@
       "unit_id": "qwen3-tts-customvoice-q8_0",
       "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
       "variant": "q8_0",
-      "file_id": "qwen3-tts-customvoice-q8_0-customvoice"
+      "file_id": "qwen3-tts-customvoice-q8_0-customvoice",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5553,7 +5513,8 @@
       "unit_id": "qwen3-tts-design-q8_0",
       "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
       "variant": "q8_0",
-      "file_id": "qwen3-tts-design-q8_0-voicedesign"
+      "file_id": "qwen3-tts-design-q8_0-voicedesign",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5563,7 +5524,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-license"
+      "file_id": "supertonic3-license",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5573,7 +5535,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-duration"
+      "file_id": "supertonic3-duration",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5583,7 +5546,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-encoder"
+      "file_id": "supertonic3-encoder",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5593,7 +5557,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-config"
+      "file_id": "supertonic3-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5603,7 +5568,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-unicode"
+      "file_id": "supertonic3-unicode",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5613,7 +5579,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-estimator"
+      "file_id": "supertonic3-estimator",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5623,7 +5590,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-vocoder"
+      "file_id": "supertonic3-vocoder",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5633,7 +5601,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-f1"
+      "file_id": "supertonic3-f1",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5643,7 +5612,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-f2"
+      "file_id": "supertonic3-f2",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5653,7 +5623,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-f3"
+      "file_id": "supertonic3-f3",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5663,7 +5634,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-f4"
+      "file_id": "supertonic3-f4",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5673,7 +5645,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-f5"
+      "file_id": "supertonic3-f5",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5683,7 +5656,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-m1"
+      "file_id": "supertonic3-m1",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5693,7 +5667,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-m2"
+      "file_id": "supertonic3-m2",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5703,7 +5678,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-m3"
+      "file_id": "supertonic3-m3",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5713,7 +5689,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-m4"
+      "file_id": "supertonic3-m4",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5723,7 +5700,8 @@
       "unit_id": "supertonic3",
       "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
       "variant": "int8",
-      "file_id": "supertonic3-m5"
+      "file_id": "supertonic3-m5",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5733,7 +5711,8 @@
       "unit_id": "ruaccent",
       "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
       "variant": "tiny2",
-      "file_id": "ruaccent-accents"
+      "file_id": "ruaccent-accents",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5743,7 +5722,8 @@
       "unit_id": "ruaccent",
       "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
       "variant": "tiny2",
-      "file_id": "ruaccent-omographs"
+      "file_id": "ruaccent-omographs",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5753,7 +5733,8 @@
       "unit_id": "ruaccent",
       "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
       "variant": "tiny2",
-      "file_id": "ruaccent-yo-homographs"
+      "file_id": "ruaccent-yo-homographs",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5763,7 +5744,8 @@
       "unit_id": "ruaccent",
       "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
       "variant": "tiny2",
-      "file_id": "ruaccent-yo-words"
+      "file_id": "ruaccent-yo-words",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5773,7 +5755,8 @@
       "unit_id": "ruaccent",
       "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
       "variant": "tiny2",
-      "file_id": "ruaccent-config"
+      "file_id": "ruaccent-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5783,7 +5766,8 @@
       "unit_id": "ruaccent",
       "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
       "variant": "tiny2",
-      "file_id": "ruaccent-accent"
+      "file_id": "ruaccent-accent",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5793,7 +5777,8 @@
       "unit_id": "ruaccent",
       "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
       "variant": "tiny2",
-      "file_id": "ruaccent-vocab"
+      "file_id": "ruaccent-vocab",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5803,7 +5788,8 @@
       "unit_id": "ruaccent",
       "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
       "variant": "tiny2",
-      "file_id": "ruaccent-tiny-model"
+      "file_id": "ruaccent-tiny-model",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5813,7 +5799,8 @@
       "unit_id": "ruaccent",
       "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
       "variant": "tiny2",
-      "file_id": "ruaccent-tiny-tokenizer"
+      "file_id": "ruaccent-tiny-tokenizer",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5823,7 +5810,8 @@
       "unit_id": "ruaccent-omograph-big",
       "release_id": "d5c4eb6864d55cfc24ae45530eb4ef96843efb2b",
       "variant": "big-poetry",
-      "file_id": "ruaccent-omograph-big-big-model"
+      "file_id": "ruaccent-omograph-big-big-model",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -5833,7 +5821,8 @@
       "unit_id": "ruaccent-omograph-big",
       "release_id": "d5c4eb6864d55cfc24ae45530eb4ef96843efb2b",
       "variant": "big-poetry",
-      "file_id": "ruaccent-omograph-big-big-tokenizer"
+      "file_id": "ruaccent-omograph-big-big-tokenizer",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5843,7 +5832,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-gitattributes"
+      "file_id": "drama3-gitattributes",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5853,7 +5843,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-license"
+      "file_id": "drama3-license",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5863,7 +5854,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-notice"
+      "file_id": "drama3-notice",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5873,7 +5865,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-readme"
+      "file_id": "drama3-readme",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5883,7 +5876,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-codec"
+      "file_id": "drama3-codec",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5893,7 +5887,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-drama"
+      "file_id": "drama3-drama",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5903,7 +5898,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-globals"
+      "file_id": "drama3-globals",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5913,7 +5909,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer00"
+      "file_id": "drama3-layer00",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5923,7 +5920,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer01"
+      "file_id": "drama3-layer01",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5933,7 +5931,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer02"
+      "file_id": "drama3-layer02",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5943,7 +5942,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer03"
+      "file_id": "drama3-layer03",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5953,7 +5953,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer04"
+      "file_id": "drama3-layer04",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5963,7 +5964,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer05"
+      "file_id": "drama3-layer05",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5973,7 +5975,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer06"
+      "file_id": "drama3-layer06",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5983,7 +5986,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer07"
+      "file_id": "drama3-layer07",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -5993,7 +5997,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer08"
+      "file_id": "drama3-layer08",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6003,7 +6008,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer09"
+      "file_id": "drama3-layer09",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6013,7 +6019,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer10"
+      "file_id": "drama3-layer10",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6023,7 +6030,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer11"
+      "file_id": "drama3-layer11",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6033,7 +6041,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer12"
+      "file_id": "drama3-layer12",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6043,7 +6052,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer13"
+      "file_id": "drama3-layer13",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6053,7 +6063,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer14"
+      "file_id": "drama3-layer14",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6063,7 +6074,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer15"
+      "file_id": "drama3-layer15",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6073,7 +6085,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer16"
+      "file_id": "drama3-layer16",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6083,7 +6096,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer17"
+      "file_id": "drama3-layer17",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6093,7 +6107,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer18"
+      "file_id": "drama3-layer18",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6103,7 +6118,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer19"
+      "file_id": "drama3-layer19",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6113,7 +6129,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer20"
+      "file_id": "drama3-layer20",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6123,7 +6140,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer21"
+      "file_id": "drama3-layer21",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6133,7 +6151,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer22"
+      "file_id": "drama3-layer22",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6143,7 +6162,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer23"
+      "file_id": "drama3-layer23",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6153,7 +6173,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer24"
+      "file_id": "drama3-layer24",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6163,7 +6184,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer25"
+      "file_id": "drama3-layer25",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6173,7 +6195,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer26"
+      "file_id": "drama3-layer26",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6183,7 +6206,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer27"
+      "file_id": "drama3-layer27",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6193,7 +6217,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer28"
+      "file_id": "drama3-layer28",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6203,7 +6228,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer29"
+      "file_id": "drama3-layer29",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6213,7 +6239,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer30"
+      "file_id": "drama3-layer30",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6223,7 +6250,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer31"
+      "file_id": "drama3-layer31",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6233,7 +6261,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer32"
+      "file_id": "drama3-layer32",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6243,7 +6272,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer33"
+      "file_id": "drama3-layer33",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6253,7 +6283,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer34"
+      "file_id": "drama3-layer34",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6263,7 +6294,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer35"
+      "file_id": "drama3-layer35",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6273,7 +6305,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer36"
+      "file_id": "drama3-layer36",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6283,7 +6316,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer37"
+      "file_id": "drama3-layer37",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6293,7 +6327,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer38"
+      "file_id": "drama3-layer38",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6303,7 +6338,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer39"
+      "file_id": "drama3-layer39",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6313,7 +6349,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-tokenizer"
+      "file_id": "drama3-tokenizer",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6323,7 +6360,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-tower"
+      "file_id": "drama3-tower",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6333,7 +6371,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-gitattributes"
+      "file_id": "drama3-gitattributes",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6343,7 +6382,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-license"
+      "file_id": "drama3-license",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6353,7 +6393,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-notice"
+      "file_id": "drama3-notice",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6363,7 +6404,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-readme"
+      "file_id": "drama3-readme",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6373,7 +6415,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-codec"
+      "file_id": "drama3-codec",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6383,7 +6426,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-drama"
+      "file_id": "drama3-drama",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6393,7 +6437,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-globals"
+      "file_id": "drama3-globals",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6403,7 +6448,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer00"
+      "file_id": "drama3-layer00",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6413,7 +6459,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer01"
+      "file_id": "drama3-layer01",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6423,7 +6470,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer02"
+      "file_id": "drama3-layer02",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6433,7 +6481,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer03"
+      "file_id": "drama3-layer03",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6443,7 +6492,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer04"
+      "file_id": "drama3-layer04",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6453,7 +6503,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer05"
+      "file_id": "drama3-layer05",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6463,7 +6514,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer06"
+      "file_id": "drama3-layer06",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6473,7 +6525,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer07"
+      "file_id": "drama3-layer07",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6483,7 +6536,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer08"
+      "file_id": "drama3-layer08",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6493,7 +6547,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer09"
+      "file_id": "drama3-layer09",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6503,7 +6558,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer10"
+      "file_id": "drama3-layer10",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6513,7 +6569,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer11"
+      "file_id": "drama3-layer11",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6523,7 +6580,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer12"
+      "file_id": "drama3-layer12",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6533,7 +6591,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer13"
+      "file_id": "drama3-layer13",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6543,7 +6602,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer14"
+      "file_id": "drama3-layer14",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6553,7 +6613,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer15"
+      "file_id": "drama3-layer15",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6563,7 +6624,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer16"
+      "file_id": "drama3-layer16",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6573,7 +6635,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer17"
+      "file_id": "drama3-layer17",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6583,7 +6646,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer18"
+      "file_id": "drama3-layer18",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6593,7 +6657,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer19"
+      "file_id": "drama3-layer19",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6603,7 +6668,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer20"
+      "file_id": "drama3-layer20",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6613,7 +6679,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer21"
+      "file_id": "drama3-layer21",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6623,7 +6690,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer22"
+      "file_id": "drama3-layer22",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6633,7 +6701,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer23"
+      "file_id": "drama3-layer23",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6643,7 +6712,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer24"
+      "file_id": "drama3-layer24",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6653,7 +6723,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer25"
+      "file_id": "drama3-layer25",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6663,7 +6734,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer26"
+      "file_id": "drama3-layer26",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6673,7 +6745,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer27"
+      "file_id": "drama3-layer27",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6683,7 +6756,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer28"
+      "file_id": "drama3-layer28",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6693,7 +6767,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer29"
+      "file_id": "drama3-layer29",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6703,7 +6778,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer30"
+      "file_id": "drama3-layer30",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6713,7 +6789,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer31"
+      "file_id": "drama3-layer31",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6723,7 +6800,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer32"
+      "file_id": "drama3-layer32",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6733,7 +6811,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer33"
+      "file_id": "drama3-layer33",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6743,7 +6822,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer34"
+      "file_id": "drama3-layer34",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6753,7 +6833,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer35"
+      "file_id": "drama3-layer35",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6763,7 +6844,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer36"
+      "file_id": "drama3-layer36",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6773,7 +6855,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer37"
+      "file_id": "drama3-layer37",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6783,7 +6866,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer38"
+      "file_id": "drama3-layer38",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6793,7 +6877,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-layer39"
+      "file_id": "drama3-layer39",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6803,7 +6888,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-tokenizer"
+      "file_id": "drama3-tokenizer",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6813,7 +6899,8 @@
       "unit_id": "drama3",
       "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
       "variant": "q4",
-      "file_id": "drama3-tower"
+      "file_id": "drama3-tower",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "windows",
@@ -6823,7 +6910,8 @@
       "unit_id": "drama-engine",
       "release_id": "engine-0.1.3",
       "variant": "cuda133",
-      "file_id": "drama-engine-windows"
+      "file_id": "drama-engine-windows",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "linux",
@@ -6833,377 +6921,49 @@
       "unit_id": "drama-engine",
       "release_id": "engine-0.1.3",
       "variant": "cuda133",
-      "file_id": "drama-engine-linux"
-    },
-    {
-      "platform": "windows",
-      "id": "voxcpm2-training-q8",
-      "dest_rel": "models/voxcpm2-training-q8/VoxCPM2-Q8_0.gguf",
-      "alias": "voxcpm2-training-q8@windows",
-      "unit_id": "voxcpm2-training-q8",
-      "release_id": "c4e9349121809f40e16d9d1a7e254eff5aa7b2b5",
-      "variant": "q8_0",
-      "file_id": "voxcpm2-training-q8-weights"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-dictionary",
-      "dest_rel": "models/ruaccent2/dictionary/accents.json.gz",
-      "alias": "ruaccent2-dictionary",
-      "unit_id": "ruaccent2-dictionary",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "dictionary",
-      "file_id": "ruaccent2-dictionary-accents"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-large",
-      "dest_rel": "models/ruaccent2/homograph_large/cands.json",
-      "alias": "ruaccent2-large",
-      "unit_id": "ruaccent2-large-cands",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "large-cands",
-      "file_id": "ruaccent2-large-cands"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-large",
-      "dest_rel": "models/ruaccent2/homograph_large/ctx_multi.onnx",
-      "alias": "ruaccent2-large",
-      "unit_id": "ruaccent2-large",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "large",
-      "file_id": "ruaccent2-large-ctx-multi"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-large",
-      "dest_rel": "models/ruaccent2/homograph_large/majority.json",
-      "alias": "ruaccent2-large",
-      "unit_id": "ruaccent2-large-majority",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "large-majority",
-      "file_id": "ruaccent2-large-majority"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-large",
-      "dest_rel": "models/ruaccent2/homograph_large/meta.json",
-      "alias": "ruaccent2-large",
-      "unit_id": "ruaccent2-large-meta",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "large-meta",
-      "file_id": "ruaccent2-large-meta"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-large",
-      "dest_rel": "models/ruaccent2/homograph_large/morph_pick.json.gz",
-      "alias": "ruaccent2-large",
-      "unit_id": "ruaccent2-large-morph-pick",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "large-morph-pick",
-      "file_id": "ruaccent2-large-morph-pick"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-large",
-      "dest_rel": "models/ruaccent2/homograph_large/morphdict.json.gz",
-      "alias": "ruaccent2-large",
-      "unit_id": "ruaccent2-large-morphdict",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "large-morphdict",
-      "file_id": "ruaccent2-large-morphdict"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-large",
-      "dest_rel": "models/ruaccent2/homograph_large/tokenizer/tokenizer_config.json",
-      "alias": "ruaccent2-large",
-      "unit_id": "ruaccent2-large-tokenizer-config",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "large-tokenizer-config",
-      "file_id": "ruaccent2-large-tokenizer-config"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-large",
-      "dest_rel": "models/ruaccent2/homograph_large/tokenizer/tokenizer.json",
-      "alias": "ruaccent2-large",
-      "unit_id": "ruaccent2-large-tokenizer",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "large-tokenizer",
-      "file_id": "ruaccent2-large-tokenizer"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-large",
-      "dest_rel": "models/ruaccent2/homograph_large/var_table.npy",
-      "alias": "ruaccent2-large",
-      "unit_id": "ruaccent2-large-var-table",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "large-var-table",
-      "file_id": "ruaccent2-large-var-table"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-large",
-      "dest_rel": "models/ruaccent2/homograph_large/variants.json",
-      "alias": "ruaccent2-large",
-      "unit_id": "ruaccent2-large-variants",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "large-variants",
-      "file_id": "ruaccent2-large-variants"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-medium",
-      "dest_rel": "models/ruaccent2/homograph_medium/cands.json",
-      "alias": "ruaccent2-medium",
-      "unit_id": "ruaccent2-medium-cands",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "medium-cands",
-      "file_id": "ruaccent2-medium-cands"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-medium",
-      "dest_rel": "models/ruaccent2/homograph_medium/ctx_multi.onnx",
-      "alias": "ruaccent2-medium",
-      "unit_id": "ruaccent2-medium",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "medium",
-      "file_id": "ruaccent2-medium-ctx-multi"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-medium",
-      "dest_rel": "models/ruaccent2/homograph_medium/majority.json",
-      "alias": "ruaccent2-medium",
-      "unit_id": "ruaccent2-medium-majority",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "medium-majority",
-      "file_id": "ruaccent2-medium-majority"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-medium",
-      "dest_rel": "models/ruaccent2/homograph_medium/meta.json",
-      "alias": "ruaccent2-medium",
-      "unit_id": "ruaccent2-medium-meta",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "medium-meta",
-      "file_id": "ruaccent2-medium-meta"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-medium",
-      "dest_rel": "models/ruaccent2/homograph_medium/morph_pick.json.gz",
-      "alias": "ruaccent2-medium",
-      "unit_id": "ruaccent2-medium-morph-pick",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "medium-morph-pick",
-      "file_id": "ruaccent2-medium-morph-pick"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-medium",
-      "dest_rel": "models/ruaccent2/homograph_medium/morphdict.json.gz",
-      "alias": "ruaccent2-medium",
-      "unit_id": "ruaccent2-medium-morphdict",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "medium-morphdict",
-      "file_id": "ruaccent2-medium-morphdict"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-medium",
-      "dest_rel": "models/ruaccent2/homograph_medium/tokenizer/tokenizer_config.json",
-      "alias": "ruaccent2-medium",
-      "unit_id": "ruaccent2-medium-tokenizer-config",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "medium-tokenizer-config",
-      "file_id": "ruaccent2-medium-tokenizer-config"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-medium",
-      "dest_rel": "models/ruaccent2/homograph_medium/tokenizer/tokenizer.json",
-      "alias": "ruaccent2-medium",
-      "unit_id": "ruaccent2-medium-tokenizer",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "medium-tokenizer",
-      "file_id": "ruaccent2-medium-tokenizer"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-medium",
-      "dest_rel": "models/ruaccent2/homograph_medium/var_table.npy",
-      "alias": "ruaccent2-medium",
-      "unit_id": "ruaccent2-medium-var-table",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "medium-var-table",
-      "file_id": "ruaccent2-medium-var-table"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-medium",
-      "dest_rel": "models/ruaccent2/homograph_medium/variants.json",
-      "alias": "ruaccent2-medium",
-      "unit_id": "ruaccent2-medium-variants",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "medium-variants",
-      "file_id": "ruaccent2-medium-variants"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-small",
-      "dest_rel": "models/ruaccent2/homograph_small/cands.json",
-      "alias": "ruaccent2-small",
-      "unit_id": "ruaccent2-small-cands",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "small-cands",
-      "file_id": "ruaccent2-small-cands"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-small",
-      "dest_rel": "models/ruaccent2/homograph_small/ctx_multi.onnx",
-      "alias": "ruaccent2-small",
-      "unit_id": "ruaccent2-small",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "small",
-      "file_id": "ruaccent2-small-ctx-multi"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-small",
-      "dest_rel": "models/ruaccent2/homograph_small/majority.json",
-      "alias": "ruaccent2-small",
-      "unit_id": "ruaccent2-small-majority",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "small-majority",
-      "file_id": "ruaccent2-small-majority"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-small",
-      "dest_rel": "models/ruaccent2/homograph_small/meta.json",
-      "alias": "ruaccent2-small",
-      "unit_id": "ruaccent2-small-meta",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "small-meta",
-      "file_id": "ruaccent2-small-meta"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-small",
-      "dest_rel": "models/ruaccent2/homograph_small/morph_pick.json.gz",
-      "alias": "ruaccent2-small",
-      "unit_id": "ruaccent2-small-morph-pick",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "small-morph-pick",
-      "file_id": "ruaccent2-small-morph-pick"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-small",
-      "dest_rel": "models/ruaccent2/homograph_small/morphdict.json.gz",
-      "alias": "ruaccent2-small",
-      "unit_id": "ruaccent2-small-morphdict",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "small-morphdict",
-      "file_id": "ruaccent2-small-morphdict"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-small",
-      "dest_rel": "models/ruaccent2/homograph_small/tokenizer/tokenizer_config.json",
-      "alias": "ruaccent2-small",
-      "unit_id": "ruaccent2-small-tokenizer-config",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "small-tokenizer-config",
-      "file_id": "ruaccent2-small-tokenizer-config"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-small",
-      "dest_rel": "models/ruaccent2/homograph_small/tokenizer/tokenizer.json",
-      "alias": "ruaccent2-small",
-      "unit_id": "ruaccent2-small-tokenizer",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "small-tokenizer",
-      "file_id": "ruaccent2-small-tokenizer"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-small",
-      "dest_rel": "models/ruaccent2/homograph_small/var_table.npy",
-      "alias": "ruaccent2-small",
-      "unit_id": "ruaccent2-small-var-table",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "small-var-table",
-      "file_id": "ruaccent2-small-var-table"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-small",
-      "dest_rel": "models/ruaccent2/homograph_small/variants.json",
-      "alias": "ruaccent2-small",
-      "unit_id": "ruaccent2-small-variants",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "small-variants",
-      "file_id": "ruaccent2-small-variants"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-stress-big",
-      "dest_rel": "models/ruaccent2/stress_big/meta.json",
-      "alias": "ruaccent2-stress-big",
-      "unit_id": "ruaccent2-stress-big-meta",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "stress-big-meta",
-      "file_id": "ruaccent2-stress-big-meta"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-stress-big",
-      "dest_rel": "models/ruaccent2/stress_big/model.onnx",
-      "alias": "ruaccent2-stress-big",
-      "unit_id": "ruaccent2-stress-big",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "stress-big",
-      "file_id": "ruaccent2-stress-big-model"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-patch",
-      "dest_rel": "models/ruaccent2/stress_patch.json.gz",
-      "alias": "ruaccent2-patch",
-      "unit_id": "ruaccent2-patch",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "patch",
-      "file_id": "ruaccent2-patch-stress-patch"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-stress-small",
-      "dest_rel": "models/ruaccent2/stress_small/meta.json",
-      "alias": "ruaccent2-stress-small",
-      "unit_id": "ruaccent2-stress-small-meta",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "stress-small-meta",
-      "file_id": "ruaccent2-stress-small-meta"
-    },
-    {
-      "platform": "all",
-      "id": "ruaccent2-stress-small",
-      "dest_rel": "models/ruaccent2/stress_small/model.onnx",
-      "alias": "ruaccent2-stress-small",
-      "unit_id": "ruaccent2-stress-small",
-      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
-      "variant": "stress-small",
-      "file_id": "ruaccent2-stress-small-model"
+      "file_id": "drama-engine-linux",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     }
+  ],
+  "extensions": [
+    "mat-tts-v3",
+    "mat-tts-v3-campplus",
+    "ruaccent2-dictionary",
+    "ruaccent2-large",
+    "ruaccent2-large-cands",
+    "ruaccent2-large-majority",
+    "ruaccent2-large-meta",
+    "ruaccent2-large-morph-pick",
+    "ruaccent2-large-morphdict",
+    "ruaccent2-large-tokenizer",
+    "ruaccent2-large-tokenizer-config",
+    "ruaccent2-large-var-table",
+    "ruaccent2-large-variants",
+    "ruaccent2-medium",
+    "ruaccent2-medium-cands",
+    "ruaccent2-medium-majority",
+    "ruaccent2-medium-meta",
+    "ruaccent2-medium-morph-pick",
+    "ruaccent2-medium-morphdict",
+    "ruaccent2-medium-tokenizer",
+    "ruaccent2-medium-tokenizer-config",
+    "ruaccent2-medium-var-table",
+    "ruaccent2-medium-variants",
+    "ruaccent2-patch",
+    "ruaccent2-small",
+    "ruaccent2-small-cands",
+    "ruaccent2-small-majority",
+    "ruaccent2-small-meta",
+    "ruaccent2-small-morph-pick",
+    "ruaccent2-small-morphdict",
+    "ruaccent2-small-tokenizer",
+    "ruaccent2-small-tokenizer-config",
+    "ruaccent2-small-var-table",
+    "ruaccent2-small-variants",
+    "ruaccent2-stress-big",
+    "ruaccent2-stress-big-meta",
+    "ruaccent2-stress-small",
+    "ruaccent2-stress-small-meta",
+    "voxcpm2-training-q8"
   ]
 }

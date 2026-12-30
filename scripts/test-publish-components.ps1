@@ -18,6 +18,37 @@ function Get-TestHash($Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Test-PublicationArchive($Mode, [string[]]$Declared, [string[]]$Names, $Reason='', $Fault='') {
+    $path = Join-Path $sandbox 'source.zip'
+    $stream = [IO.File]::Create($path)
+    $zip = [IO.Compression.ZipArchive]::new($stream,'Create')
+    try {
+        foreach ($name in $Names) {
+            $entry = $zip.CreateEntry($name)
+            if ($name -eq 'LICENSE' -and $Fault -eq 'link') { $entry.ExternalAttributes = -1610612736 }
+            if ($name -eq 'LICENSE' -and $Fault -eq 'reparse') { $entry.ExternalAttributes = 1024 }
+            if ($name.EndsWith('/')) { continue }
+            $payload = [Text.Encoding]::UTF8.GetBytes($name.Replace('\','/').Split('/')[-1])
+            $part = $entry.Open()
+            try { $part.Write($payload,0,$payload.Length) } finally { $part.Dispose() }
+        }
+    } finally { $zip.Dispose(); $stream.Dispose() }
+    $file = @{extract=$Mode;bytes=[IO.FileInfo]::new($path).Length;sha256=Get-TestHash $path;contents=@()}
+    foreach ($member in $Declared) {
+        $payload = [Text.Encoding]::UTF8.GetBytes($member.Split('/')[-1])
+        $file.contents += @{path=$member;bytes=$payload.Length;sha256=Get-PublicationHash ([IO.MemoryStream]::new($payload))}
+    }
+    if ($Fault -eq 'archive') { $file.sha256 = '0'*64 }
+    if ($Fault -eq 'member') { $file.contents[0].sha256 = '0'*64 }
+    if ($Fault -eq 'size') { $file.contents[0].bytes++ }
+    try { Assert-PublicationZip $file $path }
+    catch {
+        if (!$Reason -or $_.Exception.Message -cne $Reason) { throw }
+        return
+    }
+    if ($Reason) { throw "accepted $Mode archive: expected $Reason" }
+}
+
 function Set-TestInputs([string]$Scenario) {
     $sample = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($fixture))
     $audit = @{
@@ -147,6 +178,41 @@ function Assert-Refusal($Fault,$Reason,[uint64]$Number=9) {
 [void][IO.Directory]::CreateDirectory($sandbox)
 try {
     foreach ($folder in $destination,$providersDir,$artifacts) { [void][IO.Directory]::CreateDirectory($folder) }
+    $dll = 'cudart64_13.dll'
+    $wheel = @('nvidia/',"nvidia/cu13/bin/x86_64/$dll",'LICENSE','include/cuda.h','cuda.dist-info/RECORD',"lib/STUBS/$dll")
+    Test-PublicationArchive libs $dll $wheel
+    Test-PublicationArchive libs "nvidia/cu13/bin/x86_64/$dll" $wheel
+    Test-PublicationArchive libs "nvidia/cu13/bin/x86_64/$dll" "other/$dll" unexpected_member
+    Test-PublicationArchive libs 'cufft64_12.dll' 'libcufft-windows-x86_64-12.4.0.43-archive\bin\x64\cufft64_12.dll'
+    $linux = 'nvidia/cu13/lib/libcurand.so.10'
+    Test-PublicationArchive libs 'libcurand.so.10' @($linux,'lib/stubs/other.so','README')
+    Test-PublicationArchive libs 'libcurand.so.10' @($linux,'lib/other.so') unexpected_member
+    Test-PublicationArchive libs $dll "stubs/$dll" missing_member
+    Test-PublicationArchive libs $dll ($wheel + 'extra.DLL') unexpected_member
+    Test-PublicationArchive libs $dll ($wheel + "other/$dll") unexpected_member
+    Test-PublicationArchive libs $dll ($wheel + 'license') duplicate_entry
+    Test-PublicationArchive libs $dll ($wheel + 'include\cuda.h') duplicate_entry
+    Test-PublicationArchive libs $dll ($wheel + 'include') path_conflict
+    Test-PublicationArchive libs $dll ($wheel + 'LICENSE/file') path_conflict
+    foreach ($unsafe in '../note','lib\..\note','/note','C:\note','note:stream','lib//note','NUL.txt') {
+        Test-PublicationArchive libs $dll ($wheel + $unsafe) unsafe_entry
+    }
+    Test-PublicationArchive libs $dll $wheel unexpected_member link
+    Test-PublicationArchive libs $dll $wheel unsafe_entry reparse
+    Test-PublicationArchive libs $dll $wheel archive_pin_mismatch archive
+    Test-PublicationArchive libs $dll $wheel member_mismatch member
+    Test-PublicationArchive libs $dll $wheel member_mismatch size
+    Test-PublicationArchive flat @('server.exe','core.dll') @('release/server.exe','release/core.dll')
+    Test-PublicationArchive flat 'release/server.exe' 'release/server.exe'
+    Test-PublicationArchive flat 'release/server.exe' 'other/server.exe' unexpected_member
+    Test-PublicationArchive flat 'server.exe' @('release/server.exe','README') unexpected_member
+    Test-PublicationArchive flat 'server.exe' @('a/server.exe','b/server.exe') unexpected_member
+    Test-PublicationArchive tree 'lib/core.dll' @('lib/','lib/core.dll')
+    Test-PublicationArchive tree 'lib/core.dll' 'other/core.dll' unexpected_member
+    $tools = @('video/ffmpeg.exe','probe/ffprobe.exe')
+    Test-PublicationArchive pick $tools ($tools + 'bin/ffplay.exe')
+    Test-PublicationArchive pick $tools ($tools + 'bin/ffmpeg.exe') unexpected_member
+    Write-Output '[OK] local Libs, Flat, Tree and Pick archives'
     Set-TestPair $active 1
     Set-TestInputs 'valid'
     if ((Invoke-ComponentPublication $destination $settings $mock 7) -ne 7 -or

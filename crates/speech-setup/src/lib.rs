@@ -424,7 +424,7 @@ mod platform {
 }
 
 /// Linux x86-64: tar-сборки GitHub, PyPI-колёса manylinux, redist NVIDIA linux-x86_64. Библиотеки CUDA ищутся
-/// через LD_LIBRARY_PATH, который ставит `ensure_library_path` на старте студии.
+/// через LD_LIBRARY_PATH, который ставит `prepare_service` перед запуском сервера на старте студии.
 #[cfg(target_os = "linux")]
 mod platform {
     use super::{Extract, FileSpec, Marker, Parts};

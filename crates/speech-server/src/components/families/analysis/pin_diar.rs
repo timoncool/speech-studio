@@ -21,7 +21,9 @@ impl Registry {
         ensure!(unit.release_id == RELEASE, "pin_unverified");
         ensure!(unit.build.needs.is_empty(), "diar_unexpected_dependency");
         // The scoped resolver checks layout but both generations use the same filenames.
-        let source: serde_json::Value = serde_json::from_str(SOURCE)?;
+        static SOURCE_PINS: std::sync::OnceLock<Result<serde_json::Value, serde_json::Error>> = std::sync::OnceLock::new();
+        let source = SOURCE_PINS.get_or_init(|| serde_json::from_str(SOURCE)).as_ref()
+            .map_err(|e| anyhow::anyhow!("invalid Sortformer proofs: {e}"))?;
         let proofs = source["proofs"].as_array().context("missing_proof")?;
         for (role, id) in [("license", "sortformer-license"), ("weights", "sortformer-weights")] {
             ensure!(unit.build.roles.iter().any(|r| r.role == role && r.file_id == id), "layout_denied");
@@ -44,6 +46,7 @@ mod tests {
         let mut doc: Value = serde_json::from_str(SOURCE).unwrap();
         doc.as_object_mut().unwrap().remove("proofs");
         doc.as_object_mut().unwrap().remove("bindings");
+        doc.as_object_mut().unwrap().remove("extensions");
         doc["units"].as_array_mut().unwrap().retain(|unit| unit["unit_id"] == "sortformer");
         doc["files"].as_array_mut().unwrap().retain(|file| file["file_id"].as_str().unwrap().starts_with("sortformer-"));
         doc

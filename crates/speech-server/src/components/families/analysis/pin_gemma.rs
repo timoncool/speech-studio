@@ -5,6 +5,23 @@ use speech_setup::package_catalogue as pkg;
 
 const SOURCE: &str = include_str!("../../../../../../distribution/components-src/analysis.json");
 const RELEASE: &str = "2b318d6ebebf093f50ca4376e858325f10703358";
+const UNSLOTH_RELEASE: &str = "d997c805aafe035a8024f961c6e1afd6b30d79a5";
+
+#[derive(serde::Deserialize)]
+struct Proof<'a> {
+    file_id: &'a str,
+    marker: Option<&'a str>,
+    bytes: u64,
+    sha256: &'a str,
+}
+
+#[derive(serde::Deserialize)]
+struct Source<'a> {
+    #[serde(borrow)]
+    proofs: Vec<Proof<'a>>,
+}
+
+static PINS: std::sync::OnceLock<Result<Source<'static>, serde_json::Error>> = std::sync::OnceLock::new();
 
 pub(super) fn register(registry: &mut Registry) {
     for model in GEMMA {
@@ -17,35 +34,42 @@ pub(super) fn register(registry: &mut Registry) {
 
 impl Registry {
     pub(in crate::components) fn check_gemma(&self, plan: &pkg::Plan<'_>) -> Result<()> {
-        if !plan.units.iter().any(|unit| matches!(unit.unit_id, "gemma" | "gemma-mmproj")) {
-            return Ok(());
-        }
-        let model = GEMMA.iter().find(|model| model.unit == "gemma").context("missing_pin")?;
-        // FileRule checks layout, not identity. Only the compiled proofs are local policy.
-        let source: serde_json::Value = serde_json::from_str(SOURCE)?;
-        let proofs = source["proofs"].as_array().context("missing_proof")?;
         for unit in &plan.units {
-            let (role, path) = if unit.unit_id == model.unit {
-                ensure!(matches!(unit.build.needs.as_slice(), [need]
-                    if need.unit_id == model.projector && need.release_id == RELEASE
-                        && need.abi == model.abi && !need.optional), "gemma_pair_required");
-                ("weights", model.weights)
-            } else if unit.unit_id == model.projector {
-                ensure!(unit.build.needs.is_empty(), "gemma_unexpected_dependency");
-                ("mmproj", model.mmproj)
-            } else {
-                continue;
+            let Some(model) = GEMMA.iter().find(|m| unit.unit_id == m.unit || unit.unit_id == m.projector)
+                else { continue };
+            let (release, optional) = match model.quant {
+                "q4_0" => (RELEASE, false),
+                "q5_0" | "q6_k" | "q8_0" => (UNSLOTH_RELEASE, true),
+                _ => anyhow::bail!("pin_unverified"),
             };
-            ensure!(unit.release_id == RELEASE && unit.abi == model.abi
+            let (protocol, role, path) = if unit.unit_id == model.unit {
+                // Resolution removes unrequested optional edges from text-only plans.
+                let paired = plan.units.iter().any(|other| other.unit_id == model.projector);
+                if paired || !optional {
+                    ensure!(paired && matches!(unit.build.needs.as_slice(), [need]
+                        if need.unit_id == model.projector && need.release_id == release
+                            && need.abi == model.abi && need.optional == optional), "gemma_pair_required");
+                } else {
+                    ensure!(unit.build.needs.is_empty(), "gemma_pair_required");
+                }
+                ("gemma4-12b", "weights", model.weights)
+            } else {
+                ensure!(unit.build.needs.is_empty(), "gemma_unexpected_dependency");
+                ("gemma4-12b-mmproj", "mmproj", model.mmproj)
+            };
+            ensure!(unit.kind == pkg::Kind::Model && unit.family == "analysis" && unit.protocol == protocol
+                && unit.release_id == release && unit.abi == model.abi
                 && unit.build.variant == model.quant, "pin_unverified");
             let [binding] = unit.build.roles.as_slice() else { anyhow::bail!("layout_denied") };
             let file = plan.files.iter().find(|f| f.file_id == binding.file_id).context("missing_pin")?;
-            ensure!(file.role == role && file.root == pkg::Root::Models && file.path == path
+            ensure!(binding.role == role && file.role == role && file.root == pkg::Root::Models && file.path == path
                 && file.extract == pkg::Extract::None, "layout_denied");
 
-            let proof = proofs.iter()
-                .find(|proof| proof["marker"] == path).context("missing_proof")?;
-            ensure!(proof["bytes"] == file.bytes && proof["sha256"] == file.sha256, "pin_mismatch");
+            let source = PINS.get_or_init(|| serde_json::from_str(SOURCE)).as_ref()
+                .map_err(|error| anyhow::anyhow!("invalid Gemma proofs: {error}"))?;
+            let proof = source.proofs.iter().find(|proof| proof.marker == Some(path)
+                && proof.file_id == file.file_id).context("missing_proof")?;
+            ensure!(proof.bytes == file.bytes && proof.sha256 == file.sha256, "pin_mismatch");
         }
         Ok(())
     }
@@ -91,11 +115,86 @@ mod tests {
     }
 
     fn check(doc: &Value) -> Result<()> {
+        check_units(doc, &["gemma".into()])
+    }
+
+    fn check_units(doc: &Value, ids: &[String]) -> Result<()> {
         let catalogue = parse(doc);
         let registry = Registry::new(Build::Cpu, catalogue.units());
-        let plan = catalogue.resolve_scoped(&registry.host, &["gemma".into()], &Default::default(),
+        let plan = catalogue.resolve_scoped(&registry.host, ids, &Default::default(),
             |index, unit| registry.accepts(index, unit))?;
         registry.check_gemma(&plan)
+    }
+
+    #[test]
+    fn approved_pairs_allow_text_standalone_projectors_and_mirrors() {
+        let mut doc = document();
+        for model in GEMMA {
+            let ids = [model.unit.to_owned(), model.projector.to_owned()];
+            check_units(&doc, &ids[..1]).unwrap();
+            check_units(&doc, &ids[1..]).unwrap();
+            for file in doc["files"].as_array_mut().unwrap() {
+                if file["path"] == model.weights || file["path"] == model.mmproj {
+                    file["url"] = json!(file["url"].as_str().unwrap().replace("huggingface.co", "hf-mirror.com"));
+                }
+            }
+            check_units(&doc, &ids).unwrap();
+        }
+    }
+
+    #[test]
+    fn unsloth_requires_its_own_edge_even_with_identical_projector_bytes() {
+        for model in &GEMMA[1..] {
+            let peer = GEMMA[1..].iter().find(|peer| peer.quant != model.quant).unwrap();
+            let ids = [model.unit.to_owned(), model.projector.to_owned(), peer.projector.to_owned()];
+            let mut doc = document();
+            check_units(&doc, &ids).unwrap();
+            let index = doc["units"].as_array().unwrap().iter()
+                .position(|unit| unit["unit_id"] == model.unit).unwrap();
+            doc["units"][index]["releases"][0]["builds"][0]["needs"][0]["unit_id"] = json!(peer.projector);
+            assert_eq!(check_units(&doc, &ids).unwrap_err().to_string(), "gemma_pair_required");
+            doc["units"][index]["releases"][0]["builds"][0]["needs"] = json!([]);
+            assert_eq!(check_units(&doc, &ids[..2]).unwrap_err().to_string(), "gemma_pair_required");
+        }
+    }
+
+    #[test]
+    fn unsloth_rejects_partial_replacements_and_unverified_revisions() {
+        for model in &GEMMA[1..] {
+            let ids = [model.unit.to_owned(), model.projector.to_owned()];
+            for (id, path) in [(model.unit, model.weights), (model.projector, model.mmproj)] {
+                for field in ["bytes", "sha256"] {
+                    let mut doc = document();
+                    let file = doc["files"].as_array_mut().unwrap().iter_mut()
+                        .find(|file| file["path"] == path).unwrap();
+                    file[field] = if field == "bytes" {
+                        json!(file["bytes"].as_u64().unwrap() - 1)
+                    } else {
+                        json!("a".repeat(64))
+                    };
+                    if path == model.mmproj && field == "bytes" {
+                        // The same object is shared by the three Unsloth quants. Two
+                        // sizes for the same SHA are rejected before host validation.
+                        assert_eq!(pkg::parse(&serde_json::to_vec(&doc).unwrap()).unwrap_err().code,
+                            "pin_conflict");
+                        // Isolate this pair to exercise the independent host check too.
+                        doc["files"].as_array_mut().unwrap().retain(|f|
+                            f["path"] == model.mmproj || f["path"] == model.weights);
+                        doc["units"].as_array_mut().unwrap().retain(|u|
+                            u["unit_id"] == model.projector || u["unit_id"] == model.unit);
+                    }
+                    assert_eq!(check_units(&doc, &ids).unwrap_err().to_string(), "pin_mismatch");
+                    if id == model.projector {
+                        check_units(&doc, &ids[..1]).unwrap();
+                    }
+                }
+                let mut doc = document();
+                let unit = doc["units"].as_array_mut().unwrap().iter_mut()
+                    .find(|unit| unit["unit_id"] == id).unwrap();
+                unit["releases"][0]["release_id"] = json!("fc034cfff751157913579611efad8462ac1be606");
+                assert_eq!(check_units(&doc, &[id.to_owned()]).unwrap_err().to_string(), "pin_unverified");
+            }
+        }
     }
 
     #[test]

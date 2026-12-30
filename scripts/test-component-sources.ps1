@@ -357,6 +357,8 @@ try {
         bindings=@($tts.bindings | Where-Object file_id -CEQ $fileId)
         units=@($tts.units | Where-Object unit_id -CEQ 'drama3')
     }
+    # This synthetic inventory has a different digest from the legacy release.
+    foreach ($link in $drama.bindings) { [void]$link.Remove('replaces') }
     $pin = $drama.files[0]
     $auditDrama = Get-Fixture $inventoryFile
     $auditDrama.rows = @($auditDrama.rows[0],$auditDrama.rows[1])
@@ -1033,10 +1035,17 @@ try {
     $matrix.counts.platforms.linux = @{rows=1;files=1}
     Write-Fixture $inventoryFile $matrix
     Write-Fixture $toolsFile $declarations
-    Assert-Blocked 'cross_platform_destination_conflict' 'deno@linux'
+    Invoke-Importer -CheckStrict
     $coverage = Get-Fixture $coverageFile
-    Assert-Condition ($coverage.confirmed -eq 2 -and $coverage.blocked -eq 2 -and
-        $coverage.bindings.Count -eq 4) 'cross-platform conflict lost unrelated bindings'
+    Assert-Condition ($coverage.confirmed -eq 4 -and $coverage.blocked -eq 0 -and
+        $coverage.bindings.Count -eq 4) 'two Deno archives should coexist on disjoint platforms'
+    $bad = Get-Fixture $toolsFile
+    $bad.units[-1].releases[0].builds[-1].os = 'windows'
+    $bad.units[-1].releases[0].builds[-1].variant = 'other'
+    Write-Fixture $toolsFile $bad
+    Assert-Rejected { Invoke-Importer } 'destination_conflict'
+    Write-Fixture $toolsFile $declarations
+
 
     $row = Add-FixtureRow 'ffmpeg' 'macos' 'tool' 'aarch64' 'cpu'
     $build = @{variant='pair';os='macos';arch='aarch64';backend='cpu';roles=@()}
@@ -1058,7 +1067,7 @@ try {
     Write-Fixture $toolsFile $declarations
     Assert-Blocked 'split_pick_unsupported' 'ffmpeg@macos'
     $coverage = Get-Fixture $coverageFile
-    Assert-Condition ($coverage.confirmed -eq 1 -and $coverage.blocked -eq 5 -and
+    Assert-Condition ($coverage.confirmed -eq 3 -and $coverage.blocked -eq 3 -and
         $coverage.extensions.Count -eq 2 -and $coverage.accounted -eq 15) 'split Pick coverage'
     Write-Output 'Deno layout, cross-platform conflicts and macOS split Pick: coverage and strict refusal OK'
 

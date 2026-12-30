@@ -184,7 +184,15 @@ mod tests {
                 }
                 for field in ["os", "arch", "backend"] {
                     let mut bad = doc.clone();
-                    bad["units"][2]["releases"][0]["builds"][0][field] = json!("other");
+                    // Unknown operating systems are rejected by parse; an actual
+                    // incompatible OS still reaches the resolver and must fail there.
+                    if field == "os" {
+                        bad["units"][2]["releases"][0]["builds"][0]["os"] = json!("other");
+                        assert!(serde_json::from_value::<speech_setup::package_catalogue::Catalogue>(bad.clone()).is_err());
+                        bad["units"][2]["releases"][0]["builds"][0]["os"] = json!("macos");
+                    } else {
+                        bad["units"][2]["releases"][0]["builds"][0][field] = json!("other");
+                    }
                     assert!(resolve(&bad, id).is_err());
                 }
                 let mut bad = doc.clone();

@@ -65,16 +65,8 @@
       ]
     }
   ],
-  "bindings": [
-    {
-      "platform": "all",
-      "id": "nemotron-labs-unified-asr-0.6b",
-      "alias": "nemotron-labs-unified-asr-0.6b",
-      "dest_rel": "models/nemotron-labs-unified-asr-0.6b/nemotron-labs-unified-asr-0.6b-Q8_0.gguf",
-      "unit_id": "nemotron-labs-unified-asr-0.6b",
-      "release_id": "b4e9896606dea32ab54d35ad8751e54864fb1af2",
-      "variant": "q8_0",
-      "file_id": "nemotron-labs-unified-asr-0.6b-weights"
-    }
+  "bindings": [],
+  "extensions": [
+    "nemotron-labs-unified-asr-0.6b"
   ]
 }

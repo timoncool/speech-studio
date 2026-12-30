@@ -67,6 +67,7 @@ mod tests {
             "../../../../../../distribution/components-src/tts.json"
         )).unwrap();
         doc.as_object_mut().unwrap().remove("bindings");
+        doc.as_object_mut().unwrap().remove("extensions");
         doc.as_object_mut().unwrap().remove("proofs");
         doc
     }

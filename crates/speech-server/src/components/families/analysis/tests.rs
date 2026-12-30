@@ -10,14 +10,17 @@ fn catalogue() -> Value {
     )).unwrap();
     doc.as_object_mut().unwrap().remove("proofs");
     doc.as_object_mut().unwrap().remove("bindings");
+    doc.as_object_mut().unwrap().remove("extensions");
     doc
 }
 
 #[test]
-fn every_published_role_resolves_with_the_local_host() {
+fn every_published_analysis_model_resolves_with_the_local_host() {
     let doc = catalogue();
     let snapshot = Snapshot::fixture(serde_json::from_value(doc).unwrap());
-    let ids: Vec<_> = snapshot.units().unwrap().iter().map(|unit| unit.unit_id.clone()).collect();
+    let ids: Vec<_> = snapshot.units().unwrap().iter()
+        .filter(|unit| unit.kind == speech_setup::package_catalogue::Kind::Model)
+        .map(|unit| unit.unit_id.clone()).collect();
     let selection = snapshot.resolve(Build::Cpu, &ids, &Default::default(), Default::default()).unwrap();
     assert_eq!(selection.files().len(), 17);
     assert_eq!(selection.choices().len(), 15);

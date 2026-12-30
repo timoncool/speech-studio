@@ -2,52 +2,124 @@
   "format": 1,
   "files": [
     {
-      "file_id": "ytdlp-win-2026.12.06", "role": "executable", "root": "tools",
-      "path": "yt-dlp/yt-dlp.exe", "marker": "yt-dlp/yt-dlp.exe",
+      "file_id": "ytdlp-win-2026.12.06",
+      "role": "executable",
+      "root": "tools",
+      "path": "yt-dlp/yt-dlp.exe",
+      "marker": "yt-dlp/yt-dlp.exe",
       "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe",
-      "bytes": 23634477, "sha256": "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5",
-      "extract": "none", "mirrors": [], "contents": []
+      "bytes": 23634477,
+      "sha256": "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5",
+      "extract": "none",
+      "mirrors": [],
+      "contents": []
     },
     {
-      "file_id": "ytdlp-linux-2026.12.06", "role": "executable", "root": "tools",
-      "path": "yt-dlp/yt-dlp", "marker": "yt-dlp/yt-dlp",
+      "file_id": "ytdlp-linux-2026.12.06",
+      "role": "executable",
+      "root": "tools",
+      "path": "yt-dlp/yt-dlp",
+      "marker": "yt-dlp/yt-dlp",
       "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux",
-      "bytes": 41146552, "sha256": "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046",
-      "extract": "none", "mirrors": [], "contents": []
+      "bytes": 41146552,
+      "sha256": "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046",
+      "extract": "none",
+      "mirrors": [],
+      "contents": []
     }
   ],
   "proofs": [
     {
-      "file_id": "ytdlp-win-2026.12.06", "marker": "yt-dlp/yt-dlp.exe", "contents": [],
+      "file_id": "ytdlp-win-2026.12.06",
+      "marker": "yt-dlp/yt-dlp.exe",
+      "contents": [],
       "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe",
-      "bytes": 23634477, "sha256": "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5"
+      "bytes": 23634477,
+      "sha256": "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5"
     },
     {
-      "file_id": "ytdlp-linux-2026.12.06", "marker": "yt-dlp/yt-dlp", "contents": [],
+      "file_id": "ytdlp-linux-2026.12.06",
+      "marker": "yt-dlp/yt-dlp",
+      "contents": [],
       "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux",
-      "bytes": 41146552, "sha256": "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046"
+      "bytes": 41146552,
+      "sha256": "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046"
     }
   ],
-  "units": [{
-    "unit_id": "ytdlp", "kind": "tool", "family": "tools",
-    "label": {
-      "en": "yt-dlp video downloader", "ru": "Загрузчик видео yt-dlp", "zh": "yt-dlp 视频下载器",
-      "es": "Descargador de vídeos yt-dlp", "fr": "Téléchargeur de vidéos yt-dlp", "pt": "Baixador de vídeos yt-dlp"
-    },
-    "releases": [{
-      "release_id": "2026.12.06", "version": "2026.12.06", "order": 1, "protocol": "yt-dlp", "abi": "cli",
-      "builds": [
-        {"variant": "cpu", "os": "windows", "arch": "x86_64", "backend": "cpu",
-         "roles": [{"role": "executable", "file_id": "ytdlp-win-2026.12.06"}], "needs": []},
-        {"variant": "cpu", "os": "linux", "arch": "x86_64", "backend": "cpu",
-         "roles": [{"role": "executable", "file_id": "ytdlp-linux-2026.12.06"}], "needs": []}
+  "units": [
+    {
+      "unit_id": "ytdlp",
+      "kind": "tool",
+      "family": "tools",
+      "label": {
+        "en": "yt-dlp video downloader",
+        "ru": "Загрузчик видео yt-dlp",
+        "zh": "yt-dlp 视频下载器",
+        "es": "Descargador de vídeos yt-dlp",
+        "fr": "Téléchargeur de vidéos yt-dlp",
+        "pt": "Baixador de vídeos yt-dlp"
+      },
+      "releases": [
+        {
+          "release_id": "2026.12.06",
+          "version": "2026.12.06",
+          "order": 1,
+          "protocol": "yt-dlp",
+          "abi": "cli",
+          "builds": [
+            {
+              "variant": "cpu",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "executable",
+                  "file_id": "ytdlp-win-2026.12.06"
+                }
+              ],
+              "needs": []
+            },
+            {
+              "variant": "cpu",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "executable",
+                  "file_id": "ytdlp-linux-2026.12.06"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
       ]
-    }]
-  }],
+    }
+  ],
   "bindings": [
-    {"platform": "windows", "id": "ytdlp", "dest_rel": "tools/yt-dlp/yt-dlp.exe", "alias": "ytdlp@windows",
-     "unit_id": "ytdlp", "release_id": "2026.12.06", "variant": "cpu", "file_id": "ytdlp-win-2026.12.06"},
-    {"platform": "linux", "id": "ytdlp", "dest_rel": "tools/yt-dlp/yt-dlp", "alias": "ytdlp@linux",
-     "unit_id": "ytdlp", "release_id": "2026.12.06", "variant": "cpu", "file_id": "ytdlp-linux-2026.12.06"}
+    {
+      "platform": "windows",
+      "id": "ytdlp",
+      "dest_rel": "tools/yt-dlp/yt-dlp.exe",
+      "alias": "ytdlp@windows",
+      "unit_id": "ytdlp",
+      "release_id": "2026.12.06",
+      "variant": "cpu",
+      "file_id": "ytdlp-win-2026.12.06",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "ytdlp",
+      "dest_rel": "tools/yt-dlp/yt-dlp",
+      "alias": "ytdlp@linux",
+      "unit_id": "ytdlp",
+      "release_id": "2026.12.06",
+      "variant": "cpu",
+      "file_id": "ytdlp-linux-2026.12.06",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    }
   ]
 }

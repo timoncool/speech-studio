@@ -64,16 +64,8 @@
       ]
     }
   ],
-  "bindings": [
-    {
-      "platform": "all",
-      "id": "nemotron_3_diar_q8_0",
-      "alias": "nemotron_3_diar_q8_0",
-      "dest_rel": "models/Nemotron-3-Diarization-GGUF/nemotron-3-diarization-q8_0.gguf",
-      "unit_id": "nemotron_3_diar_q8_0",
-      "release_id": "647d39feaa0e91dca5ce355a95403837b76dff56",
-      "variant": "q8_0",
-      "file_id": "nemotron_3_diar_q8_0-weights"
-    }
+  "bindings": [],
+  "extensions": [
+    "nemotron_3_diar_q8_0"
   ]
 }

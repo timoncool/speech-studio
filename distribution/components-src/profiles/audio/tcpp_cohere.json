@@ -119,26 +119,9 @@
       ]
     }
   ],
-  "bindings": [
-    {
-      "platform": "all",
-      "id": "cohere-transcribe-2.0",
-      "alias": "cohere-transcribe-2.0",
-      "dest_rel": "models/Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-q8_0.gguf",
-      "unit_id": "cohere-transcribe-2.0",
-      "release_id": "0dc9c9307387635eb7731ae879671026c6994824",
-      "variant": "q8_0",
-      "file_id": "cohere-transcribe-2.0-weights"
-    },
-    {
-      "platform": "all",
-      "id": "cohere-transcribe-2.0-nano",
-      "alias": "cohere-transcribe-2.0-nano",
-      "dest_rel": "models/Cohere-Transcribe-2-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf",
-      "unit_id": "cohere-transcribe-2.0-nano",
-      "release_id": "0dc9c9307387635eb7731ae879671026c6994824",
-      "variant": "q8_0",
-      "file_id": "cohere-transcribe-2.0-nano-weights"
-    }
+  "bindings": [],
+  "extensions": [
+    "cohere-transcribe-2.0",
+    "cohere-transcribe-2.0-nano"
   ]
 }

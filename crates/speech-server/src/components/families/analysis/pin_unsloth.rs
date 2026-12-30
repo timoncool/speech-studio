@@ -86,6 +86,16 @@ mod tests {
         pkg::parse(&serde_json::to_vec(doc).unwrap()).unwrap()
     }
 
+    // Tiny/synthetic transport fixtures are deliberately not public proofs. Exercise
+    // transfer planning directly *after* confirming that production refused the pin.
+    fn transport_fixture(doc: &Value, ids: &[String]) -> Selection {
+        let catalogue = parse(doc);
+        let registry = Registry::new(Build::Cpu, catalogue.units());
+        let plan = catalogue.resolve_scoped(&registry.host, ids, &BTreeMap::new(),
+            |i, unit| registry.accepts(i, unit)).unwrap();
+        Selection::from_plan(plan, [0; 32])
+    }
+
     #[test]
     fn explicit_candidate_requires_compatible_abi_and_only_replaces_selected_weights() {
         let previous = Snapshot::fixture(parse(&source()));
@@ -121,7 +131,8 @@ mod tests {
             // Only a synthetic compatible snapshot may exercise the positive path.
             doc["units"][index]["releases"][0]["abi"] = json!(model.abi);
             let candidate = Snapshot::fixture(parse(&doc));
-            let after = resolve(&candidate, NEXT).unwrap();
+            assert_eq!(resolve(&candidate, NEXT).err().unwrap().to_string(), "pin_unverified");
+            let after = transport_fixture(&doc, &ids);
             assert_eq!(after.choices().len(), 2);
             assert_eq!(after.choices()[1].release_id, NEXT);
             assert_eq!(after.choices()[1].variant, quant);
@@ -143,7 +154,8 @@ mod tests {
             projector["bytes"] = json!(3);
             projector["sha256"] = json!(speech_setup::sha256_file(&local, &|| false).unwrap().unwrap());
             let fixture = Snapshot::fixture(parse(&doc));
-            let vision = resolve(&fixture, NEXT).unwrap();
+            assert_eq!(resolve(&fixture, NEXT).err().unwrap().to_string(), "pin_mismatch");
+            let vision = transport_fixture(&doc, &ids);
             let key = "a".repeat(64);
             let reused = vision.unsloth_sources(data, &models, &key, &BTreeMap::new()).unwrap();
             assert_eq!(reused[&format!("models/{}", model.mmproj)], local);
@@ -170,7 +182,9 @@ mod tests {
             }
         }
         let snapshot = Snapshot::fixture(parse(&doc));
-        let plan = snapshot.resolve(Build::Cpu, &ids, &BTreeMap::new(), BTreeMap::new()).unwrap();
+        assert_eq!(snapshot.resolve(Build::Cpu, &ids, &BTreeMap::new(), BTreeMap::new())
+            .err().unwrap().to_string(), "pin_mismatch");
+        let plan = transport_fixture(&doc, &ids);
         let key = "e".repeat(64);
         let path = models.join(GEMMA[2].mmproj);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

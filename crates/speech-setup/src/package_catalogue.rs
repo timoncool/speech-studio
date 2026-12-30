@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Host ABI allow-list shared with the offline catalogue compiler, never obtained over the network.
+pub const RUNTIME_LAYOUTS: &str = include_str!("runtime-layouts.json");
+
 #[path = "package_catalogue/resolve.rs"]
 mod resolve;
 #[path = "package_catalogue/validation.rs"]

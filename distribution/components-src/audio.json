@@ -1403,7 +1403,8 @@
       "unit_id": "audio8",
       "release_id": "10f8bcf54be8b20b53abaaa1a074a62b34089ab2",
       "variant": "q8_0",
-      "file_id": "audio8-weights"
+      "file_id": "audio8-weights",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1413,7 +1414,8 @@
       "unit_id": "higgs",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q8_0",
-      "file_id": "higgs-chat-template"
+      "file_id": "higgs-chat-template",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1423,7 +1425,8 @@
       "unit_id": "higgs",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q8_0",
-      "file_id": "higgs-config"
+      "file_id": "higgs-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1433,7 +1436,8 @@
       "unit_id": "higgs",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q8_0",
-      "file_id": "higgs-higgs-audio-v2-tokenizer-config"
+      "file_id": "higgs-higgs-audio-v2-tokenizer-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1443,7 +1447,8 @@
       "unit_id": "higgs",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q8_0",
-      "file_id": "higgs-weights"
+      "file_id": "higgs-weights",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1453,7 +1458,8 @@
       "unit_id": "higgs",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q8_0",
-      "file_id": "higgs-tokenizer"
+      "file_id": "higgs-tokenizer",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1463,7 +1469,8 @@
       "unit_id": "higgs",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q8_0",
-      "file_id": "higgs-tokenizer-config"
+      "file_id": "higgs-tokenizer-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1473,7 +1480,8 @@
       "unit_id": "higgs-q6_k",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q6_k",
-      "file_id": "higgs-q6_k-chat-template"
+      "file_id": "higgs-q6_k-chat-template",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1483,7 +1491,8 @@
       "unit_id": "higgs-q6_k",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q6_k",
-      "file_id": "higgs-q6_k-config"
+      "file_id": "higgs-q6_k-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1493,7 +1502,8 @@
       "unit_id": "higgs-q6_k",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q6_k",
-      "file_id": "higgs-q6_k-higgs-audio-v2-tokenizer-config"
+      "file_id": "higgs-q6_k-higgs-audio-v2-tokenizer-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1503,7 +1513,8 @@
       "unit_id": "higgs-q6_k",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q6_k",
-      "file_id": "higgs-q6_k-weights"
+      "file_id": "higgs-q6_k-weights",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1513,7 +1524,8 @@
       "unit_id": "higgs-q6_k",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q6_k",
-      "file_id": "higgs-q6_k-tokenizer"
+      "file_id": "higgs-q6_k-tokenizer",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1523,7 +1535,8 @@
       "unit_id": "higgs-q6_k",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q6_k",
-      "file_id": "higgs-q6_k-tokenizer-config"
+      "file_id": "higgs-q6_k-tokenizer-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1533,7 +1546,8 @@
       "unit_id": "higgs-q4_k_m",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q4_k_m",
-      "file_id": "higgs-q4_k_m-chat-template"
+      "file_id": "higgs-q4_k_m-chat-template",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1543,7 +1557,8 @@
       "unit_id": "higgs-q4_k_m",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q4_k_m",
-      "file_id": "higgs-q4_k_m-config"
+      "file_id": "higgs-q4_k_m-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1553,7 +1568,8 @@
       "unit_id": "higgs-q4_k_m",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q4_k_m",
-      "file_id": "higgs-q4_k_m-higgs-audio-v2-tokenizer-config"
+      "file_id": "higgs-q4_k_m-higgs-audio-v2-tokenizer-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1563,7 +1579,8 @@
       "unit_id": "higgs-q4_k_m",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q4_k_m",
-      "file_id": "higgs-q4_k_m-weights"
+      "file_id": "higgs-q4_k_m-weights",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1573,7 +1590,8 @@
       "unit_id": "higgs-q4_k_m",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q4_k_m",
-      "file_id": "higgs-q4_k_m-tokenizer"
+      "file_id": "higgs-q4_k_m-tokenizer",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1583,7 +1601,8 @@
       "unit_id": "higgs-q4_k_m",
       "release_id": "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc",
       "variant": "q4_k_m",
-      "file_id": "higgs-q4_k_m-tokenizer-config"
+      "file_id": "higgs-q4_k_m-tokenizer-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1593,7 +1612,8 @@
       "unit_id": "parakeet",
       "release_id": "d8d8c32cb2017c57e5307767343e97870f8a7f53",
       "variant": "q8_0",
-      "file_id": "parakeet-weights"
+      "file_id": "parakeet-weights",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1603,7 +1623,8 @@
       "unit_id": "parakeet-ultra",
       "release_id": "a1539be1b849ea7463b88343e5277b373d0c4ea9",
       "variant": "q8_0",
-      "file_id": "parakeet-ultra-weights"
+      "file_id": "parakeet-ultra-weights",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1613,7 +1634,8 @@
       "unit_id": "asr-gguf-nemotron",
       "release_id": "53ce288f69326b415aeef030cfcb02a08a8096dd",
       "variant": "q8_0",
-      "file_id": "asr-gguf-nemotron-weights"
+      "file_id": "asr-gguf-nemotron-weights",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1623,7 +1645,8 @@
       "unit_id": "asr-gguf-gigaam-v4",
       "release_id": "442d9ac7b0e71f6db48ad8021600a51bf48509c8",
       "variant": "q6_k",
-      "file_id": "asr-gguf-gigaam-v4-weights"
+      "file_id": "asr-gguf-gigaam-v4-weights",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1633,7 +1656,8 @@
       "unit_id": "asr-gguf-gigaam-multilingual",
       "release_id": "900498822f139362454a97a487a9e9778ca57b01",
       "variant": "q4_k_m",
-      "file_id": "asr-gguf-gigaam-multilingual-weights"
+      "file_id": "asr-gguf-gigaam-multilingual-weights",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1643,7 +1667,8 @@
       "unit_id": "crisperwhisper-turbo",
       "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
       "variant": "turbo",
-      "file_id": "crisperwhisper-turbo-license"
+      "file_id": "crisperwhisper-turbo-license",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1653,7 +1678,8 @@
       "unit_id": "crisperwhisper-turbo",
       "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
       "variant": "turbo",
-      "file_id": "crisperwhisper-turbo-readme"
+      "file_id": "crisperwhisper-turbo-readme",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1663,7 +1689,8 @@
       "unit_id": "crisperwhisper-turbo",
       "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
       "variant": "turbo",
-      "file_id": "crisperwhisper-turbo-added-tokens"
+      "file_id": "crisperwhisper-turbo-added-tokens",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1673,7 +1700,8 @@
       "unit_id": "crisperwhisper-turbo",
       "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
       "variant": "turbo",
-      "file_id": "crisperwhisper-turbo-config"
+      "file_id": "crisperwhisper-turbo-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1683,7 +1711,8 @@
       "unit_id": "crisperwhisper-turbo",
       "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
       "variant": "turbo",
-      "file_id": "crisperwhisper-turbo-generation-config"
+      "file_id": "crisperwhisper-turbo-generation-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1693,7 +1722,8 @@
       "unit_id": "crisperwhisper-turbo",
       "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
       "variant": "turbo",
-      "file_id": "crisperwhisper-turbo-merges"
+      "file_id": "crisperwhisper-turbo-merges",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1703,7 +1733,8 @@
       "unit_id": "crisperwhisper-turbo",
       "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
       "variant": "turbo",
-      "file_id": "crisperwhisper-turbo-weights"
+      "file_id": "crisperwhisper-turbo-weights",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1713,7 +1744,8 @@
       "unit_id": "crisperwhisper-turbo",
       "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
       "variant": "turbo",
-      "file_id": "crisperwhisper-turbo-normalizer"
+      "file_id": "crisperwhisper-turbo-normalizer",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1723,7 +1755,8 @@
       "unit_id": "crisperwhisper-turbo",
       "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
       "variant": "turbo",
-      "file_id": "crisperwhisper-turbo-preprocessor-config"
+      "file_id": "crisperwhisper-turbo-preprocessor-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1733,7 +1766,8 @@
       "unit_id": "crisperwhisper-turbo",
       "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
       "variant": "turbo",
-      "file_id": "crisperwhisper-turbo-special-tokens-map"
+      "file_id": "crisperwhisper-turbo-special-tokens-map",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1743,7 +1777,8 @@
       "unit_id": "crisperwhisper-turbo",
       "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
       "variant": "turbo",
-      "file_id": "crisperwhisper-turbo-tokenizer"
+      "file_id": "crisperwhisper-turbo-tokenizer",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1753,7 +1788,8 @@
       "unit_id": "crisperwhisper-turbo",
       "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
       "variant": "turbo",
-      "file_id": "crisperwhisper-turbo-tokenizer-config"
+      "file_id": "crisperwhisper-turbo-tokenizer-config",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1763,7 +1799,8 @@
       "unit_id": "crisperwhisper-turbo",
       "release_id": "de0369c8a68025b7f6e86387b6eb5a3b369787c8",
       "variant": "turbo",
-      "file_id": "crisperwhisper-turbo-vocab"
+      "file_id": "crisperwhisper-turbo-vocab",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
       "platform": "all",
@@ -1773,7 +1810,8 @@
       "unit_id": "langid",
       "release_id": "e59f0f3847e77723b7d58447ef9456fa0c7e9436",
       "variant": "q8_0",
-      "file_id": "langid-weights"
+      "file_id": "langid-weights",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     }
   ]
 }

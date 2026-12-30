@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Validate the actual Windows and Linux ONNX Runtime, CUDA 12/13 and cuDNN payloads down to installed files. Respect external runtimes; switch managed runtime generations only on a safe restart and include the Linux cuRAND dependency.
+- Check signed model and projector pairs before activation, verify standalone diarization and analysis assets, and carry separately installed model packs through component discovery.
+- Validate extracted ZIP, wheel and TAR members as well as container hashes. Resolve verified in-archive library aliases into ordinary files; allow identical install paths only for disjoint operating systems.
+
 - Load llama-server from the verified, versioned provider selected for the target device. Running local assistants retain their own version through completion; explicit external paths still take priority.
 
 - Share the same component transfer across Speech windows. One window can pause or leave while another continues, and sees its own progress state.

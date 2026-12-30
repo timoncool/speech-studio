@@ -64,16 +64,8 @@
       ]
     }
   ],
-  "bindings": [
-    {
-      "platform": "all",
-      "id": "tcpp_sava",
-      "alias": "tcpp_sava",
-      "dest_rel": "models/sava/sava-F16.gguf",
-      "unit_id": "tcpp_sava",
-      "release_id": "14148ff23a26fb049b8491388b9b23c3ddd05834",
-      "variant": "f16",
-      "file_id": "tcpp_sava-weights"
-    }
+  "bindings": [],
+  "extensions": [
+    "tcpp_sava"
   ]
 }

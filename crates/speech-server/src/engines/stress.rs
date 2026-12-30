@@ -229,6 +229,7 @@ mod ru2_host {
         let models = root.join("models");
         let mut doc: Value = serde_json::from_str(include_str!("../../../../distribution/components-src/tts.json")).unwrap();
         doc.as_object_mut().unwrap().remove("bindings");
+        doc.as_object_mut().unwrap().remove("extensions");
         doc.as_object_mut().unwrap().remove("proofs");
         for file in doc["files"].as_array_mut().unwrap() {
             let name = file["path"].as_str().unwrap().to_owned();

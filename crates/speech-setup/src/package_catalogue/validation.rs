@@ -1,5 +1,9 @@
 use super::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+#[cfg(test)]
+#[path = "platform_tests.rs"]
+mod platform_tests;
 
 fn id(value: &str) -> bool {
     value.len() <= 96 && value.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
@@ -46,12 +50,12 @@ fn path(value: &str) -> bool {
 
 #[derive(Default)]
 struct Destinations {
-    files: HashSet<String>,
+    files: HashMap<String, u8>,
     directories: HashSet<String>,
 }
 
 impl Destinations {
-    fn install(&mut self, root: Root, path: &str) -> Result<(), Error> {
+    fn install(&mut self, root: Root, path: &str, systems: u8) -> Result<(), Error> {
         let destination = root.destination(path);
         let lower = destination.to_ascii_lowercase();
         if lower == "models/active.json" || lower.starts_with("models/active.json/")
@@ -59,23 +63,26 @@ impl Destinations {
         {
             return Err(Error::new("bad_path"));
         }
-        self.add(&destination)
+        self.add(&destination, systems)
     }
 
-    fn add(&mut self, value: &str) -> Result<(), Error> {
+    fn add(&mut self, value: &str, systems: u8) -> Result<(), Error> {
         if !path(value) {
             return Err(Error::new("bad_path"));
         }
         let key = value.to_ascii_lowercase();
         for (at, _) in key.match_indices('/') {
-            if self.files.contains(&key[..at]) {
+            if self.files.contains_key(&key[..at]) {
                 return Err(Error::new("destination_conflict"));
             }
             self.directories.insert(key[..at].to_owned());
         }
-        if self.directories.contains(&key) || !self.files.insert(key) {
+        let directory = self.directories.contains(&key);
+        let occupied = self.files.entry(key).or_default();
+        if directory || *occupied & systems != 0 {
             return Err(Error::new("destination_conflict"));
         }
+        *occupied |= systems;
         Ok(())
     }
 }
@@ -90,7 +97,7 @@ fn pin(bytes: u64, sha256: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn check_file(file: &FileEntry, places: &mut Destinations) -> Result<(), Error> {
+fn check_file(file: &FileEntry, places: &mut Destinations, systems: u8) -> Result<(), Error> {
     if !id(&file.file_id) || !id(&file.role) {
         return Err(Error::new("bad_id"));
     }
@@ -98,7 +105,7 @@ fn check_file(file: &FileEntry, places: &mut Destinations) -> Result<(), Error> 
     if !address(&file.url) || !file.mirrors.iter().all(|url| address(url)) {
         return Err(Error::new("bad_url"));
     }
-    places.install(file.root, &file.path)?;
+    places.install(file.root, &file.path, systems)?;
     if file.extract == Extract::None {
         if !file.contents.is_empty() || file.marker.as_ref().is_some_and(|m| m != &file.path) {
             return Err(Error::new("direct_contents"));
@@ -108,7 +115,7 @@ fn check_file(file: &FileEntry, places: &mut Destinations) -> Result<(), Error> 
     if file.contents.is_empty() {
         return Err(Error::new("missing_contents"));
     }
-    places.install(file.root, &format!("{}.json", file.path))?;
+    places.install(file.root, &format!("{}.json", file.path), systems)?;
     let mut members = Destinations::default();
     let mut marker_found = file.marker.is_none();
     let mut unpacked = 0u64;
@@ -121,10 +128,10 @@ fn check_file(file: &FileEntry, places: &mut Destinations) -> Result<(), Error> 
         }
         pin(member.bytes, &member.sha256)?;
         unpacked = unpacked.checked_add(member.bytes).ok_or_else(|| Error::new("size_overflow"))?;
-        members.add(&member.path)?;
+        members.add(&member.path, systems)?;
         let name = member.path.rsplit('/').next().unwrap();
         let target = file.member_path(member);
-        places.install(file.root, &target)?;
+        places.install(file.root, &target, systems)?;
         if !roles.insert(&member.role) && !qualified_pair {
             return Err(Error::new("bad_roles"));
         }
@@ -219,6 +226,23 @@ pub(super) fn validate(doc: &mut Document) -> Result<(), Error> {
     if doc.format != 1 {
         return Err(Error::new("unsupported_format"));
     }
+    // Only disjoint OS sets prove that two files cannot share a host.
+    let mut os_by_file = HashMap::<&str, u8>::new();
+    for release in doc.units.iter().flat_map(|unit| &unit.releases) {
+        for build in &release.builds {
+            let systems = match build.os.as_str() {
+                "windows" => 1,
+                "linux" => 2,
+                "macos" => 4,
+                "any" => u8::MAX,
+                other if !id(other) => return Err(Error::new("bad_build")),
+                _ => return Err(Error::new("bad_platform")),
+            };
+            for role in &build.roles {
+                *os_by_file.entry(&role.file_id).or_default() |= systems;
+            }
+        }
+    }
     let mut destinations = Destinations::default();
     let mut files = BTreeMap::new();
     let mut pins = BTreeMap::new();
@@ -230,7 +254,9 @@ pub(super) fn validate(doc: &mut Document) -> Result<(), Error> {
             file.path = "drama3/.gitattributes".into();
         }
         file.contents.sort_by(|a, b| a.path.cmp(&b.path));
-        check_file(file, &mut destinations)?;
+        // Unreferenced files reserve their paths on every OS.
+        let systems = os_by_file.get(file.file_id.as_str()).copied().unwrap_or(u8::MAX);
+        check_file(file, &mut destinations, systems)?;
         if files.insert(file.file_id.as_str(), &*file).is_some() {
             return Err(Error::new("duplicate_file"));
         }

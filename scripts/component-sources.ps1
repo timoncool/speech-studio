@@ -489,6 +489,110 @@ function Get-Requirements($Build, $Kind) {
     return $result
 }
 
+# Parsed once. This is a local host contract, NOT an allow-list provided by a feed.
+# The same bytes are compiled into speech-setup; updates can change content pins,
+# not the DLLs the process would load or their relative paths.
+function Test-RuntimeLayout($Unit, $Release, $Build, $File) {
+    if (!$script:runtimeLayouts) {
+        $path = Join-Path (Split-Path -Parent $PSScriptRoot) 'crates/speech-setup/src/runtime-layouts.json'
+        $script:runtimeLayouts = Read-Document (Get-LocalPath $path) ''
+    }
+    $key = "$($Unit.unit_id):$($Build.os):$($Build.arch):$($Build.backend)"
+    $entry = $script:runtimeLayouts[$key]
+    if (!$entry -or $Unit.kind -cne 'runtime' -or $Unit.family -cne 'runtime' -or
+        $Build.needs.Count -or $Build.variant -cne $entry.variant -or
+        $Release.protocol -cne $entry.protocol -or $Release.abi -cne $entry.abi -or
+        $Build.roles.Count -ne $entry.roles.psbase.Count) { return $false }
+    $role = $entry.roles[$File.role]
+    if (!$role -or $File.root -cne $role.root -or $File.extract -cne $role.extract -or
+        $File.path -cne $role.path -or $File.marker -cne $role.marker -or
+        $File.contents.Count -ne $role.members.psbase.Count) { return $false }
+    foreach ($item in $File.contents) {
+        if ($item.role -cne $role.members[$item.path]) { return $false }
+    }
+    return $true
+}
+
+# The December baseline contains no rows for these later FileSpec and profile
+# consumers. They are extensions with host-owned roles, not invented audit rows.
+function Test-ModelExtension($Unit, $Release, $Build, $File) {
+    if ($Unit.kind -cne 'model' -or $File.root -cne 'models' -or $File.extract -cne 'none' -or
+        $File.contents.Count -or $File.marker -cne $File.path) { return $false }
+    $id = $Unit.unit_id
+    $contract = "$($Unit.family):$($Release.protocol):$($Release.abi):$($Build.variant)"
+    $hostKey = "$($Build.os):$($Build.arch):$($Build.backend)"
+    if ($id -ceq 'voxcpm2-training-q8') {
+        return $hostKey -ceq 'windows:x86_64:cpu' -and $contract -ceq 'tts:voxr-voxcpm2:gguf:q8_0' -and
+            $Build.roles.Count -eq 1 -and !$Build.needs.Count -and $File.role -ceq 'weights' -and
+            $File.path -ceq 'voxcpm2-training-q8/VoxCPM2-Q8_0.gguf'
+    }
+    if ($hostKey -cne 'any:any:any') { return $false }
+    if ($id -ceq 'mat-tts-v3') {
+        $parts = @{config='config.json'; weights='weights/int8.safetensors'; vocos='weights/vocos_ru.safetensors'; prior='weights/voice_prior_gmm.npz'}
+        return $contract -ceq 'tts:mat-tts-v3:safetensors:int8' -and !$Build.needs.Count -and
+            $Build.roles.Count -eq 4 -and $File.role -cin $parts.Keys -and $File.path -ceq "mat-tts-v3/$($parts[$File.role])"
+    }
+    if ($Build.roles.Count -ne 1) { return $false }
+    if ($id -ceq 'mat-tts-v3-campplus') {
+        return $contract -ceq 'tts:wespeaker-campplus-lm:onnx:campplus' -and !$Build.needs.Count -and
+            $File.role -ceq 'campplus' -and $File.path -ceq 'mat-tts-v3-campplus/voxceleb_CAM++_LM.onnx'
+    }
+    if ($id -clike 'ruaccent2-*') {
+        $variant = $id.Substring('ruaccent2-'.Length)
+        if ($contract -cne "tts:ruaccent2:onnx:$variant") { return $false }
+        $needs = @()
+        $target = switch -Regex -CaseSensitive ($variant) {
+            '^dictionary$' { 'accents:dictionary/accents.json.gz' }
+            '^patch$' { 'stress-patch:stress_patch.json.gz' }
+            '^stress-(big|small)-meta$' { "meta:stress_$($Matches[1])/meta.json" }
+            '^stress-(big|small)$' {
+                $needs = @("$id-meta")
+                "model:stress_$($Matches[1])/model.onnx"
+            }
+            '^(large|medium|small)(-(.+))?$' {
+                $size = $Matches[1]
+                $part = $Matches[3]
+                $parts = @{
+                    cands='cands.json'; majority='majority.json'; meta='meta.json'; 'morph-pick'='morph_pick.json.gz'
+                    morphdict='morphdict.json.gz'; 'tokenizer-config'='tokenizer/tokenizer_config.json'
+                    tokenizer='tokenizer/tokenizer.json'; 'var-table'='var_table.npy'; variants='variants.json'
+                }
+                if (!$part) {
+                    $needs = @(foreach ($name in $parts.Keys) { "$id-$name" })
+                    $needs += 'ruaccent2-patch'
+                    $needs += if ($size -ceq 'large') { 'ruaccent2-stress-big' } else { 'ruaccent2-stress-small' }
+                    "ctx-multi:homograph_$size/ctx_multi.onnx"
+                } elseif ($part -cin $parts.Keys) {
+                    "$($part):homograph_$size/$($parts[$part])"
+                }
+            }
+        }
+        if (!$target -or "$($File.role):$($File.path)" -cne ($target -creplace ':',':ruaccent2/') -or
+            $needs.Count -ne $Build.needs.Count) { return $false }
+        foreach ($need in $Build.needs) {
+            if ($need.unit_id -cnotin $needs -or $need.optional -or $need.abi -cne 'onnx' -or
+                $need.release_id -cne $Release.release_id) { return $false }
+        }
+        return $true
+    }
+    if ($Build.needs.Count -or $File.role -cne 'weights') { return $false }
+    switch -CaseSensitive ($id) {
+        'nemotron_3_diar_q8_0' {
+            return $contract -ceq 'analysis:nemotron_3_diar:gguf:q8_0' -and
+                $File.path -ceq 'Nemotron-3-Diarization-GGUF/nemotron-3-diarization-q8_0.gguf'
+        }
+        'haru' { return $contract -ceq 'audio:haru:gguf:q8_0' -and $File.path -ceq 'Haru-4B-GGUF/Haru-4B-Q8_0.gguf' }
+        'tcpp_sava' { return $contract -ceq 'audio:sava:gguf:f16' -and $File.path -ceq 'sava/sava-F16.gguf' }
+        'nemotron-labs-unified-asr-0.6b' {
+            return $contract -ceq "audio:$($id):gguf:q8_0" -and $File.path -ceq "$id/$id-Q8_0.gguf"
+        }
+        default {
+            return $id -cin 'cohere-transcribe-2.0','cohere-transcribe-2.0-nano' -and
+                $contract -ceq "audio:$($id):gguf:q8_0" -and $File.path -ceq "Cohere-Transcribe-2-GGUF/$id-q8_0.gguf"
+        }
+    }
+}
+
 function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
     if ($Provider -cne "$($Unit.family).json") { return $false }
     $contract = "$($Unit.kind):$($Unit.family):$($Release.protocol):$($Release.abi):$($Build.variant)"
@@ -500,6 +604,15 @@ function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
             'video' -cin $Build.roles.role -and 'probe' -cin $Build.roles.role -and
             (($layout -ceq 'video:tools:ffmpeg/_ffmpeg.zip:pick' -and $members -ceq 'ffmpeg:ffmpeg') -or
              ($layout -ceq 'probe:tools:ffmpeg/_ffprobe.zip:pick' -and $members -ceq 'ffprobe:ffprobe'))
+    }
+    if ($Unit.unit_id -cin 'cuda-runtime','cuda12-runtime','cudnn','onnxruntime-gpu' -or
+        ($Unit.unit_id -ceq 'onnxruntime' -and $File.contents.Count -gt 1)) {
+        return Test-RuntimeLayout $Unit $Release $Build $File
+    }
+    if ($Unit.kind -ceq 'model' -and ($Unit.unit_id -clike 'ruaccent2-*' -or $Unit.unit_id -cin
+        'mat-tts-v3','mat-tts-v3-campplus','voxcpm2-training-q8','nemotron_3_diar_q8_0','haru','tcpp_sava',
+        'cohere-transcribe-2.0','cohere-transcribe-2.0-nano','nemotron-labs-unified-asr-0.6b')) {
+        return Test-ModelExtension $Unit $Release $Build $File
     }
     if ($Build.roles.Count -ne 1) { return $false }
     if ($Unit.unit_id -ceq 'voxcpm-runner' -or $File.path -match '^voxcpm-runner/') {
@@ -751,6 +864,8 @@ function Read-Unit($Unit, $Catalogue, $Provider, $Extension) {
                 if ($Extension -or $Unit.unit_id -ceq 'voxcpm-runner' -or $pin.path -match '^voxcpm-runner/' -or
                     ($Unit.family -ceq 'audio' -and ($build.variant -ceq 'portable-q8_0' -or $build.variant -clike 'bundle-*')) -or
                 $release.protocol -ceq 'llama-server' -or
+                ($Unit.family -ceq 'runtime' -and $release.protocol -cin 'cuda','cudnn') -or
+                $Unit.unit_id -cin 'cuda-runtime','cuda12-runtime','cudnn','onnxruntime-gpu' -or
                     $Unit.unit_id -clike 'tinyasr-*' -or $release.protocol -ceq 'tinyasr' -or
                     $pin.extract -cin 'tree','pick' -or $pin.root -ceq 'voice' -or
                     $Provider -cin 'voices.json','tools.json' -or $Unit.family -cin 'voices','tools' -or
@@ -967,9 +1082,8 @@ function Read-Sources([string]$Directory) {
                     $other.platforms.Contains('any') -or $file.platforms.Overlaps($other.platforms)) {
                     throw 'destination_conflict'
                 }
-                # The parser still reserves destinations globally, even for disjoint hosts.
-                [void]$other.errors.Add('cross_platform_destination_conflict')
-                [void]$file.errors.Add('cross_platform_destination_conflict')
+                # Distinct OS sets cannot be installed in a single host plan.
+                # Same-OS, wildcard and unreferenced pins still collide above.
             }
             $owners[$path] += $file
         }
@@ -1154,6 +1268,10 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
             $backend = switch -CaseSensitive ($inputRow.backend) {
                 'cpu+modules' { 'cpu' }
                 'metal/cpu-slot' { 'metal' }
+                'native' {
+                    if ($inputRow.id -ceq 'ytdlp' -and $inputRow.kind -ceq 'tool') { 'cpu' }
+                    else { $inputRow.backend }
+                }
                 default { $inputRow.backend }
             }
             if ($build.arch -cne $inputRow.arch -or $build.backend -cne $backend -or

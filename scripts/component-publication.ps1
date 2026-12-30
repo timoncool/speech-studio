@@ -38,8 +38,21 @@ function Write-PublicationFile([string]$Path, [byte[]]$Bytes) {
 
 function Assert-PublicationZip($File, [string]$Path) {
     Add-Type -AssemblyName System.IO.Compression
+    if ($File.extract -cnotin 'tree','flat','libs','pick' -or !$File.contents.Count) { throw 'invalid_layout' }
     $expected = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
-    foreach ($member in $File.contents) { $expected.Add($member.path,$member) }
+    $outputs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    # The strict source check binds these suffixes to the build OS, not the publishing host.
+    $windows = $File.contents[0].path -match '\.(dll|exe)\z'
+    foreach ($member in $File.contents) {
+        $leaf = $member.path.Split('/')[-1]
+        $target = if ($File.extract -ceq 'tree') { $member.path } else { $leaf }
+        if (!$outputs.Add($target)) { throw 'duplicate_output' }
+        $key = if ($File.extract -cin 'flat','libs') { $leaf } else { $member.path }
+        $expected.Add($key,$member)
+    }
+    $entries = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $directories = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $files = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $stream = [IO.File]::OpenRead($Path)
     try {
         if ($stream.Length -ne $File.bytes -or (Get-PublicationHash $stream) -cne $File.sha256) {
@@ -51,16 +64,54 @@ function Assert-PublicationZip($File, [string]$Path) {
             foreach ($entry in $zip.Entries) {
                 $type = ($entry.ExternalAttributes -shr 16) -band 0xf000
                 if ($null -eq $entry.ExternalAttributes -or ($entry.ExternalAttributes -band 1024)) { throw 'unsafe_entry' }
-                if ($entry.FullName.EndsWith('/')) {
-                    if ($type -notin 0,0x4000 -or $entry.Length -or
-                        !($File.contents | Where-Object { $_.path.StartsWith($entry.FullName,[StringComparison]::Ordinal) })) {
+                $name = $entry.FullName.Replace('\','/')
+                $directory = $name.EndsWith('/')
+                if ($directory) { $name = $name.Substring(0,$name.Length-1) }
+                if (!$entries.Add($name)) { throw 'duplicate_entry' }
+                $parts = $name.Split('/')
+                $prefix = ''
+                for ($i = 0; $i -lt $parts.Length; $i++) {
+                    $segment = $parts[$i]
+                    if (!$segment -or $segment -match '[\p{Cc}:*?"<>|~]|[. ]\z' -or
+                        $segment -match '^\.(speech-txn|speech-owned|download)\z' -or
+                        $segment.Split('.')[0].TrimEnd() -match '^(con|aux|prn|nul|conin\$|conout\$|com\p{N}|lpt\p{N})\z') {
+                        throw 'unsafe_entry'
+                    }
+                    if (!$directory -and $i -eq $parts.Length-1) { break }
+                    $prefix += $segment
+                    if ($files.Contains($prefix)) { throw 'path_conflict' }
+                    if ($directories.ContainsKey($prefix)) {
+                        if (!$directories[$prefix].Equals($prefix)) { throw 'path_conflict' }
+                    } else { $directories.Add($prefix,$prefix) }
+                    $prefix += '/'
+                }
+                if ($directory) {
+                    if ($type -notin 0,0x4000 -or $entry.Length -or ($File.extract -ceq 'tree' -and
+                        !($File.contents | Where-Object { $_.path.StartsWith($prefix,[StringComparison]::Ordinal) }))) {
                         throw 'unexpected_directory'
                     }
                     continue
                 }
-                if ($type -notin 0,0x8000 -or !$expected.ContainsKey($entry.FullName)) { throw 'unexpected_member' }
-                $member = $expected[$entry.FullName]
-                [void]$expected.Remove($entry.FullName)
+                if ($type -notin 0,0x8000 -or ($entry.ExternalAttributes -band 16)) { throw 'unexpected_member' }
+                if ($directories.ContainsKey($name)) { throw 'path_conflict' }
+                [void]$files.Add($name)
+                $leaf = $parts[-1]
+                $key = $name
+                if ($File.extract -ceq 'libs') {
+                    if ($name -cmatch '(^|/)[sS][tT][uU][bB][sS]/') { continue }
+                    if ($windows -and $leaf -notmatch '\.dll\z') { continue }
+                    if (!$windows -and $leaf -notmatch '\.so(\.|\z)') { continue }
+                    $key = $leaf
+                } elseif ($File.extract -ceq 'flat') {
+                    $key = $leaf
+                } elseif ($File.extract -ceq 'pick') {
+                    if ($windows -and $leaf -notin 'ffmpeg.exe','ffprobe.exe') { continue }
+                    if (!$windows -and $leaf -notin 'ffmpeg','ffprobe') { continue }
+                }
+                if (!$expected.ContainsKey($key)) { throw 'unexpected_member' }
+                $member = $expected[$key]
+                if ($member.path.Contains('/') -and !$member.path.Equals($name)) { throw 'unexpected_member' }
+                [void]$expected.Remove($key)
                 $part = $entry.Open()
                 try {
                     if ($entry.Length -ne $member.bytes -or (Get-PublicationHash $part $member.bytes) -cne $member.sha256) {

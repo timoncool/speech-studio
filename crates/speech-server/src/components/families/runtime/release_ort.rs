@@ -1,8 +1,46 @@
 use super::*;
+use serde::Deserialize;
+use std::{collections::BTreeMap, sync::OnceLock};
+
+#[derive(Deserialize)]
+struct LibraryTree {
+    path: String,
+    root: Root,
+    extract: Extract,
+    members: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct Platform {
+    roles: BTreeMap<String, LibraryTree>,
+}
+
+fn full_tree(unit: &str, host: &Host) -> Option<FileRule> {
+    static LAYOUTS: OnceLock<BTreeMap<String, Platform>> = OnceLock::new();
+    let layouts = LAYOUTS.get_or_init(|| {
+        serde_json::from_str(speech_setup::package_catalogue::RUNTIME_LAYOUTS)
+            .expect("invalid built-in runtime ABI table")
+    });
+    let key = format!("{unit}:{}:{}:{}", host.os, host.arch, host.backend);
+    let archive = layouts.get(&key)?.roles.get("runtime")?;
+    Some(FileRule {
+        role: "runtime".into(), root: archive.root, path: archive.path.clone(),
+        extract: archive.extract, members: archive.members.clone(),
+    })
+}
 
 pub(super) fn register(registry: &mut Registry) {
-    // The resolver matches backend against the host, not against the adapter's variant.
-    if registry.host.backend != "cpu" {
+    let (unit, variant) = match registry.host.backend.as_str() {
+        "cpu" => ("onnxruntime", "cpu"),
+        "cuda13" => ("onnxruntime-gpu", "bundle-cuda13"),
+        _ => return,
+    };
+    if let Some(rule) = full_tree(unit, &registry.host) {
+        registry.register(Some(unit), Kind::Runtime, "runtime", "onnxruntime", "1.31.1", variant, rule);
+    }
+    // Earlier signed CPU-only trees did not include any auxiliary library. Never
+    // allow that layout to masquerade as a provider or a complete GPU release.
+    if unit != "onnxruntime" {
         return;
     }
     let (archive, library) = match (registry.host.os.as_str(), registry.host.arch.as_str()) {
@@ -21,6 +59,81 @@ mod tests {
     use crate::components::packages::Snapshot;
     use serde_json::{json, Value};
     use speech_setup::package_catalogue as pkg;
+
+    fn runtime_doc() -> Value {
+        let mut source: Value = serde_json::from_str(include_str!(
+            "../../../../../../distribution/components-src/runtime.json"
+        )).unwrap();
+        source.as_object_mut().unwrap().retain(|k, _| matches!(k.as_str(), "format" | "files" | "units"));
+        source
+    }
+
+    fn platform(os: &str, backend: &str) -> Registry {
+        let mut registry = Registry {
+            host: Host {
+                os: os.into(), arch: "x86_64".into(), backend: backend.into(),
+                variants: Default::default(), features: Default::default(),
+                driver: Some(vec![580]), libc: Some(vec![2, 28]), adapters: Vec::new(),
+            },
+            owners: Vec::new(),
+        };
+        super::super::register(&mut registry);
+        registry
+    }
+
+    #[test]
+    fn release_trees_resolve_with_exact_roles_on_both_native_platforms() {
+        let doc = pkg::parse(&serde_json::to_vec(&runtime_doc()).unwrap()).unwrap();
+        for os in ["windows", "linux"] {
+            for (backend, unit, archives) in [
+                ("cpu", "onnxruntime", 1),
+                ("cuda13", "onnxruntime-gpu", 1),
+                ("cuda13", "cuda-runtime", if os == "linux" { 4 } else { 3 }),
+                ("cuda13", "cudnn", 1),
+                ("cuda12", "cuda12-runtime", 3),
+            ] {
+                let mut reg = platform(os, backend);
+                let names = [unit.to_owned()];
+                let plan = doc.resolve_scoped(&reg.host, &names, &Default::default(),
+                    |i, unit| reg.accepts(i, unit)).unwrap();
+                assert_eq!(plan.files.len(), archives);
+                for f in &plan.files {
+                    assert!(f.marker_bytes().is_some_and(|n| n > 0));
+                    if unit.starts_with("onnxruntime") {
+                        assert!(f.contents.len() > 20);
+                        assert_eq!(f.contents.iter().any(|m| m.role == "providers-cuda"), backend == "cuda13");
+                    }
+                }
+                if backend != "cpu" {
+                    reg.host.driver = Some(vec![524]);
+                    assert_eq!(doc.resolve(&reg.host, &names).unwrap_err().code, "driver_required");
+                } else if os == "linux" {
+                    reg.host.libc = Some(vec![2, 27]);
+                    assert_eq!(doc.resolve(&reg.host, &names).unwrap_err().code, "libc_required");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn missing_or_replaced_provider_is_not_a_valid_release() {
+        for swap in [false, true] {
+            let mut source = runtime_doc();
+            let archive = source["files"].as_array_mut().unwrap().iter_mut()
+                .find(|f| f["file_id"] == "onnxruntime-gpu-windows-runtime").unwrap();
+            let members = archive["contents"].as_array_mut().unwrap();
+            let provider = members.iter().position(|m| m["role"] == "providers-cuda").unwrap();
+            if swap {
+                members[provider]["path"] = json!("onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/other.dll");
+            } else {
+                members.remove(provider);
+            }
+            let doc = pkg::parse(&serde_json::to_vec(&source).unwrap()).unwrap();
+            let reg = platform("windows", "cuda13");
+            let code = doc.resolve(&reg.host, &["onnxruntime-gpu".into()]).unwrap_err().code;
+            assert_eq!(code, "layout_denied");
+        }
+    }
 
     fn packages() -> Value {
         let source: Value = serde_json::from_str(include_str!(

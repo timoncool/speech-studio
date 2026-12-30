@@ -348,7 +348,7 @@ async fn acting_settings_performance_uses_the_author_router_and_revokes_on_close
     assert_eq!(AppState::author_personal("book", "one", &nonce, 1, personal()).await.unwrap_err(), "410");
 }
 
-pub use runtime::{apply_gpu_choice, augment_path_for_tools, ensure_library_path, init_proxy_route, prepare_service, set_ort_dylib_env};
+pub use runtime::{apply_gpu_choice, augment_path_for_tools, init_proxy_route, prepare_service, set_ort_dylib_env};
 pub(crate) use runtime::{models_root, ort_session, point_ort};
 pub use state::AppState;
 

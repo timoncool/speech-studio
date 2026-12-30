@@ -5,6 +5,10 @@ pub(crate) use speech_text::ort_runtime::{ort_session, point_ort};
 use std::path::Path;
 use std::path::PathBuf;
 
+mod generation;
+#[cfg(test)]
+mod generation_tests;
+
 /// Корень моделей: env SPEECH_STUDIO_MODELS_ROOT, иначе <repo_root>/models.
 pub(crate) fn models_root(repo_root: &Path) -> PathBuf {
     library_path(repo_root, models_override())
@@ -28,42 +32,19 @@ pub fn prepare_service(repo_root: &Path) -> anyhow::Result<crate::AppState> {
             let sessions = crate::model_storage::sessions(root);
             sessions.drain(true).map_err(std::io::Error::other)?;
             crate::audio::media::set_service_root(root)?;
-            if std::env::var_os("ORT_DYLIB_PATH").is_none() {
-                let snapshot = sessions.pin().map_err(std::io::Error::other)?;
-                match snapshot.acquire("onnxruntime") {
-                    Ok(lease) => {
-                        let relative = ort_member()?;
-                        let path = lease.lookup(&relative).map_err(std::io::Error::other)?;
-                        if !path.is_file() {
-                            return Err(std::io::Error::other("missing ORT library"));
-                        }
-                        // ORT loads lazily and cannot be unloaded between jobs.
-                        lease.confirm(lease.generation(), false).map_err(std::io::Error::other)?;
-                        std::env::set_var("ORT_DYLIB_PATH", path);
-                    }
-                    Err(error) if error.to_string() == "not_selected" => {}
-                    Err(error) => return Err(std::io::Error::other(error)),
-                }
-            }
-            Ok(())
+            let snapshot = sessions.pin().map_err(std::io::Error::other)?;
+            generation::activate(&snapshot).map_err(std::io::Error::other)
         },
         apply_gpu_choice,
         augment_path_for_tools,
         init_proxy_route,
-        set_ort_dylib_env,
+        |root| {
+            if std::env::var_os("ORT_DYLIB_PATH").is_none_or(|path| path.to_str().is_some()) {
+                set_ort_dylib_env(root);
+            }
+        },
         |root| crate::AppState::new(root),
     )
-}
-
-// The signed runtime adapter exposes only the CPU member, independently of the model's target.
-fn ort_member() -> std::io::Result<String> {
-    if !matches!((std::env::consts::OS, std::env::consts::ARCH),
-        ("windows" | "linux", "x86_64") | ("macos", "aarch64")) {
-        return Err(std::io::Error::other("unsupported ORT platform"));
-    }
-    let cpu = dub_core::runtime::ort_candidates(Path::new("models"))
-        .pop().ok_or_else(|| std::io::Error::other("unsupported ORT platform"))?;
-    Ok(cpu.to_str().context("invalid ORT path").map_err(std::io::Error::other)?.replace('\\', "/"))
 }
 
 fn prepare_with<T>(
@@ -94,66 +75,23 @@ fn prepare_with<T>(
 #[cfg(test)]
 mod recovery_tests;
 
-/// Linux: CUDA-библиотеки «Первого запуска» (models/higgs-engine) нужны и самому процессу — CUDA-провайдер
-/// onnxruntime связан с cuBLAS и cuRAND без RUNPATH, — а загрузчик читает LD_LIBRARY_PATH только при старте.
-/// Если каталога в нём нет, процесс заменяет себя собой же с этим каталогом (exec). Вызывать первым делом при
-/// старте, до того как что-то загружено.
-pub fn ensure_library_path(repo_root: &Path) {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::process::CommandExt;
-
-        let dir = repo_root.join("models/higgs-engine");
-        let current = std::env::var_os("LD_LIBRARY_PATH");
-        if current.as_ref().is_some_and(|v| std::env::split_paths(v).any(|p| p == dir)) {
-            return;
-        }
-        let mut paths = vec![dir];
-        if let Some(v) = &current {
-            paths.extend(std::env::split_paths(v));
-        }
-        let restarted: Result<(), String> = std::env::join_paths(paths).map_err(|e| e.to_string()).and_then(|joined| {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            Err(std::process::Command::new(exe)
-                .args(std::env::args_os().skip(1))
-                .env("LD_LIBRARY_PATH", joined)
-                .exec()
-                .to_string())
-        });
-        if let Err(e) = restarted {
-            eprintln!("[ERROR] the restart with LD_LIBRARY_PATH failed ({e}): onnxruntime will not find the CUDA libraries, recognition runs on the CPU");
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = repo_root;
-}
-
 /// Прописать в PATH процесса каталоги скачанных бинарей (ffmpeg, llama, движок Higgs с CUDA/VC-DLL),
 /// чтобы `Command::new("ffmpeg")` и подобные находили их без перезапуска после автозакачки. Вызывается
 /// один раз при старте сервера (main.rs / Tauri-shell). Идемпотентно: не дублирует уже присутствующие.
 pub fn augment_path_for_tools(repo_root: &Path) {
-    let mut dirs = vec![
+    let mut dirs = generation::DIRECTORIES.get().cloned().unwrap_or_default();
+    dirs.extend([
         repo_root.join("tools").join("ffmpeg"),
         crate::setup::llama_dir(repo_root, crate::setup::llama_build()),
         repo_root.join("models").join("higgs-engine"),
-    ];
+    ]);
     if crate::engines::hw::gpu_report().cuda_build == Some(crate::engines::hw::CudaBuild::Cuda12) {
         dirs.push(repo_root.join("models").join("cuda12-runtime"));
     }
-    let sep = if cfg!(windows) { ";" } else { ":" };
-    let cur = std::env::var("PATH").unwrap_or_default();
-    let mut prefix = String::new();
-    for d in dirs {
-        let s = d.to_string_lossy().to_string();
-        if !s.is_empty() && !cur.split(sep).any(|p| p == s) && !prefix.split(sep).any(|p| p == s) {
-            if !prefix.is_empty() {
-                prefix.push_str(sep);
-            }
-            prefix.push_str(&s);
-        }
-    }
-    if !prefix.is_empty() {
-        std::env::set_var("PATH", format!("{prefix}{sep}{cur}"));
+    match generation::prepend(&dirs, std::env::var_os("PATH").as_deref()) {
+        Ok(Some(path)) => std::env::set_var("PATH", path),
+        Ok(None) => {}
+        Err(error) => tracing::error!("tool PATH: {error}"),
     }
 }
 

@@ -1,0 +1,455 @@
+{
+  "cuda12-runtime:windows:x86_64:cuda12": {
+    "unit": "cuda12-runtime",
+    "os": "windows",
+    "arch": "x86_64",
+    "backend": "cuda12",
+    "variant": "bundle-cuda12",
+    "protocol": "cuda",
+    "abi": "cuda12",
+    "roles": {
+      "cudart": {
+        "root": "models",
+        "path": "cuda12-runtime/_cudart.whl",
+        "extract": "libs",
+        "marker": "cuda12-runtime/cudart64_12.dll",
+        "members": {
+          "cudart64_12.dll": "cudart64_12.dll"
+        }
+      },
+      "cublas": {
+        "root": "models",
+        "path": "cuda12-runtime/_cublas.whl",
+        "extract": "libs",
+        "marker": "cuda12-runtime/cublas64_12.dll",
+        "members": {
+          "cublas64_12.dll": "cublas64_12.dll",
+          "cublasLt64_12.dll": "cublaslt64_12.dll",
+          "nvblas64_12.dll": "nvblas64_12.dll"
+        }
+      },
+      "cufft": {
+        "root": "models",
+        "path": "cuda12-runtime/_cufft.whl",
+        "extract": "libs",
+        "marker": "cuda12-runtime/cufft64_11.dll",
+        "members": {
+          "cufft64_11.dll": "cufft64_11.dll",
+          "cufftw64_11.dll": "cufftw64_11.dll"
+        }
+      }
+    }
+  },
+  "onnxruntime:windows:x86_64:cpu": {
+    "unit": "onnxruntime",
+    "os": "windows",
+    "arch": "x86_64",
+    "backend": "cpu",
+    "variant": "cpu",
+    "protocol": "onnxruntime",
+    "abi": "1.31.1",
+    "roles": {
+      "runtime": {
+        "root": "runtime",
+        "path": "_ort.zip",
+        "extract": "tree",
+        "marker": "onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll",
+        "members": {
+          "onnxruntime-win-x64-1.31.1/GIT_COMMIT_ID": "part-0000",
+          "onnxruntime-win-x64-1.31.1/LICENSE": "part-0001",
+          "onnxruntime-win-x64-1.31.1/Privacy.md": "part-0002",
+          "onnxruntime-win-x64-1.31.1/README.md": "part-0003",
+          "onnxruntime-win-x64-1.31.1/ThirdPartyNotices.txt": "part-0004",
+          "onnxruntime-win-x64-1.31.1/VERSION_NUMBER": "part-0005",
+          "onnxruntime-win-x64-1.31.1/include/cpu_provider_factory.h": "part-0006",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_c_api.h": "part-0007",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_cxx_api.h": "part-0008",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_cxx_inline.h": "part-0009",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_env_config_keys.h": "part-0010",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_ep_c_api.h": "part-0011",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h": "part-0012",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_error_code.h": "part-0013",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_experimental_c_api.h": "part-0014",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_experimental_c_api.inc": "part-0015",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_experimental_cxx_api.h": "part-0016",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_float16.h": "part-0017",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_lite_custom_op.h": "part-0018",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_run_options_config_keys.h": "part-0019",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_session_options_config_keys.h": "part-0020",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_training_c_api.h": "part-0021",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_training_cxx_api.h": "part-0022",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_training_cxx_inline.h": "part-0023",
+          "onnxruntime-win-x64-1.31.1/include/onnxruntime_type_conversion.h": "part-0024",
+          "onnxruntime-win-x64-1.31.1/include/provider_options.h": "part-0025",
+          "onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll": "library",
+          "onnxruntime-win-x64-1.31.1/lib/onnxruntime.lib": "part-0027",
+          "onnxruntime-win-x64-1.31.1/lib/onnxruntime.pdb": "part-0028",
+          "onnxruntime-win-x64-1.31.1/lib/onnxruntime_providers_shared.dll": "providers-shared",
+          "onnxruntime-win-x64-1.31.1/lib/onnxruntime_providers_shared.lib": "part-0030",
+          "onnxruntime-win-x64-1.31.1/lib/onnxruntime_providers_shared.pdb": "part-0031"
+        }
+      }
+    }
+  },
+  "onnxruntime-gpu:windows:x86_64:cuda13": {
+    "unit": "onnxruntime-gpu",
+    "os": "windows",
+    "arch": "x86_64",
+    "backend": "cuda13",
+    "variant": "bundle-cuda13",
+    "protocol": "onnxruntime",
+    "abi": "1.31.1",
+    "roles": {
+      "runtime": {
+        "root": "runtime",
+        "path": "_ort_gpu.zip",
+        "extract": "tree",
+        "marker": "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime.dll",
+        "members": {
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/GIT_COMMIT_ID": "part-0000",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/LICENSE": "part-0001",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/Privacy.md": "part-0002",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/README.md": "part-0003",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/ThirdPartyNotices.txt": "part-0004",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/VERSION_NUMBER": "part-0005",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/core/providers/cuda/cuda_context.h": "part-0006",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/core/providers/cuda/cuda_resource.h": "part-0007",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/core/providers/custom_op_context.h": "part-0008",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/core/providers/resource.h": "part-0009",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/cpu_provider_factory.h": "part-0010",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_c_api.h": "part-0011",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_cxx_api.h": "part-0012",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_cxx_inline.h": "part-0013",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_env_config_keys.h": "part-0014",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_ep_c_api.h": "part-0015",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h": "part-0016",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_error_code.h": "part-0017",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_c_api.h": "part-0018",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_c_api.inc": "part-0019",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_cxx_api.h": "part-0020",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_float16.h": "part-0021",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_lite_custom_op.h": "part-0022",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_run_options_config_keys.h": "part-0023",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_session_options_config_keys.h": "part-0024",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_training_c_api.h": "part-0025",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_training_cxx_api.h": "part-0026",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_training_cxx_inline.h": "part-0027",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/onnxruntime_type_conversion.h": "part-0028",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/include/provider_options.h": "part-0029",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime.dll": "library",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime.lib": "part-0031",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime.pdb": "part-0032",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_cuda.dll": "providers-cuda",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_cuda.lib": "part-0034",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_cuda.pdb": "part-0035",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_shared.dll": "providers-shared",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_shared.lib": "part-0037",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_shared.pdb": "part-0038",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_tensorrt.dll": "providers-tensorrt",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_tensorrt.lib": "part-0040",
+          "onnxruntime-win-x64-gpu_cuda13-1.31.1/lib/onnxruntime_providers_tensorrt.pdb": "part-0041"
+        }
+      }
+    }
+  },
+  "cuda-runtime:windows:x86_64:cuda13": {
+    "unit": "cuda-runtime",
+    "os": "windows",
+    "arch": "x86_64",
+    "backend": "cuda13",
+    "variant": "bundle-cuda13",
+    "protocol": "cuda",
+    "abi": "cuda13",
+    "roles": {
+      "cudart": {
+        "root": "models",
+        "path": "higgs-engine/_cudart.whl",
+        "extract": "libs",
+        "marker": "higgs-engine/cudart64_13.dll",
+        "members": {
+          "cudart64_13.dll": "cudart64_13.dll"
+        }
+      },
+      "cublas": {
+        "root": "models",
+        "path": "higgs-engine/_cublas.whl",
+        "extract": "libs",
+        "marker": "higgs-engine/cublas64_13.dll",
+        "members": {
+          "cublas64_13.dll": "cublas64_13.dll",
+          "cublasLt64_13.dll": "cublaslt64_13.dll",
+          "nvblas64_13.dll": "nvblas64_13.dll"
+        }
+      },
+      "cufft": {
+        "root": "models",
+        "path": "higgs-engine/_cufft.zip",
+        "extract": "libs",
+        "marker": "higgs-engine/cufft64_12.dll",
+        "members": {
+          "cufft64_12.dll": "cufft64_12.dll",
+          "cufftw64_12.dll": "cufftw64_12.dll"
+        }
+      }
+    }
+  },
+  "cudnn:windows:x86_64:cuda13": {
+    "unit": "cudnn",
+    "os": "windows",
+    "arch": "x86_64",
+    "backend": "cuda13",
+    "variant": "bundle-cuda13",
+    "protocol": "cudnn",
+    "abi": "cu13-v9",
+    "roles": {
+      "cudnn": {
+        "root": "models",
+        "path": "higgs-engine/_cudnn.whl",
+        "extract": "libs",
+        "marker": "higgs-engine/cudnn64_9.dll",
+        "members": {
+          "cudnn64_9.dll": "cudnn64_9.dll",
+          "cudnn_adv64_9.dll": "cudnn_adv64_9.dll",
+          "cudnn_cnn64_9.dll": "cudnn_cnn64_9.dll",
+          "cudnn_engines_precompiled64_9.dll": "cudnn_engines_precompiled64_9.dll",
+          "cudnn_engines_runtime_compiled64_9.dll": "cudnn_engines_runtime_compiled64_9.dll",
+          "cudnn_engines_tensor_ir64_9.dll": "cudnn_engines_tensor_ir64_9.dll",
+          "cudnn_ext64_9.dll": "cudnn_ext64_9.dll",
+          "cudnn_graph64_9.dll": "cudnn_graph64_9.dll",
+          "cudnn_heuristic64_9.dll": "cudnn_heuristic64_9.dll",
+          "cudnn_ops64_9.dll": "cudnn_ops64_9.dll"
+        }
+      }
+    }
+  },
+  "cuda12-runtime:linux:x86_64:cuda12": {
+    "unit": "cuda12-runtime",
+    "os": "linux",
+    "arch": "x86_64",
+    "backend": "cuda12",
+    "variant": "bundle-cuda12",
+    "protocol": "cuda",
+    "abi": "cuda12",
+    "roles": {
+      "cudart": {
+        "root": "models",
+        "path": "cuda12-runtime/_cudart.whl",
+        "extract": "libs",
+        "marker": "cuda12-runtime/libcudart.so.12",
+        "members": {
+          "libcudart.so.12": "libcudart.so.12"
+        }
+      },
+      "cublas": {
+        "root": "models",
+        "path": "cuda12-runtime/_cublas.whl",
+        "extract": "libs",
+        "marker": "cuda12-runtime/libcublas.so.12",
+        "members": {
+          "libcublas.so.12": "libcublas.so.12",
+          "libcublasLt.so.12": "libcublaslt.so.12",
+          "libnvblas.so.12": "libnvblas.so.12"
+        }
+      },
+      "cufft": {
+        "root": "models",
+        "path": "cuda12-runtime/_cufft.whl",
+        "extract": "libs",
+        "marker": "cuda12-runtime/libcufft.so.11",
+        "members": {
+          "libcufft.so.11": "libcufft.so.11",
+          "libcufftw.so.11": "libcufftw.so.11"
+        }
+      }
+    }
+  },
+  "onnxruntime:linux:x86_64:cpu": {
+    "unit": "onnxruntime",
+    "os": "linux",
+    "arch": "x86_64",
+    "backend": "cpu",
+    "variant": "cpu",
+    "protocol": "onnxruntime",
+    "abi": "1.31.1",
+    "roles": {
+      "runtime": {
+        "root": "runtime",
+        "path": "_ort.tgz",
+        "extract": "tree",
+        "marker": "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so.1.31.1",
+        "members": {
+          "onnxruntime-linux-x64-1.31.1/GIT_COMMIT_ID": "part-0000",
+          "onnxruntime-linux-x64-1.31.1/LICENSE": "part-0001",
+          "onnxruntime-linux-x64-1.31.1/Privacy.md": "part-0002",
+          "onnxruntime-linux-x64-1.31.1/README.md": "part-0003",
+          "onnxruntime-linux-x64-1.31.1/ThirdPartyNotices.txt": "part-0004",
+          "onnxruntime-linux-x64-1.31.1/VERSION_NUMBER": "part-0005",
+          "onnxruntime-linux-x64-1.31.1/include/core/providers/custom_op_context.h": "part-0006",
+          "onnxruntime-linux-x64-1.31.1/include/core/providers/resource.h": "part-0007",
+          "onnxruntime-linux-x64-1.31.1/include/cpu_provider_factory.h": "part-0008",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_c_api.h": "part-0009",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_cxx_api.h": "part-0010",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_cxx_inline.h": "part-0011",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_env_config_keys.h": "part-0012",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_ep_c_api.h": "part-0013",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h": "part-0014",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_error_code.h": "part-0015",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_experimental_c_api.h": "part-0016",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_experimental_c_api.inc": "part-0017",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_experimental_cxx_api.h": "part-0018",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_float16.h": "part-0019",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_lite_custom_op.h": "part-0020",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_run_options_config_keys.h": "part-0021",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_session_options_config_keys.h": "part-0022",
+          "onnxruntime-linux-x64-1.31.1/include/onnxruntime_type_conversion.h": "part-0023",
+          "onnxruntime-linux-x64-1.31.1/include/provider_options.h": "part-0024",
+          "onnxruntime-linux-x64-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfig.cmake": "part-0025",
+          "onnxruntime-linux-x64-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfigVersion.cmake": "part-0026",
+          "onnxruntime-linux-x64-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets-release.cmake": "part-0027",
+          "onnxruntime-linux-x64-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets.cmake": "part-0028",
+          "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so": "part-0029",
+          "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so.1": "part-0030",
+          "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so.1.31.1": "library",
+          "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime_providers_shared.so": "providers-shared",
+          "onnxruntime-linux-x64-1.31.1/lib/pkgconfig/libonnxruntime.pc": "part-0033"
+        }
+      }
+    }
+  },
+  "onnxruntime-gpu:linux:x86_64:cuda13": {
+    "unit": "onnxruntime-gpu",
+    "os": "linux",
+    "arch": "x86_64",
+    "backend": "cuda13",
+    "variant": "bundle-cuda13",
+    "protocol": "onnxruntime",
+    "abi": "1.31.1",
+    "roles": {
+      "runtime": {
+        "root": "runtime",
+        "path": "_ort_gpu.tgz",
+        "extract": "tree",
+        "marker": "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime.so.1.31.1",
+        "members": {
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/GIT_COMMIT_ID": "part-0000",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/LICENSE": "part-0001",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/Privacy.md": "part-0002",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/README.md": "part-0003",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/ThirdPartyNotices.txt": "part-0004",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/VERSION_NUMBER": "part-0005",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/core/providers/cuda/cuda_context.h": "part-0006",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/core/providers/cuda/cuda_resource.h": "part-0007",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/core/providers/custom_op_context.h": "part-0008",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/core/providers/resource.h": "part-0009",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/cpu_provider_factory.h": "part-0010",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_c_api.h": "part-0011",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_cxx_api.h": "part-0012",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_cxx_inline.h": "part-0013",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_env_config_keys.h": "part-0014",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_ep_c_api.h": "part-0015",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h": "part-0016",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_error_code.h": "part-0017",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_c_api.h": "part-0018",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_c_api.inc": "part-0019",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_experimental_cxx_api.h": "part-0020",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_float16.h": "part-0021",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_lite_custom_op.h": "part-0022",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_run_options_config_keys.h": "part-0023",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_session_options_config_keys.h": "part-0024",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/onnxruntime_type_conversion.h": "part-0025",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/include/provider_options.h": "part-0026",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfig.cmake": "part-0027",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfigVersion.cmake": "part-0028",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets-release.cmake": "part-0029",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets.cmake": "part-0030",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime.so": "part-0031",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime.so.1": "part-0032",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime.so.1.31.1": "library",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime_providers_cuda.so": "providers-cuda",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime_providers_shared.so": "providers-shared",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/libonnxruntime_providers_tensorrt.so": "providers-tensorrt",
+          "onnxruntime-linux-x64-gpu_cuda13-1.31.1/lib/pkgconfig/libonnxruntime.pc": "part-0037"
+        }
+      }
+    }
+  },
+  "cuda-runtime:linux:x86_64:cuda13": {
+    "unit": "cuda-runtime",
+    "os": "linux",
+    "arch": "x86_64",
+    "backend": "cuda13",
+    "variant": "bundle-cuda13",
+    "protocol": "cuda",
+    "abi": "cuda13",
+    "roles": {
+      "cudart": {
+        "root": "models",
+        "path": "higgs-engine/_cudart.whl",
+        "extract": "libs",
+        "marker": "higgs-engine/libcudart.so.13",
+        "members": {
+          "libcudart.so.13": "libcudart.so.13"
+        }
+      },
+      "cublas": {
+        "root": "models",
+        "path": "higgs-engine/_cublas.whl",
+        "extract": "libs",
+        "marker": "higgs-engine/libcublas.so.13",
+        "members": {
+          "libcublas.so.13": "libcublas.so.13",
+          "libcublasLt.so.13": "libcublaslt.so.13",
+          "libnvblas.so.13": "libnvblas.so.13"
+        }
+      },
+      "cufft": {
+        "root": "models",
+        "path": "higgs-engine/_cufft.whl",
+        "extract": "libs",
+        "marker": "higgs-engine/libcufft.so.12",
+        "members": {
+          "libcufft.so.12": "libcufft.so.12",
+          "libcufftw.so.12": "libcufftw.so.12"
+        }
+      },
+      "curand": {
+        "root": "models",
+        "path": "higgs-engine/_curand.whl",
+        "extract": "libs",
+        "marker": "higgs-engine/libcurand.so.10",
+        "members": {
+          "libcurand.so.10": "libcurand.so.10"
+        }
+      }
+    }
+  },
+  "cudnn:linux:x86_64:cuda13": {
+    "unit": "cudnn",
+    "os": "linux",
+    "arch": "x86_64",
+    "backend": "cuda13",
+    "variant": "bundle-cuda13",
+    "protocol": "cudnn",
+    "abi": "cu13-v9",
+    "roles": {
+      "cudnn": {
+        "root": "models",
+        "path": "higgs-engine/_cudnn.whl",
+        "extract": "libs",
+        "marker": "higgs-engine/libcudnn.so.9",
+        "members": {
+          "libcudnn.so.9": "libcudnn.so.9",
+          "libcudnn_adv.so.9": "libcudnn_adv.so.9",
+          "libcudnn_cnn.so.9": "libcudnn_cnn.so.9",
+          "libcudnn_engines_precompiled.so.9": "libcudnn_engines_precompiled.so.9",
+          "libcudnn_engines_runtime_compiled.so.9": "libcudnn_engines_runtime_compiled.so.9",
+          "libcudnn_engines_tensor_ir.so.9": "libcudnn_engines_tensor_ir.so.9",
+          "libcudnn_ext.so.9": "libcudnn_ext.so.9",
+          "libcudnn_graph.so.9": "libcudnn_graph.so.9",
+          "libcudnn_heuristic.so.9": "libcudnn_heuristic.so.9",
+          "libcudnn_ops.so.9": "libcudnn_ops.so.9"
+        }
+      }
+    }
+  }
+}

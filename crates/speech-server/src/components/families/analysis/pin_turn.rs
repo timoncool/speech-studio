@@ -9,6 +9,7 @@ fn document() -> Value {
     )).unwrap();
     doc.as_object_mut().unwrap().remove("proofs");
     doc.as_object_mut().unwrap().remove("bindings");
+    doc.as_object_mut().unwrap().remove("extensions");
     doc
 }
 

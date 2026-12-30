@@ -445,7 +445,6 @@ pub fn run() {
     let standalone = web_root.is_some();
     let repo_root = placed.server_root;
     speech_server::diagnostics::log_to_file(&repo_root);
-    speech_server::ensure_library_path(&repo_root);
     #[cfg(target_os = "linux")]
     let _gst_cache = gst_cache::activate(&placed.state_root);
 
