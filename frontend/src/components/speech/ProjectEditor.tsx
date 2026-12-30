@@ -43,6 +43,7 @@ import { JOBS_CHANGED, PROJECT_CHANGED, bridgeError, isMine, useChanged } from "
 import { KeyboardSensor, PointerSensor, useSensor, useSensors, type Announcements, type DragEndEvent, type DragOverEvent, type DragPendingEvent, type DragStartEvent, type UniqueIdentifier } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import type { BlockActions } from "./BlockRow";
+import type { TagTarget } from "./BlockTagMenu";
 import { rowId, showBlockRow } from "./blockRows";
 import { applyBlockDrop, currentPointerDrop } from "./blockDrop";
 import { createDragNeighborhood, dragNeighborhood } from "./dragNeighborhood";
@@ -620,7 +621,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     }
   });
   useLayoutEffect(() => { splitGeneration.current++; }, [project, conflict, textDialog]);
-  const [menu, setMenu] = useState<{ left: number; top: number; id: string } | null>(null);
+  const [menu, setMenu] = useState<{ left: number; top: number; id: string; target?: TagTarget } | null>(null);
   // The player runs the book as one when asked: blocks with the project pauses between them, on one scale.
   const [continuous, setContinuous] = useState(storedContinuous.on);
   const [lastPlayedId, setLastPlayedId] = useState<string | null>(null);
@@ -2908,13 +2909,13 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
 
   // The actions of a block's right-click menu: what it does to the clicked block or to the whole selection.
   const menuIds = (): string[] => menu && blockIndex.has(menu.id) && selected.includes(menu.id) ? selected : [];
-  const openMenu = (id: string, x: number, y: number) => {
+  const openMenu = (id: string, x: number, y: number, target?: TagTarget) => {
     if (!blockIndex.has(id) || latestProject.current !== project) return;
     // The menu makes its block the selection, so the range a later Shift-click spans starts from it, not from the block
     // selected before the menu opened.
     setSelected((cur) => (cur.includes(id) ? cur : [id]));
     setAnchor(id);
-    setMenu({ id, ...menuPlacement(x, y, window.innerWidth, window.innerHeight, currentUiZoom()) });
+    setMenu({ id, target, ...menuPlacement(x, y, window.innerWidth, window.innerHeight, currentUiZoom()) });
   };
   const chosenIds = (ids: string[]) => {
     if (latestProject.current !== project || (menu && !selected.includes(menu.id))) return [];
@@ -2998,7 +2999,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     takeAccess: n => takeAccess(b.id, n),
     locked: locked(b),
     history: () => setHistory(true),
-    menu: (x, y) => openMenu(b.id, x, y),
+    menu: (x, y, target) => openMenu(b.id, x, y, target),
     select: (range, toggle) => {
       selectBlock(b.id, range, toggle);
       if (wide && panel && panel !== b.id) movePanel(b.id);
@@ -3044,7 +3045,8 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       const at = locate(p, b.id);
       if (at) {
         const current = p.chapters[at[0]].blocks[at[1]];
-        if (current.text === b.text && current.review !== "approved" && !locked(current)) current.text = text;
+        if (project && engineOf(p, current) === engineOf(project, b) &&
+          current.text === b.text && current.review !== "approved" && !locked(current)) current.text = text;
       }
       return p;
     }, true),
@@ -3286,6 +3288,8 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     sensors, neighbors, onDragPending, onDragStart, onDragOver, onDragEnd, clearDrag, announcements, chapterItemIds,
     actions, panel, wide, side, setSide, touchBlock,
     menu, setMenu, menuRef, menuIds, cloneChosen, addNear, markReview, deleteChosen,
+    menuTags: menu?.target && !engines?.find(e => e.id === menu.target?.engine)?.unavailable
+      ? libraries.get(menu.target.engine) : undefined,
     playing, playingTake, queue, audio, volume, paused, speed, waitAt, transportBlocks, continuous, auditioning,
     toggleContinuous, timeline, seekToProject, listenFrom, playBlock, pauseAudio, resumeAudio, stopAudio,
     skip, changeRate, showBlock, editSpoken, playMedia,

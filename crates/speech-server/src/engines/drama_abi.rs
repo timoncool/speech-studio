@@ -213,7 +213,7 @@ impl Prepared {
         let Identity { root, limit, mode, capabilities, .. } = &self.key;
         let dll = models::drama_dll(root);
         let weights = root.join(models::DRAMA_TTS);
-        open(*mode, capabilities, *limit, crate::jobs::check_cancelled, std::thread::sleep, |ipa| {
+        open(&dll, *mode, capabilities, *limit, crate::jobs::check_cancelled, std::thread::sleep, |ipa| {
             #[cfg(test)]
             NATIVE_LOADS.set(NATIVE_LOADS.get() + 1);
             let engine = match ipa {
@@ -242,41 +242,53 @@ fn admit(mode: Mode, capabilities: &Capabilities) -> Result<(), String> {
 }
 
 fn open<T>(
-    mode: Mode, capabilities: &Capabilities, limit: u32,
+    dll: &Path, mode: Mode, capabilities: &Capabilities, limit: u32,
     check: impl Fn() -> Result<(), String>, sleep: impl Fn(Duration),
     mut load: impl FnMut(Option<bool>) -> Result<(T, Option<bool>), DramaError>,
 ) -> Result<T, String> {
-    let plain = mode == Mode::default();
     admit(mode, capabilities)?;
-    let mut delays = [250, 500].into_iter();
-    loop {
-        check()?;
-        // Dub owns the library and performs probe, load and configuration in one call.
-        let result = load(mode.ru_ipa_compat);
-        check()?;
-        match result {
-            Ok((engine, actual)) if actual == mode.ru_ipa_compat => return Ok(engine),
-            Ok(_) => return Err(SET_FAILED.into()),
-            Err(DramaError::Cancelled) => return Err(crate::jobs::CANCELLED.into()),
-            Err(DramaError::Load(message)) if message.starts_with("drama_set_ru_ipa_compat:") =>
-                return Err(NO_SYMBOL.into()),
-            Err(DramaError::Engine(message)) if message.starts_with("drama_set_ru_ipa_compat (") =>
-                return Err(SET_FAILED.into()),
-            Err(error) => {
-                if plain && matches!(&error, DramaError::Load(s) if s.contains("LoadLibraryExW failed")) {
-                    if let Some(ms) = delays.next() {
-                        tracing::warn!("drama 3: library load failed, retrying in {ms} ms");
-                        sleep(Duration::from_millis(ms));
-                        continue;
-                    }
-                }
-                let detail = match error {
-                    DramaError::Engine(s) if s.contains("not enough VRAM for the expert cache") =>
-                        "not enough VRAM for the expert cache",
-                    _ => "drama_load_failed",
-                };
-                return Err(super::tts_host::drama_load_error(detail, limit));
+    check()?;
+    let interrupted = std::cell::Cell::new(false);
+    let result = super::library_retry::retry(
+        || load(mode.ru_ipa_compat),
+        |result| {
+            let Err(DramaError::Load(message)) = result else { return false };
+            if mode != Mode::default() {
+                return false;
             }
+            // Dub prefixes library errors with the DLL path, but export errors with the symbol.
+            let Some(reason) = message.strip_prefix(&format!("{}: ", dll.display())) else { return false };
+            reason == "LoadLibraryExW failed" || reason == libloading::Error::LoadLibraryExWUnknown.to_string()
+        },
+        || interrupted.get() || check().is_err(),
+        |mut remaining| {
+            while !remaining.is_zero() {
+                let slice = remaining.min(Duration::from_millis(25));
+                sleep(slice);
+                remaining -= slice;
+                if check().is_err() {
+                    interrupted.set(true);
+                    break;
+                }
+            }
+        },
+    )?;
+    check()?;
+    match result {
+        Ok((engine, actual)) if actual == mode.ru_ipa_compat => Ok(engine),
+        Ok(_) => Err(SET_FAILED.into()),
+        Err(DramaError::Cancelled) => Err(crate::jobs::CANCELLED.into()),
+        Err(DramaError::Load(message)) if message.starts_with("drama_set_ru_ipa_compat:") =>
+            Err(NO_SYMBOL.into()),
+        Err(DramaError::Engine(message)) if message.starts_with("drama_set_ru_ipa_compat (") =>
+            Err(SET_FAILED.into()),
+        Err(error) => {
+            let detail = match error {
+                DramaError::Engine(s) if s.contains("not enough VRAM for the expert cache") =>
+                    "not enough VRAM for the expert cache",
+                _ => "drama_load_failed",
+            };
+            Err(super::tts_host::drama_load_error(detail, limit))
         }
     }
 }

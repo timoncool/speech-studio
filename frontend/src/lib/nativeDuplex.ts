@@ -11,7 +11,7 @@ const departures = new Set<() => void>();
 const stops = new WeakMap<NativeSession, Promise<void>>();
 
 export function bindDuplex(invoke: DuplexInvoke, ready: () => boolean, onDeparture: (fn: () => void) => void) {
-  if (bridge || typeof invoke !== "function") throw new Error("Invalid duplex connection");
+  if (bridge || typeof invoke !== "function") throw new Error("duplex_connection_invalid");
   bridge = { invoke, ready };
   onDeparture(() => {
     generation++;

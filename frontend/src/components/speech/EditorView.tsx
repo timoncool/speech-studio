@@ -39,6 +39,7 @@ import { MannerHost } from "../performance/ActingHelp";
 import EnsembleCast from "./EnsembleCast";
 import EditProposal from "./EditProposal";
 import BlockRow, { ChapterVoicePicker } from "./BlockRow";
+import BlockTagMenu from "./BlockTagMenu";
 import BlockDictation from "./BlockDictation";
 import { createRef, Fragment, useLayoutEffect, useRef, type SyntheticEvent } from "react";
 import { registerActingEditor } from "../../lib/performance/actingSettings";
@@ -947,6 +948,12 @@ export function renderEditor(model: EditorModel) {
             <button role="menuitem" className={menuItem} disabled={!assignMenu} onClick={() => { setMenu(null); markReview(menuPresent, "fix"); }}>
               <Wrench size={13} />{t("speech.menuFix")}
             </button>
+            <BlockTagMenu className={menuItem} target={menu.target} tags={model.menuTags}
+              disabled={!menuPresent.length || !!model.conflict || !model.canAssign(menu.id) || !!actions(menuTarget).recording
+                || menuTarget.review === "approved" || menuTarget.pinned != null || !menuTarget.text.trim()
+                || (!!job && runCovers(job, menuTarget, stateOf(menuTarget)))
+                || menu.target?.engine !== engineOf(project, menuTarget) || menu.target.source !== menuTarget.text}
+              commit={text => { actions(menuTarget).setExpression(text); setMenu(null); }} />
             <button role="menuitem" className={`${menuItem} text-[var(--color-warn)]`} disabled={!menuPresent.length || blocks.length <= menuPresent.length}
               onClick={() => { setMenu(null); deleteChosen(menuPresent); }}>
               <Trash2 size={13} />{t("speech.deleteChosen", { n: countText(menuPresent.length) })}

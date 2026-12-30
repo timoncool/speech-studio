@@ -1,0 +1,44 @@
+{
+  "en": {
+    "blockTagMenu": {
+      "open": "Insert tag",
+      "end": "Insert at end"
+    }
+  },
+  "ru": {
+    "blockTagMenu": {
+      "open": "Вставить тег",
+      "end": "Вставить в конец"
+    }
+  },
+  "zh": {
+    "blockTagMenu": {
+      "open": "插入标签",
+      "end": "插入到末尾"
+    }
+  },
+  "es": {
+    "blockTagMenu": {
+      "open": "Insertar etiqueta",
+      "end": "Insertar al final"
+    }
+  },
+  "pt": {
+    "blockTagMenu": {
+      "open": "Inserir etiqueta",
+      "end": "Inserir no final"
+    }
+  },
+  "fr": {
+    "blockTagMenu": {
+      "open": "Insérer une balise",
+      "end": "Insérer à la fin"
+    }
+  },
+  "tr": {
+    "blockTagMenu": {
+      "open": "Etiket ekle",
+      "end": "Sona ekle"
+    }
+  }
+}

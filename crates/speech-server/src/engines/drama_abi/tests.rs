@@ -2,6 +2,7 @@ use super::*;
 use std::cell::{Cell, RefCell};
 
 type Log = RefCell<Vec<&'static str>>;
+const DLL: &str = "private/path";
 
 pub(in crate::engines) struct Handle<'a> {
     log: &'a Log,
@@ -40,7 +41,7 @@ fn supported() -> Capabilities {
 pub(in crate::engines) fn mock(
     log: &Log, mode: Mode, exported: bool, code: i32, check: impl Fn() -> Result<(), String>,
 ) -> Result<Handle<'_>, String> {
-    open(mode, &supported(), 4096, check, |_| panic!("unexpected retry"), |ipa| {
+    open(Path::new(DLL), mode, &supported(), 4096, check, |_| panic!("unexpected retry"), |ipa| {
         if ipa.is_some() {
             log.borrow_mut().push("probe");
             if !exported {
@@ -116,7 +117,7 @@ fn unsupported_platform_and_independent_capabilities_stop_before_probe() {
         (ru, Capabilities { ru_ipa: false, ..supported() }, UNSUPPORTED),
         (zh, supported(), UNSUPPORTED),
     ] {
-        let result = open::<()>(mode, &caps, 0, || Ok(()), |_| panic!(), |_| panic!("probe"));
+        let result = open::<()>(Path::new(DLL), mode, &caps, 0, || Ok(()), |_| panic!(), |_| panic!("probe"));
         assert_eq!(result.unwrap_err(), reason);
     }
 }
@@ -143,7 +144,7 @@ fn plain_pin_does_not_confer_either_phoneme_permission() {
 fn wrong_mode_is_dropped_before_publication() {
     let log = Log::default();
     let mode = Mode { ru_ipa_compat: Some(false), zh_pinyin: false };
-    let result = open(mode, &supported(), 0, || Ok(()), |_| panic!(), |_| {
+    let result = open(Path::new(DLL), mode, &supported(), 0, || Ok(()), |_| panic!(), |_| {
         let handle = Handle { log: &log, code: 0, mode: None };
         Ok((handle, None))
     });
@@ -160,11 +161,20 @@ fn unverified_or_unsupported_platform_refuses_special_load_without_library() {
 
 #[test]
 fn only_plain_library_load_retries() {
-    for ipa in [None, Some(true)] {
-        let waits = RefCell::new(Vec::new());
+    let caps = Capabilities { zh_pinyin: true, ..supported() };
+    for mode in [
+        Mode::default(),
+        Mode { ru_ipa_compat: Some(true), ..Mode::default() },
+        Mode { ru_ipa_compat: Some(false), ..Mode::default() },
+        Mode { zh_pinyin: true, ..Mode::default() },
+    ] {
+        let elapsed = Cell::new(Duration::ZERO);
+        let mut waits = Vec::new();
         let mut attempts = 0;
-        let mode = Mode { ru_ipa_compat: ipa, zh_pinyin: false };
-        let result = open(mode, &supported(), 0, || Ok(()), |delay| waits.borrow_mut().push(delay.as_millis()), |_| {
+        let result = open(Path::new(DLL), mode, &caps, 0, || Ok(()), |delay| elapsed.set(elapsed.get() + delay), |_| {
+            if attempts > 0 {
+                waits.push(elapsed.take().as_millis());
+            }
             attempts += 1;
             if attempts < 3 {
                 Err(DramaError::Load("private/path: LoadLibraryExW failed".into()))
@@ -172,13 +182,71 @@ fn only_plain_library_load_retries() {
                 Ok(((), None))
             }
         });
-        if ipa.is_none() {
+        if mode == Mode::default() {
             result.unwrap();
-            assert_eq!(waits.into_inner(), [250, 500]);
+            assert_eq!(waits, [250, 500]);
         } else {
             assert!(!result.unwrap_err().contains("private/path"));
             assert_eq!(attempts, 1);
-            assert!(waits.into_inner().is_empty());
+            assert!(elapsed.get().is_zero());
         }
     }
+}
+
+#[test]
+fn unknown_library_error_exhausts_two_retries() {
+    let dll = Path::new(r"C:\private\drama_engine.dll");
+    let mut attempts = 0;
+    let elapsed = Cell::new(Duration::ZERO);
+    let result = open::<()>(dll, Mode::default(), &supported(), 0, || Ok(()),
+        |delay| elapsed.set(elapsed.get() + delay),
+        |_| {
+            attempts += 1;
+            Err(DramaError::Load(format!("{}: {}", dll.display(), libloading::Error::LoadLibraryExWUnknown)))
+        },
+    );
+    assert_eq!(attempts, 3);
+    assert_eq!(elapsed.get(), Duration::from_millis(750));
+    assert_eq!(result.unwrap_err(), super::super::tts_host::drama_load_error("drama_load_failed", 0));
+}
+
+#[test]
+fn permanent_and_unrelated_errors_never_retry() {
+    for message in [
+        "private/path: LoadLibraryExW failed (os error 126)",
+        "private/path: LoadLibraryExW failed: invalid image (os error 193)",
+        "private/path: dependency: LoadLibraryExW failed",
+        "private/path: unexpected LoadLibraryExW failed",
+        "private/LoadLibraryExW failed/path: bad image",
+        "other.dll: LoadLibraryExW failed",
+        "drama_version: LoadLibraryExW failed",
+    ] {
+        let mut attempts = 0;
+        let result = open::<()>(Path::new(DLL), Mode::default(), &supported(), 0, || Ok(()),
+            |_| panic!("unexpected retry: {message}"),
+            |_| {
+                attempts += 1;
+                Err(DramaError::Load(message.into()))
+            },
+        );
+        assert_eq!(attempts, 1);
+        assert_eq!(result.unwrap_err(), super::super::tts_host::drama_load_error("drama_load_failed", 0));
+    }
+}
+
+#[test]
+fn cancellation_interrupts_backoff_before_another_load() {
+    let elapsed = Cell::new(Duration::ZERO);
+    let mut attempts = 0;
+    let result = open::<()>(Path::new(DLL), Mode::default(), &supported(), 0,
+        || if elapsed.get().is_zero() { Ok(()) } else { Err(crate::jobs::CANCELLED.into()) },
+        |delay| elapsed.set(elapsed.get() + delay),
+        |_| {
+            attempts += 1;
+            Err(DramaError::Load("private/path: LoadLibraryExW failed".into()))
+        },
+    );
+    assert_eq!(result.unwrap_err(), crate::jobs::CANCELLED);
+    assert_eq!(attempts, 1);
+    assert!(elapsed.get() < Duration::from_millis(250));
 }

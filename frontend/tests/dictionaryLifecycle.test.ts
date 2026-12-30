@@ -15,7 +15,11 @@ vi.mock("../src/lib/api", () => ({
 }));
 vi.mock("../src/lib/openProject", () => ({ requestOpen: vi.fn() }));
 vi.mock("../src/lib/sfx", () => ({ playSfx: vi.fn() }));
-vi.mock("../src/store", () => ({ MODES: ["speech"], useStore: { getState: () => ({ mode: "speech" }) } }));
+vi.mock("../src/store", () => {
+  const getState = () => ({ mode: "speech", stage: "ready", pushActivity: vi.fn() });
+  const select = (selector: (state: ReturnType<typeof getState>) => unknown) => selector(getState());
+  return { MODES: ["speech"], useStore: Object.assign(select, { getState }) };
+});
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }) }));
 
 const open = vi.fn();

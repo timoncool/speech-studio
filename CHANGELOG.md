@@ -6,6 +6,9 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Insert a model's expression at the last caret or around the selected words from a block's context menu, with undo and keyboard navigation (#36).
+- Stop retrying permanent Drama library errors and allow cancellation during the two short retries for an unknown Windows loader error.
+
 - File and live recognition now share audio.cpp model weights and keep separate recognition, language and activity devices. Listening reports the models it actually used. A range edit stops if its device or model generation changes.
 - Setup reuses verified Parakeet v3 weights from earlier installations without downloading them again. Historical recognition-engine selections migrate to the matching server. Model updates no longer offer the retired DLL.
 

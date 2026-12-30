@@ -5,13 +5,25 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ProjectEditor, { type EditorModel } from "../src/components/speech/ProjectEditor";
 import { api, type VoiceListing } from "../src/lib/api";
 import { useEscapeLayer } from "../src/lib/escape";
-import type { SpeechProject } from "../src/lib/speech";
+import type { EngineCaps, SpeechProject } from "../src/lib/speech";
 import { applyUiScale, UI_SCALE_EVENT } from "../src/lib/uiScale";
 import { block, project, take } from "./support/factories";
 import { createFakeStudio } from "./support/fakeStudio";
 import { mount } from "./support/mounted";
 
 let model: EditorModel;
+const higgs: EngineCaps = {
+  id: "higgs", name: "Higgs", languages: ["ru"], params: [], seed_modes: [], tag_format: "[{value}]",
+  tags: [["event", ["pause", "laughs"]]], sentence_tags: [], glued_tags: [], direction: false,
+  direction_presets_only: false, clone: "voice", continuation: false, streaming: false,
+  deterministic_seed: false, max_chars: 500, reads: { stress: false, yo: false, phonemes: false, accent: false },
+  presets: [], needs_voice: true, ref_text_required: false, ref_max_secs: null, unavailable: null,
+};
+const engines: EngineCaps[] = [higgs, { ...higgs, id: "drama3", name: "Drama", tags: [["scope", ["slow"]]] }];
+vi.mock("../src/lib/engines", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/lib/engines")>(),
+  useEngines: () => engines,
+}));
 const listing: VoiceListing = {
   voices: [{
     name: "new", audio: "new.wav", size: 4096, transcript: "one", photo: null, original: true,
@@ -132,6 +144,78 @@ it("leaves native fields and selected text alone", async () => {
     expect(key(row("a"), "F10", true)).toBe(false);
     expect(menu()).toBeNull();
   } finally { selection.removeAllRanges(); }
+});
+
+const tagCommand = () => items().at(-2)!;
+
+it("inserts at the clicked row's last caret after blur and undoes only the tag", async () => {
+  const prefix = "A\u{1F600}\r\n";
+  const book = project([block("a", prefix + "one"), b]);
+  await open(book);
+  mouse(row("a"), "click");
+  mouse(row("b"), "click", { ctrlKey: true });
+  const area = row("a").querySelector("textarea")!;
+  act(() => {
+    area.focus();
+    area.setSelectionRange(4, 4);
+    row("a").focus();
+  });
+  mouse(row("a"));
+  key(tagCommand(), "Enter");
+  const select = menu()!.querySelector("select")!;
+  expect(document.activeElement).toBe(select);
+  expect(select.options).toHaveLength(2);
+  act(() => {
+    select.selectedIndex = 1;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  key(select, "Enter");
+  expect(menu()).toBeNull();
+  expect(model.blocks.map(x => x.text)).toEqual([prefix + "[laughs] one", "two"]);
+  expect(document.activeElement).toBe(area);
+  expect(area.selectionStart).toBe(13);
+  await act(async () => model.undo());
+  expect(model.project).toEqual(book);
+  expect(model.canUndo).toBe(false);
+});
+
+it("uses the override for wrapping, restores focus on Escape and never borrows another row's selection", async () => {
+  await open(project([{ ...a, engine: "drama3" }, b]));
+  const area = row("a").querySelector("textarea")!;
+  act(() => {
+    area.focus();
+    area.setSelectionRange(0, 2);
+    row("a").focus();
+  });
+  key(row("a"), "F10", true);
+  key(tagCommand(), " ");
+  expect(menu()!.querySelector("select")!.options).toHaveLength(1);
+  key(document.activeElement!, "Escape");
+  expect(document.activeElement).toBe(row("a"));
+  expect(model.canUndo).toBe(false);
+  mouse(row("a"));
+  mouse(tagCommand(), "click");
+  mouse(tagCommand(), "click");
+  expect(model.blocks[0].text).toBe("<slow>on</slow>e");
+  expect([area.selectionStart, area.selectionEnd]).toEqual([6, 8]);
+  mouse(row("b"));
+  mouse(tagCommand(), "click");
+  key(document.activeElement!, "Enter");
+  expect(model.blocks[1].text).toBe("two [pause]");
+});
+
+it("disables protected, audio-only and unsupported targets and invalidates an open choice on external edits", async () => {
+  await open(project([{ ...a, review: "approved" }, block("d", "", [take(2)]), { ...c, engine: "google" }, b]));
+  for (const id of ["a", "d", "c"]) {
+    mouse(row(id));
+    expect(tagCommand().disabled).toBe(true);
+    key(document.activeElement!, "Escape");
+  }
+  mouse(row("b"));
+  mouse(tagCommand(), "click");
+  await act(() => model.actions(b).setText("changed"));
+  expect(tagCommand().disabled).toBe(true);
+  expect(model.blocks[3].text).toBe("changed");
 });
 
 it("uses only surviving selected ids and drops the menu when its target disappears", async () => {

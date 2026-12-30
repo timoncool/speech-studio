@@ -35,7 +35,7 @@
       "tempo": "Comparar solo la velocidad",
       "factor": "Factor de velocidad ({{min}}–{{max}}, excepto {{excluded}})",
       "advice": "Define la interpretación del papel o de la línea antes de planificar la comparación.",
-      "control": "{{side}} · Control",
+      "control": "{{side}} · Referencia",
       "attempt": "{{side}} · Interpretación elegida"
     }
   },

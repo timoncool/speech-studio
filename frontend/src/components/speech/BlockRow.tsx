@@ -24,6 +24,7 @@ import IpaReadingText from "./IpaReadingText";
 import { ActingContext } from "../../lib/performance/editor";
 import { ipaClient, type IpaView } from "../../lib/ipaAnnotations";
 import ExpressionLibrary from "./ExpressionLibrary";
+import type { TagTarget } from "./BlockTagMenu";
 import { useEngines } from "../../lib/engines";
 import PrepareView from "./PrepareView";
 import RefTrim from "../voices/RefTrim";
@@ -149,7 +150,7 @@ export type BlockActions = {
   /** Voices again only the phrase selected in the block's text. */
   fragment: () => void;
   /** Opens this block's actions menu at the pointer. */
-  menu: (x: number, y: number) => void;
+  menu: (x: number, y: number, target?: TagTarget) => void;
 };
 
 /** A/B of two takes: the button switches between the active take and the chosen one from the same moment. */
@@ -359,6 +360,33 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
   }, [open, ipaTarget, request]);
   const ipa = projection?.target === ipaTarget ? projection.view : undefined;
   const text = useRef<HTMLTextAreaElement>(null);
+  const lastSelection = useRef<{ value: string; from: number; to: number } | null>(null);
+  const pendingTag = useRef<{ text: string; from: number; to: number } | null>(null);
+  useLayoutEffect(() => {
+    lastSelection.current = null;
+    pendingTag.current = null;
+  }, [pid, block.id, engine]);
+  useLayoutEffect(() => {
+    const area = text.current;
+    if (lastSelection.current?.value !== textareaText(block.text)) lastSelection.current = null;
+    const edit = pendingTag.current;
+    pendingTag.current = null;
+    if (!area || edit?.text !== block.text) return;
+    area.focus();
+    area.setSelectionRange(textareaText(edit.text.slice(0, edit.from)).length, textareaText(edit.text.slice(0, edit.to)).length);
+    area.dataset.expressionUndo = "true";
+  }, [block.text]);
+  const openBlockMenu = (x: number, y: number) => {
+    const area = text.current;
+    if (!area) return a.menu(x, y);
+    const range = document.activeElement === area
+      ? { from: area.selectionStart, to: area.selectionEnd }
+      : lastSelection.current?.value === area.value ? lastSelection.current : null;
+    a.menu(x, y, {
+      area, engine, source: area.value === textareaText(block.text) ? block.text : area.value,
+      range, restore: edit => { pendingTag.current = edit; },
+    });
+  };
   // The panel is portaled to `side` on a wide screen: its controls are still this row's, and its focus boundary is the
   // row's too.
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -586,6 +614,12 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
         const target = e.target as HTMLElement;
         if (e.shiftKey && !target.closest(ROW_CONTROLS)) e.preventDefault();
       }}
+      onBlurCapture={e => {
+        const area = text.current;
+        if (area && e.nativeEvent.target === area) {
+          lastSelection.current = { value: area.value, from: area.selectionStart, to: area.selectionEnd };
+        }
+      }}
       onBlur={(e) => {
         const to = e.relatedTarget;
         // Focus moving inside the portaled panel has not left this block: the panel is drawn in `side`, outside the
@@ -617,13 +651,13 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
         e.stopPropagation();
         if (e.repeat) return;
         const rect = e.target.getBoundingClientRect();
-        a.menu(Math.max(0, rect.left) + 8, Math.max(0, rect.top) + 8);
+        openBlockMenu(Math.max(0, rect.left) + 8, Math.max(0, rect.top) + 8);
       }}
       onContextMenu={(e) => {
         if (e.defaultPrevented || !acceptsBlockMenu(e.currentTarget, e.target)) return;
         e.preventDefault();
         if (!e.currentTarget.contains(document.activeElement)) e.currentTarget.focus({ preventScroll: true });
-        a.menu(e.clientX, e.clientY);
+        openBlockMenu(e.clientX, e.clientY);
       }}
       data-mcp-row={`block ${index + 1} ${block.speaker || "-"} ${shown}${take ? ` ${take.duration.toFixed(1)}s` : ""}${block.hidden ? " hidden" : ""}: ${block.text.slice(0, 60)}`} style={{ transform: CSS.Transform.toString(transform), transition }}
       className={`group @container/row rounded-xl border transition-colors ${playing ? "border-[var(--color-accent)]" : selected ? "border-[var(--color-accent)]/60 bg-[color-mix(in_oklab,var(--color-accent)_6%,transparent)]" : "border-transparent hover:border-[var(--color-border)]"} ${block.hidden ? "opacity-50" : ""} ${isDragging ? "relative z-10 bg-[var(--color-surface)] shadow-lg" : ""}`}>
