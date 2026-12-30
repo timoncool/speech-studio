@@ -219,11 +219,12 @@ pub(crate) enum Choice { Cpu, Same, Embedding, Reference, V2Vc, Default, Manthos
 type Fields = BTreeMap<String, Parameter>;
 
 fn request_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::Error> {
-    // Prompt text belongs to a listening request, never to a package or session.
+    // Prompt text belongs to a request, never to a package or session.
     let mut fields = Fields::new();
     for (key, raw) in BTreeMap::<String, Value>::deserialize(d)? {
         let value = match raw {
-            Value::String(text) if matches!(key.as_str(), "system_prompt" | "instruct") && !text.contains('\0') =>
+            Value::String(text) if matches!(key.as_str(), "system_prompt" | "instruct" | "instruction"
+                | "reference_text" | "target_language" | "language") && !text.contains('\0') =>
                 Parameter::Text(PromptText(text)),
             other => serde_json::from_value(other)
                 .map_err(|_| <D::Error as serde::de::Error>::custom("invalid_parameter"))?,
@@ -310,6 +311,8 @@ fn schema(row: &Value) -> Value {
     let mut supported = registered(row) || rvc::matches(row);
     #[cfg(speech_profile = "deformer")]
     { supported |= deformer::matches(row); }
+    #[cfg(speech_profile = "zonos_small")]
+    { supported |= zonos_small::matches(row); }
     #[cfg(speech_profile = "fish_thinker")]
     { supported |= fish_thinker::matches(row); }
     #[cfg(speech_profile = "meanvc2")]
@@ -334,6 +337,8 @@ fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
     if deformer::matches(row) && has("request_params", "audio_chunk_overlap_sec") {
         return deformer::rules();
     }
+    #[cfg(speech_profile = "zonos_small")]
+    if zonos_small::matches(row) { return zonos_small::rules(row, has); }
     #[cfg(speech_profile = "fish_thinker")]
     if fish_thinker::matches(row) {
         return fish_thinker::rules(has);
@@ -435,6 +440,12 @@ impl ProfileSelection {
                 row["planned_backend"] = json!(backend.map(super::acpp::backend_key));
                 routes.insert(route_id(&row), row);
             }
+            #[cfg(speech_profile = "zonos_small")]
+            for backend in [Backend::Cpu, Backend::Cuda] {
+                for row in zonos_small::addresses(super::acpp::backend_key(backend)) {
+                    routes.insert(route_id(&row), row);
+                }
+            }
             for route in slots::listening_routes() {
                 let row = capabilities::route(route.engine, route.family, route.model, route.task,
                     acpp_server::Mode::Offline, false);
@@ -497,6 +508,8 @@ impl ProfileSelection {
         self.check_fields(&row["profile_params"])?;
         #[cfg(speech_profile = "voxtream")]
         if slots::speech_slug(row) == Ok("voxtream") { return Err("missing_release"); }
+        #[cfg(speech_profile = "zonos_small")]
+        if zonos_small::matches(row) { zonos_small::combination(self, row)?; }
         #[cfg(speech_profile = "zonos_mini")]
         if row["model"] == zonos_mini::MODEL { zonos_mini::combination(self)?; }
         Ok(row)
@@ -525,7 +538,8 @@ fn validate(fields: &Fields, rules: &Value, unknown: &'static str) -> Result<(),
     for (key, value) in fields {
         let rule = rules.get(key).ok_or(unknown)?;
         let valid = match value {
-            Parameter::Text(PromptText(text)) => matches!(key.as_str(), "system_prompt" | "instruct")
+            Parameter::Text(PromptText(text)) => matches!(key.as_str(), "system_prompt" | "instruct"
+                | "instruction" | "reference_text" | "target_language" | "language")
                 && rule["type"] == "string" && rule.get("enum").is_none() && !text.contains('\0'),
             Parameter::Choice(_) => rule["enum"].as_array().is_some_and(|items| items.contains(&json!(value))),
             Parameter::Decimal(_) | Parameter::Integer(_) if rule["type"] == "number" => {
@@ -665,6 +679,8 @@ fn resolve_with<'a>(
     }
     let rules = schema(row);
     selection.check_fields(&rules)?;
+    #[cfg(speech_profile = "zonos_small")]
+    if zonos_small::matches(row) { zonos_small::combination(selection, row)?; }
     #[cfg(speech_profile = "zonos_mini")]
     if row["model"] == zonos_mini::MODEL {
         selection.checked(Some(zonos_mini::MODEL))?;
@@ -684,6 +700,8 @@ impl RouteInventory for [Value] {}
 impl<const N: usize> RouteInventory for [Value; N] {}
 impl RouteInventory for Vec<Value> {
     fn add_candidates(&mut self) {
+        #[cfg(speech_profile = "zonos_small")]
+        zonos_small::add_candidates(self);
         #[cfg(speech_profile = "gradium")]
         if self.iter().any(|row| row["engine"] == "audio.cpp" && row["task"] == "tts") {
             for candidate in gradium::candidates() {

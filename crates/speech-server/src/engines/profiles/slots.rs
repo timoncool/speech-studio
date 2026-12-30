@@ -384,9 +384,11 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 let instrument_variants = slug == "deformer" && prior.route.model != route.model;
                 let giga_variants = slug == "delta_giga_asr" && prior.route.model != route.model
                     && route.family == "gigaam_asr" && prior.route.family == route.family;
+                let small_variants = slug == "zonos_small" && prior.route.model != route.model
+                    && route.family == "zonos3_small" && prior.route.family == route.family;
                 if prior.route == *route || (old.slug == slug && prior.handler.stage() == stage
                     && !beat_variants && !mean_variants && !giga_variants && !fluid_variants
-                    && !instrument_variants && !(slug == "gradium" && prior.route.model != route.model))
+                    && !instrument_variants && !small_variants && !(slug == "gradium" && prior.route.model != route.model))
                 {
                     return Err("duplicate_registration");
                 }
@@ -665,7 +667,7 @@ fn bind<'s, 'a, T: Task>(slots: &'s [Slot], slug: &str, routes: &'a [Value], sel
 {
     let Some((slot, plan)) = slots.iter().find_map(|s| {
         T::plan(&s.registration.handler).filter(|_| s.slug == slug && (!matches!(slug,
-            "beat" | "meanvc2" | "delta_giga_asr" | "fluid" | "gradium" | "deformer")
+            "beat" | "meanvc2" | "delta_giga_asr" | "fluid" | "gradium" | "deformer" | "zonos_small")
             || routes.iter().any(|row| row["route_id"] == selection.route_id && matches(&s.registration, row))))
             .map(|p| (s, p))
     }) else { return Ok(None) };

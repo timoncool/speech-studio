@@ -523,6 +523,26 @@ mod tests {
     use super::*;
     use crate::app::tools::LIMIT;
 
+    #[cfg(speech_profile = "zonos_small")]
+    #[test]
+    fn small_inventory_cannot_start_speak_text_or_transcription() {
+        let mut routes = vec![
+            json!({"engine":"audio.cpp","task":"tts","planned_backend":"cpu","model":"audio8"}),
+            json!({"engine":"audio.cpp","task":"asr","planned_backend":"cpu","model":"crisperwhisper"}),
+        ];
+        crate::engines::profiles::describe(&mut routes);
+        for model in ["zonos3_small_q4_0", "zonos3_small_q8_0"] {
+            for task in ["tts", "asr"] {
+                let row = routes.iter().find(|row| row["model"] == model && row["task"] == task).unwrap();
+                let id = row["route_id"].as_str().unwrap();
+                assert_eq!(row["selection_reason"], "missing_release");
+                assert!(local_model(&routes, id, task).is_err());
+                let other = if task == "tts" { "asr" } else { "tts" };
+                assert!(local_model(&routes, id, other).is_err());
+            }
+        }
+    }
+
     #[test]
     fn only_a_matching_export_of_an_existing_project_is_reused() {
         let exports = json!({"dir": "exports", "files": [{"file": "chapter.mp3"}, {"file": "chapter.flac"}]});

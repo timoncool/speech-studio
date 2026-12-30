@@ -1,0 +1,92 @@
+{
+  "en": {
+    "zonosSmall": {
+      "cache": "Cached voices",
+      "instruction": "Instruction",
+      "reference": "Reference transcript",
+      "pauses": "Pause tags",
+      "headroom": "Output attenuation (dB)",
+      "labels": "Speaker labels",
+      "target": "Translate into",
+      "language": "Auto reads prepared text as written, including Russian.",
+      "offline": "Recognition works on recordings only.",
+      "sizes": "Q4_0: {{q4}} bytes or Q8_0: {{q8}} bytes.",
+      "resources": "Each estimate includes refcomp, wave encoder and ZAC. Allow extra staging space. RAM and GPU memory requirements are unverified."
+    }
+  },
+  "ru": {
+    "zonosSmall": {
+      "cache": "Число голосов в кеше",
+      "instruction": "Инструкция",
+      "reference": "Текст образца",
+      "pauses": "Метки пауз",
+      "headroom": "Ослабление сигнала (дБ)",
+      "labels": "Метки говорящих",
+      "target": "Язык перевода",
+      "language": "В авторежиме подготовленный текст читается как есть, в том числе на русском.",
+      "offline": "Распознавание только по записи.",
+      "sizes": "Q4_0: {{q4}} байт или Q8_0: {{q8}} байт.",
+      "resources": "В обе оценки входят refcomp, кодировщик волны и ZAC. Для установки нужен запас места. Требования к ОЗУ и видеопамяти не подтверждены."
+    }
+  },
+  "fr": {
+    "zonosSmall": {
+      "cache": "Voix en cache",
+      "instruction": "Consigne",
+      "reference": "Transcription de l’extrait",
+      "pauses": "Marques de pause",
+      "headroom": "Atténuation de sortie (dB)",
+      "labels": "Identification des locuteurs",
+      "target": "Langue de traduction",
+      "language": "Le mode automatique lit le texte préparé tel quel, y compris en russe.",
+      "offline": "Reconnaissance sur enregistrement uniquement.",
+      "sizes": "Q4_0 : {{q4}} octets ou Q8_0 : {{q8}} octets.",
+      "resources": "Chaque estimation inclut refcomp, l’encodeur audio et ZAC. Prévoyez de l’espace temporaire. Les besoins en mémoire vive et vidéo restent à confirmer."
+    }
+  },
+  "es": {
+    "zonosSmall": {
+      "cache": "Voces en caché",
+      "instruction": "Instrucción",
+      "reference": "Transcripción de la muestra",
+      "pauses": "Marcas de pausa",
+      "headroom": "Atenuación de salida (dB)",
+      "labels": "Etiquetas de hablantes",
+      "target": "Idioma de destino",
+      "language": "El modo automático lee el texto preparado tal cual, incluso en ruso.",
+      "offline": "Solo se reconocen grabaciones.",
+      "sizes": "Q4_0: {{q4}} bytes o Q8_0: {{q8}} bytes.",
+      "resources": "Ambas estimaciones incluyen refcomp, el codificador de onda y ZAC. Reserva espacio temporal. No se han confirmado los requisitos de RAM y memoria gráfica."
+    }
+  },
+  "pt": {
+    "zonosSmall": {
+      "cache": "Vozes em cache",
+      "instruction": "Instrução",
+      "reference": "Transcrição da amostra",
+      "pauses": "Marcas de pausa",
+      "headroom": "Atenuação de saída (dB)",
+      "labels": "Identificação dos falantes",
+      "target": "Idioma de destino",
+      "language": "O modo automático lê o texto preparado como está, inclusive em russo.",
+      "offline": "O reconhecimento só funciona em gravações.",
+      "sizes": "Q4_0: {{q4}} bytes ou Q8_0: {{q8}} bytes.",
+      "resources": "As duas estimativas incluem refcomp, o codificador de onda e ZAC. Reserve espaço temporário. Os requisitos de RAM e memória de vídeo não foram confirmados."
+    }
+  },
+  "zh": {
+    "zonosSmall": {
+      "cache": "缓存声音数",
+      "instruction": "指令",
+      "reference": "参考音频文本",
+      "pauses": "停顿标记",
+      "headroom": "输出衰减（分贝）",
+      "labels": "说话人标签",
+      "target": "翻译目标语言",
+      "language": "自动模式会原样朗读处理后的文本，包括俄语。",
+      "offline": "仅支持识别录音。",
+      "sizes": "Q4_0：{{q4}} 字节或 Q8_0：{{q8}} 字节。",
+      "resources": "两项估算均包含 refcomp、波形编码器和 ZAC。请预留临时空间。内存和显存需求尚未确认。"
+    }
+  }
+}

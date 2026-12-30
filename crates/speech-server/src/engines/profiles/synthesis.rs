@@ -111,6 +111,14 @@ impl Session {
                 .ok_or("route_changed")?;
             return Err("missing_contract".into());
         }
+        #[cfg(speech_profile = "zonos_small")]
+        if super::zonos_small::matches(route) {
+            if route["task"] != "tts" { return Err("route_changed".into()); }
+            let catalogue = crate::model_storage::sessions(root).catalogue();
+            let released = catalogue.units().is_some_and(|units| units.iter().any(|unit|
+                unit.unit_id == engine && unit.releases.iter().any(|release| !release.builds.is_empty())));
+            return Err(if released { "missing_contract" } else { "missing_release" }.into());
+        }
         #[cfg(speech_profile = "delta_drama")]
         if slots::speech_slug(route) == Ok("delta_drama") {
             let catalogue = crate::model_storage::sessions(root).catalogue();
