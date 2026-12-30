@@ -3,8 +3,9 @@ import { useTranslation } from "react-i18next";
 import { api, type McpStatus } from "../../lib/api";
 import { aloudPlayback, onLiveEvents } from "../../lib/livePlayback";
 import { receiveTalkFeed } from "../../lib/talkFeed";
-import { AMPHION, AmphionSupport, readyForDuplex, setTalkPrefs, talkPrefs } from "../../lib/talkPrefs";
-import { talkApi, type HeardLine, type Played } from "../../lib/talk";
+import { AMPHION, AmphionSupport, HARU, pendingProfile, proposeProfile, readyForDuplex, setTalkPrefs, talkPrefs } from "../../lib/talkPrefs";
+import { talkApi, type HeardLine, type Played, type NativeSession } from "../../lib/talk";
+import { haruSupport, subscribeDuplex } from "../../lib/duplexPlayback";
 import { useAfterDownload } from "../../lib/useAfterDownload";
 import { errorText } from "../../lib/voices";
 import { applyLive, type ActiveLive, type LiveProfile } from "../../lib/liveModel";
@@ -26,6 +27,7 @@ export function useTalk({ fed }: { fed: boolean }) {
   const support = useContext(AmphionSupport);
   const starting = useRef(false);
   const duplex = useRef(false);
+  const native = useRef<{ session: NativeSession; close: () => void } | null>(null);
   const [profile, setProfile] = useState<LiveProfile>({});
   const [active, setActive] = useState<ActiveLive | null>(null);
   const [applying, setApplying] = useState(false);
@@ -77,7 +79,7 @@ export function useTalk({ fed }: { fed: boolean }) {
     window.addEventListener("speech:played", playback);
 
     const id = window.setInterval(() => {
-      if (polling || stopping.current) return;
+      if (polling || stopping.current || starting.current || native.current) return;
       polling = true;
       const request = revision.current;
       talkApi.heard().then((h: Awaited<ReturnType<typeof talkApi.heard>> & { live_profile?: ActiveLive }) => {
@@ -157,6 +159,8 @@ export function useTalk({ fed }: { fed: boolean }) {
     return () => {
       disposed = true;
       revision.current++;
+      native.current?.close();
+      native.current = null;
       window.removeEventListener("speech:aloud-error", playbackError);
       window.removeEventListener("speech:played", playback);
       unsubscribe();
@@ -223,26 +227,58 @@ export function useTalk({ fed }: { fed: boolean }) {
   }, [running, active]);
   const listen = useCallback(async () => {
     if (stopping.current || starting.current) return;
-    const { lang, device, asr, profile: selected } = talkPrefs();
-    if (selected && (selected !== AMPHION || !readyForDuplex(support))) {
+    const { lang, device, asr, profile: saved } = talkPrefs();
+    const candidate = pendingProfile();
+    const selected = candidate ? candidate.profile : saved;
+    if (selected && selected !== HARU && (selected !== AMPHION || !readyForDuplex(support))) {
       setError(t("amphion.blocked"));
       return;
     }
     starting.current = true;
     const request = ++revision.current;
     try {
+      if (selected === HARU) {
+        const status = await haruSupport();
+        if (request !== revision.current || candidate !== pendingProfile()) return;
+        if (!status.binding || (candidate && candidate.identity !== status.identity) || !aloudPlayback())
+          throw new Error(t(status.problem ?? "haru.contract"));
+      }
       const r = selected ? await talkApi.listenStart(lang, device || undefined, undefined, selected)
         : profile.input || profile.cleanup || profile.turn || profile.asr
         ? await applyLive(profile, { lang, device: device || undefined, engine: profile.asr ? undefined : asr || undefined })
         : await talkApi.listenStart(lang, device || undefined, asr || undefined);
       if (revision.current !== request) return;
-      revision.current++;
+      const confirm = () => {
+        if (revision.current !== request || candidate !== pendingProfile()) return;
+        if (candidate) {
+          setTalkPrefs({ profile: selected });
+          proposeProfile(null);
+        }
+      };
+      if (selected === HARU || (selected === AMPHION && "session_id" in r)) {
+        if (!("profile" in r) || r.profile !== selected || candidate !== pendingProfile()) throw new Error(t("haru.contract"));
+        const session = r as NativeSession;
+        const close = subscribeDuplex(session, confirm, error => {
+          if (revision.current !== request) return;
+          native.current = null;
+          duplex.current = false;
+          setRunning(false);
+          if (candidate === pendingProfile()) proposeProfile(null);
+          if (error) setError(errorText(error));
+        });
+        native.current = { session, close };
+      } else {
+        confirm();
+        revision.current++;
+      }
       if (r.turn?.note) setError(r.turn.note);
       duplex.current = !!selected;
       setRunning(true);
       setMuted(false);
     } catch (e) {
-      if (request === revision.current && (selected || !caught(e, () => {
+      if (request === revision.current && candidate === pendingProfile()) proposeProfile(null);
+      if (request === revision.current && selected === HARU) setError(`${errorText(e)} ${t("haru.return")}`);
+      else if (request === revision.current && (selected || !caught(e, () => {
         if (request === revision.current && !talkPrefs().profile) again.current();
       }))) setError(errorText(e));
     } finally {
@@ -264,7 +300,9 @@ export function useTalk({ fed }: { fed: boolean }) {
     try {
       // ending the conversation ends what the agent is saying too, as hanging up a call does
       if (duplex.current) aloudPlayback()?.stopDuplex();
-      await Promise.all([talkApi.listenStop(), duplex.current ? undefined : talkApi.silence()]);
+      await Promise.all([talkApi.listenStop(native.current?.session), duplex.current ? undefined : talkApi.silence()]);
+      native.current?.close();
+      native.current = null;
       duplex.current = false;
       revision.current++;
       setActive(null);
@@ -280,7 +318,7 @@ export function useTalk({ fed }: { fed: boolean }) {
   // a recogniser, language or microphone chosen while listening applies at once: the microphone starts again with it
   const switching = useRef<"idle" | "busy" | "again">("idle");
   const relisten = useCallback(async () => {
-    if (!running || stopping.current || duplex.current || talkPrefs().profile) return;
+    if (!running || stopping.current || duplex.current || pendingProfile() || talkPrefs().profile) return;
     // changes made while the microphone restarts end in one restart with the last of them
     if (switching.current !== "idle") {
       switching.current = "again";
@@ -306,7 +344,7 @@ export function useTalk({ fed }: { fed: boolean }) {
   const toggleMute = useCallback(async () => {
     setError(null);
     try {
-      const paused = (await talkApi.toggleMute()).muted;
+      const paused = (await talkApi.toggleMute(native.current?.session)).muted;
       setMuted(paused);
       // a pause stops the agent's speech too: what it says next waits for the person's next phrase
       if (paused && !duplex.current) await talkApi.silence();

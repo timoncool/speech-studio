@@ -1,0 +1,68 @@
+{
+  "en": {
+    "haru": {
+      "model": "Haru-4B Q8_0 · Live conversation",
+      "ready": "Ready for live conversation without a voice reference. Start with the Live microphone.",
+      "install": "Install Haru in model settings.",
+      "backend": "Haru is installed but unavailable on this device.",
+      "memory": "Haru: insufficient or unknown available memory.",
+      "contract": "Check Haru’s version, permissions and duplex support in model settings.",
+      "return": "Select the previous profile or classic Live."
+    }
+  },
+  "ru": {
+    "haru": {
+      "model": "Haru-4B Q8_0 · Разговор",
+      "ready": "Разговор без образца голоса готов. Нажмите микрофон в Live.",
+      "install": "Установите Haru в настройках моделей.",
+      "backend": "Haru установлена, но недоступна на этом устройстве.",
+      "memory": "Haru: свободной памяти мало или её объём неизвестен.",
+      "contract": "Проверьте версию Haru, права и поддержку дуплекса в настройках моделей.",
+      "return": "Выберите прежний профиль или обычный Live."
+    }
+  },
+  "zh": {
+    "haru": {
+      "model": "Haru-4B Q8_0 · 实时对话",
+      "ready": "无需声音样本即可对话。点击 Live 麦克风开始。",
+      "install": "请在模型设置中安装 Haru。",
+      "backend": "已安装 Haru，但当前设备不可用。",
+      "memory": "Haru：可用内存不足或未知。",
+      "contract": "请在模型设置中检查 Haru 版本、权限和双工支持。",
+      "return": "请选择之前的配置或经典 Live。"
+    }
+  },
+  "es": {
+    "haru": {
+      "model": "Haru-4B Q8_0 · Conversación",
+      "ready": "Conversación sin muestra de voz lista. Usa el micrófono de Live.",
+      "install": "Instala Haru en los ajustes de modelos.",
+      "backend": "Haru está instalado pero no funciona en este dispositivo.",
+      "memory": "Haru: memoria disponible insuficiente o desconocida.",
+      "contract": "Comprueba la versión de Haru, los permisos y la compatibilidad dúplex en los ajustes de modelos.",
+      "return": "Elige el perfil anterior o Live clásico."
+    }
+  },
+  "pt": {
+    "haru": {
+      "model": "Haru-4B Q8_0 · Conversa",
+      "ready": "Conversa sem amostra de voz pronta. Use o microfone do Live.",
+      "install": "Instale o Haru nas configurações de modelos.",
+      "backend": "O Haru está instalado, mas indisponível neste dispositivo.",
+      "memory": "Haru: memória disponível insuficiente ou desconhecida.",
+      "contract": "Verifique a versão do Haru, as permissões e o suporte duplex nas configurações de modelos.",
+      "return": "Escolha o perfil anterior ou o Live clássico."
+    }
+  },
+  "fr": {
+    "haru": {
+      "model": "Haru-4B Q8_0 · Dialogue",
+      "ready": "Conversation sans échantillon vocal prête. Utilisez le micro de Live.",
+      "install": "Installez Haru dans les paramètres des modèles.",
+      "backend": "Haru est installé mais indisponible sur cet appareil.",
+      "memory": "Haru : mémoire disponible insuffisante ou inconnue.",
+      "contract": "Vérifiez la version de Haru, les autorisations et la prise en charge du duplex dans les paramètres des modèles.",
+      "return": "Choisissez le profil précédent ou Live classique."
+    }
+  }
+}

@@ -1,5 +1,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AMPHION, AmphionSupport, readyForDuplex, setTalkPrefs, useTalkPrefs } from "../lib/talkPrefs";
+import { AMPHION, AmphionSupport, HARU, proposeProfile, readyForDuplex, useTalkPrefs } from "../lib/talkPrefs";
+import { haruSupport } from "../lib/duplexPlayback";
+import ProfileSlot from "./ProfileSlot";
 import { useTranslation } from "react-i18next";
 import { Bot, Check, CircleAlert, KeyRound, Loader2, Send, Square, Trash2, Wrench, X } from "lucide-react";
 import {
@@ -93,6 +95,14 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
   const support = useContext(AmphionSupport);
   const ready = readyForDuplex(support);
   const { profile } = useTalkPrefs();
+  const [haru, setHaru] = useState<Awaited<ReturnType<typeof haruSupport>>>();
+  useEffect(() => {
+    let disposed = false;
+    haruSupport().then(result => { if (!disposed) setHaru(result); }, () => {
+      if (!disposed) setHaru({ problem: "haru.contract" });
+    });
+    return () => { disposed = true; };
+  }, []);
   useEscapeLayer(onClose, true, false);
   const mode = useStore((s) => s.mode);
   const fresh = useStore(s => s.fresh);
@@ -441,17 +451,28 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
       <div className="shrink-0 space-y-1 border-b border-[var(--color-border)] p-3 text-[12px]">
         <label className="block">{t("amphion.profile")}
           <select name="liveProfile" className={`${box} w-full`} value={profile ?? ""}
-            onChange={e => setTalkPrefs({ profile: ready && e.target.value === AMPHION ? AMPHION : undefined })}>
+            onChange={e => {
+              const value = e.target.value;
+              if (value === HARU && haru?.binding) proposeProfile({ profile: HARU, identity: haru.identity });
+              if (value === AMPHION && ready) proposeProfile({ profile: AMPHION });
+              if (!value) proposeProfile({});
+            }}>
             <option value="">{t("amphion.classic")}</option>
             {ready && <option value={AMPHION}>{t("amphion.model")}</option>}
-            {!ready && profile && <option disabled value={profile}>{t("amphion.blocked")}</option>}
+            {!ready && profile === AMPHION && <option disabled value={profile}>{t("amphion.blocked")}</option>}
+            {(haru?.binding || profile === HARU) && <option disabled={!haru?.binding} value={HARU}>{t("haru.model")}</option>}
           </select>
         </label>
-        <div role="status">
+        {haru?.problem && <p role="status">{t(haru.problem)}</p>}
+        {profile === HARU && haru?.binding && <>
+          <p>{haru.backend}</p>
+          <ProfileSlot binding={haru.binding} allowed values={{ route_id: haru.binding.route_id, session: {}, request: {} }} onChange={null} />
+        </>}
+        {profile !== HARU && <div role="status">
           {support && (["compatible", "installed", "memory", "language"] as const).map(key =>
             <p key={key}>{t(`amphion.${key}`)} {t(support[key] === true ? "amphion.yes" : support[key] === false ? "amphion.no" : "amphion.unknown")}</p>)}
           {t(ready ? "amphion.start" : "amphion.blocked")}
-        </div>
+        </div>}
       </div>
       {body()}
     </aside>

@@ -66,7 +66,7 @@ async function setup(request = row, text = "я я") {
     options: [{ ipa: marker, origin: "author" }] }] }));
   const stress = vi.fn();
   let status = "pending";
-  const pronunciation = vi.fn(async (_pid: string, _bid: string, _rev: number, action: string, _body: object): Promise<unknown> => {
+  const pronunciation = vi.fn(async (_pid: string, _bid: string, _rev: number, action: string): Promise<unknown> => {
     if (action === "pending") return { pending: [request] };
     if (action === "allow") { status = "allowed"; throw Error(marker); }
     if (action === "revoke") status = "revoked";

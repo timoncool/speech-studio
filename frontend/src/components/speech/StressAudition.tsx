@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { reviewableTake, type Take } from "../../lib/speech";
 import { stressClient, syllable, type AuditionProps, type Preview, type Word } from "../../lib/stressAudition";
@@ -16,16 +16,23 @@ export default function StressAudition(props: AuditionProps) {
     {...props} source={block.text} take={take} />;
 }
 
+function auditionClient(options: Parameters<typeof stressClient>[0], take: Take, source: string) {
+  let alive = false;
+  return {
+    client: stressClient(options, take, source, () => alive),
+    activate() {
+      alive = true;
+      return () => { alive = false; };
+    },
+  };
+}
+
 function Panel({ source, take, ...props }: AuditionProps & { source: string; take: Take }) {
   const { t, i18n } = useTranslation();
   const { installed, request, pid, bid, reload } = props;
-  const alive = useRef(false);
-  useLayoutEffect(() => {
-    alive.current = true;
-    return () => { alive.current = false; };
-  }, []);
-  const client = useMemo(() => stressClient({ installed, request, pid, bid }, take, source, () => alive.current),
+  const { client, activate } = useMemo(() => auditionClient({ installed, request, pid, bid }, take, source),
     [installed, request, pid, bid, take, source]);
+  useLayoutEffect(activate, [activate]);
   const [list, setList] = useState<{ zh: boolean; words: Word[] }>();
   const [word, setWord] = useState<Word>();
   const [choice, setChoice] = useState<string | number>("");

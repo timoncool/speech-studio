@@ -128,20 +128,21 @@ export class LivePlayer {
   private active = new Set<Take>();
   private held = false;
   private boundaryRequired = false;
-  private duplexSession: object | null = null;
+  private duplexSession: { native: boolean } | null = null;
 
   stopDuplex(): void {
     this.duplexSession = null;
     this.cancel(take => !!take.duplex);
   }
 
-  openDuplex(player: number, session: string, epoch: number, feedback: DuplexFeedback) {
-    if (this.pid !== null || this.me !== player) throw new ApiError("invalid_response", "player");
+  openDuplex(player: number | "session", session: string, epoch: number, feedback: DuplexFeedback, rate: 24000 | 48000 = 48000) {
+    const owner = () => player === "session" || this.me === player;
+    if (this.pid !== null || !owner()) throw new ApiError("invalid_response", "player");
     this.stopDuplex();
-    const token = {};
+    const token = { native: player === "session" };
     this.duplexSession = token;
     let current: Take | undefined;
-    const owns = (reply: DuplexReply) => this.duplexSession === token && this.me === player &&
+    const owns = (reply: DuplexReply) => this.duplexSession === token && owner() &&
       reply.session_id === session && reply.epoch === epoch;
     const matches = (reply: DuplexReply, take?: Take): take is Take => owns(reply) && !!take &&
       take.block === reply.reply_id && take.attempt === reply.attempt && this.active.has(take);
@@ -150,7 +151,7 @@ export class LivePlayer {
         if (!owns(reply) || (current?.attempt !== undefined && current.attempt >= reply.attempt)) return;
         this.cancel(take => take === current);
         const take: Take = {
-          project: session, block: reply.reply_id, attempt: reply.attempt, player,
+          project: session, block: reply.reply_id, attempt: reply.attempt, player: token.native ? null : this.me,
           ended: false, next: 0, heard: 0, duplex: { reply, feedback },
         };
         current = take;
@@ -165,7 +166,7 @@ export class LivePlayer {
         if (!matches(reply, current) || current.ended || !samples.length) return;
         try {
           if (from > current.next) throw new ApiError("invalid_response", "frame gap");
-          this.enqueue(current, from, Float32Array.from(samples, value => value / 32768), 48000);
+          this.enqueue(current, from, Float32Array.from(samples, value => value / 32768), rate);
         } catch (error) {
           this.cancel(take => take === current);
           this.playbackError(error);
@@ -309,7 +310,7 @@ export class LivePlayer {
   }
 
   handle(ev: LiveEvent, reserved = false): void {
-    if (ev.kind === "lagged" || ev.kind === "hello") this.stopDuplex();
+    if ((ev.kind === "lagged" || ev.kind === "hello") && !this.duplexSession?.native) this.stopDuplex();
     if (this.pid !== null && (ev.kind === "lagged" || ev.kind === "hello")) this.interrupt();
     if (ev.kind === "hello") { for (const take of this.active) this.sample(take); this.me = ev.id; return; }
     if (ev.kind === "duck") { if (this.pid === null) this.setDuck(ev.db); return; }
@@ -482,7 +483,7 @@ export class LivePlayer {
       if (piece.take !== take) continue;
       const elapsed = take.duplex
         ? now >= piece.until ? piece.samples.length
-          : Math.floor(now * this.ctx.sampleRate) * 48000 / this.ctx.sampleRate - Math.round(piece.at * 48000)
+          : Math.floor(now * this.ctx.sampleRate) * piece.rate / this.ctx.sampleRate - Math.round(piece.at * piece.rate)
         : (now - piece.at) * piece.rate;
       const played = Math.min(piece.samples.length, Math.max(0, Math.floor(elapsed)));
       if (valid && piece.from + piece.observed <= take.heard) take.heard = Math.max(take.heard, piece.from + played);

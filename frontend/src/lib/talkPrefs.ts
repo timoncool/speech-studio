@@ -2,6 +2,8 @@ import { createContext, useEffect, useState } from "react";
 import i18n from "i18next";
 
 export const AMPHION = "amphionlive_9b_fp8";
+export const HARU = "haru_4b_q8_0";
+export type NativeProfile = typeof AMPHION | typeof HARU;
 export type LiveSupport = Record<"compatible" | "installed" | "memory" | "language", boolean | null>;
 export const AmphionSupport = createContext<LiveSupport | null>(null);
 export const readyForDuplex = (support: LiveSupport | null) =>
@@ -9,7 +11,7 @@ export const readyForDuplex = (support: LiveSupport | null) =>
 
 /** The talk screen's choices, shared by the window and the widget: a change in one shows in the other. */
 export type TalkPrefs = {
-  profile?: typeof AMPHION;
+  profile?: NativeProfile;
   style: string;
   lang: string;
   /** the recogniser: parakeet, nemotron, gigaam or whisper; empty is the one in the settings */
@@ -25,6 +27,12 @@ export type TalkPrefs = {
 /** Only what the person chose is kept, so a default they never touched can still follow the studio. */
 const KEY = "speech.talk.chosen";
 const CHANGED = "speech-talk-prefs";
+let candidate: { profile?: NativeProfile; identity?: string } | null = null;
+export function pendingProfile() { return candidate; }
+export function proposeProfile(next: typeof candidate) {
+  candidate = next;
+  window.dispatchEvent(new Event(CHANGED));
+}
 const DEFAULTS: TalkPrefs = { style: "aura", lang: "auto", asr: "", device: "", volume: 1, muted: false, output: "" };
 
 /** Until the person picks one, the language spoken is the studio's own: told nothing, a recogniser guesses the language
@@ -66,5 +74,5 @@ export function onTalkPrefs(cb: (p: TalkPrefs) => void): () => void {
 export function useTalkPrefs(): TalkPrefs {
   const [prefs, setPrefs] = useState(talkPrefs);
   useEffect(() => onTalkPrefs(setPrefs), []);
-  return prefs;
+  return candidate ? { ...prefs, profile: candidate.profile } : prefs;
 }
