@@ -2,6 +2,7 @@ use super::*;
 use crate::app::component_sessions::tinyasr as packs;
 
 mod release_acpp;
+mod voice_extras;
 
 #[cfg(test)]
 mod tests;
@@ -41,6 +42,7 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
     registry.register_profiles("audio");
     if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
         release_acpp::register(registry, build, asset);
+        voice_extras::register(registry, build);
     }
 }
 

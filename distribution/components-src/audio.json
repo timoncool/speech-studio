@@ -1377,6 +1377,56 @@
       ]
     },
     {
+      "unit_id": "fish-audio",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "Fish Audio S2 Pro Q8_0 · CUDA batch only",
+        "ru": "Fish Audio S2 Pro Q8_0 · только пакетный синтез CUDA",
+        "zh": "Fish Audio S2 Pro Q8_0 · 仅限 CUDA 批处理",
+        "es": "Fish Audio S2 Pro Q8_0 · solo lotes con CUDA",
+        "pt": "Fish Audio S2 Pro Q8_0 · apenas lotes com CUDA",
+        "fr": "Fish Audio S2 Pro Q8_0 · traitement par lots CUDA uniquement"
+      },
+      "releases": [
+        {
+          "release_id": "6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6",
+          "version": "6f45df32f8fb",
+          "order": 1,
+          "protocol": "fish-audio",
+          "abi": "gguf",
+          "withdrawn": true,
+          "reason": "{\"code\":\"missing_release\",\"rights\":\"rights_unconfirmed\",\"en\":\"No confirmed server release or distribution rights.\",\"ru\":\"Совместимость версии сервера и права на распространение не подтверждены.\",\"zh\":\"尚未确认兼容的服务器版本和分发权。\",\"es\":\"Sin versión de servidor compatible ni derechos de distribución confirmados.\",\"pt\":\"Versão compatível do servidor e direitos de distribuição não confirmados.\",\"fr\":\"Version compatible du serveur et droits de distribution non confirmés.\",\"variant\":\"q8_0\",\"role\":\"weights\",\"dest_rel\":\"models/fish-audio/fish-audio-s2-pro-q8_0.gguf\",\"bytes\":6317915552,\"sha256\":\"4f051347079cfb61f9ef2996f67057229e486fefce31374721b5690940dfc34a\"}",
+          "builds": []
+        }
+      ]
+    },
+    {
+      "unit_id": "voxcpm2",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "VoxCPM2 Q8_0 · base weights, 48 kHz",
+        "ru": "VoxCPM2 Q8_0 · базовые веса, 48 кГц",
+        "zh": "VoxCPM2 Q8_0 · 基础权重，48 千赫",
+        "es": "VoxCPM2 Q8_0 · pesos base, 48 kHz",
+        "pt": "VoxCPM2 Q8_0 · pesos básicos, 48 kHz",
+        "fr": "VoxCPM2 Q8_0 · poids de base, 48 kHz"
+      },
+      "releases": [
+        {
+          "release_id": "445cb2157d72040b54cff1809424bd072fa9707b",
+          "version": "445cb2157d72",
+          "order": 1,
+          "protocol": "voxcpm2",
+          "abi": "gguf",
+          "withdrawn": true,
+          "reason": "{\"code\":\"missing_release\",\"rights\":\"rights_unconfirmed\",\"en\":\"No confirmed server release or distribution rights.\",\"ru\":\"Совместимость версии сервера и права на распространение не подтверждены.\",\"zh\":\"尚未确认兼容的服务器版本和分发权。\",\"es\":\"Sin versión de servidor compatible ni derechos de distribución confirmados.\",\"pt\":\"Versão compatível do servidor e direitos de distribuição não confirmados.\",\"fr\":\"Version compatible du serveur et droits de distribution non confirmés.\",\"variant\":\"q8_0\",\"role\":\"weights\",\"dest_rel\":\"models/voxcpm2/voxcpm2-q8_0.gguf\",\"bytes\":2955007488,\"sha256\":\"8df1faf274e1bdeedef1fd9ddd6aba6632536f66f2e080991d2352af35ceef72\"}",
+          "builds": []
+        }
+      ]
+    },
+    {
       "unit_id": "amphionlive_9b_fp8",
       "kind": "model",
       "family": "audio",
