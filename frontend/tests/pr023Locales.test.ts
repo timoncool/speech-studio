@@ -7,7 +7,7 @@ import { bundles, LANGS, type LocaleAdditions } from "../src/locales/additions";
 import pr023 from "../src/locales/additions/pr023.json";
 import pr024 from "../src/locales/additions/pr024.json";
 
-const languages = ["en", "ru", "zh", "es", "pt", "fr"] as const;
+const languages = ["en", "ru", "zh", "es", "pt", "fr", "tr"] as const;
 const paths = {
   pr023: ["speech.spellNumerals", "speech.spellNumeralsDone", "speech.spellNumeralsNone"],
   pr024: ["speech.textReplaceName", "speech.textReplaceFiles", "speech.timedSplitSkipped"],
@@ -54,7 +54,7 @@ describe("speech locale additions for numerals and text replacement", () => {
 
   it("resolves every message from its own assembled resource without fallback", async () => {
     const messages = validate(originals);
-    expect(messages).toHaveLength(36);
+    expect(messages).toHaveLength(42);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response()));
     try {
       const { default: i18n } = await import("../src/lib/i18n");

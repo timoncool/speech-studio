@@ -86,8 +86,8 @@ describe("locale additions", () => {
     expect(() => buildBundles(baseBundles, { bad: { ...pr065, de: {} } })).toThrow("bad:de: unexpected language at <root>");
   });
 
-  it("checks staged Turkish translations without enabling a new interface language", () => {
-    expect(buildBundles(baseBundles, { pr065 })).not.toHaveProperty("tr");
+  it("loads Turkish translations and rejects malformed or conflicting packs", () => {
+    expect(buildBundles(baseBundles, { pr065 }).tr).toMatchObject(pr065.tr);
     expect(() => buildBundles(baseBundles, { bad: { ...pr065, tr: null } })).toThrow("bad:tr: expected object");
     const overlapping = { ...pr080, tr: pr065.tr };
     expect(() => buildBundles(baseBundles, { first: pr065, second: overlapping }))

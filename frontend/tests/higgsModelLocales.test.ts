@@ -5,7 +5,7 @@ import type {} from "../src/locales/additions/pr073";
 import { bundles, LANGS, type LocaleAdditions } from "../src/locales/additions";
 import pr073 from "../src/locales/additions/pr073.json";
 
-const languages = ["en", "ru", "zh", "es", "pt", "fr"] as const;
+const languages = ["en", "ru", "zh", "es", "pt", "fr", "tr"] as const;
 const keys = [
   ["higgsModel", "settings.higgsModel"],
   ["higgsModelHint", "settings.higgsModelHint"],
@@ -53,6 +53,13 @@ const expected = {
     higgsModelApply: "Aplicar",
     higgsModelClear: "Desmarcar pasta",
   },
+  tr: {
+    higgsModel: "Harici Higgs Audio v3 model klasörü",
+    higgsModelHint: "Klasörün mutlak yolunu girin. Sunucu, klasörde tam olarak bir .gguf dosyasının yanı sıra config.json ve tokenizer.json dosyalarının bulunduğunu denetler.",
+    higgsModelSaved: "Kayıtlı klasör:",
+    higgsModelApply: "Uygula",
+    higgsModelClear: "Seçimi temizle",
+  },
   fr: {
     higgsModel: "Dossier du modèle externe Higgs Audio v3",
     higgsModelHint: "Indiquez le chemin absolu du dossier. Le serveur vérifiera que le dossier contient exactement un fichier .gguf, ainsi que config.json et tokenizer.json.",
@@ -94,9 +101,9 @@ describe("Higgs Audio v3 external model folder translations", () => {
     expect(LANGS).toEqual(languages);
   });
 
-  it("resolves all 30 messages from their own resources without fallback", async () => {
+  it("resolves all 35 messages from their own resources without fallback", async () => {
     const messages = validate(pr073);
-    expect(messages).toHaveLength(30);
+    expect(messages).toHaveLength(35);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response()));
     try {
       const { default: i18n } = await import("../src/lib/i18n");

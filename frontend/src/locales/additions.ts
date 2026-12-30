@@ -49,8 +49,6 @@ function merge(target: Branch, source: unknown, context: string, path = "") {
 
 export function buildBundles(base: Record<Lang, Branch>, additions: Record<string, unknown>) {
   const result = { ...base };
-  // Turkish translations are staged, not yet a selectable interface language.
-  const stagedTurkish: Branch = {};
   for (const lang of LANGS) {
     result[lang] = {};
     merge(result[lang], base[lang], `base:${lang}`);
@@ -58,14 +56,12 @@ export function buildBundles(base: Record<Lang, Branch>, additions: Record<strin
   for (const [name, pack] of Object.entries(additions)) {
     if (!isBranch(pack)) throw new Error(`${name}: expected language map at <root>`);
     for (const lang of Object.keys(pack)) {
-      if (lang === "tr") continue;
       if (!LANGS.some((known) => known === lang)) throw new Error(`${name}:${lang}: unexpected language at <root>`);
     }
     for (const lang of LANGS) {
       if (!Object.hasOwn(pack, lang)) throw new Error(`${name}:${lang}: missing language at <root>`);
       merge(result[lang], pack[lang], `${name}:${lang}`);
     }
-    if (Object.hasOwn(pack, "tr")) merge(stagedTurkish, pack.tr, `${name}:tr`);
   }
   return result;
 }

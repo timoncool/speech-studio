@@ -6,7 +6,7 @@ import type {} from "../src/locales/additions/pr072";
 import { baseBundles, bundles, LANGS, type LocaleAdditions } from "../src/locales/additions";
 import pr072 from "../src/locales/additions/pr072.json";
 
-const languages = ["en", "ru", "zh", "es", "pt", "fr"] as const;
+const languages = ["en", "ru", "zh", "es", "pt", "fr", "tr"] as const;
 const fields = ["hint", "checking", "notRegistered", "unavailable", "ready"] as const;
 type Field = typeof fields[number];
 type Path = `settings.voxcpm2.${Field}`;
@@ -47,6 +47,13 @@ const expected = {
     unavailable: "O mecanismo está temporariamente indisponível: {{reason}}",
     ready: "O VoxCPM2 está disponível para síntese de voz.",
   },
+  tr: {
+    hint: "VoxCPM2, 48 kHz hızında ses üretir. Ses klonlama için WAV biçiminde bir örnek gerekir. Döküm isteğe bağlıdır.",
+    checking: "Motorun kullanılabilirliği kontrol ediliyor…",
+    notRegistered: "Dosyalar indirilmiş olsa bile motor kayıtlı değil.",
+    unavailable: "Motor geçici olarak kullanılamıyor: {{reason}}",
+    ready: "VoxCPM2 konuşma sentezine hazır.",
+  },
   fr: {
     hint: "VoxCPM2 génère du son à 48 kHz. Le clonage vocal nécessite un échantillon WAV. La transcription est facultative.",
     checking: "Vérification de la disponibilité du moteur…",
@@ -62,6 +69,7 @@ const actions = {
   zh: { downloadOne: "下载", redownload: "重新下载" },
   es: { downloadOne: "Descargar", redownload: "Re-descargar" },
   pt: { downloadOne: "Baixar", redownload: "Baixar de novo" },
+  tr: { downloadOne: "İndir", redownload: "Yeniden indir" },
   fr: { downloadOne: "Télécharger", redownload: "Retélécharger" },
 };
 
@@ -100,7 +108,7 @@ it("registers all five strict keys", () => {
   expect(LANGS).toEqual(languages);
 });
 
-it("resolves 30 VoxCPM2 messages and the shared controls without fallback", async () => {
+it("resolves 35 VoxCPM2 messages and the shared controls without fallback", async () => {
   validate(pr072);
   const request = vi.fn().mockResolvedValue(new Response());
   vi.stubGlobal("fetch", request);

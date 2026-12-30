@@ -5,7 +5,7 @@ import type {} from "../src/locales/additions/pr026";
 import { bundles, LANGS, type LocaleAdditions } from "../src/locales/additions";
 import pr026 from "../src/locales/additions/pr026.json";
 
-const languages = ["en", "ru", "zh", "es", "pt", "fr"] as const;
+const languages = ["en", "ru", "zh", "es", "pt", "fr", "tr"] as const;
 const paths = [
   "book.processing",
   "book.loadingChapter",
@@ -52,6 +52,13 @@ const expected: Record<Language, Record<Path, string>> = {
     "book.importing": "Importando o livro…",
     "book.cancelFailed": "Não foi possível cancelar a operação",
   },
+  tr: {
+    "book.processing": "Kitap ayrıştırılıyor…",
+    "book.loadingChapter": "Bölüm yükleniyor…",
+    "book.counting": "Değişiklikler sayılıyor…",
+    "book.importing": "Kitap içe aktarılıyor…",
+    "book.cancelFailed": "İşlem iptal edilemedi",
+  },
   fr: {
     "book.processing": "Analyse du livre…",
     "book.loadingChapter": "Chargement du chapitre…",
@@ -67,6 +74,7 @@ const reasons = {
   zh: "服务器不可用",
   es: "Servidor no disponible",
   pt: "Servidor indisponível",
+  tr: "Sunucuya ulaşılamıyor",
   fr: "Serveur indisponible",
 };
 
@@ -102,7 +110,7 @@ describe("book operation locales", () => {
     expectTypeOf<"book.unknownOperation">().not.toExtend<ParseKeys>();
   });
 
-  it("resolves all 30 messages in their own language without fallback", async () => {
+  it("resolves all 35 messages in their own language without fallback", async () => {
     validate(pr026);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response()));
     try {
@@ -122,7 +130,7 @@ describe("book operation locales", () => {
           checked++;
         }
       }
-      expect(checked).toBe(30);
+      expect(checked).toBe(35);
     } finally {
       vi.unstubAllGlobals();
     }

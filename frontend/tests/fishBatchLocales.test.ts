@@ -5,7 +5,7 @@ import type {} from "../src/locales/additions/pr070";
 import { baseBundles, bundles, LANGS, type LocaleAdditions } from "../src/locales/additions";
 import pr070 from "../src/locales/additions/pr070.json";
 
-const languages = ["en", "ru", "zh", "es", "pt", "fr"] as const;
+const languages = ["en", "ru", "zh", "es", "pt", "fr", "tr"] as const;
 const parameters = {
   title: "", hint: "", license: "", cudaMissing: "", backend: "", gpu: "", codecWindow: "", cache: "",
   text: "n", add: "", remove: "n", voice: "n", noVoice: "", noTranscript: "", voicesFailed: "",
@@ -27,6 +27,7 @@ const actions = {
   zh: [/^开始批量/, /^正在合成/, /取消语音/, /收到全部录音/, /^播放/, /^下载/, /取消/],
   es: [/^Iniciar lote/, /^Sintetizando/, /cancelada/, /recibido todas/, /^Reproducir/, /^Descargar/, /^Cancelar/],
   pt: [/^Iniciar lote/, /^Sintetizando/, /cancelada/, /Todas as gravações/, /^Reproduzir/, /^Baixar/, /^Cancelar/],
+  tr: [/^Toplu işlemi başlat/, /oluşturuluyor/, /iptal edildi/, /Tüm kayıtlar alındı/, /kaydı oynat/, /WAV olarak indir/, /^İptal/],
   fr: [/^Lancer le lot/, /en cours/, /annulée/, /Tous les enregistrements/, /^Écouter/, /^Télécharger/, /^Annuler/],
 } as const;
 
@@ -77,9 +78,9 @@ describe("Fish S2 Pro batch translations", () => {
     expect(LANGS).toEqual(languages);
   });
 
-  it("resolves 180 new and 42 shared strings from their own language and namespace", async () => {
+  it("resolves 210 new and 49 shared strings from their own language and namespace", async () => {
     const entries = validate(pr070);
-    expect(entries).toHaveLength(180);
+    expect(entries).toHaveLength(210);
     for (const lang of languages) {
       const base = baseBundles[lang];
       expect(base.common.cancel, lang).toMatch(actions[lang][6]);
@@ -89,7 +90,7 @@ describe("Fish S2 Pro batch translations", () => {
         entries.push({ lang, path, value });
       }
     }
-    expect(entries).toHaveLength(222);
+    expect(entries).toHaveLength(259);
     const fetch = vi.fn().mockResolvedValue(new Response());
     vi.stubGlobal("fetch", fetch);
     try {
