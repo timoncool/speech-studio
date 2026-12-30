@@ -235,7 +235,7 @@ pub(super) fn drop_command(args: &Value) -> Result<Value, String> {
     Ok(json!({ "dropped": id }))
 }
 
-fn performance_notice(window: u64, proposal_id: uuid::Uuid, withdrawn: bool) -> bool {
+pub(super) fn performance_notice(window: u64, proposal_id: uuid::Uuid, withdrawn: bool) -> bool {
     events::publish(json!({
         "command":"performance_review", "window":window, "id":format!("p{}", bridge().sequence.fetch_add(1, Ordering::Relaxed)),
         "args":{"proposal_id":proposal_id.to_string(),"withdrawn":withdrawn}
@@ -252,9 +252,6 @@ fn performance_focus(windows: &[u64]) {
 
 /// Asks the window the person turned to last to run a command, and waits for its answer.
 pub(super) async fn ask_window(command: &str, args: Value, seconds: u64) -> Result<Value, String> {
-    if matches!(command, "project_performance_status" | "project_performance_request") {
-        return acting_api::agent_tool(command, args, performance_notice).await;
-    }
     let Some(window) = open_windows().last().copied() else {
         return Err(NO_WINDOW.into());
     };
@@ -334,13 +331,6 @@ pub(super) async fn ask_window(command: &str, args: Value, seconds: u64) -> Resu
 }
 
 /// A tool that the window answers.
-pub(super) fn performance(command: &'static str, args: &Value) -> Result<Call, String> {
-    if !args["pid"].is_string() || !args["expected_revision"].is_u64() {
-        return Err("pid and expected_revision required".into());
-    }
-    window(command, args, 15)
-}
-
 pub(super) fn window(command: &'static str, args: &Value, seconds: u64) -> Result<Call, String> {
     Ok(Call { method: Method::GET, path: String::new(), payload: Payload::Window { command, args: args.clone(), seconds } })
 }

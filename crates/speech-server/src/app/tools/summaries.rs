@@ -249,7 +249,11 @@ fn private_field(key: &str) -> bool {
         | "refaudio" | "referenceaudio" | "refpath" | "referencepath" | "recordingpath" | "privatepath"
         | "recordingfile" | "referencefile" | "reffile" | "takepath" | "privateaudio" | "rawaudio"
         | "audiopath" | "audiobase64" | "audiob64" | "audiobytes" | "recordingaudio" => true,
-        "grants" | "grantid" | "granttoken" | "sessionkey" | "sessionsecret"
+        "authorlease" | "editorlease" | "authorrights" | "authorpermissions" | "localpermissions"
+        | "batchenabled" | "lineprivateauditionenabled" | "authorauthority" | "authorcredential"
+        | "actinglease" | "localauthorization"
+        | "localpermission" | "authorconfirmation" | "recordingtranscript" | "privatetranscript"
+        | "grants" | "grantid" | "granttoken" | "sessionkey" | "sessionsecret"
         | "listeningproof" | "listenproof" | "playbackproof" | "listeningevidence" | "listenevidence"
         | "auditionproof" | "listenreceipt" | "playbackreceipt" | "applycapability"
         | "applyright" | "applyrights" | "applypermission" | "applyallowed" | "canapply" | "applytoken" => true,
@@ -533,7 +537,8 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
                     || matches!(field, "label" | "stage" | "target" | "path") && (child.is_object() || child.is_array())
                     || field == "progress" && !child.is_number()
                     || service && matches!(field, "audio" | "wav" | "pcm" | "proof" | "token" | "words" | "plan" | "recording")
-                    || sensitive && matches!(field, "label" | "stage" | "target" | "error" | "progress" | "path"
+                    || sensitive && matches!(field, "recording" | "transcript" | "transcripts" | "lease" | "confirmation"
+                        | "label" | "stage" | "target" | "error" | "progress" | "path"
                         | "msg" | "detail" | "message" | "audio" | "pcm" | "wav" | "token" | "proof" | "hint")
                     || sensitive && !block && !speech && matches!(field, "text" | "name" | "newname" | "title" | "voice"
                         | "note" | "notes" | "file" | "mapping" | "params" | "prompt" | "data")
@@ -542,6 +547,7 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
                     || block && field == "note"
                     || matches!(field, "recording" | "recordings") && (child.is_object() || child.is_array())
                     || speech && matches!(field, "plan" | "plans" | "reference" | "recording" | "recordings"
+                        | "transcript" | "transcripts" | "lease" | "confirmation"
                         | "audio" | "pcm" | "wav" | "path" | "words" | "rights" | "permissions" | "apply")
                 {
                     changed = true;

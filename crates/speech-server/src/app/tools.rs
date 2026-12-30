@@ -12,6 +12,7 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+mod acting_tools;
 mod activity;
 pub(crate) mod assistant;
 mod atomic;
@@ -372,7 +373,9 @@ async fn execute_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Resu
         }
         return Err(format!("Unknown tool: {name}"));
     }
-    let target = if !DIRECTOR_WRITES.contains(&name) && JOURNAL.iter().any(|(tool, _, _)| *tool == name) {
+    let target = if name.starts_with("project_performance_") {
+        "project_performance_request".to_owned()
+    } else if !DIRECTOR_WRITES.contains(&name) && JOURNAL.iter().any(|(tool, _, _)| *tool == name) {
         journal_target(args)
     } else {
         String::new()
@@ -396,6 +399,13 @@ async fn execute_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Resu
             payload: Payload::Window { command, args, seconds },
             ..
         } => Answer::Window(window::ask_window(command, args, seconds).await?),
+        call if call.path.starts_with("composite:acting/") => {
+            let (value, changed) = crate::speech::acting_api::agent_tool(name, args.clone(), window::performance_notice).await?;
+            if changed {
+                journal_call(name, &target, Some(&value));
+            }
+            Answer::Json(value)
+        }
         call if call.path == "composite:status" => Answer::Json(status_summary().await),
         call if call.path == "composite:wait" => Answer::Json(wait_for(args).await?),
         call if call.path == "composite:questions" => Answer::Json(assistant::wait_for_questions(args).await),

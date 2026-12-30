@@ -12,6 +12,8 @@ pub(super) const DIRECTOR_WRITES: &[&str] = &[
 
 /// What a tool that changes something did, for the journal: the verb and the kind of thing (the window words them).
 pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
+    ("project_performance_request", "update", "tool"),
+    ("project_performance_request_cancel", "cancel", "tool"),
     ("project_create", "create", "project"),
     ("project_update", "update", "project"),
     ("project_director_compare_decision", "update", "project"),

@@ -39,6 +39,7 @@ enum Language {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Caps {},
+    BlockCaps { bid: String },
     Preview { target: Target },
     Submit { request_id: String, target: Target },
     Status { proposal_id: String },
@@ -207,17 +208,17 @@ impl Editor {
         Err("missing_contract".into())
     }
 
-    fn caps(&self, batch: bool, private: bool) -> Value {
+    fn caps(&self, batch: bool, private: bool, bid: Option<&str>) -> Value {
+        let supports = |ids: &HashSet<String>| bid.map_or(!ids.is_empty(), |id| ids.contains(id));
         let mut modes = json!({});
         for mode in ["style","role","paired_style","reading","scenes","cue","batch","line",
             "line_private","blind","restored_history","evidence","prosody"] {
             modes[mode] = match mode {
-                "style" | "role" if !self.styles.is_empty() => json!({"available":true}),
-                "reading" if !self.readings.is_empty() => json!({"available":true}),
-                "prosody" if !self.prosody.is_empty() => json!({"available":true}),
+                "style" | "role" if supports(&self.styles) => json!({"available":true}),
+                "reading" if supports(&self.readings) => json!({"available":true}),
+                "prosody" if supports(&self.prosody) => json!({"available":true}),
                 "batch" if batch && self.batch => json!({"available":true}),
-                "style" | "role" | "prosody" => unavailable("unavailable"),
-                "batch" if !batch => unavailable("unavailable"),
+                "style" | "role" | "reading" | "prosody" | "batch" => unavailable("unavailable"),
                 "line_private" if !private => unavailable("unavailable"),
                 _ => unavailable("missing_contract"),
             };
@@ -280,18 +281,20 @@ impl Bridge {
         })
     }
 
-    fn call(&mut self, root: PathBuf, client: Option<Uuid>, pid: String, revision: u64, action: Action,
+    fn call(&mut self, root: PathBuf, client: Option<Uuid>, pid: String, revision: impl Into<Option<u64>>, action: Action,
         notify: impl FnOnce(u64, Uuid, bool) -> bool) -> Result<Value, String>
     {
+        let revision = revision.into();
         let focused = self.focused;
         let current = focused.and_then(|w| self.editors.get(&w))
-            .filter(|e| e.state.repo_root == root && e.owner.pid == pid && e.revision == revision);
+            .filter(|e| e.state.repo_root == root && e.owner.pid == pid);
         if let Action::Status { ref proposal_id } | Action::Cancel { ref proposal_id } = action {
             let id = uuid(proposal_id)?;
             let row = self.requests.iter_mut().find(|((path, _), p)| path == &root && p.id == id
-                && Some(p.client) == client && p.pid == pid && p.revision == revision)
+                && Some(p.client) == client && p.pid == pid && revision.is_none_or(|rev| p.revision == rev))
                 .map(|(_, row)| row).ok_or("not_found")?;
-            if row.pending() && !current.is_some_and(|e| e.nonce == row.nonce && focused == Some(row.window)
+            let revision = row.revision;
+            if row.pending() && !current.is_some_and(|e| e.revision == revision && e.nonce == row.nonce && focused == Some(row.window)
                 && saved(&e.state, &e.owner, e.nonce, revision, |_, _, _| Ok(())).is_ok()) {
                 row.phase = Phase::Expired;
             }
@@ -302,6 +305,8 @@ impl Bridge {
             }
             return Ok(row.receipt());
         }
+        let revision = revision.ok_or("invalid_revision")?;
+        let current = current.filter(|editor| editor.revision == revision);
         let key = if let Action::Submit { request_id, target } = &action {
             let key = (root, uuid(request_id)?);
             let client = client.ok_or("client_required")?;
@@ -315,12 +320,18 @@ impl Bridge {
             Some(key)
         } else { None };
         let Some(editor) = current else {
-            return if matches!(action, Action::Caps {}) { Ok(unavailable("missing_contract")) }
+            return if matches!(action, Action::Caps {} | Action::BlockCaps { .. }) { Ok(unavailable("missing_contract")) }
                 else { Err("unavailable".into()) };
         };
         saved(&editor.state, &editor.owner, editor.nonce, revision, |book, batch, private| {
             let target = match action {
-                Action::Caps {} => return Ok(editor.caps(batch, private)),
+                Action::Caps {} => return Ok(editor.caps(batch, private, None)),
+                Action::BlockCaps { bid } => {
+                    if !book.blocks().any(|b| b.id == bid && !b.hidden && !b.text.trim().is_empty()) {
+                        return Err("invalid_target".into());
+                    }
+                    return Ok(editor.caps(batch, private, Some(&bid)));
+                }
                 Action::Preview { target } | Action::Submit { target, .. } => target,
                 _ => unreachable!(),
             };
@@ -339,21 +350,55 @@ impl Bridge {
 }
 
 pub(crate) async fn agent_tool(command: &str, mut args: Value,
-    notify: impl FnOnce(u64, Uuid, bool) -> bool + Send + 'static) -> Result<Value, String>
+    notify: impl FnOnce(u64, Uuid, bool) -> bool + Send + 'static) -> Result<(Value, bool), String>
 {
     let (root, client) = CLIENT.try_with(Clone::clone).map_err(|_| "unavailable")?;
+    let root = root.ok_or("unavailable")?;
     let fields = args.as_object_mut().ok_or("invalid_request")?;
-    let pid = fields.remove("pid").and_then(|p| p.as_str().map(str::to_owned))
-        .filter(|p| crate::platform::workspace::is_pid(p)).ok_or("invalid_pid")?;
-    let revision = fields.remove("expected_revision").and_then(|r| r.as_u64())
-        .filter(|r| *r <= 9007199254740991).ok_or("invalid_revision")?;
-    let action = match command {
-        "project_performance_status" if fields.is_empty() => Action::Caps {},
-        "project_performance_request" => serde_json::from_value(args).map_err(|_| "invalid_request")?,
+    let current = command == "project_performance_status";
+    let pid = match fields.remove("pid") {
+        None if current => None,
+        Some(Value::String(pid)) if crate::platform::workspace::is_pid(&pid) => Some(pid),
+        _ => return Err("invalid_pid".into()),
+    };
+    let revision = match command {
+        "project_performance_capabilities" | "project_performance_preview" | "project_performance_request" =>
+            Some(fields.remove("expected_revision").and_then(|r| r.as_u64())
+                .filter(|r| *r <= 9007199254740991).ok_or("invalid_revision")?),
+        _ => None,
+    };
+    let operation = match command {
+        "project_performance_status" => "caps",
+        "project_performance_capabilities" if fields.contains_key("bid") => "block_caps",
+        "project_performance_capabilities" => "caps",
+        "project_performance_preview" => "preview",
+        "project_performance_request" => "submit",
+        "project_performance_request_status" => "status",
+        "project_performance_request_cancel" => "cancel",
         _ => return Err("invalid_request".into()),
     };
+    if fields.insert("action".into(), json!(operation)).is_some() {
+        return Err("invalid_request".into());
+    }
+    let action: Action = serde_json::from_value(args).map_err(|_| "invalid_request")?;
     tokio::task::spawn_blocking(move || {
-        bridge().lock().map_err(|_| "unavailable")?.call(root.ok_or("unavailable")?, client, pid, revision, action, notify)
+        let mut bridge = bridge().lock().map_err(|_| "unavailable")?;
+        if current {
+            let Some(editor) = bridge.focused.and_then(|id| bridge.editors.get(&id))
+                .filter(|e| e.state.repo_root == root && pid.as_ref().is_none_or(|p| p == &e.owner.pid))
+            else { return Ok((unavailable("unavailable"), false)); };
+            return saved(&editor.state, &editor.owner, editor.nonce, editor.revision, |_, _, _| {
+                Ok((json!({"available":true,"revision":editor.revision}), false))
+            });
+        }
+        let pid = pid.ok_or("invalid_pid")?;
+        // Idempotent replays return the original receipt without notifying the window.
+        let mut changed = false;
+        let result = bridge.call(root, client, pid, revision, action, |window, id, withdrawn| {
+            changed = true;
+            notify(window, id, withdrawn)
+        })?;
+        Ok((result, changed))
     }).await.map_err(|_| "unavailable")?
 }
 

@@ -145,13 +145,18 @@ connected and the address to paste.
   `editor_state` says what is open (its blocks or lines, what is selected and playing), `editor_select` shows the user a
   block or a line. With several windows open: `windows_watch` (the windows and what the studio tells them),
   `window_focus` (which one the ui_* tools work in), `window_command_drop` (give up a command no window answered).
-- **Performance review** (full profile): `project_performance_status` takes pid and expected_revision
-  from project_get. For `project_performance_request` keep a private random UUID v4 in the
-  X-Speech-Client HTTP header across calls, including studio_batch. Never put credentials in arguments.
-  Add action caps, preview (target), submit (same target and a fresh UUID v4 request_id), or
-  status/cancel (proposal_id). Target example: `{"mode":"style","bid":"b1"}`. Only use available
-  modes. A null capability has a reason. A submitted or delivered proposal is not opened or approved.
-  Leave opening and all decisions to the person. Cancel only withdraws an unopened proposal, never a job.
+- **Performance review** (full profile or individually enabled tools): `project_performance_status`
+  checks the focused editor (optional pid) and reports its saved revision. Use pid and expected_revision
+  from the same `project_get` snapshot (_studio_rev) for `project_performance_capabilities` (optional bid),
+  `project_performance_preview` (target), then `project_performance_request` (same target and a fresh
+  lowercase UUID v4 request_id; reuse only for an identical retry). Skip null modes and check the reason.
+  Preview validates only. Example target: `{"mode":"style","bid":"b1"}`. Follow the mode-specific schema;
+  batch uses chapter and 1–32 distinct selected_ids. Never send recordings, transcripts or author credentials.
+  Keep a private random UUID v4 in the X-Speech-Client HTTP header across submission and follow-up calls,
+  including `studio_batch` in full. Use pid and returned proposal_id for `project_performance_request_status`
+  or `project_performance_request_cancel`. Only your own submitted or delivered proposal can be withdrawn.
+  Switching windows or changing revision can expire it. Leave opening or rejection to the person.
+  Opening does not record, download, run a model, render or approve anything.
 - **Speech edit review**: `editor_propose_edits` only opens a plan for manual review. Read fresh `editor_state`,
   check the open Speech pid and use its `editor_token` and `base_rev`. Read the full `project_get` for that pid;
   require matching `_studio_rev`. Stop if coordinates are missing, revisions differ or text is truncated.
