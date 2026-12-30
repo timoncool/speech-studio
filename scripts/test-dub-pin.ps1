@@ -1,8 +1,5 @@
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Web.Extensions
-$serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
-$serializer.MaxJsonLength = [int]::MaxValue
-$remote = 'git+https://github.com/timoncool/dub-studio'
+# Historical script name; both Cargo graphs must now resolve all engine crates inside Speech.
 $dubNames = '^(dub-.*|acpp-server|drama)$'
 $required = @{
     'speech-server' = 'dub-core:ort','dub-asr:cuda','dub-tcpp','acpp-server:langid','dub-llm',
@@ -13,13 +10,23 @@ $required = @{
     'speech-text' = 'dub-core:ort'
 }
 
+function Read-GraphJson([string]$text) {
+    if ($PSVersionTable.PSVersion.Major -ge 7) {
+        return ($text | ConvertFrom-Json -AsHashtable -Depth 100)
+    }
+    Add-Type -AssemblyName System.Web.Extensions
+    $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+    $serializer.MaxJsonLength = [int]::MaxValue
+    return $serializer.DeserializeObject($text)
+}
+
 function Read-CargoGraph([string]$manifest, [switch]$Declarations) {
     $options = @()
     if ($Declarations) { $options += '--no-deps' }
     $json = cargo metadata --locked --offline --format-version 1 --manifest-path $manifest @options
     $code = $LASTEXITCODE
     if ($code -ne 0) { throw "cargo metadata $manifest $options exited $code" }
-    return $serializer.DeserializeObject(($json -join ' '))
+    return Read-GraphJson ($json -join ' ')
 }
 
 function Read-PinPackages($graph, [string]$lockPath) {
@@ -36,7 +43,8 @@ function Read-PinPackages($graph, [string]$lockPath) {
         $name = $Matches[1]
         if ($block -cnotmatch '(?m)^version = "([^"]+)"\r?$') { throw "$lockPath invalid package $name" }
         $version = $Matches[1]
-        $source = if ($block -cmatch '(?m)^source = "([^"]+)"\r?$') { $Matches[1] }
+        $source = $null
+        if ($block -cmatch '(?m)^source = "([^"]+)"\r?$') { $source = $Matches[1] }
         if ($name -match $dubNames -or $name -eq 'ort' -or $source -match 'dub-studio') {
             @{ name = $name; version = $version; source = $source }
         }
@@ -56,11 +64,6 @@ function Assert-DubPin($data) {
         throw 'Desktop does not use the workspace speech-server'
     }
     $direct = $data.direct
-    $core = $direct['speech-server/dub-core']
-    if (!$core -or $core.source -cnotmatch ('^' + [regex]::Escape($remote) + '\?rev=([0-9a-f]{40})$')) {
-        throw 'Invalid direct dub-core pin'
-    }
-    $sha = $Matches[1]
     foreach ($owner in $required.Keys) {
         foreach ($spec in $required[$owner]) {
             $key, $feature = $spec -split ':'
@@ -72,7 +75,8 @@ function Assert-DubPin($data) {
     }
     $names = @('ort')
     foreach ($key in $direct.Keys) {
-        if ($direct[$key].source -cne $core.source) { throw "Wrong direct source: $key" }
+        $local = Join-Path (Get-Location) ("crates/" + ($key -split '/')[-1])
+        if ($direct[$key].source -or $direct[$key].path -ne [IO.Path]::GetFullPath($local)) { throw "Wrong direct source: $key" }
         $names += ($key -split '/')[-1]
     }
     $identity = @{}
@@ -89,7 +93,7 @@ function Assert-DubPin($data) {
                     if ($source -cne 'registry+https://github.com/rust-lang/crates.io-index') {
                         throw "Wrong ORT source: $label $kind"
                     }
-                } elseif ($source -cne "$($core.source)#$sha") {
+                } elseif ($source) {
                     throw "Wrong resolved source: $label $kind $name"
                 }
                 $signature = "$name $($package['version']) $source"
@@ -106,7 +110,7 @@ function Assert-DubPin($data) {
             }
         }
     }
-    return $sha
+    return 'Speech-local'
 }
 
 function Assert-TreeRoot($lines, $code, $graph, $name) {
@@ -115,7 +119,7 @@ function Assert-TreeRoot($lines, $code, $graph, $name) {
     $package = $graph.metadata | Where-Object { $_['name'] -ceq $name }
     $expected = "$name v$($package['version'])"
     if ($name -eq 'dub-core') {
-        $expected += " ($($remote.Substring(4))?rev=$sha#$($sha.Substring(0,8)))"
+        $expected += " ($((Resolve-Path crates/dub-core).Path))"
     }
     if ($code -ne 0 -or !$lines -or @($lines)[0] -cne $expected) {
         Write-Host "Expected root: $expected"
@@ -136,7 +140,7 @@ try {
             $kind = if ($dep['kind']) { "$($dep['kind'])/" }
             $key = "$($package['name'])/$kind$name"
             if ($dep['rename'] -or $direct.ContainsKey($key)) { throw "Alias or duplicate: $key" }
-            $direct[$key] = @{ source = $dep['source']; features = $dep['features'] }
+            $direct[$key] = @{ path = $dep['path']; source = $dep['source']; features = $dep['features'] }
         }
     }
     $data = @{
@@ -144,18 +148,15 @@ try {
         root = Read-PinPackages (Read-CargoGraph Cargo.toml) Cargo.lock
         desktop = Read-PinPackages (Read-CargoGraph desktop/src-tauri/Cargo.toml) desktop/src-tauri/Cargo.lock
     }
-    $sha = Assert-DubPin $data
-    Write-Host "[OK] Both graphs: $sha"
-    $other = $sha.Substring(0,39) + $(if ($sha.EndsWith('0')) { '1' } else { '0' })
-    $baseline = $serializer.Serialize($data)
-    foreach ($case in 'last digit','old desktop lock','missing dependency','two revisions','missing dev') {
-        $copy = $serializer.DeserializeObject($baseline)
-        $changed = "$remote" + "?rev=$other#$other"
+    Write-Host "[OK] Both graphs: $(Assert-DubPin $data)"
+    $baseline = $data | ConvertTo-Json -Depth 30 -Compress
+    foreach ($case in 'external path','old desktop lock','missing dependency','two revisions','missing dev') {
+        $copy = Read-GraphJson $baseline
+        $changed = 'git+https://github.com/timoncool/dub-studio?rev=old'
         switch ($case) {
-            'last digit' {
-                $expectedError = 'Wrong resolved source: root lock dub-core'
-                $entry = $copy['root']['lock'] | Where-Object { $_['name'] -eq 'dub-core' }
-                $entry['source'] = "$remote" + "?rev=$sha#$other"
+            'external path' {
+                $expectedError = 'Wrong direct source: speech-server/dub-core'
+                $copy['direct']['speech-server/dub-core']['path'] = '../outside'
             }
             'old desktop lock' {
                 $expectedError = 'Wrong resolved source: desktop lock *'

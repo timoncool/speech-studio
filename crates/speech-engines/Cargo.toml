@@ -6,8 +6,8 @@ license.workspace = true
 description = "Model ids, model files and paths of the audio.cpp server (CrisperWhisper, GigaAM, Higgs, Supertonic, Audio8, Smart Turn, Qwen3-TTS) shared with the mod's companion"
 
 [dependencies]
-acpp-server = { git = "https://github.com/timoncool/dub-studio", rev = "33074c015befe63ecfbbf1dd48c89e29ff066c19", features = ["langid"] }
-dub-tcpp = { git = "https://github.com/timoncool/dub-studio", rev = "33074c015befe63ecfbbf1dd48c89e29ff066c19" }
+acpp-server = { workspace = true, features = ["langid"] }
+dub-tcpp = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 speech-text = { path = "../speech-text" }
