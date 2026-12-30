@@ -1,0 +1,56 @@
+{
+  "en": {
+    "tcppVocabulary": {
+      "title": "Recognition vocabulary",
+      "hint": "Enter one name or phrase per line. Order and capitalization are preserved. Clear the list to disable it.",
+      "invalid": "Remove blank lines and null characters, or shorten the list.",
+      "apply": "Apply vocabulary",
+      "cancel": "Discard changes"
+    }
+  },
+  "ru": {
+    "tcppVocabulary": {
+      "title": "Словарь распознавания",
+      "hint": "Введите по одному имени или фразе на строку. Порядок и регистр сохраняются. Чтобы отключить словарь, очистите список.",
+      "invalid": "Уберите пустые строки и нулевые символы или сократите список.",
+      "apply": "Применить словарь",
+      "cancel": "Отменить изменения"
+    }
+  },
+  "fr": {
+    "tcppVocabulary": {
+      "title": "Vocabulaire de reconnaissance",
+      "hint": "Saisissez un nom ou une expression par ligne. L’ordre et la casse sont conservés. Videz la liste pour la désactiver.",
+      "invalid": "Supprimez les lignes vides et les caractères nuls ou raccourcissez la liste.",
+      "apply": "Appliquer le vocabulaire",
+      "cancel": "Annuler les modifications"
+    }
+  },
+  "es": {
+    "tcppVocabulary": {
+      "title": "Vocabulario de reconocimiento",
+      "hint": "Escribe un nombre o una frase por línea. Se conservan el orden y las mayúsculas. Vacía la lista para desactivarla.",
+      "invalid": "Elimina las líneas vacías y los caracteres nulos o acorta la lista.",
+      "apply": "Aplicar el vocabulario",
+      "cancel": "Descartar cambios"
+    }
+  },
+  "pt": {
+    "tcppVocabulary": {
+      "title": "Vocabulário de reconhecimento",
+      "hint": "Digite um nome ou uma frase por linha. A ordem e as maiúsculas são preservadas. Esvazie a lista para desativá-la.",
+      "invalid": "Remova as linhas vazias e os caracteres nulos ou encurte a lista.",
+      "apply": "Aplicar vocabulário",
+      "cancel": "Descartar alterações"
+    }
+  },
+  "zh": {
+    "tcppVocabulary": {
+      "title": "识别词表",
+      "hint": "每行输入一个名称或短语。保留原有顺序和大小写。清空列表即可停用。",
+      "invalid": "请删除空行和空字符，或缩短列表。",
+      "apply": "应用词表",
+      "cancel": "放弃更改"
+    }
+  }
+}
