@@ -10,5 +10,7 @@ export default defineConfig({
     environment: "happy-dom",
     include: ["tests/**/*.test.{ts,tsx}"],
     setupFiles: ["./tests/setup.ts"],
+    // Динамический импорт половины приложения в beforeAll не укладывается в дефолтные 10 c при 20+ воркерах.
+    hookTimeout: 30000,
   },
 });
