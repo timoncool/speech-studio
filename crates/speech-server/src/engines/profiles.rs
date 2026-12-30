@@ -652,6 +652,10 @@ impl RouteInventory for [Value] {}
 impl<const N: usize> RouteInventory for [Value; N] {}
 impl RouteInventory for Vec<Value> {
     fn add_candidates(&mut self) {
+        #[cfg(speech_profile = "reuse")]
+        if self.iter().any(|row| row["engine"] == "audio.cpp") {
+            reuse::add_candidate(self);
+        }
         if self.iter().any(|row| row["engine"] == "audio.cpp") && !self.iter().any(rvc::matches) {
             self.push(rvc::candidate());
         }

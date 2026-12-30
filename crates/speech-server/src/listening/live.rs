@@ -56,7 +56,7 @@ impl StageSession {
             return Err("invalid_frame".into());
         }
         match self.process(LiveFrame::Clean { pcm: pcm.to_vec(), rate }, stop)? {
-            LiveResult::Clean(out) if out.len() == pcm.len() && out.iter().all(|x| x.is_finite()) => Ok(out),
+            LiveResult::Clean(out) if out.iter().all(|x| x.is_finite()) => Ok(out),
             _ => Err("invalid_frame".into()),
         }
     }
@@ -66,6 +66,17 @@ impl StageSession {
             LiveResult::Done => Ok(()),
             _ => Err("invalid_frame".into()),
         }
+    }
+
+    fn finish_cleanup(&self, rate: u32, stop: &LiveStop, delay: &mut slots::CleanupDelay,
+        pending: &mut Vec<f32>, guarded: &mut Vec<f32>) -> Result<(), String>
+    {
+        let tail = match self.process(LiveFrame::Flush, stop)? {
+            LiveResult::Done => Vec::new(),
+            LiveResult::Clean(tail) => tail,
+            _ => return Err("invalid_frame".into()),
+        };
+        Ok(delay.finish(&self.cancelled, rate, tail, pending, guarded)?)
     }
 }
 
@@ -142,7 +153,8 @@ impl Binding {
 // the uncommitted samples, including audio queued during server cancellation.
 struct Audio {
     from: Receiver<Vec<f32>>,
-    awaiting_cleanup: Vec<f32>,
+    awaiting_cleanup: std::collections::VecDeque<Vec<f32>>,
+    delay: slots::CleanupDelay,
     guarded: Vec<f32>,
     pending: Vec<f32>,
     intake: Intake,
@@ -152,7 +164,7 @@ struct Audio {
 
 impl Audio {
     fn new(from: Receiver<Vec<f32>>, zero: std::time::Instant) -> Self {
-        Self { from, awaiting_cleanup: Vec::new(), pending: Vec::new(), guarded: Vec::new(),
+        Self { from, awaiting_cleanup: Default::default(), delay: Default::default(), pending: Vec::new(), guarded: Vec::new(),
             intake: Intake::new(zero, 0.0), offset: 0.0, drafted: None }
     }
 }
@@ -1351,7 +1363,7 @@ fn listen(
     let mut asr = choice.filter(|_| !giga_profile && (devices.stream.is_none() || lang.is_empty())).map(|choice|
         crate::engines::asr::build_engine_live(choice, stop.clone(), devices.snapshot.clone(),
             devices.file.clone(), lang.is_empty())).transpose()?;
-    let Audio { from, pending, guarded, awaiting_cleanup, intake, offset: position, drafted } = buffer;
+    let Audio { from, pending, guarded, awaiting_cleanup, delay, intake, offset: position, drafted } = buffer;
     let mut offset = *position;
     let mut ended = false;
     let mut interim_at = 0.0f64;
@@ -1402,13 +1414,13 @@ fn listen(
         intake.borrow_mut().take(heard_as(chunk), rate(), force || mode != Guard::Text)
     };
     // The previous worker already applied mute and duplex and advanced the intake clock.
-    let carried = std::mem::take(awaiting_cleanup);
-    let mut append = |chunk: Vec<f32>, pending: &mut Vec<f32>, guarded: &mut Vec<f32>| -> Result<(), String> {
+    let append = |chunk: Vec<f32>, delay: &mut slots::CleanupDelay, pending: &mut Vec<f32>, guarded: &mut Vec<f32>,
+                  queue: &mut std::collections::VecDeque<Vec<f32>>| -> Result<(), String> {
         let sr = rate().max(1);
         for (index, frame) in chunk.chunks(sr as usize).enumerate() {
             loop {
                 if stop.switched() {
-                    awaiting_cleanup.extend_from_slice(&chunk[index * sr as usize..]);
+                    queue.push_front(chunk[index * sr as usize..].to_vec());
                     return Err(crate::jobs::CANCELLED.into());
                 }
                 let Some(cleanup) = with(|l| l.worker.as_ref()?.binding.cleanup.clone()).flatten() else {
@@ -1418,17 +1430,12 @@ fn listen(
                 };
                 let result = cleanup.clean(frame, sr, stop);
                 if stop.switched() || cleanup.cancelled.load(Ordering::Acquire) { continue; }
-                let mut cleaned = result?;
-                if guarded.is_empty() { guarded.extend_from_slice(pending); }
-                guarded.extend_from_slice(frame);
-                if frame.iter().all(|x| *x == 0.0) { cleaned.fill(0.0); }
-                pending.extend(cleaned);
+                delay.append(&cleanup.cancelled, sr, frame, result?, pending, guarded)?;
                 break;
             }
         }
         Ok(())
     };
-    if !carried.is_empty() { append(carried, pending, guarded)?; }
     let mut turn_end = TurnEnd::default();
     let mut turn_epoch = None::<Arc<AtomicBool>>;
     let turn_mode = devices.mode;
@@ -1454,20 +1461,29 @@ fn listen(
         }
         if stop.switched() { return Ok(()); }
         let buffered = pending.len();
+        delay.reclaim(awaiting_cleanup);
+        while let Some(chunk) = awaiting_cleanup.pop_front() {
+            append(chunk, delay, pending, guarded, awaiting_cleanup)?;
+        }
         match from.recv_timeout(Duration::from_millis(300)) {
-            Ok(chunk) => append(take(chunk), pending, guarded)?,
+            Ok(chunk) => append(take(chunk), delay, pending, guarded, awaiting_cleanup)?,
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => ended = true,
         }
         while !stop.switched() && (stop.stopped.load(Ordering::Acquire) || pending.len() < rate().max(1) as usize * 21) {
             let Ok(chunk) = from.try_recv() else { break };
-            append(take(chunk), pending, guarded)?;
+            append(take(chunk), delay, pending, guarded, awaiting_cleanup)?;
         }
         ended |= stop.stopped.load(Ordering::Acquire);
         if stop.switched() {
             return Ok(());
         }
         let sr = rate().max(1);
+        if ended {
+            if let Some(cleanup) = with(|l| l.worker.as_ref()?.binding.cleanup.clone()).flatten() {
+                cleanup.finish_cleanup(sr, stop, delay, pending, guarded)?;
+            }
+        }
         let audio = to_16k(pending, sr);
         let secs = audio.len() as f64 / 16_000.0;
         if secs < 1.0 && !ended {
@@ -1656,11 +1672,11 @@ fn listen(
         speech_started = false;
         next_refresh = std::time::Instant::now();
     }
-    if let Some((cleanup, detector, giga)) = with(|l| {
+    if let Some((detector, giga)) = with(|l| {
         let binding = &l.worker.as_ref()?.binding;
-        Some((binding.cleanup.clone(), binding.detector.clone(), binding.giga.clone()))
+        Some((binding.detector.clone(), binding.giga.clone()))
     }).flatten() {
-        for session in [cleanup, detector, giga].into_iter().flatten() { session.finish(stop)?; }
+        for session in [detector, giga].into_iter().flatten() { session.finish(stop)?; }
     }
     Ok(())
 }

@@ -19,6 +19,7 @@ export type Package = Partial<ProfileSelection> & {
 };
 export type ModelRoute = {
   family?: string;
+  live_stage?: string | null; live_reason?: string | null;
   profile_slug?: string; profile_stage?: ProfileStage; usable?: boolean; schema?: number;
   route_id: string; model: string; engine: string; mode: string; task: string; languages?: string[] | null;
   requested_backend: string | null; planned_backend: string | null; backend: string | null;
@@ -45,6 +46,7 @@ export const parameters = {
   return_timestamps: "modelSettings.timestamps",
   audio_chunk_mode: "gigaProfile.chunk", audio_chunk_duration_sec: "gigaProfile.duration",
   endpoint_silence_ms: "gigaProfile.silence",
+  exit_layer: "modelReuse.layer", lookahead_frames: "modelReuse.frames",
 } as const;
 type Parameter = keyof typeof parameters;
 export type ProfileProps = Readonly<{
@@ -99,6 +101,10 @@ function profileRules(route: ModelRoute) {
     include("request", "seed", "integer");
   }
   if (task === "asr" && stage === "live" && mode === "streaming") include("session", "gigaam_asr.future_context_ms", "integer");
+  if (route.profile_slug === "reuse" && stage === "live" && task === "live" && mode === "streaming") {
+    include("session", "exit_layer", "integer");
+    include("session", "lookahead_frames", "integer");
+  }
   if (task === "asr" && stage === "asr" && mode !== "streaming") include("request", "return_timestamps", "boolean");
   if (route.profile_slug === "delta_giga_asr") {
     if (stage === "live") include("request", "endpoint_silence_ms", "integer");
@@ -150,6 +156,26 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
   if (thinker(route, pkg)) return null;
   const beat = slug === "beat";
   const giga = slug === "delta_giga_asr";
+  if (slug === "reuse") {
+    const layer = route.profile_params?.session?.exit_layer;
+    const frames = route.profile_params?.session?.lookahead_frames;
+    if (task !== "live" || stage !== "live" || mode !== "streaming" || route.engine !== "audio.cpp"
+      || route.live_stage !== "cleanup" || route.live_reason !== null || route.runningReason
+      || route.family !== "realtime_reuse" || route.model !== "realtime_reuse_f32"
+      || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
+      || pkg.unitId !== route.model || pkg.variant !== "f32" || !pkg.selected || pkg.busy
+      || pkg.release_id !== "2619b5cc7dcbc0235915104a293d7b94b3b8a1fc"
+      || !Array.isArray(pkg.files) || pkg.files.length !== 1 || pkg.files[0]?.bytes !== 54809024
+      || !id(pkg.files[0].fileId) || pkg.files[0].missing !== false || pkg.restartRequired || route.restartRequired
+      || pkg.downloadBytes !== 0 || pkg.package !== null
+      || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
+      || (pkg.revision ?? null) !== (route.revision ?? null)
+      || route.targets?.some(t => t.targetId === route.plannedTargetId && t.state !== "ready")
+      || layer?.type !== "integer" || layer.minimum !== 3 || layer.maximum !== 12 || layer.enum
+      || frames?.type !== "integer" || frames.minimum !== 0 || frames.maximum !== 2 || frames.enum
+      || Object.keys(route.profile_params.session).length !== 2
+      || !route.profile_params.request || Object.keys(route.profile_params.request).length) return null;
+  }
   if (giga) {
     const base = mode === "streaming" ? route.model.replace(/-live$/, "") : route.model;
     const multi = base === "gigaam-multilingual";

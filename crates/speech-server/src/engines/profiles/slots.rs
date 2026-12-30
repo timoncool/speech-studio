@@ -8,6 +8,7 @@ use super::{ProfileSelection, ProfileSnapshot};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use acpp_server::Mode;
 
 pub(crate) type Check<T> = Result<T, &'static str>;
@@ -130,6 +131,68 @@ pub(crate) enum LiveResult {
     Text(String, Vec<(f64, f64)>),
     Turn(Result<bool, String>),
     Done,
+}
+
+#[derive(Default)]
+pub(crate) struct CleanupDelay {
+    rate: u32,
+    owner: Option<Arc<AtomicBool>>,
+    outstanding: std::collections::VecDeque<(f32, bool)>,
+}
+
+impl CleanupDelay {
+    // Only uncommitted input can cross a session boundary, never the old decoder's output.
+    pub(crate) fn reclaim(&mut self, queue: &mut std::collections::VecDeque<Vec<f32>>) {
+        if !self.owner.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return;
+        }
+        self.owner = None;
+        for group in self.outstanding.make_contiguous().chunk_by(|a, b| a.1 == b.1).rev() {
+            queue.push_front(group.iter().map(|&(sample, _)| sample).collect());
+        }
+        self.outstanding.clear();
+    }
+
+    pub(crate) fn append(&mut self, owner: &Arc<AtomicBool>,
+        rate: u32, input: &[f32], mut output: Vec<f32>, pending: &mut Vec<f32>, guarded: &mut Vec<f32>)
+        -> Check<()>
+    {
+        if owner.load(Ordering::Acquire) { return Err("cancelled"); }
+        if self.owner.as_ref().is_some_and(|old| !Arc::ptr_eq(old, owner) || self.rate != rate)
+            || rate == 0 || output.len() > self.outstanding.len() + input.len()
+            || self.outstanding.len() + input.len() - output.len() > rate as usize
+            || output.iter().any(|sample| !sample.is_finite())
+        {
+            return Err("invalid_frame");
+        }
+        self.rate = rate;
+        self.owner = Some(owner.clone());
+        if guarded.is_empty() { guarded.extend_from_slice(pending); }
+        let silent = input.iter().all(|x| *x == 0.0);
+        if self.outstanding.is_empty() && input.len() == output.len() {
+            if silent { output.fill(0.0); }
+            guarded.extend_from_slice(input);
+        } else {
+            // Mute and gate decisions belong to the source frame, not to the frame returning its audio.
+            self.outstanding.extend(input.iter().map(|&sample| (sample, silent)));
+            let count = output.len();
+            for (clean, (original, muted)) in output.iter_mut().zip(self.outstanding.drain(..count)) {
+                guarded.push(original);
+                if muted { *clean = 0.0; }
+            }
+        }
+        pending.extend(output);
+        Ok(())
+    }
+
+    pub(crate) fn finish(&mut self, owner: &Arc<AtomicBool>,
+        rate: u32, tail: Vec<f32>, pending: &mut Vec<f32>, guarded: &mut Vec<f32>) -> Check<()>
+    {
+        if tail.len() != self.outstanding.len() { return Err("invalid_frame"); }
+        self.append(owner, rate, &[], tail, pending, guarded)?;
+        self.owner = None;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -270,6 +333,8 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 Unit::Unavailable if slug == "meanvc2" && route.task == "vc"
                     && matches!((&route.mode, stage), (Mode::Offline, "vc") | (Mode::Streaming, "live")) => {}
                 Unit::Unpackaged if family == "-" => {}
+                Unit::Unavailable if slug == "reuse" && stage == "live" && route.task == "live"
+                    && route.engine == "audio.cpp" && route.mode == Mode::Streaming => {}
                 Unit::Unavailable if matches!(slug, "seed_vc" | "rvc") && stage == "vc" && route.mode == Mode::Offline => {}
                 Unit::Unavailable if slug == "crisper" && matches!(stage, "asr" | "align")
                     && route.mode == Mode::Offline && route.engine == "audio.cpp" => {}
@@ -410,10 +475,16 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
     let r = &slot.registration;
     if r.unit == Unit::Unavailable {
         if matches!(slot.slug, "meanvc2" | "rvc") { return Err("missing_release"); }
-        if r.handler.window() == "asr" {
-            let row = routes.iter().find(|row| row["route_id"] == selection.route_id).ok_or("route_missing")?;
+        if r.handler.window() == "asr" || slot.slug == "reuse" {
+            let mut matching = routes.iter().filter(|row| row["route_id"] == selection.route_id);
+            let row = matching.next().ok_or("route_missing")?;
             if !matches(r, row) || super::route_id(row) != selection.route_id {
                 return Err("route_changed");
+            }
+            #[cfg(speech_profile = "reuse")]
+            if slot.slug == "reuse" {
+                if matching.next().is_some() { return Err("ambiguous_route"); }
+                super::reuse::settings(selection)?;
             }
             (r.verify)(row)?;
         }
@@ -467,7 +538,11 @@ fn annotate(slots: &[Slot], routes: &mut [Value]) {
                 routes[index]["selectable"] = false.into();
                 if slot.registration.unit == Unit::Unavailable {
                     routes[index]["profile_params"] = Value::Null;
-                    if window == "asr" {
+                    if slot.slug == "reuse" {
+                        routes[index]["profile_slug"] = Value::Null;
+                        routes[index]["profile_stage"] = Value::Null;
+                    }
+                    if window == "asr" || slot.slug == "reuse" {
                         for key in ["installed", "available", "selected", "running", "usable"] {
                             routes[index][key] = false.into();
                         }

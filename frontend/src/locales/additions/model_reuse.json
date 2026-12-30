@@ -1,0 +1,56 @@
+{
+  "en": {
+    "modelReuse": {
+      "layer": "Exit layer",
+      "frames": "Lookahead frames",
+      "delay": "Frames: {{n}} ({{ms}} ms)",
+      "session": "RE-USE F32 · input cleanup",
+      "hint": "Changing either setting starts a new session. Each lookahead frame adds 20 ms. RE-USE runs separately from DPDFNet."
+    }
+  },
+  "ru": {
+    "modelReuse": {
+      "layer": "Слой выхода",
+      "frames": "Кадры упреждения",
+      "delay": "{{n}} ({{ms}} мс)",
+      "session": "RE-USE F32 · очистка входа",
+      "hint": "Изменение любого параметра запускает новый сеанс. Каждый кадр упреждения добавляет 20 мс. RE-USE работает отдельно от DPDFNet."
+    }
+  },
+  "fr": {
+    "modelReuse": {
+      "layer": "Couche de sortie",
+      "frames": "Trames d’anticipation",
+      "delay": "Trames : {{n}} ({{ms}} ms)",
+      "session": "RE-USE F32 · nettoyage de l’entrée",
+      "hint": "Modifier un réglage démarre une nouvelle session. Chaque trame d’anticipation ajoute 20 ms. RE-USE fonctionne séparément de DPDFNet."
+    }
+  },
+  "es": {
+    "modelReuse": {
+      "layer": "Capa de salida",
+      "frames": "Tramas de anticipación",
+      "delay": "Tramas: {{n}} ({{ms}} ms)",
+      "session": "RE-USE F32 · limpieza de entrada",
+      "hint": "Al cambiar un ajuste se inicia una sesión nueva. Cada trama de anticipación añade 20 ms. RE-USE funciona por separado de DPDFNet."
+    }
+  },
+  "pt": {
+    "modelReuse": {
+      "layer": "Camada de saída",
+      "frames": "Quadros de antecipação",
+      "delay": "Quadros: {{n}} ({{ms}} ms)",
+      "session": "RE-USE F32 · limpeza da entrada",
+      "hint": "Alterar qualquer ajuste inicia uma nova sessão. Cada quadro de antecipação acrescenta 20 ms. O RE-USE funciona separadamente do DPDFNet."
+    }
+  },
+  "zh": {
+    "modelReuse": {
+      "layer": "退出层",
+      "frames": "前瞻帧数",
+      "delay": "{{n}} 帧（{{ms}} 毫秒）",
+      "session": "RE-USE F32 · 输入降噪",
+      "hint": "更改任一设置都会启动新会话。每个前瞻帧会增加 20 毫秒的延迟。RE-USE 与 DPDFNet 独立运行。"
+    }
+  }
+}
