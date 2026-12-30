@@ -605,6 +605,7 @@ impl VersionedSnapshot {
 
 #[derive(Clone, PartialEq)]
 enum HostKey {
+    Drama { root: PathBuf, limit: u32, mode: super::drama_abi::Mode },
     Model(Model),
     Audio8 { repo: PathBuf, root: PathBuf, build: Build, weights: speech_setup::FileIdentity,
         profile: Option<super::profiles::synthesis::Session> },
@@ -992,51 +993,38 @@ impl OperationGate {
 static DRAMA_GATE: OperationGate = OperationGate(Mutex::new(Weak::new()));
 
 pub fn drama(models_root: &Path) -> Result<Tts, String> {
+    drama_with_mode(models_root, super::drama_abi::Mode::default())
+}
+
+pub(crate) fn drama_with_mode(models_root: &Path, mode: super::drama_abi::Mode) -> Result<Tts, String> {
     let limit = crate::engines::models::drama_vram_limit_mb(models_root);
-    let want = format!("{}:{limit}", crate::engines::models::DRAMA_TTS);
-    let engine = load_or_reuse(&HOST, HostKey::Other(want), Backend::Cuda, &PENDING_UNLOADS, || {
+    let want = HostKey::Drama { root: models_root.into(), limit, mode };
+    let engine = load_or_reuse(&HOST, want, Backend::Cuda, &PENDING_UNLOADS, || {
         crate::jobs::check_cancelled()?;
         DRAMA_GATE.available().map(drop)
     }, || {
         let _lease = DRAMA_GATE.reserve("Drama 3", Operation::Load)?;
-        load_drama(models_root, limit)
+        load_drama(models_root, limit, mode)
     })?;
     touch();
     Ok(Tts(engine, None))
 }
 
-fn load_drama(models_root: &Path, limit: u32) -> Result<Voice, String> {
+fn load_drama(models_root: &Path, limit: u32, mode: super::drama_abi::Mode) -> Result<Voice, String> {
     if let Some(why) = crate::engines::models::drama_unavailable(models_root) {
         return Err(why);
     }
     if !crate::engines::models::drama_installed(models_root) {
         return Err(t!("render-drama-missing"));
     }
-    let dll = crate::engines::models::drama_dll(models_root);
-    let tts = models_root.join(crate::engines::models::DRAMA_TTS);
-    // Loading drama_engine.dll the instant the disk or device is busy can fail transiently (LoadLibraryExW returns
-    // nothing with no error of its own); a couple of backed-off retries recover it (#21).
-    let mut attempt = drama::DramaEngine::load_limited(&dll, &[], &tts, DRAMA_MAX_LEN, limit);
-    let mut wait = std::time::Duration::from_millis(250);
-    for _ in 0..2 {
-        match &attempt {
-            Err(e) if e.to_string().contains("LoadLibraryExW failed") => {
-                tracing::warn!("drama 3: library load failed, retrying in {} ms: {e}", wait.as_millis());
-                std::thread::sleep(wait);
-                wait *= 2;
-                attempt = drama::DramaEngine::load_limited(&dll, &[], &tts, DRAMA_MAX_LEN, limit);
-            }
-            _ => break,
-        }
-    }
-    let e = attempt.map_err(|e| drama_load_error(&e.to_string(), limit))?;
+    let e = super::drama_abi::load(models_root, DRAMA_MAX_LEN, limit, mode)?;
     tracing::info!("voicing: Drama 3 on CUDA, VRAM limit {limit} MB (0: auto)");
     Ok(Voice::Drama(e))
 }
 
 /// The expert cache gets what the limit leaves after Drama's own weights: a hand limit at or under them, or a card other
 /// programs filled while Drama loaded, leaves it nothing, and the engine's numbers alone do not say which setting to move.
-fn drama_load_error(error: &str, limit_mb: u32) -> String {
+pub(super) fn drama_load_error(error: &str, limit_mb: u32) -> String {
     if !error.contains("not enough VRAM for the expert cache") {
         t!("render-drama-load-failed", error = error.to_string())
     } else if limit_mb > 0 {
@@ -2330,6 +2318,34 @@ pub(crate) mod tests {
     use super::HostSnapshot as RenderSnapshot;
 
     include!("tts_host/guard_tests.rs");
+
+    #[test]
+    fn drama_slot_only_publishes_configured_handles_and_isolates_modes() {
+        use crate::engines::drama_abi::{tests::mock, Mode};
+        let root = tempfile::tempdir().unwrap();
+        let log = std::cell::RefCell::new(Vec::new());
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let acquire = |ipa, code| {
+            let mode = Mode { ru_ipa_compat: ipa, zh_pinyin: false };
+            let key = HostKey::Drama { root: root.path().into(), limit: 4096, mode };
+            load_or_reuse(&host, key, Backend::Cuda, &pending, || Ok(()), || {
+                mock(&log, mode, true, code, || Ok(()))
+            })
+        };
+        assert!(acquire(Some(false), 1).is_err());
+        assert!(host.lock().unwrap().is_none());
+        assert_eq!(log.take(), ["probe", "load", "set:0", "free"]);
+        for ipa in [Some(false), Some(false), Some(true), None] {
+            assert_eq!(acquire(ipa, 0).unwrap().engine.speak(), ipa);
+        }
+        drop(host);
+        assert_eq!(log.take(), [
+            "probe", "load", "set:0", "speak", "speak", "free",
+            "probe", "load", "set:1", "speak", "free",
+            "load", "speak", "free",
+        ]);
+    }
 
     #[test]
     fn higgs_transfer_rejects_the_last_decodable_frame_at_the_token_limit() {
