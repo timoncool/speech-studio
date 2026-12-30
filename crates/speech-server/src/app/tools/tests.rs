@@ -651,6 +651,8 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/projects/{pid}/blocks/{bid}/performance/line/listen", "only the owning author window may hear the verified line interval"),
     ("POST", "/projects/{pid}/blocks/{bid}/performance/line/recheck", "only the owning author window may replace private transcript evidence"),
     ("POST", "/projects/{pid}/blocks/{bid}/performance/line/preview", "only the owning author window may confirm the reading for a temporary line plan"),
+    ("POST", "/projects/{pid}/blocks/{bid}/performance/line/retain", "only the owning author window may explicitly keep the admissible line source after a closed rehearsal"),
+    ("POST", "/projects/{pid}/blocks/{bid}/performance/line/reopen", "only the owning author window may explicitly reopen a retained line source for another audition"),
     ("POST", "/projects/{pid}/blocks/{bid}/performance/line/audition/plan", "only the owning author window may authorize a reviewed session line"),
     ("POST", "/projects/{pid}/blocks/{bid}/performance/line/audition/start", "only the owning author window may spend a private session line plan"),
     ("POST", "/projects/{pid}/blocks/{bid}/performance/line/audition/listen", "only the owning author window may consume the session audition audio"),
