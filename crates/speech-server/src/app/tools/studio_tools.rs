@@ -513,9 +513,22 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "voice_listen",
-            description: "Wait for what the person says next: the lines after the first `after` (the `heard` of the last answer, 0 at first), each ended by a pause and numbered n from 1, waiting up to seconds (at most 55; an answer with no lines and listening true means wait again). heard is how many lines there are to get, so no line is ever skipped. A line with echo true is the studio's own phrase heard back through the microphone while it sounded: do not answer it. typed true: the person typed it. gated is how many phrases the voice gate held back as not the owner's voice (or said before the wake word). partial is what they are saying right now.",
-            schema: || object(json!({ "after": { "type": "integer", "minimum": 0 }, "seconds": seconds() }), &[]),
-            call: |args| get(format!("/speech/listen/next{}", query(&[("after", args.get("after").and_then(Value::as_u64).map(|v| v.to_string())), ("seconds", args.get("seconds").and_then(Value::as_u64).map(|v| v.to_string()))]))),
+            description: "Wait up to seconds (at most 55) for final Live lines numbered n above after. Start after at 0, then pass heard. To also wake on a new draft at a short pause, start draft_after at 0 and advance it only when draft.n increases. Keep these cursors separate: draft may be null or unchanged, and lines may arrive with it. Both draft.text and partial are provisional: never answer or act on them. Process final lines only; skip echo true (the studio's own voice). typed true means the person typed the line. gated counts phrases withheld by the voice gate or wake word. If lines is empty and listening is true, wait again.",
+            schema: || object(json!({
+                "after": { "type": "integer", "minimum": 0 },
+                "draft_after": { "type": "integer", "minimum": 0, "maximum": u64::MAX, "description": "Last draft.n seen (0 initially). Omit to wait for final lines only." },
+                "seconds": seconds()
+            }), &[]),
+            call: |args| {
+                let draft_after = args.get("draft_after").map(|value| {
+                    value.as_u64().ok_or("'draft_after' must be an unsigned 64-bit integer")
+                }).transpose()?;
+                get(format!("/speech/listen/next{}", query(&[
+                    ("after", args.get("after").and_then(Value::as_u64).map(|v| v.to_string())),
+                    ("draft_after", draft_after.map(|v| v.to_string())),
+                    ("seconds", args.get("seconds").and_then(Value::as_u64).map(|v| v.to_string())),
+                ])))
+            },
         },
         Tool {
             name: "voice_metrics",

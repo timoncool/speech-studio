@@ -8,6 +8,9 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **Live agent setup.** Live shows how to connect and verify Claude Code on the port in use. Agents can request a separate draft cursor without losing final phrases.
+- **Audiobook guide.** Follow a four-line example to assign three voices by hand or with the director, correct the cast and check the result after reopening.
+
 - **New story.** Start over in the same project with an empty line for each role. Keep your cast, settings and dictionary, and undo or redo the change in one step.
 
 - **EPUB exports.** The book now comes with a source summary for the audio actually used and SHA-256 checksums for both files.
@@ -40,6 +43,8 @@ release notes on GitHub are taken from the release's section.
 - **Agent connections.** Copy separate settings for Claude Code, Cursor and OpenCode V2. When the server supports MCP profiles, you can choose one for a connection without changing the default.
 
 ### Fixed
+
+- **Windows recognition and synthesis.** Temporary DLL load failures can be retried without replaying successful files. Missing dependencies are reported immediately.
 
 - **Interrupted downloads.** Switching to another signed mirror no longer spends the retry budget for the final server. Incomplete chunks are retried without counting the same bytes twice.
 

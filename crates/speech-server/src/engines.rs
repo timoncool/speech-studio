@@ -54,6 +54,7 @@ pub(crate) mod denoise;
 pub(crate) mod drama_abi;
 pub(crate) mod duplex;
 pub(crate) mod hw;
+mod library_retry;
 pub(crate) mod models;
 pub(crate) mod presets;
 pub(crate) mod profiles;
@@ -204,6 +205,21 @@ fn check_binding(root: &std::path::Path, supertonic: bool) -> Result<Option<acpp
 pub(crate) mod qwen_tts {
     pub use super::qwen_runtime::*;
     pub(crate) use super::qwen_runtime::build as resolve_build;
+
+    #[test]
+    fn native_load_retries_only_unknown_loader_failures() {
+        let mut calls = 0;
+        let result = super::library_retry::native(std::path::Path::new("qwen.dll"), || {
+            calls += 1;
+            match calls {
+                1 => Err(libloading::Error::LoadLibraryExWUnknown),
+                2 => Err(libloading::Error::GetProcAddressUnknown),
+                _ => Ok(()),
+            }
+        }, |_| {});
+        assert!(result.unwrap_err().contains("qwen.dll: GetProcAddress"));
+        assert_eq!(calls, 2);
+    }
 
     pub struct Engine(super::qwen_runtime::Engine, std::sync::Arc<super::Binding>);
 

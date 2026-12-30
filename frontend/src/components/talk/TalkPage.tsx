@@ -4,6 +4,8 @@ import { AppWindow, Archive, Copy, History, X } from "lucide-react";
 import { useEscapeLayer } from "../../lib/escape";
 import TalkArchive from "./TalkArchive";
 import { named } from "../../lib/a11y";
+import { api } from "../../lib/api";
+import { claudeCommand, profileUrl } from "../../lib/mcpProfiles";
 import { setTalkPrefs, useTalkPrefs } from "../../lib/talkPrefs";
 import Hint, { Tip } from "../Hint";
 import RolePicker from "./RolePicker";
@@ -12,7 +14,51 @@ import TalkVisual from "./TalkVisual";
 import { useTalk } from "./useTalk";
 import { TALK_STYLES, type TalkStyle } from "./visual";
 
-const CONNECT = "claude mcp add --transport http speech-studio http://127.0.0.1:8797/mcp";
+function ConnectAgent({ address }: { address: string }) {
+  const { t } = useTranslation();
+  const [result, setResult] = useState<"pending" | "copied" | "failed" | null>(null);
+  const copying = useRef(false);
+  const match = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):([1-9]\d{0,4})\/mcp$/i.exec(address);
+  if (!match || Number(match[1]) > 65535 || !address.endsWith("/mcp")) {
+    return <p role="alert" className="text-[var(--color-warn)]">{t("talkConnect.invalid")}</p>;
+  }
+  const command = claudeCommand(profileUrl(address, "live"));
+  const copy = async () => {
+    if (copying.current) return;
+    copying.current = true;
+    setResult("pending");
+    try {
+      await navigator.clipboard.writeText(command);
+      setResult("copied");
+    } catch {
+      setResult("failed");
+    } finally {
+      copying.current = false;
+    }
+  };
+  return (
+    <div className="w-full max-w-xl rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 space-y-2 text-[13px]">
+      <p className="font-medium">{t("talk.connect")}</p>
+      <ol className="list-decimal ps-5 space-y-2">
+        <li>{t("talkConnect.terminal")}
+          <textarea readOnly value={command} rows={3} aria-label={t("talkConnect.command")}
+            onFocus={event => event.currentTarget.select()}
+            className="block w-full my-2 mono text-[12px] bg-[var(--color-surface-2)] rounded-md px-2 py-1.5 break-all" />
+          <button type="button" disabled={result === "pending"} onClick={copy}
+            className="inline-flex items-center gap-2 p-2 rounded-md border border-[var(--color-border)] hover:border-[var(--color-accent)] disabled:opacity-50">
+            <Copy size={14} />{t("talk.copy")}
+          </button>
+          <span role="status" className="ms-2">{result === "copied" && t("agent.copied")}</span>
+          {result === "failed" && <p role="alert" className="text-[var(--color-warn)]">{t("talkConnect.failed")}</p>}
+          <p className="text-[var(--color-muted)]">{t("talkConnect.manual")}</p>
+          <p>{t("talkConnect.legacy")}</p>
+        </li>
+        <li>{t("talkConnect.restart")} {t("talk.ask")}</li>
+        <li>{t("talkConnect.start", { action: t("talk.micOn") })}</li>
+      </ol>
+    </div>
+  );
+}
 
 /** The talk widget: a small bar with no frame and no background, over every other window in the desktop app. */
 function openTalkWidget() {
@@ -36,6 +82,7 @@ export default function TalkPage() {
   const talk = useTalk({ fed: false });
   const { state, running, heard, partial, saying, turns, evidence, lastPerson, lastAgent, agent, error, fetching, voiceLoading, loudness } = talk;
   const lastConfirmed = evidence.findLast((item) => item?.prefix)?.prefix;
+  const address = api.mcpUrl();
   const side = "grid place-items-center w-11 h-11 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-accent)]";
 
   return (
@@ -75,16 +122,8 @@ export default function TalkPage() {
               {(saying || lastAgent) && <p className="text-[11px] text-[var(--color-muted)]">{t("idea13.written")}</p>}
               <p className="text-[18px] md:text-[20px] leading-snug">{saying ?? lastAgent?.text ?? ""}</p>
             </div>
-            {!agent?.agent_connected && (
-              <div className="w-full max-w-xl rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 space-y-2 text-[13px]">
-                <p>{t("talk.connect")}</p>
-                <div className="flex items-center gap-2">
-                  <code className="flex-1 min-w-0 truncate mono text-[12px] bg-[var(--color-surface-2)] rounded-md px-2 py-1.5">{CONNECT}</code>
-                  <Tip text={t("talk.copy")}><button onClick={() => void navigator.clipboard.writeText(CONNECT)} className="p-2 rounded-md border border-[var(--color-border)] hover:border-[var(--color-accent)]" {...named(t("talk.copy"))}><Copy size={14} /></button></Tip>
-                </div>
-                <p className="text-[var(--color-muted)]">{t("talk.ask")}</p>
-              </div>
-            )}
+            {!agent?.agent_connected ? <ConnectAgent key={address} address={address} /> :
+              !running && <p className="text-[13px]">{t("talkConnect.start", { action: t("talk.micOn") })}</p>}
             {voiceLoading && <p role="status" className="text-[13px] text-[var(--color-muted)] text-center">{t("talk.voiceLoading")}</p>}
             {fetching && <p role="status" className="text-[13px] text-[var(--color-muted)] text-center">{fetching}</p>}
             {error && <p role="alert" className="text-[13px] text-[var(--color-warn)] text-center">{error}</p>}

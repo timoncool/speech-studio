@@ -101,22 +101,95 @@ async fn verify29_tools() {
     assert!(terminal["result"].is_null());
 }
 
-#[tokio::test]
-async fn mcp_assistant_respects_profile_and_recipient_on_the_shared_router() {
-    use axum::{body::{to_bytes, Body}, http::Request, Router};
-    use dub_llm::test_http::{serve, Reply};
+async fn rpc(api: &Router, profile: &str, method: &str, params: Value) -> Value {
+    use axum::{body::{to_bytes, Body}, http::Request};
     use tower::ServiceExt;
 
-    async fn rpc(api: &Router, profile: &str, method: &str, params: Value) -> Value {
-        let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
-        let request = Request::post(format!("/mcp?profile={profile}"))
-            .header("host", "127.0.0.1")
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string())).unwrap();
-        let response = api.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        serde_json::from_slice(&to_bytes(response.into_body(), 4 << 20).await.unwrap()).unwrap()
+    let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+    let request = Request::post(format!("/mcp?profile={profile}"))
+        .header("host", "127.0.0.1")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string())).unwrap();
+    let response = api.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_slice(&to_bytes(response.into_body(), 4 << 20).await.unwrap()).unwrap()
+}
+
+#[test]
+fn voice_listen_draft_cursor_is_optional_and_independent_of_heard() {
+    let tool = tools().iter().find(|tool| tool.name == "voice_listen").unwrap();
+    let schema = (tool.schema)();
+    assert_eq!(schema["required"], json!([]));
+    let cursor = &schema["properties"]["draft_after"];
+    assert_eq!(cursor["type"], "integer");
+    assert_eq!(cursor["minimum"], 0);
+    assert_eq!(cursor["maximum"], u64::MAX);
+    let snapshot = json!({
+        "heard": 3, "lines": [], "listening": true, "gated": 1, "error": null,
+        "partial": null, "draft": {"n": 7, "start": 1.2, "text": "ещё не всё"}
+    });
+    let answer = tool_result_copy(tool.name, snapshot.clone());
+    assert_eq!(answer, snapshot);
+    for (args, suffix) in [
+        (json!({}), ""),
+        (json!({"after":3,"seconds":5}), "?after=3&seconds=5"),
+        (json!({"draft_after":0}), "?draft_after=0"),
+        (json!({"after":answer["heard"],"draft_after":answer["draft"]["n"],"seconds":5}), "?after=3&draft_after=7&seconds=5"),
+        (json!({"draft_after":u64::MAX}), "?draft_after=18446744073709551615"),
+    ] {
+        let call = (tool.call)(&args).unwrap();
+        assert_eq!(call.method, Method::GET);
+        assert_eq!(call.path, format!("/speech/listen/next{suffix}"));
+        assert!(matches!(call.payload, Payload::None));
     }
+    for invalid in [json!(null), json!(false), json!("0"), json!(-1), json!(1.5), json!(1e20), json!([]), json!({})] {
+        assert!((tool.call)(&json!({"after":3,"draft_after":invalid})).is_err(), "{invalid}");
+    }
+}
+
+#[tokio::test]
+async fn voice_listen_mcp_keeps_final_lines_and_filters_gated_speech() {
+    use crate::listening::recognition;
+    if !crate::mcp::isolated_test("app::tools::tests::voice_listen_mcp_keeps_final_lines_and_filters_gated_speech") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let api = crate::build_router(crate::AppState::new(root.path()));
+    let listen = |args: Value| rpc(&api, "full", "tools/call", json!({"name":"voice_listen","arguments":args}));
+    recognition::conversation_for_test(std::time::Instant::now() - std::time::Duration::from_secs(10), &[
+        (1.0, 2.0, "первый", false, true),
+        (3.0, 4.0, "скрытый", false, false),
+        (5.0, 5.0, "второй", true, true),
+    ]);
+    let invalid = listen(json!({"draft_after":"0"})).await;
+    assert_eq!(invalid["result"]["isError"], true, "{invalid}");
+    let (all, tail, idle) = tokio::join!(
+        listen(json!({})),
+        listen(json!({"after":1,"draft_after":99,"seconds":1})),
+        listen(json!({"after":2,"draft_after":0,"seconds":1})),
+    );
+    recognition::end_for_test();
+    for response in [&all, &tail, &idle] {
+        assert!(!response.to_string().contains("скрытый"));
+        let reply = &response["result"]["structuredContent"];
+        assert_eq!(reply["heard"], 2, "{response}");
+        assert_eq!(reply["gated"], 1);
+        assert_eq!(reply["listening"], true);
+        assert_eq!(reply["draft"], Value::Null);
+    }
+    let lines = &all["result"]["structuredContent"]["lines"];
+    assert_eq!(lines.as_array().unwrap().len(), 2);
+    assert_eq!(lines[0]["text"], "первый");
+    assert_eq!(lines[0]["echo"], false);
+    assert_eq!(lines[1]["n"], 2);
+    assert_eq!(lines[1]["typed"], true);
+    assert_eq!(tail["result"]["structuredContent"]["lines"], json!([lines[1]]));
+    assert_eq!(idle["result"]["structuredContent"]["lines"], json!([]));
+}
+
+#[tokio::test]
+async fn mcp_assistant_respects_profile_and_recipient_on_the_shared_router() {
+    use dub_llm::test_http::{serve, Reply};
 
     if !crate::mcp::isolated_test("app::tools::tests::mcp_assistant_respects_profile_and_recipient_on_the_shared_router") {
         return;

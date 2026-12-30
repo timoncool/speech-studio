@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use dub_asr::acpp::Language;
 
 use crate::engines::acpp;
+use super::library_retry;
 use crate::app::component_sessions::JobSnapshot;
 use crate::engines::tcpp_asr;
 
@@ -810,95 +811,150 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
                 whisper,
                 detector,
                 last: Some(server),
-                stop,
+                stop: stop.clone(),
             })
         }
     };
-    match choice {
-        AsrChoice::Server { models_root, build, model, .. } => {
-            if !auto || !dub_asr::tcpp::told_the_language(model) {
-                return Ok(Box::new(LoadRetry(engine)));
-            }
+    let engine = match choice {
+        AsrChoice::Server { models_root, build, model, .. } if auto && dub_asr::tcpp::told_the_language(model) => {
             TcppRoute::new("langid", "langid", *build).check(&snapshot, "langid", *build)?;
             let root = tcpp_asr::common_root(&snapshot, models_root, *build, None)?;
-            Ok(Box::new(LoadRetry(dub_asr::tcpp::with_heard_language(engine, &root, *build, model))))
+            dub_asr::tcpp::with_heard_language(engine, &root, *build, model)
         }
-        _ => Ok(Box::new(LoadRetry(engine))),
-    }
+        _ => engine,
+    };
+    Ok(Box::new(LoadRetry { engine, stop }))
 }
 
-
-/// Retries a recognition whose only failure was a transient library load.
-///
-/// transcribe.dll (the VoxLingua107 heard-language helper and the Parakeet/Nemotron engine) and its CUDA modules are
-/// loaded the instant recognition first needs them. On a busy GPU or a slow or antivirus-scanned disk `LoadLibraryExW`
-/// can return nothing with no error of its own, failing a recognition that the same call makes a moment later (#21:
-/// the third re-voicing failed on `transcribe.dll: LoadLibraryExW failed`). The library caches on the first success,
-/// so a retry only re-runs the load, never the whole session.
-struct LoadRetry(Box<dyn dub_asr::AsrEngine>);
-
-const LOAD_RETRIES: usize = 2;
-
-/// A load that failed with no OS error of its own — the transient loader failure, not a missing dependency.
-fn transient_library_load(e: &dub_asr::AsrError) -> bool {
-    e.to_string().contains("LoadLibraryExW failed")
+struct LoadRetry {
+    engine: Box<dyn dub_asr::AsrEngine>,
+    stop: Option<Arc<LiveStop>>,
 }
 
-fn retry_load<T>(mut run: impl FnMut() -> Result<T, dub_asr::AsrError>) -> Result<T, dub_asr::AsrError> {
-    let mut out = run();
-    let mut wait = std::time::Duration::from_millis(250);
-    for _ in 0..LOAD_RETRIES {
-        match &out {
-            Err(e) if transient_library_load(e) => {
-                tracing::warn!("recognition: library load failed, retrying in {} ms: {e}", wait.as_millis());
-                std::thread::sleep(wait);
-                wait *= 2;
-                out = run();
-            }
-            _ => break,
-        }
-    }
-    out
+fn retry_load<T>(
+    stop: Option<&LiveStop>, run: impl FnMut() -> Result<T, dub_asr::AsrError>,
+    wait: impl FnMut(std::time::Duration),
+) -> Result<T, dub_asr::AsrError> {
+    library_retry::retry(run, |result| result.as_ref().is_err_and(library_retry::transient_asr),
+        || crate::jobs::cancelled() || stop.is_some_and(LiveStop::switched), wait)
+        .map_err(dub_asr::AsrError::Parakeet)?
 }
 
-/// A batch where the load failed fails every file with the same error (`TcppEngine::many`): retry the whole batch.
-fn retry_load_batch<T>(mut run: impl FnMut() -> Vec<Result<T, dub_asr::AsrError>>) -> Vec<Result<T, dub_asr::AsrError>> {
-    let mut out = run();
-    let mut wait = std::time::Duration::from_millis(250);
-    for _ in 0..LOAD_RETRIES {
-        if out.iter().any(|r| matches!(r, Err(e) if transient_library_load(e))) {
-            tracing::warn!("recognition: library load failed, retrying the batch in {} ms", wait.as_millis());
-            std::thread::sleep(wait);
-            wait *= 2;
-            out = run();
-        } else {
-            break;
-        }
+fn retry_load_batch<T>(
+    count: usize, stop: Option<&LiveStop>, run: impl FnMut() -> Vec<Result<T, dub_asr::AsrError>>,
+    wait: impl FnMut(std::time::Duration),
+) -> Vec<Result<T, dub_asr::AsrError>> {
+    use dub_asr::AsrError::Parakeet;
+    // Only a shared failure before recognition produces the same load error for every input.
+    let result = library_retry::retry(run, |batch| {
+        let Some(Err(error @ Parakeet(message))) = batch.first() else { return false };
+        batch.len() == count && library_retry::transient_asr(error)
+            && batch.iter().all(|item| matches!(item, Err(Parakeet(other)) if other == message))
+    }, || crate::jobs::cancelled() || stop.is_some_and(LiveStop::switched), wait);
+    match result {
+        Ok(batch) => batch,
+        Err(cancelled) => (0..count).map(|_| Err(Parakeet(cancelled.clone()))).collect(),
     }
-    out
 }
 
 impl dub_asr::AsrEngine for LoadRetry {
     fn transcribe(&mut self, wav: &Path, lang: &str) -> Result<Vec<dub_asr::Segment>, dub_asr::AsrError> {
-        retry_load(|| self.0.transcribe(wav, lang))
+        retry_load(self.stop.as_deref(), || self.engine.transcribe(wav, lang), std::thread::sleep)
     }
 
     fn transcribe_turns(&mut self, wav: &Path, turns: &[dub_asr::Turn], lang: &str) -> Result<Vec<dub_asr::SpeakerSegment>, dub_asr::AsrError> {
-        retry_load(|| self.0.transcribe_turns(wav, turns, lang))
+        retry_load(self.stop.as_deref(), || self.engine.transcribe_turns(wav, turns, lang), std::thread::sleep)
     }
 
     fn transcribe_many(&mut self, files: &[PathBuf], lang: &str) -> Vec<Result<String, dub_asr::AsrError>> {
-        retry_load_batch(|| self.0.transcribe_many(files, lang))
+        retry_load_batch(files.len(), self.stop.as_deref(), || self.engine.transcribe_many(files, lang), std::thread::sleep)
     }
 
     fn transcribe_many_words(&mut self, files: &[PathBuf], lang: &str) -> Vec<Result<Vec<dub_asr::Word>, dub_asr::AsrError>> {
-        retry_load_batch(|| self.0.transcribe_many_words(files, lang))
+        retry_load_batch(files.len(), self.stop.as_deref(), || self.engine.transcribe_many_words(files, lang), std::thread::sleep)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dub_asr::AsrError::Parakeet;
+
+    const LOAD: &str = r"E:\AI\Speech Studio\models\transcribe-engine\transcribe.dll: LoadLibraryExW failed";
+
+    #[test]
+    fn load_retry_recovers_once_or_returns_the_last_failure() {
+        let mut calls = 0;
+        let result = retry_load(None, || {
+            calls += 1;
+            if calls == 1 { Err(Parakeet(LOAD.into())) } else { Ok("heard") }
+        }, |_| {});
+        assert_eq!(result.unwrap(), "heard");
+        assert_eq!(calls, 2);
+
+        calls = 0;
+        let result = retry_load(None, || {
+            calls += 1;
+            Err::<(), _>(Parakeet(format!(r"C:\{calls}\transcribe.dll: LoadLibraryExW failed")))
+        }, |_| {});
+        assert_eq!(calls, 3);
+        assert!(matches!(result, Err(Parakeet(message)) if message == r"C:\3\transcribe.dll: LoadLibraryExW failed"));
+    }
+
+    #[test]
+    fn load_retry_preserves_permanent_errors_and_success() {
+        for error in [
+            Parakeet(format!("{LOAD} (os error 126)")),
+            Parakeet(format!("{LOAD} (os error 127)")),
+            Parakeet(format!("model damaged: {LOAD}")),
+            Parakeet("unexpected LoadLibraryExW failed".into()),
+            Parakeet(crate::jobs::CANCELLED.into()),
+            dub_asr::AsrError::Io(LOAD.into()),
+        ] {
+            let expected = error.to_string();
+            let mut calls = 0;
+            let mut failure = Some(error);
+            let result = retry_load(None, || {
+                calls += 1;
+                failure.take().map_or(Ok(()), Err)
+            }, |_| panic!("unexpected backoff"));
+            assert_eq!(result.unwrap_err().to_string(), expected);
+            assert_eq!(calls, 1);
+        }
+        let mut calls = 0;
+        let result = retry_load(None, || { calls += 1; Ok(LOAD) }, |_| panic!("unexpected backoff"));
+        assert_eq!(result.unwrap(), LOAD);
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn load_retry_never_replays_mixed_or_empty_batches() {
+        let mut calls = 0;
+        let batch = retry_load_batch(4, None, || {
+            calls += 1;
+            vec![Ok(7), Err(Parakeet(LOAD.into())), Ok(9), Err(Parakeet("bad model".into()))]
+        }, |_| panic!("unexpected backoff"));
+        assert_eq!(calls, 1);
+        assert!(matches!(batch.as_slice(), [Ok(7), Err(Parakeet(load)), Ok(9), Err(Parakeet(model))]
+            if load == LOAD && model == "bad model"));
+
+        calls = 0;
+        let empty = retry_load_batch::<()>(0, None, || { calls += 1; Vec::new() }, |_| panic!("unexpected backoff"));
+        assert!(empty.is_empty());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn load_retry_repeats_shared_detection_only_until_work_starts() {
+        let mut calls = 0;
+        let failure = || Err(Parakeet(format!("parakeet: {LOAD}, but system did not report the error")));
+        let batch = retry_load_batch(2, None, || {
+            calls += 1;
+            if calls == 1 { vec![failure(), failure()] } else { vec![failure(), Ok(42)] }
+        }, |_| {});
+        assert_eq!(calls, 2);
+        assert!(matches!(batch.as_slice(), [Err(Parakeet(_)), Ok(42)]));
+    }
 
     #[test]
     fn eng_helpers_cancel_discards_late_results_and_permits_repeat() {

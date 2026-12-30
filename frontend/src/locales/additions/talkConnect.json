@@ -1,0 +1,86 @@
+{
+  "en": {
+    "talkConnect": {
+      "terminal": "Keep Speech Studio open. Run this command in a terminal in your Claude Code project folder, not in chat.",
+      "command": "Claude Code command",
+      "failed": "Copy failed.",
+      "manual": "Select the command with Tab, then press Ctrl+A and Ctrl+C (⌘A, ⌘C on Mac).",
+      "legacy": "If the server doesn’t support profiles, remove ?profile=live so the URL ends in /mcp.",
+      "restart": "Start or restart Claude Code in the same folder. In /mcp, check that speech-studio is connected or reconnect it. Approve the requested tools.",
+      "start": "Once Live shows the agent, select “{{action}}”, allow microphone access and speak. Pause to send your phrase.",
+      "invalid": "Unsafe MCP address. Open Speech Studio on localhost with a valid port and the /mcp path only."
+    }
+  },
+  "ru": {
+    "talkConnect": {
+      "terminal": "Оставьте Speech Studio открытой. Выполните команду в терминале в папке проекта Claude Code, а не в чате.",
+      "command": "Команда для Claude Code",
+      "failed": "Не удалось скопировать.",
+      "manual": "Перейдите к команде клавишей Tab и нажмите Ctrl+A, затем Ctrl+C (на Mac — ⌘A, ⌘C).",
+      "legacy": "Если сервер не поддерживает профили, уберите ?profile=live, чтобы адрес заканчивался на /mcp.",
+      "restart": "Запустите или перезапустите Claude Code в той же папке. Введите /mcp и проверьте, подключён ли speech-studio. При необходимости переподключите его. Разрешите вызовы инструментов по запросу.",
+      "start": "Когда в Live появится агент, нажмите «{{action}}», разрешите доступ к микрофону и говорите. Сделайте паузу, чтобы отправить фразу.",
+      "invalid": "Небезопасный адрес MCP. Откройте Speech Studio на localhost с допустимым портом. В адресе MCP нужен только путь /mcp без параметров."
+    }
+  },
+  "zh": {
+    "talkConnect": {
+      "terminal": "保持 Speech Studio 运行。在 Claude Code 项目目录的终端中执行此命令，不要发到聊天窗口。",
+      "command": "Claude Code 命令",
+      "failed": "复制失败。",
+      "manual": "用 Tab 键聚焦命令，然后按 Ctrl+A 和 Ctrl+C（Mac 上为 ⌘A、⌘C）。",
+      "legacy": "如果服务器不支持配置文件，请删除 ?profile=live，让地址以 /mcp 结尾。",
+      "restart": "在同一目录启动或重启 Claude Code。输入 /mcp，确认 speech-studio 已连接，必要时重新连接。按提示允许调用工具。",
+      "start": "Live 显示智能体后，点击“{{action}}”，允许访问麦克风并开始说话。停顿即可发送这句话。",
+      "invalid": "MCP 地址不安全。请在 localhost 上用有效端口打开 Speech Studio，MCP 地址只能包含 /mcp 路径。"
+    }
+  },
+  "es": {
+    "talkConnect": {
+      "terminal": "Mantén Speech Studio abierto. Ejecuta este comando en una terminal en la carpeta del proyecto de Claude Code, no en el chat.",
+      "command": "Comando de Claude Code",
+      "failed": "No se pudo copiar.",
+      "manual": "Ve al comando con Tab y pulsa Ctrl+A y Ctrl+C (⌘A y ⌘C en Mac).",
+      "legacy": "Si el servidor no admite perfiles, elimina ?profile=live para que la dirección termine en /mcp.",
+      "restart": "Inicia o reinicia Claude Code en la misma carpeta. En /mcp, comprueba que speech-studio esté conectado o vuelve a conectarlo. Autoriza las herramientas cuando se solicite.",
+      "start": "Cuando aparezca el agente en Live, pulsa «{{action}}», permite el acceso al micrófono y habla. Haz una pausa para enviar la frase.",
+      "invalid": "Dirección MCP no segura. Abre Speech Studio en localhost con un puerto válido y solo la ruta /mcp."
+    }
+  },
+  "pt": {
+    "talkConnect": {
+      "terminal": "Mantenha o Speech Studio aberto. Execute este comando no terminal na pasta do projeto do Claude Code, não no chat.",
+      "command": "Comando do Claude Code",
+      "failed": "Não foi possível copiar.",
+      "manual": "Vá até o comando com Tab e pressione Ctrl+A e Ctrl+C (⌘A e ⌘C no Mac).",
+      "legacy": "Se o servidor não aceitar perfis, remova ?profile=live para que o endereço termine em /mcp.",
+      "restart": "Inicie ou reinicie o Claude Code na mesma pasta. Em /mcp, confira se speech-studio está conectado ou reconecte-o. Autorize as ferramentas quando solicitado.",
+      "start": "Quando o agente aparecer no Live, clique em “{{action}}”, permita o acesso ao microfone e fale. Faça uma pausa para enviar a frase.",
+      "invalid": "Endereço MCP inseguro. Abra o Speech Studio em localhost com uma porta válida e apenas o caminho /mcp."
+    }
+  },
+  "fr": {
+    "talkConnect": {
+      "terminal": "Gardez Speech Studio ouvert. Exécutez cette commande dans un terminal depuis le dossier du projet Claude Code, pas dans le chat.",
+      "command": "Commande Claude Code",
+      "failed": "Échec de la copie.",
+      "manual": "Accédez à la commande avec Tab, puis appuyez sur Ctrl+A et Ctrl+C (⌘A et ⌘C sur Mac).",
+      "legacy": "Si le serveur ne gère pas les profils, retirez ?profile=live pour que l’adresse se termine par /mcp.",
+      "restart": "Lancez ou relancez Claude Code dans le même dossier. Dans /mcp, vérifiez que speech-studio est connecté ou reconnectez-le. Autorisez les outils à la demande.",
+      "start": "Quand l’agent apparaît dans Live, cliquez sur « {{action}} », autorisez l’accès au micro et parlez. Faites une pause pour envoyer la phrase.",
+      "invalid": "Adresse MCP non sécurisée. Ouvrez Speech Studio sur localhost avec un port valide et uniquement le chemin /mcp."
+    }
+  },
+  "tr": {
+    "talkConnect": {
+      "terminal": "Speech Studio açık kalsın. Bu komutu sohbette değil, Claude Code proje klasöründe açtığınız terminalde çalıştırın.",
+      "command": "Claude Code komutu",
+      "failed": "Kopyalanamadı.",
+      "manual": "Tab ile komuta gidin, ardından Ctrl+A ve Ctrl+C tuşlarına basın (Mac’te ⌘A ve ⌘C).",
+      "legacy": "Sunucu profilleri desteklemiyorsa adresin /mcp ile bitmesi için ?profile=live kısmını silin.",
+      "restart": "Claude Code’u aynı klasörde başlatın veya yeniden başlatın. /mcp ile speech-studio bağlantısını kontrol edin ve gerekirse yeniden bağlanın. İstendiğinde araçlara izin verin.",
+      "start": "Live’da ajan göründüğünde “{{action}}” düğmesine basın, mikrofon erişimine izin verin ve konuşun. Cümleyi göndermek için duraklayın.",
+      "invalid": "MCP adresi güvenli değil. Speech Studio’yu localhost üzerinde geçerli bir bağlantı noktasıyla açın. Yalnızca /mcp yolunu kullanın."
+    }
+  }
+}

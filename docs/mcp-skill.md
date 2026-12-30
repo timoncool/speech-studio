@@ -32,7 +32,7 @@ connected and the address to paste.
   `job_events` (every stage and percent of a job in order, for some seconds).
 - **Several calls at once**: `studio_batch` runs a list of tools in order in one call and answers each one's result.
 - **Local help**: check `resources/list` for the current profile. In full, read `studio://guide/index-en`
-  or call `studio_guide` with `{"topic":"index-en"}`. Use the same suffix (en, ru, es, fr, pt, zh)
+  or call `studio_guide` with `{"topic":"index-en"}`. Use the same suffix (en, ru, es, fr, pt, zh, tr)
   for the action index and the author’s transfer instructions (e.g. `studio://guide/voice-transfer-en`).
   Only `studio://guide/russian-voiceover-faq` is RU-only (fallback: RU). Other topics: `tags`,
   `higgs`, `stress`, `ipa`, `troubleshooting`, `podcast`, `audiobook`. Prompts `write_podcast`
@@ -259,8 +259,10 @@ connected and the address to paste.
   Read `live_profile` in the response, recording state and `voice_metrics` for actual handlers, language,
   generation and failure reason. Pass its `generation` at top level for a join-only update. Only answer
   confirmed non-echo lines, never drafts or partials; retain the heard cursor across changes.
-  `voice_listen` (after the last `heard`) waits
-  for their next phrase; answer with `say_start` / `say_text` as you write; listen again. A line with `echo: true` is
+  `voice_listen` with `after` set to the last `heard` waits for the next phrase. To also wake at short pauses,
+  add `draft_after: 0`, then keep the highest `draft.n` seen independently of `heard`. A draft can be null,
+  unchanged or included with a final phrase. Read the final lines even when the draft changes.
+  Answer with `say_start` / `say_text` as you write; listen again. A line with `echo: true` is
   the studio's own voice heard back through the microphone: do not answer it. The setting `live_echo_guard` keeps the
   studio from hearing itself: `duplex` (the default) does not hear the microphone while the studio's sound is louder
   than it, `gate` adds the owner's voice gate, `text` only marks echo.

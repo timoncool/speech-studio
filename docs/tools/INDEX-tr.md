@@ -15,6 +15,6 @@ Kullanıcı, kaydı kullanma iznini kontrol eder, sonucu dinler ve uygulama penc
 - [Vurgu ve ё](studio://guide/stress) (EN): `text_stress`
 - [IPA telaffuzu](studio://guide/ipa) (EN): `dictionary_try`
 - [Sorun giderme](studio://guide/troubleshooting) (EN): `studio_status`
-- [Rusça seslendirme hakkında sık sorulan sorular](studio://guide/russian-voiceover-faq) (yalnızca Rusça)
+- [Rusça seslendirme hakkında sık sorulan sorular](studio://guide/russian-voiceover-faq) (yalnızca Rusça; RU-only; fallback: RU)
 
 Diğer dizinler: [en](studio://guide/index-en) · [ru](studio://guide/index-ru) · [es](studio://guide/index-es) · [fr](studio://guide/index-fr) · [pt](studio://guide/index-pt) · [zh](studio://guide/index-zh)
