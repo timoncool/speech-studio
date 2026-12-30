@@ -230,6 +230,7 @@ describe("saved recognition substitutions in the quality report", () => {
         es: `Tomas ocultas con sustituciones: ${omitted}.`,
         pt: `Tomadas ocultas com substituições: ${omitted}.`,
         fr: `Prises masquées avec des substitutions : ${omitted}.`,
+        tr: `Sözcük değişimi içeren gizli kayıt sayısı: ${omitted}.`,
       }[lang];
       const notices = Array.from(panel().querySelectorAll("ul ~ p"), (node) => node.textContent);
       expect.soft(notices, `${count} eligible takes`).toEqual(omitted ? [expected] : []);

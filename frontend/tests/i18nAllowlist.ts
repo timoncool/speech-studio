@@ -19,9 +19,18 @@ export const ALLOW: Allow = {
  * Values that legitimately equal the English text: brands, units, abbreviations and words that are
  * spelled the same in the language. "*" applies to every language.
  */
-export const SAME_AS_EN: Record<"*" | "ru" | "zh" | "es" | "pt" | "fr", string[]> = {
+export const SAME_AS_EN: Record<"*" | "ru" | "zh" | "es" | "pt" | "fr" | "tr", string[]> = {
   "*": ["help.donateAnyCountryMethods", "speech.ab", "voices.seconds", "prep.layer_ssml", "voices.attr_accentHint", "voices.variantBadge", "share.places.telegram", "share.places.x", "share.places.whatsapp", "share.places.reddit", "prefs.sections.api", "api.base", "api.logMs", "journal.line", "journal.quoted", "speech.takeWer", "modes.speech", "modes.listening", "modes.talk", "talk.title", "mic.what_live", "app.name", "asrVariant.int8", "asrVariant.fp32", "asrVariant.ultra", "asrVariant.ultraInt8", "asrVariant.gigaamV4", "asrVariant.gigaamMultilingual", "jobs.atStage", "downloads.speed", "providers.localGemma", "providers.serverUrlPlaceholder", "url.qHeight", "url.tool.version", "dict.kind_regex", "book.minutes", "book.hours"],
   ru: [],
+  tr: [
+    "settings.disk", "secrets.proxyTitle", "secrets.hfMirrorMirror",
+    "units.gb", "units.mb", "units.watt", "units.kb", "units.b", "cloud.beta",
+    "hwPreset.gpu", "hwPreset.ram", "google.error", "google.provider_openrouter",
+    "voices.snr", "speech.bitsFloat", "speech.rateKhz", "speech.strictness_normal",
+    "speech.qualityMode_normal", "speech.way_podcast", "tags.rate", "prosody.rate",
+    "history.ms", "journal.kind.podcast", "journal.kind.model", "journal.kind.proxy",
+    "share.places.vk", "deviceTargets.ram", "deviceTargets.vram", "deformer.sitar", "up08.model",
+  ],
   zh: ["share.places.vk", "units.gb", "units.mb", "units.kb", "units.b"],
   es: ["report.kind.idea", "amphion.compatible", "amphion.no", "talk.style_aura", "talk.widget", "voices.attr_timbre", "share.places.vk", "speech.rateKhz", "batch.error", "prefs.idleMinutes", "journal.kind.proxy", 
     "tags.rate",    "speech.strictness_normal", "speech.pauseAuto", "voices.snr", "voice.g_female", "voice.g_male", "settings.auto", "settings.sec", "history.ms", "common.error", "setup.error", "units.gb", "units.mb", "units.kb", "units.b", "units.watt", "cloud.beta", "hwPreset.ram", "secrets.proxyTitle",

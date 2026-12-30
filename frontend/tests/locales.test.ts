@@ -6,7 +6,7 @@ import type { ChatEntry, ChatTool } from "../src/lib/chat";
 import type { CloudStage } from "../src/lib/cloudConsent";
 import { SAME_AS_EN } from "./i18nAllowlist";
 
-const LANGS = ["en", "ru", "zh", "es", "pt", "fr"] as const;
+const LANGS = ["en", "ru", "zh", "es", "pt", "fr", "tr"] as const;
 type Lang = (typeof LANGS)[number];
 const LOCALES_DIR = join(import.meta.dirname, "..", "src", "locales");
 

@@ -4,11 +4,12 @@ import zh from "./zh.json";
 import es from "./es.json";
 import pt from "./pt.json";
 import fr from "./fr.json";
+import tr from "./tr.json";
 import type mat3 from "./additions/mat3.json";
 
-export const LANGS = ["en", "ru", "zh", "es", "pt", "fr"] as const;
+export const LANGS = ["en", "ru", "zh", "es", "pt", "fr", "tr"] as const;
 export type Lang = (typeof LANGS)[number];
-export const baseBundles = { en, ru, zh, es, pt, fr };
+export const baseBundles = { en, ru, zh, es, pt, fr, tr };
 
 // The base participates in the intersection without reserving a package name.
 declare const baseLocale: unique symbol;
