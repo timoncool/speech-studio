@@ -25,9 +25,11 @@ vi.mock("react-i18next", () => ({
 }));
 
 const batch = vi.fn<NonNullable<ActingAdapter["batch"]>>();
-const blocks = Array.from({ length: 35 }, (_, i) => ({
-  id: "b" + i, text: "text" + i, hidden: i === 2, review: i === 3 ? "approved" : undefined, takes: [],
-} as Block));
+const blocks = Array.from({ length: 35 }, (_, i): Block => ({
+  id: "b" + i, text: "text" + i, hidden: i === 2, review: i === 3 ? "approved" : undefined,
+  speaker: "a", voice: null, direction: "", pause_ms: null, takes: [], active: null,
+  pinned: null, error: null, note: "", marker: "", start: null, end: null,
+}));
 const chapters = [{ id: "one", title: "One", blocks }];
 const selected = blocks.map(b => b.id).reverse();
 let enabled: boolean | undefined;
