@@ -26,7 +26,7 @@ export default function MatTts({ status, setup, accepted, disabled, reload, queu
     ? packagesFor(status, catalog.digest) : null;
   const base = groups?.get(MAT3)?.filter(row => row.variant === "int8");
   const cam = groups?.get(MAT_CAM)?.filter(row => row.variant === "campplus");
-  const busy = pending || disabled || setup.catalogueBusy || !!setup.error;
+  const busy = pending || disabled || !!setup.catalogueBusy || !!setup.error;
   const reason = engine?.unavailable || (!matReady(engine) && t("mat3.blocked"));
   const button = "rounded-md border border-border px-2 py-1 text-accent disabled:text-muted focus-visible:outline-accent";
   const focusQueue = () => queuePanel.current?.querySelector("section")?.focus();

@@ -276,8 +276,8 @@ export default function ProjectSettings({ project, onChange, onClose, pid = "" }
           <VoicePicker engine={MAT3} label={t("mat3.title")} value={s.voice} onChange={voice => set(p => {
             p.settings.voice = voice;
             const options = p.settings.params.mat3;
-            if (options && voice) delete options.gender;
-            if (options && !voice) delete options.ref_mode;
+            if (options && voice) delete (options as { gender?: string }).gender;
+            if (options && !voice) delete (options as { ref_mode?: string }).ref_mode;
           })} />
           <div className="grid gap-2 @sm:grid-cols-2">
             {(Object.keys(matChoices) as (keyof typeof matChoices)[]).map(key => {

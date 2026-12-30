@@ -25,7 +25,7 @@ function release(unitId: string, downloadBytes: number) {
     reason: null, downloadBytes, dependencies: [], actions: downloadBytes ? ["install"] : [] };
 }
 const mat = { id: MAT3, name: "Mat-TTS v3", languages: ["ru"], params: [], presets: [], clone: "timbre",
-  streaming: true, max_chars: 200, seed_modes: ["random", "fixed"], reads: { stress: true }, unavailable: null } as EngineCaps;
+  streaming: true, max_chars: 200, seed_modes: ["random", "fixed"], reads: { stress: true }, unavailable: null } as unknown as EngineCaps;
 const wav = { name: "Анна", audio: "wav", size: 160000, card: { duration_s: 5 } } as VoiceEntry;
 let root: Root;
 let host: HTMLDivElement;
@@ -55,7 +55,7 @@ beforeEach(async () => {
   root = createRoot(host);
   book = { settings: { engine: MAT3, lang: "ru", voice: null, params: { seed_mode: "fixed", seed: 27 },
     qc: { takes: 1, strictness: "normal" }, pause_same_ms: 100, pause_switch_ms: 200 },
-    chapters: [{ blocks: [{ text: "Начало книги.", takes: [] }] }], cast: {} } as SpeechProject;
+    chapters: [{ blocks: [{ text: "Начало книги.", takes: [] }] }], cast: {} } as unknown as SpeechProject;
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -163,7 +163,7 @@ it("uses remaining package bytes, consent and the real queue controls for cancel
   await act(async () => host.querySelector("button")!.click());
   expect(settlePackage).toHaveBeenCalledTimes(1);
   const job = { id: "job", attempt: 1, ids: [MAT3], status: "queued", position: 1 } as const;
-  status.queue!.items.push(job as unknown as typeof status.queue.items[number]);
+  status.queue!.items.push(job as unknown as NonNullable<typeof status.queue>["items"][number]);
   await act(async () => render(true));
   const cancel = vi.spyOn(api, "setupQueueAction").mockResolvedValue({} as never);
   await act(async () => queuePanel.current!.querySelector("button")!.click());
