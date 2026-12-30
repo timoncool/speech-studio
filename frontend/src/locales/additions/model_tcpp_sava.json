@@ -1,0 +1,38 @@
+{
+  "en": {
+    "sava": {
+      "frames": "SAVA · {{ms}} ms frames",
+      "hint": "SAVA checks speech and turn completion together. A pause alone does not end the turn."
+    }
+  },
+  "ru": {
+    "sava": {
+      "frames": "SAVA · кадры по {{ms}} мс",
+      "hint": "SAVA сопоставляет речь и признаки конца реплики. Одной паузы недостаточно."
+    }
+  },
+  "zh": {
+    "sava": {
+      "frames": "SAVA · 每帧 {{ms}} 毫秒",
+      "hint": "SAVA 结合语音活动和发言结束信号进行判断。仅有停顿并不表示发言结束。"
+    }
+  },
+  "es": {
+    "sava": {
+      "frames": "SAVA · tramas de {{ms}} ms",
+      "hint": "SAVA evalúa la voz y el final del turno en conjunto. Una pausa por sí sola no termina el turno."
+    }
+  },
+  "fr": {
+    "sava": {
+      "frames": "SAVA · trames de {{ms}} ms",
+      "hint": "SAVA analyse à la fois la parole et les signes de fin de tour. Une pause seule ne suffit pas."
+    }
+  },
+  "pt": {
+    "sava": {
+      "frames": "SAVA · quadros de {{ms}} ms",
+      "hint": "O SAVA avalia a fala e os sinais de fim do turno em conjunto. Uma pausa por si só não encerra o turno."
+    }
+  }
+}
