@@ -40,5 +40,12 @@
       "nano": "Cohere Transcribe 2.0 Nano · Q8_0 · 4.56 亿参数 · 528 MB",
       "offline": "离线处理录音，提供逐词时间戳。不支持俄语。“自动”模式不指定语言，也不检测语言。"
     }
+  },
+  "tr": {
+    "tcppCohere": {
+      "full": "Cohere Transcribe 2.0 · Q8_0 · 2.1B parametre · 2.35 GB",
+      "nano": "Cohere Transcribe 2.0 Nano · Q8_0 · 456M parametre · 528 MB",
+      "offline": "Çevrimdışı kayıtlarda her sözcük için zaman damgası oluşturulur. Rusça desteklenmiyor. Otomatik seçeneği dili belirsiz bırakır, algılamaz."
+    }
   }
 }

@@ -52,5 +52,14 @@
       "delay": "这不是最终转写结果的等待时间。",
       "context": "缓冲区包含当前片段及后续音频。窗口越长，模型获得的上下文就越多。"
     }
+  },
+  "tr": {
+    "unified": {
+      "language": "Oturum dili bir ipucudur, otomatik olarak algılanan dil değildir.",
+      "lookahead": "İlerideki sesi önceden okuma",
+      "preset": "Profil {{name}} · {{time}}",
+      "delay": "Bu süre, nihai metnin hazır olması için gereken bekleme süresi değildir.",
+      "context": "Arabellek, bir parçayı ardından gelen sesle birleştirir. Pencere uzadıkça model daha fazla bağlam edinir."
+    }
   }
 }

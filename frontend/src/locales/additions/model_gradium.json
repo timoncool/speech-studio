@@ -46,5 +46,13 @@
       "large": "每个 Phonon 40M 语言包都需要专用音色，并须根据 CC BY-NC 4.0 单独获得非商业用途授权。",
       "limits": "不支持俄语，无法使用 PocketTTS RU 音色。"
     }
+  },
+  "tr": {
+    "modelGradium": {
+      "missing": "{{model}}: doğrulanmış sürüm yok.",
+      "small": "Phonon 31M EN kendi İngilizce sesini gerektirir.",
+      "large": "Her Phonon 40M paketi için pakete özgü bir ses ve CC BY-NC 4.0 kapsamında ticari olmayan kullanım için ayrı izin gerekir.",
+      "limits": "Rusça desteklenmiyor. PocketTTS RU sesleri kullanılamaz."
+    }
   }
 }

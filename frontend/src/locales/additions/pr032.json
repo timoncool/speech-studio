@@ -58,5 +58,15 @@
       "deliveryPlaybackOnly": "Lecture et exportation uniquement",
       "deliveryApply": "Appliquer"
     }
+  },
+  "tr": {
+    "speech": {
+      "deliveryOpen": "Söyleyiş biçimini düzenle",
+      "deliveryTitle": "Bloğun söyleyiş biçimi",
+      "deliveryConflict": "Blok veya proje değişti. En son sürümü düzenlemek için bu pencereyi kapatıp yeniden açın.",
+      "deliveryNeedsRender": "Metinde, etiketlerde veya yönergelerde yapılan değişiklikleri duymak için yeni bir seslendirme oluşturun.",
+      "deliveryPlaybackOnly": "Yalnızca oynatma ve dışa aktarma",
+      "deliveryApply": "Uygula"
+    }
   }
 }

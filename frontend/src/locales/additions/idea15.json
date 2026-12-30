@@ -166,5 +166,33 @@
       "apply": "Appliquer la correction",
       "cancel": "Annuler l’enregistrement"
     }
+  },
+  "tr": {
+    "idea15": {
+      "retrySave": "Kaydetmeyi yeniden dene",
+      "cancel_timeout": "İptal isteğine yanıt gelmedi. Mikrofonun kapandığından emin olun.",
+      "cancelling": "Kayıt iptal ediliyor…",
+      "invalid_dictation": "Dili ve adları kontrol edin. Adlarda yalnızca harf, boşluk, kısa çizgi veya kesme işareti kullanın.",
+      "dictation_asr": "Yerel konuşma tanıma kullanılamıyor. Yüklü modeli kontrol edin.",
+      "dictation_session": "Oturum sona erdi. Yeniden başlayın.",
+      "record_busy": "Mikrofon kullanımda. Diğer kaydı durdurun.",
+      "record_failed": "Kayıt başarısız oldu. Mikrofonu kontrol edin.",
+      "mic_only_person": "Kaydı doğrudan stüdyo penceresinden başlatın.",
+      "title": "Düzeltmeyi dikte et",
+      "language": "Konuşulan dil",
+      "names": "Virgülle ayrılmış adlar (isteğe bağlı)",
+      "setup": "Bir dil seçin. Kayıt yalnızca Başlat’a bastığınızda başlar.",
+      "starting": "Mikrofon açılıyor…",
+      "recording": "Kayıt sürüyor · yalnızca taslak",
+      "finishing": "Metne dönüştürme tamamlanıyor…",
+      "review": "Düzeltmeyi gözden geçir ve düzenle",
+      "cancelled": "Kayıt iptal edildi. Taslağı kopyalayabilirsiniz.",
+      "failed": "Nihai metin oluşturulamadı. Taslağı elle kontrol edin.",
+      "changed": "Hedef veya odak değişti. İhtiyacınız olan metni kopyalayıp ilgili bölümü yeniden seçin.",
+      "start": "Başlat",
+      "finish": "Bitir",
+      "apply": "Düzeltmeyi uygula",
+      "cancel": "Kaydı iptal et"
+    }
   }
 }

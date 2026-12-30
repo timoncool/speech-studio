@@ -130,5 +130,27 @@
       "empty": "Nenhuma etiqueta correspondente.",
       "replace": "Substituir"
     }
+  },
+  "tr": {
+    "expression": {
+      "search": "Etiket ara",
+      "category": "Kategori",
+      "all": "Tüm kategoriler",
+      "favorites": "Favoriler",
+      "favorite": "Favorilere ekle veya favorilerden çıkar",
+      "scope": "Efektin yalnızca belirli sözcüklere uygulanması için o sözcükleri seçin.",
+      "inline": "Sözcükleri değiştirmeden imlecin bulunduğu yere ekleyin.",
+      "glued": "Sesi etiketten hemen sonra, boşluk bırakmadan yazın.",
+      "sentence": "Bu etiket, cümlenin başından itibaren söyleyiş biçimini belirler.",
+      "example": "Örnek: {{text}}",
+      "sample": "Merhaba!",
+      "sound": "Hah hah!",
+      "wrap": "Seçimi etiketlerle çevrele",
+      "sentenceStart": "Cümle başı",
+      "cursor": "İmlecin bulunduğu yer",
+      "start": "Satır başı",
+      "empty": "Eşleşen etiket yok.",
+      "replace": "Değiştir"
+    }
   }
 }

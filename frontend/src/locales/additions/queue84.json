@@ -70,5 +70,17 @@
       "unknown": "总大小未知",
       "add": "加入队列"
     }
+  },
+  "tr": {
+    "queue84": {
+      "title": "İndirme kuyruğu",
+      "attempt": "Deneme {{n}}",
+      "position": "Bekliyor · sıra: {{n}}",
+      "remove": "Kuyruktan çıkar",
+      "stop": "Durdur ve kısmen indirilen dosyaları koru",
+      "failed": "İşlem başarısız oldu. Güncel kuyruğu kontrol edin.",
+      "unknown": "Toplam boyut bilinmiyor",
+      "add": "Kuyruğa ekle"
+    }
   }
 }

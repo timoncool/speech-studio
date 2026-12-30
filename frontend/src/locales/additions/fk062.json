@@ -100,5 +100,22 @@
       "import": "Importer la bibliothèque",
       "check": "Vérifier à nouveau"
     }
+  },
+  "tr": {
+    "dramaDll": {
+      "weights": "Model ağırlıkları",
+      "library": "Windows kitaplığı",
+      "missing": "Eksik",
+      "confirmed": "Doğrulandı",
+      "outdated": "Güncel değil",
+      "incompatible": "Uyumsuz",
+      "busy": "Kitaplık kullanımda",
+      "expected": " · Beklenen sürüm: {{version}}",
+      "unverified": "Kitaplık sürümü doğrulanmadı",
+      "previous": "Önceki kitaplık hâlâ yüklü",
+      "repair": "Yalnızca kitaplığı onar",
+      "import": "Kitaplığı içe aktar",
+      "check": "Yeniden kontrol et"
+    }
   }
 }

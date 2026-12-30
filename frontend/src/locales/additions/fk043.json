@@ -142,5 +142,29 @@
       "missing_contract": "Contrat requis manquant",
       "unavailable": "Essai indisponible"
     }
+  },
+  "tr": {
+    "fk043": {
+      "title": "Toplu seslendirme denemeleri",
+      "select": "İncelemek istediğiniz replikleri düzenleyicide seçin.",
+      "preview": "İncele: {{chapter}} · kısım {{part}}/{{total}} · {{n}} satır",
+      "ready": "Hazır · maliyet: {{cost}} · kayıplar: {{losses}}",
+      "current": "Geçerli kayıt: {{take}} · kalite: {{qc}}",
+      "start": "Planı onayla ve başlat ({{n}})",
+      "status": "Durumu kontrol et",
+      "retry": "Aynı isteği yeniden gönder",
+      "resume": "{{id}} ile başlayarak yeniden incele",
+      "published": "Yayımlanan: {{n}} · revizyon {{rev}}",
+      "done": "Toplu işlem tamamlandı",
+      "stale": "Oturum değişti. Son durum bilgisi güncelliğini yitirmiş olabilir.",
+      "error": "Toplu işlem isteği başarısız oldu. Projeyi ve oturumu kontrol edin.",
+      "hidden": "Gizli satır",
+      "approved": "Zaten onaylandı",
+      "pinned": "Sabitlenmiş kayıt",
+      "incompatible": "Uyumsuz ayarlar",
+      "unconfirmed": "Onaylanmadı",
+      "missing_contract": "Sözleşme eksik",
+      "unavailable": "Seslendirme denemesi yapılamıyor"
+    }
   }
 }

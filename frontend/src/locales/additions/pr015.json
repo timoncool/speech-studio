@@ -76,5 +76,18 @@
       "conflictConfirmOverwrite": "Enregistrer vos modifications en écrasant celles qui sont en conflit sur le serveur ? Vous risquez de perdre le travail d’une autre personne.",
       "conflictConfirmDiscard": "Utiliser la version du serveur ? Vos modifications non enregistrées seront perdues."
     }
+  },
+  "tr": {
+    "speech": {
+      "conflictTitle": "Bir sürüm seçin",
+      "conflictLocal": "Değişikliklerimi koru",
+      "conflictServer": "Sunucudaki sürümü kullan",
+      "conflictRetry": "Yeniden oku",
+      "conflictMerge": "Bu belge başka bir yerde değiştirildi. Bazı değişiklikler otomatik olarak birleştirilemiyor.",
+      "conflictUnknownWrite": "Bağlantı kesildi veya yanıt okunamadı. Sunucu yeni içeriği kaydetmiş olabilir. Yeniden okuma, kaydetme işlemini tekrarlamaz.",
+      "conflictRecognitionChanged": "Yeni bir konuşma dökümü var. Hangi sürümü korumak istediğinizi kontrol edin.",
+      "conflictConfirmOverwrite": "Düzenlemeleriniz sunucudaki çakışan değişikliklerin üzerine kaydedilsin mi? Başka birinin çalışmasının üzerine yazılabilir.",
+      "conflictConfirmDiscard": "Sunucudaki sürüm kullanılsın mı? Kaydedilmemiş düzenlemeleriniz silinecek."
+    }
   }
 }

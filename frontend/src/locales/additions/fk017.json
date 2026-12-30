@@ -40,5 +40,12 @@
       "imported": "Projeto importado com o áudio incluído no arquivo. Vozes adicionadas: {{n}}. As permissões e os consentimentos da sessão anterior não são transferidos.",
       "open": "Abrir projeto importado"
     }
+  },
+  "tr": {
+    "fk017": {
+      "importHint": "Taşınabilir bir projeyi veya kişisel bir kopyayı (.speechproj) içe aktarın.",
+      "imported": "Proje, arşivdeki ses kayıtlarıyla birlikte içe aktarıldı. Eklenen ses sayısı: {{n}}. Önceki oturumda verilen izinler ve onaylar bu oturuma aktarılmaz.",
+      "open": "İçe aktarılan projeyi aç"
+    }
   }
 }

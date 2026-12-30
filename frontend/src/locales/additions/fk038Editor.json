@@ -118,5 +118,25 @@
       "confirm": "Confirmer cette sélection exacte",
       "losses": "Accepter ces pertes"
     }
+  },
+  "tr": {
+    "manner": {
+      "title": "Konuşma tarzı",
+      "base": "Varsayılan ruh hâli",
+      "copy": "Bir rolden veya ruh hâlinden kopyala",
+      "failed": "Konuşma tarzı kullanılamıyor veya istek reddedildi. Rolü ve proje sürümünü kontrol edin.",
+      "undo": "Konuşma tarzında yapılan son değişikliğin geri alınmasını onaylıyorum",
+      "inherited": "Devralındı",
+      "direct": "Doğrudan bağlama",
+      "none": "Konuşma tarzı seçilmedi",
+      "name": "Taslak adı",
+      "preview": "Değişiklikleri seslendirme olmadan incele",
+      "changed": "Etkilenen satırlar",
+      "skipped": "Atlanan satırlar",
+      "protected": "Korunan satırlar",
+      "frozen": "Sabitlenmiş bağlantılar",
+      "confirm": "Tam olarak bu seçimi onaylıyorum",
+      "losses": "Bu kayıpları kabul ediyorum"
+    }
   }
 }

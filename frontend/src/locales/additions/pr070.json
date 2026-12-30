@@ -214,5 +214,41 @@
         "download": "Télécharger le WAV de l’enregistrement nº {{n}}"
       }
     }
+  },
+  "tr": {
+    "settings": {
+      "fishBatch": {
+        "title": "Fish S2 Pro ile toplu ses sentezi",
+        "hint": "Her biri en fazla 1200 karakterden oluşan 1–4 metin girin. Yalnızca CUDA desteklenir.",
+        "license": "Fish Audio Research License koşulları",
+        "cudaMissing": "Uyumlu CUDA aygıtı yok. Sentez CPU veya Vulkan ile başlatılamaz.",
+        "backend": "Hesaplama modu",
+        "gpu": "CUDA destekli GPU kullan",
+        "codecWindow": "Kodek penceresi (kare)",
+        "cache": "Ses kodlarını önbelleğe al",
+        "text": "Metin {{n}}",
+        "add": "Başka bir metin ekle",
+        "remove": "{{n}} numaralı metni kaldır",
+        "voice": "{{n}} numaralı metnin sesi",
+        "noVoice": "Referans örneği kullanma",
+        "noTranscript": "Konuşma dökümü olmadan örnek kullanılamaz",
+        "voicesFailed": "Sesler yüklenemedi.",
+        "seed": "{{n}} numaralı metnin başlangıç değeri (isteğe bağlı)",
+        "invalidText": "{{n}} numaralı metin boş, NUL içeriyor veya 1200 karakteri aşıyor.",
+        "invalidSeed": "{{n}} numaralı metin için 0 ile 4294967295 arasında bir tam sayı girin.",
+        "saveFailed": "Ayarlar kaydedilemedi.",
+        "start": "Toplu işlemi başlat",
+        "running": "Konuşma oluşturuluyor…",
+        "cancelled": "Sentez iptal edildi.",
+        "done": "Tüm kayıtlar alındı.",
+        "requestFailed": "İstek başarısız oldu. Sunucu iletisi: {{message}}",
+        "networkFailed": "Sunucuya ulaşılamadı.",
+        "streamInvalid": "Olay akışı, dizin veya WAV dosyası geçersiz.",
+        "incomplete": "Eksik kayıtlar var veya tamamlanma onayı alınmadı.",
+        "result": "Kayıt {{n}}",
+        "play": "{{n}} numaralı kaydı oynat",
+        "download": "{{n}} numaralı kaydı WAV olarak indir"
+      }
+    }
   }
 }

@@ -34,5 +34,11 @@
       "language": "Escolha russo, inglês ou ucraniano para a conversa. O TinyASR não detecta o idioma automaticamente.",
       "session": "TinyASR · {{lang}}. Mudar o idioma inicia outra sessão. As palavras podem mudar até a confirmação da frase."
     }
+  },
+  "tr": {
+    "modelTinyAsrLive": {
+      "language": "Konuşma dili olarak Rusça, İngilizce veya Ukraynaca seçin. TinyASR dili otomatik olarak algılayamaz.",
+      "session": "TinyASR · {{lang}}. Dil değiştirildiğinde yeni bir oturum başlar. İfade kesinleşene kadar sözcükler değişebilir."
+    }
   }
 }

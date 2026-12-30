@@ -112,5 +112,24 @@
       "stress": "Vogal tônica: {{position}}",
       "yo": " · Possível ё na vogal: {{positions}}"
     }
+  },
+  "tr": {
+    "ipaLocal": {
+      "enable": "Bu seçim için yerel vurgu önerilerini kullan",
+      "models": "Model ayarlarını aç",
+      "uccharan_stress_ru": "Uccharan: Rusçada vurgu",
+      "ruaccent_homographs": "RUAccent: eş yazımlı sözcükler",
+      "ruaccent_yo_homographs": "RUAccent: ё varyantları",
+      "verified": "Doğrulandı",
+      "missing": "Paket yüklü değil",
+      "disk": "Depolama alanı değişti veya kullanılamıyor",
+      "unsupported": "Desteklenmiyor veya güvenilir değil",
+      "invalid": "Dosya hasarlı veya uyumsuz",
+      "cancelled": "İstek iptal edildi",
+      "timeout": "İstek zaman aşımına uğradı",
+      "conflict": "Yerel okunuşlar çelişiyor",
+      "stress": "Vurgulu ünlü: {{position}}",
+      "yo": " · ё olabilecek ünlülerin konumları: {{positions}}"
+    }
   }
 }

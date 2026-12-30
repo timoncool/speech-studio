@@ -82,5 +82,19 @@
       "policy": "仅非流式合成可在达到令牌上限时对每个片段重试一次。两次尝试共用同一时限。",
       "telemetry": "无法获取实际尝试次数和剩余时间。"
     }
+  },
+  "tr": {
+    "modelDeltaHiggs": {
+      "unavailable": "Bu Higgs sürümü doğrulanmış referans ayarları sunmuyor.",
+      "reference": "Referans sesi işleme",
+      "auto": "Otomatik",
+      "exact": "Kesin dikkat hesabı",
+      "full": "Tümünü yeniden hesapla",
+      "cache": "Mod değiştirildiğinde önceden hazırlanan oturum ve önbelleği sıfırlanır.",
+      "fullHint": "Tam modda istem her parça için yeniden hesaplanır. Kodlanmış referans yine de tekrar kullanılabilir.",
+      "retry": "Belirteç sınırına ulaşıldığında yeniden denemeye izin ver",
+      "policy": "Belirteç sınırına ulaşıldığında bir parça yalnızca çevrimdışı sentezde bir kez daha denenebilir. İki deneme için ortak bir süre sınırı vardır.",
+      "telemetry": "Gerçek deneme sayısı ve kalan süre bilgisi alınamıyor."
+    }
   }
 }

@@ -28,5 +28,10 @@
     "modelPocket": {
       "unavailable": "PocketTTS RU 暂不可用。尚无通过俄语文本处理器、分词器和内置语音联合验证的版本。其他语言包无法替代俄语包。"
     }
+  },
+  "tr": {
+    "modelPocket": {
+      "unavailable": "PocketTTS RU kullanılamıyor. Rusça metin işlemcisi, belirteç ayırıcı ve yerleşik sesle doğrulanmış bir sürüm yok. Diğer dil paketleri bunun yerine kullanılamaz."
+    }
   }
 }

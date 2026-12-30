@@ -94,5 +94,21 @@
       "stale": "L’aperçu a expiré ou les données ont changé. Vérifiez à nouveau le rapport.",
       "forbidden": "Seule la fenêtre du studio permet d’envoyer un rapport."
     }
+  },
+  "tr": {
+    "report": {
+      "review": "Raporu gözden geçir",
+      "publicContent": "GitHub’da herkese açık",
+      "formatNotice": "Aşağıdaki metinde ve sistem bilgilerinde kişisel bilgi olup olmadığını kontrol edin. İlk satır başlık olarak kullanılır. Studio Hub, sorun bildirimini uygulamaya ve dile göre Markdown biçiminde düzenler.",
+      "hubOnly": "Yalnızca Studio Hub’a gönderilir",
+      "identifiers": "install ve machine alanlarında true değeri, istatistikler etkinse kimliğin gönderileceğini, false değeri ise gönderilmeyeceğini belirtir. Kimlikler hiçbir zaman yayımlanmaz.",
+      "editDraft": "Düzenlemeye dön",
+      "includeLog": "Son günlük kayıtlarını filtreleyerek ekle (yalnızca aşama kodları, hatalar ve ilerleme bilgileri).",
+      "emptyLog": "Uygun günlük kaydı yok. Günlük eklenmeyecek.",
+      "githubPrefill": "GitHub bağlantısına sade taslak metnini ve desteklenen sistem bilgilerini ekle. URL, tarayıcı geçmişinizde kalabilir.",
+      "cleanTemplate": "Metin çok uzun veya tanınmayan sözcükler ya da simgeler içeriyor. GitHub’da boş bir form açılacak. Taslağınız burada kalacak.",
+      "stale": "Önizlemenin süresi doldu veya veriler değişti. Raporu yeniden gözden geçirin.",
+      "forbidden": "Rapor yalnızca stüdyo penceresinden gönderilebilir."
+    }
   }
 }

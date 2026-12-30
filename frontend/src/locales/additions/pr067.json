@@ -40,5 +40,12 @@
       "recordSaved": "Enregistrement sauvegardé sous le nom « {{name}} ».",
       "recordProcessingProblem": "Échec du traitement de l’enregistrement : {{error}}"
     }
+  },
+  "tr": {
+    "voices": {
+      "editConflict": "Ses değişti. Düzenlemeleriniz hâlâ burada. Yeniden kaydetmeden önce en son sürümü kontrol edin.",
+      "recordSaved": "Kayıt {{name}} adıyla kaydedildi.",
+      "recordProcessingProblem": "İşleme başarısız oldu: {{error}}"
+    }
   }
 }
