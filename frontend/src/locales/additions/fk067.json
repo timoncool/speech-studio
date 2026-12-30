@@ -1,4 +1,10 @@
 {
+  "tr": {
+    "availability": {
+      "title": "Desteklenen platformlar ve MCP erişimi",
+      "body": "Standart sürüm Windows 10/11 x64 içindir. Apple silicon işlemcili Mac’lerde macOS 13 ve üzeri ile Linux x86-64 sürümleri deneyseldir. Hangi MCP araçlarının görüneceğini etkin profil belirler. Mikrofonu yalnızca siz açabilirsiniz."
+    }
+  },
   "en": {
     "availability": {
       "title": "Platform availability and MCP access",

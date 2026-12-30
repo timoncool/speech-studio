@@ -1,4 +1,21 @@
 {
+  "tr": {
+    "cloneGuide": {
+      "retry": "Metni yeniden kaydet",
+      "title": "Ses klonla",
+      "tr": "Türkçe kılavuz · Motor tablosunda önce yerel çalışan, hedef dili ve ses klonlamayı destekleyen bir motor seçin. Hazır sesler klon değildir. Model yüklü değilse metni elle hazırlayabilirsiniz. İzinli, müziksiz, tek konuşmacılı kısa bir kayıt dinleyin. Kitaplıktaki kaydı yerel olarak tanıyın veya dosyadaki sözleri aynen yazın. Seçtiğiniz bölümü tekrar dinleyip metni düzeltin. Yeni bir ad verin ve yalnızca kontrol ettikten sonra kaydedin.",
+      "hint": "Motor tablosunda yerel çalışma, dil ve klonlama desteğini kontrol edin. Tek kişinin konuştuğu, müziksiz, kısa ve net bir kayıt kullanın.",
+      "rights": "Bu sesi klonlamak için iznim var.",
+      "manual": "Dosya kullanıyorsanız veya konuşma tanıma kullanılamıyorsa sözleri elle girin.",
+      "review": "Metni kayıtla karşılaştırdım.",
+      "save": "Yeni sesi kaydet",
+      "partial": "Ses {{name}} adıyla kaydedildi. Yalnızca metni kaydetmeyi yeniden deneyin.",
+      "invalid": "Örneği veya kaynağı yeniden kontrol edin.",
+      "name": "Yeni ad",
+      "required": "Referans metni gerekli",
+      "unsupported": "Geçerli motor yerel ses klonlamayı desteklemiyor"
+    }
+  },
   "en": {
     "cloneGuide": {
       "retry": "Save text again",
