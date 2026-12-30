@@ -4,6 +4,25 @@ Two things people ask about most: how to voice a whole book, and how to connect 
 Both are in this file; the rest of the app follows the same three steps — put text in, give a block
 a voice, export the result.
 
+## Availability
+
+| Desktop build | Status | Package |
+| --- | --- | --- |
+| Windows 10/11 x64 | Standard | Installer or portable ZIP |
+| macOS 13+ on Apple silicon | Experimental | DMG |
+| Linux x86-64 | Experimental | AppImage or DEB |
+
+This describes the desktop packages, not a test of every model on each OS.
+Check **Settings → Models** on the target machine. An installed component
+does not mean the selected model can run on the selected device.
+
+| Task | Where to start | What still needs your decision |
+| --- | --- | --- |
+| Voice a book | Speech or MCP with project tools enabled | Choose the voice and check a take before exporting. |
+| Transfer a voice | [Author's guide](VOICE-TRANSFER.md) | Check permission to use the recording, listen to the preview and decide whether to save it. |
+| Speak to an agent | Live | Only you can switch on the microphone. |
+| Change versioned packages | Local window | Review the package and device before confirming. Selection need not take effect immediately. |
+
 ## An audiobook from a text file
 
 1. **Home → «Новый проект» / New project → «Из текста» / From text.** Paste the text into the field,
@@ -74,7 +93,9 @@ project's `exports/` folder. The server is local: `http://127.0.0.1:8797` with t
 The studio serves an MCP server at `http://127.0.0.1:8797/mcp`; it lives while the studio runs. Any
 MCP client — Claude Code, Claude Desktop, Cursor, Codex, your own script — connects to it and gets
 the studio's tools: projects, blocks, voicing, the voice library, models, settings. This is what the
-window's «Агент (MCP)» panel shows.
+window's «Агент (MCP)» panel shows. The active profile limits the tools and
+resources an agent can see. In the full profile, open `studio://guide/index-en`
+for the [local action index](tools/INDEX-en.md).
 
 1. Open «Агент (MCP)» (in Settings, or the agent button beside the Assistant) and **copy what fits
    your client**:

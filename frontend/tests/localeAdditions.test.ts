@@ -86,6 +86,14 @@ describe("locale additions", () => {
     expect(() => buildBundles(baseBundles, { bad: { ...pr065, de: {} } })).toThrow("bad:de: unexpected language at <root>");
   });
 
+  it("checks staged Turkish translations without enabling a new interface language", () => {
+    expect(buildBundles(baseBundles, { pr065 })).not.toHaveProperty("tr");
+    expect(() => buildBundles(baseBundles, { bad: { ...pr065, tr: null } })).toThrow("bad:tr: expected object");
+    const overlapping = { ...pr080, tr: pr065.tr };
+    expect(() => buildBundles(baseBundles, { first: pr065, second: overlapping }))
+      .toThrow("second:tr: conflict at voices.catalogChanged");
+  });
+
   it.each(["__proto__", "prototype", "constructor", "", " ", "a.b"])("rejects unsafe segment '%s'", (key) => {
     const bad = { ...pr080, pt: { hub: { [key]: "x" } } };
     expect(() => buildBundles(baseBundles, { bad })).toThrow(`bad:pt: unsafe key "hub.${key}"`);

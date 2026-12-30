@@ -1,8 +1,8 @@
 # Speech Studio
 
-> A Windows desktop studio for voice on the user's own computer. Speech voices text — a line, a dialog with a voice per character, a podcast the director writes, a book from EPUB, FB2, PDF or DOCX, subtitles into their cues — with Higgs Audio v3, Fish Audio Drama 3, Audio8 TTS, Supertonic 3 and Qwen3-TTS (Russian stress included) or cloud voices, with takes checked by recognition, and exports WAV, FLAC, MP3, OGG, M4A or M4B with chapters and subtitles. Listening turns audio, video, a link or the microphone into a transcript with speakers and word times (Parakeet-TDT, Nemotron 3.5, Whisper or cloud recognisers), cuts it by text, checks a voicing against its text and lays a known text over a recording. Live is a voice channel for an agent: the agent speaks each finished phrase at once and hears the person phrase by phrase, and speaking over it stops it. While it is open it serves an MCP server at http://127.0.0.1:8797/mcp that an agent uses to do everything the studio does, and an OpenAI-compatible audio API on the same port.
+> A desktop studio for Windows x64 (experimental builds for macOS on Apple silicon and Linux x86-64) for voice on the user's own computer. Speech voices text — a line, a dialog with a voice per character, a podcast the director writes, a book from EPUB, FB2, PDF or DOCX, subtitles into their cues — with Higgs Audio v3, Fish Audio Drama 3, Audio8 TTS, Supertonic 3 and Qwen3-TTS (Russian stress included) or cloud voices, with takes checked by recognition, and exports WAV, FLAC, MP3, OGG, M4A or M4B with chapters and subtitles. Listening turns audio, video, a link or the microphone into a transcript with speakers and word times (Parakeet-TDT, Nemotron 3.5, Whisper or cloud recognisers), cuts it by text, checks a voicing against its text and lays a known text over a recording. Live is a voice channel for an agent: the agent speaks each finished phrase at once and hears the person phrase by phrase, and speaking over it stops it. While it is open it serves an MCP server at http://127.0.0.1:8797/mcp with tools limited by the active profile, and an OpenAI-compatible audio API on the same port.
 
-For an agent given this repository: install the studio from the latest release, start it, connect to its MCP server, and read the skill the server serves (resource `studio://skill`) - it names every tool and the ground rules. Start every session with the tool `studio_status`. To talk with the person by voice, use `voice_listen_start`, `voice_listen` and `say_start` / `say_text` (the skill's Live section).
+For an agent given this repository: install the studio from the latest release, start it, connect to its MCP server, and read the skill the server serves (resource `studio://skill`) - check `tools/list` and `resources/list` for the current profile. Start every session with the tool `studio_status`. To talk with the person by voice, use `voice_listen_start`, `voice_listen` and `say_start` / `say_text` (the skill's Live section).
 
 ## Connect
 
@@ -16,10 +16,11 @@ For an agent given this repository: install the studio from the latest release, 
 
 - Offline MCP help: use `resources/list` for your profile. In full, start with `studio://guide/index-en` or `studio_guide` with topic `index-en`. The index and `studio://guide/voice-transfer-en` support suffixes en, ru, es, fr, pt, zh. Only `studio://guide/russian-voiceover-faq` is RU-only (fallback: RU). The author reviews and saves transfers in the window.
 
-- [Agent skill](https://raw.githubusercontent.com/timoncool/speech-studio/main/docs/mcp-skill.md): every tool by area and the ground rules (the same text the server serves as `studio://skill`)
+- [Agent skill](https://raw.githubusercontent.com/timoncool/speech-studio/main/docs/mcp-skill.md): tools by area and the ground rules (the same text the server serves as `studio://skill`)
 - [README](https://github.com/timoncool/speech-studio#readme): what the studio does, what it needs, how it works
 - [Latest release](https://github.com/timoncool/speech-studio/releases/latest): the installer and the portable archive
-- [Site](https://timoncool.github.io/speech-studio/): examples of every engine and the engines measured on an RTX 4090
+- [Site](https://timoncool.github.io/speech-studio/): audio examples and selected engines measured on an RTX 4090
+- [Availability and author controls](https://github.com/timoncool/speech-studio/blob/main/docs/USER-GUIDE.md#availability): check `studio_capabilities` for local model routes. Only the user can enable the microphone. Voice transfer requires permission and a separate decision to save.
 
 ## Optional
 

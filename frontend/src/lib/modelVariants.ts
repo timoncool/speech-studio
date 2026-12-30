@@ -1,11 +1,12 @@
 import type { TFunction } from "i18next";
 import type { Selection, SetupStatus } from "./api";
+import type { AudioSetupResult } from "./audioMigration";
 import { modelRoutes } from "./modelRoutes";
 
 export const retiredEngine = (id: string) => /^transcribe(?:-engine(?:-|$)|\.cpp$)/.test(id);
 export const audioBuild = (id: string) => /^audiocpp-(cuda13|cuda12|vulkan|cpu)$/.test(id);
 
-export function audioSetup(status: SetupStatus, t: TFunction, error: string | null) {
+export function audioSetup(status: SetupStatus, t: TFunction, error: string | null): AudioSetupResult {
   const routes = modelRoutes(status);
   const current = routes?.filter(route => !retiredEngine(route.engine)
     && !route.packages.some(pkg => retiredEngine(pkg.unitId)));

@@ -1,0 +1,38 @@
+{
+  "en": {
+    "availability": {
+      "title": "Platform availability and MCP access",
+      "body": "Windows 10/11 x64 is the standard build. Builds for macOS 13+ on Apple silicon and Linux x86-64 are experimental. The active profile determines which MCP tools are visible. Only you can turn on the microphone."
+    }
+  },
+  "ru": {
+    "availability": {
+      "title": "Платформы и доступ по MCP",
+      "body": "Основная сборка предназначена для Windows 10/11 x64. Сборки для macOS 13 и новее на Apple silicon и Linux x86-64 экспериментальные. Набор инструментов MCP зависит от активного профиля. Только вы можете включить микрофон."
+    }
+  },
+  "es": {
+    "availability": {
+      "title": "Plataformas y acceso por MCP",
+      "body": "La versión estándar es para Windows 10/11 x64. Las versiones para macOS 13 o posterior con Apple silicon y Linux x86-64 son experimentales. El perfil activo determina qué herramientas de MCP se muestran. Solo tú puedes activar el micrófono."
+    }
+  },
+  "fr": {
+    "availability": {
+      "title": "Plateformes et accès par MCP",
+      "body": "La version standard est destinée à Windows 10/11 x64. Les versions pour macOS 13 ou ultérieur sur puce Apple et Linux x86-64 sont expérimentales. Le profil actif détermine les outils MCP visibles. Vous seul pouvez activer le microphone."
+    }
+  },
+  "pt": {
+    "availability": {
+      "title": "Plataformas e acesso por MCP",
+      "body": "A versão padrão é para Windows 10/11 x64. As versões para macOS 13 ou posterior com Apple silicon e Linux x86-64 são experimentais. O perfil ativo determina quais ferramentas MCP aparecem. Só você pode ativar o microfone."
+    }
+  },
+  "zh": {
+    "availability": {
+      "title": "平台支持与 MCP 访问权限",
+      "body": "标准版适用于 Windows 10/11 x64。搭载 Apple 芯片的 macOS 13 及更高版本和 Linux x86-64 使用的是实验版。当前配置决定了可见的 MCP 工具。只有你可以开启麦克风。"
+    }
+  }
+}

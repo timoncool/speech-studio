@@ -12,7 +12,7 @@ import { ASR_BENCH, ENGINE_BENCH, LIVE_BENCH } from '../docs/site/engines.mjs';
 // the studio's version, from the one place it is written
 const VERSION = JSON.parse(readFileSync(new URL('../desktop/src-tauri/tauri.conf.json', import.meta.url), 'utf8')).version;
 // the release's packages by system, named as the release scripts name them; `ends` finds each in the latest release
-const PACKAGES = [
+export const PACKAGES = [
   { id: 'windows', file: `Speech.Studio_${VERSION}_x64-setup.exe`, ends: '-setup.exe' },
   { id: 'macos', file: `Speech-Studio-${VERSION}-macos-arm64.dmg`, ends: '-macos-arm64.dmg' },
   { id: 'appimage', file: `Speech-Studio-${VERSION}-linux-x86_64-experimental.AppImage`, ends: '.AppImage' },
@@ -22,10 +22,6 @@ const PACKAGES = [
 const docs = join(dirname(fileURLToPath(import.meta.url)), '..', 'docs');
 const css = readFileSync(join(docs, 'site', 'page.css'), 'utf8');
 const { name: NAME, repo: REPO, site: SITE } = STUDIO;
-// The donation page is one for every studio site and lives in studio-hub/site/donate; this site only frames it.
-const DONATE_MODULE = join(process.env.STUDIO_HUB_DIR || join(docs, '..', '..', 'studio-hub'), 'site', 'donate', 'donate.mjs');
-if (!existsSync(DONATE_MODULE)) throw new Error(`[ERROR] ${DONATE_MODULE} not found: set STUDIO_HUB_DIR to the studio-hub checkout`);
-const { donatePage: sharedDonatePage, syncDonateImages } = await import(pathToFileURL(DONATE_MODULE).href);
 
 // The author's voice studios as tabs over the page: the same language on each site.
 const FAMILY = [
@@ -72,6 +68,9 @@ function firstSentence(text) {
 }
 
 function page(lang) {
+  const { windows, experimental, models } = STRINGS[lang].availability;
+  const ctaNote = lang === 'zh' ? `${windows}；${experimental}${models}`
+    : `${windows}${lang === 'fr' ? ' ; ' : '; '}${experimental} ${models}`;
   const s = STRINGS[lang];
   for (const key of Object.keys(STRINGS.en)) {
     if (!(key in s)) throw new Error(`[ERROR] ${lang} is missing "${key}"`);
@@ -266,7 +265,7 @@ ${nav}
       <a class="btn" href="${REPO}">${escape(s.starCta)}${starsBadge(escape(s.stars))}</a>
     </div>
     ${platforms}
-    <p class="note">${escape(s.ctaNote)}</p>
+    <p class="note">${escape(ctaNote)}</p>
     <figure class="hero-shot"><img src="${shot(lang, STUDIO.hero)}" alt="${escape(shotAlt(STUDIO.hero))}" width="${pictureSize(lang, STUDIO.hero)[0]}" height="${pictureSize(lang, STUDIO.hero)[1]}" fetchpriority="high" /></figure>
   </section>
 
@@ -366,7 +365,7 @@ fetch('https://api.github.com/repos/${REPO.replace('https://github.com/', '')}/r
 }
 
 // The donation content picks its own language (?lang=, the reader's choice, the browser), so one page serves all.
-function donatePage() {
+function donatePage(sharedDonatePage) {
   const family = FAMILY
     .map(([id, label, url]) => `    <a href="${url}"${id === STUDIO.id ? ' aria-current="page"' : ''}>${label}</a>`)
     .join('\n');
@@ -395,17 +394,6 @@ ${lang}
   });
 }
 
-for (const lang of ORDER) {
-  writeFileSync(join(docs, file(lang)), page(lang), 'utf8');
-  console.log(`[OK] docs/${file(lang)}`);
-}
-writeFileSync(join(docs, 'donate.html'), donatePage(), 'utf8');
-console.log(`[OK] docs/donate.html, docs/donate-img (${syncDonateImages(docs).length} pictures)`);
-// The same donation block on GitHub: the Sponsor button, DONATE.<lang>.md and the README widget.
-const { writeGithubDonate, readmesOf } = await import(pathToFileURL(join(dirname(DONATE_MODULE), 'github.mjs')).href);
-const github = writeGithubDonate(join(docs, '..'), { donatePage: `${SITE}donate.html`, readmes: readmesOf(join(docs, '..')) });
-console.log(`[OK] .github/FUNDING.yml, DONATE (${github.langs.join(', ')}), README donation widget`);
-
 // The sitemap names every language of the page and ties them together, as the pages do.
 const links = [...ORDER.map((code) => `    <xhtml:link rel="alternate" hreflang="${code}" href="${pageUrl(code)}"/>`),
   `    <xhtml:link rel="alternate" hreflang="x-default" href="${pageUrl('en')}"/>`].join('\n');
@@ -418,5 +406,37 @@ ${links}
   </url>`).join('\n')}
 </urlset>
 `;
-writeFileSync(join(docs, 'sitemap.xml'), sitemap, 'utf8');
-console.log('[OK] docs/sitemap.xml');
+export function localPages() {
+  const outputs = new Map();
+  for (const lang of ORDER) {
+    if (!/^(en|ru|es|fr|pt|zh)$/.test(lang)) throw new Error(`Unapproved page: ${lang}`);
+    const html = page(lang);
+    for (const [, asset] of html.matchAll(/src="(samples\/[^"]+)"/g)) {
+      if (!existsSync(join(docs, asset))) throw new Error(`Missing sample: ${asset}`);
+    }
+    outputs.set(file(lang), html.replaceAll('\r\n', '\n'));
+  }
+  outputs.set('sitemap.xml', sitemap);
+  return outputs;
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const local = process.argv.includes('--local-pages');
+  let donateModule, donate;
+  if (!local) {
+    donateModule = join(process.env.STUDIO_HUB_DIR || join(docs, '..', '..', 'studio-hub'), 'site', 'donate', 'donate.mjs');
+    if (!existsSync(donateModule)) throw new Error(`[ERROR] ${donateModule} not found: set STUDIO_HUB_DIR to the studio-hub checkout`);
+    donate = await import(pathToFileURL(donateModule).href);
+  }
+  for (const [name, contents] of localPages()) {
+    writeFileSync(join(docs, name), contents, 'utf8');
+    console.log(`[OK] docs/${name}`);
+  }
+  if (!local) {
+    writeFileSync(join(docs, 'donate.html'), donatePage(donate.donatePage), 'utf8');
+    console.log(`[OK] docs/donate.html, docs/donate-img (${donate.syncDonateImages(docs).length} pictures)`);
+    const { writeGithubDonate, readmesOf } = await import(pathToFileURL(join(dirname(donateModule), 'github.mjs')).href);
+    const github = writeGithubDonate(join(docs, '..'), { donatePage: `${SITE}donate.html`, readmes: readmesOf(join(docs, '..')) });
+    console.log(`[OK] .github/FUNDING.yml, DONATE (${github.langs.join(', ')}), README donation widget`);
+  }
+}

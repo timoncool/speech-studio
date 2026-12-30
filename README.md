@@ -28,7 +28,7 @@ It's a **fully native app**: no embeddable Python, no torch, no CUDA wheels. The
 
 ## For AI agents
 
-While Speech Studio is open it serves MCP at `http://127.0.0.1:8797/mcp`: an agent such as Claude Code, Claude Desktop, Cursor or Codex does everything the window does, through the same code — voices a text into a file in one call, makes and edits projects block by block, casts voices to characters, designs a voice from a description, transcribes and checks recordings, exports audiobooks with chapters and subtitles. Settings, **Agent (MCP)** shows whether an agent is connected and what to paste into the client. The one thing an agent cannot do is turn the microphone on: Live, a recording and the microphone test start only on your own click or key.
+While Speech Studio is open it serves MCP at `http://127.0.0.1:8797/mcp`. Depending on the active profile, an agent such as Claude Code, Claude Desktop, Cursor or Codex can voice text, edit projects, cast voices, transcribe recordings and export audiobooks. Settings, **Agent (MCP)** shows whether an agent is connected and what to paste into the client. Only you can switch on the microphone. See [platform availability and author controls](docs/USER-GUIDE.md#availability).
 
 1. Install the studio from the [latest release](https://github.com/timoncool/speech-studio/releases/latest) and start it.
 2. Connect to its MCP server:

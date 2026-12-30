@@ -6,7 +6,10 @@ description: Drive Speech Studio on this computer through its MCP server - voice
 # Speech Studio through MCP
 
 Speech Studio serves MCP at `http://127.0.0.1:8797/mcp` while it is open (Streamable HTTP, stateless JSON-RPC). Every
-tool runs the same code as a control of the studio, through the routes its window calls.
+tool runs through the studio, but not every window action is a tool. Check `tools/list`
+and `resources/list` for this profile. Windows x64 is the standard desktop build;
+macOS on Apple silicon and Linux x86-64 are experimental. Check the actual routes
+with `studio_capabilities` before selecting a model. Never infer consent from tool access.
 
 ## Connect
 
@@ -489,8 +492,7 @@ protocol failures return errors, not zero scores. Reports omit absolute paths, P
 - **One call**: `transcribe_file` (path, format text/srt/vtt/ass/json, lang, speakers), `verify_speech` (path and the
   text it should say -> word error rate and each missed, extra or replaced word), `separate_file` (voice and music apart).
 - **Recognition settings** (in `listen_update`): `engine` ("" as in Settings, `parakeet` - 25 European languages, and
-  `nemotron` - Nemotron 3.5 ASR, 28 languages with punctuation, Chinese and Japanese among them, both on transcribe.cpp
-  after `models_download` of `transcribe-engine` and `parakeet` (or `parakeet-ultra`) or `asr-gguf-nemotron`,
+  `nemotron` - Nemotron 3.5 ASR, 28 languages with punctuation, Chinese and Japanese among them,
   `whisper`, `openrouter`, `fal`), `prompt` (a hint Whisper takes, with the corrections' spellings), `denoise` and
   `denoise_db` (DPDFNet before recognition), `vad` (Silero VAD cuts a long recording for Parakeet and Nemotron at
   pauses: `threshold`, `hysteresis`, `min_speech_ms`, `min_silence_ms`, `pad_ms`).

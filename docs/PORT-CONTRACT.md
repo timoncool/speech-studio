@@ -1,3 +1,15 @@
+# Capability discovery
+
+The desktop package [availability matrix](USER-GUIDE.md#availability) is not a
+list of enabled endpoints. Use `GET /setup/status` → `engine_capabilities.routes`
+for the actual route IDs, targets and reasons on this machine. An installed
+package, a selected generation and a running target are distinct states.
+
+On `/mcp`, use `tools/list` and `resources/list` for the current profile.
+The full profile includes `studio://guide/index-en` and
+`studio://guide/voice-transfer-en`. Discovery grants neither author-window
+access nor consent to retain audio. See the [agent instructions](mcp-skill.md).
+
 # Listening preview copy
 
 POST `/listen/{pid}/process/{preview_id}/copy` with only `{"rev":number}` (MCP `listen_process_copy`):

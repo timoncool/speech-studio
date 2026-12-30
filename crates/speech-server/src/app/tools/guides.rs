@@ -7,6 +7,24 @@ use super::{composite, object, Tool, SKILL};
 
 pub(crate) const GUIDE_URI: &str = "studio://guide/";
 
+#[cfg(test)]
+mod tests {
+    use super::{guide, TOPICS};
+
+    #[test]
+    fn localized_indexes_link_to_their_own_transfer_guide() {
+        for lang in ["en", "ru", "es", "fr", "pt", "zh"] {
+            let index = format!("index-{lang}");
+            let transfer = format!("voice-transfer-{lang}");
+            for topic in [&index, &transfer] {
+                assert!(TOPICS.iter().any(|(name, _)| *name == topic.as_str()));
+                assert!(!guide(topic).unwrap().trim().is_empty());
+            }
+            assert!(guide(&index).unwrap().contains(&format!("studio://guide/{transfer}")));
+        }
+    }
+}
+
 pub(crate) const TOPICS: &[(&str, &str)] = &[
     ("tags", "the expression tags each engine reads, where they go in a sentence, and whether it reads a block's direction"),
     ("podcast", "a podcast script written the way the studio's director model writes one, and how it becomes a project"),
