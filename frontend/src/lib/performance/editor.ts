@@ -7,6 +7,8 @@ import type { AuthorIpaRequest } from "../ipaAnnotations";
 export type ActingScope = {
   audition?: Audition;
   capture?: CaptureDriver;
+  line?: null;
+  lineReason?: "line_contract_missing";
   role: string | null;
   styleRevision?: string;
   defaultStyleRevision?: string;
