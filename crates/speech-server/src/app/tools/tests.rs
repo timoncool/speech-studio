@@ -637,6 +637,11 @@ fn route_of(pattern: &str, path: &str) -> bool {
 
 /// Routes an agent is not given, and why.
 const NOT_TOOLS: &[(&str, &str, &str)] = &[
+    ("POST", "/projects/{pid}/blocks/{bid}/pronunciation-requests/pending", "only the leased editor may inspect pending intents"),
+    ("POST", "/projects/{pid}/blocks/{bid}/pronunciation-requests/allow", "only the author can approve the exact occurrence"),
+    ("POST", "/projects/{pid}/blocks/{bid}/pronunciation-requests/reject", "declining a proposal is a private author decision"),
+    ("POST", "/projects/{pid}/blocks/{bid}/pronunciation-requests/revoke", "only the approving editor can withdraw its grant"),
+    ("POST", "/projects/{pid}/blocks/{bid}/pronunciation-requests/owner-status", "owner progress is scoped to the original editor lease"),
     ("POST", "/projects/{pid}/blocks/{bid}/stress-audition/words", "only the native author may inspect occurrences of a private take"),
     ("POST", "/projects/{pid}/blocks/{bid}/stress-audition/preview", "the audition token belongs exclusively to the issuing author window"),
     ("POST", "/projects/{pid}/blocks/{bid}/stress-audition/render", "only the author can spend a pronunciation preview"),
@@ -1191,6 +1196,52 @@ fn book_tools_reach_only_the_public_book_routes() {
     for name in ["book_import_cancel", "cancel_book_import"] {
         assert!(!tools().iter().any(|tool| tool.name == name));
         assert!(!chat_tools().iter().any(|tool| tool["function"]["name"] == name));
+    }
+}
+
+#[tokio::test]
+async fn pinned_dictionary_batch_journals_only_the_successful_write() {
+    if !crate::mcp::isolated_test("app::tools::tests::pinned_dictionary_batch_journals_only_the_successful_write") { return; }
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::AppState::new(root.path());
+    let marker = "private-journal-059";
+    crate::speech::save(&state.workspace, "book", &crate::speech::from_text(marker, "Hello", "A")).unwrap();
+    let _api = crate::build_router(state);
+    let entries = json!([{"id":"word","find":"cat","say":marker}]);
+    let request = json!({"keep_going":true,"calls":[
+        {"name":"project_dictionary_get","arguments":{"pid":"book"}},
+        {"name":"project_dictionary_set","arguments":{"pid":"book","entries":entries}},
+        {"name":"project_dictionary_set","arguments":{"pid":"book","entries":entries,"rev":1}},
+        {"name":"project_dictionary_set","arguments":{"pid":"book","entries":[],"rev":1}}
+    ]});
+    let result = batch(&request, Caller::Agent).await.unwrap();
+    let calls = &result["calls"];
+    assert_eq!(calls[0]["result"]["rev"], 1);
+    assert!(calls[1]["error"].as_str().unwrap().contains("invalid_revision"));
+    assert_eq!(calls[2]["result"]["rev"], 2);
+    assert!(calls[3]["error"].as_str().unwrap().contains("project_changed"));
+    let disk = std::fs::read_to_string(root.path().join("journal.jsonl")).unwrap();
+    assert_eq!(disk.lines().count(), 1);
+    assert!(!disk.contains(marker));
+    let line: Value = serde_json::from_str(&disk).unwrap();
+    assert_eq!(line["kind"], "dictionary");
+    assert_eq!(line["target"], "");
+}
+
+#[tokio::test]
+async fn pronunciation_decisions_are_not_direct_or_batch_tools() {
+    for operation in ["pending", "allow", "reject", "revoke", "owner-status"] {
+        let pattern = format!("/projects/{{pid}}/blocks/{{bid}}/pronunciation-requests/{operation}");
+        let routes: Vec<_> = router_routes().into_iter().filter(|(_, path)| path == &pattern).collect();
+        assert_eq!(routes, vec![("POST".to_owned(), pattern.clone())]);
+        assert_eq!(NOT_TOOLS.iter().filter(|(m, p, reason)| *m == "POST" && *p == pattern && !reason.is_empty()).count(), 1);
+        for name in [format!("pronunciation_requests_{operation}"), format!("project_pronunciation_requests_{operation}"),
+            format!("/projects/book/blocks/line/pronunciation-requests/{operation}")] {
+            let args = json!({"pid":"book","bid":"line","caller":"window"});
+            assert!(chat_call(&name, &args).await.is_err());
+            let nested = batch(&json!({"calls":[{"name":name,"arguments":args}]}), Caller::Agent).await.unwrap();
+            assert!(nested["calls"][0]["error"].as_str().unwrap().starts_with("Unknown tool:"));
+        }
     }
 }
 

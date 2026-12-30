@@ -230,6 +230,7 @@ fn check_writable(path: &Path) -> Result<(), Response> {
 }
 
 fn save_error(entries: &[Entry], error: String) -> Response {
+    let error = if context::current_actor() == "agent" { "dictionary".into() } else { error };
     // Оба хранилища уже проверяют правила при записи; повторная компиляция нужна только для разбора ошибки.
     match pron_dict::validate(entries) {
         Err(_) => refuse(StatusCode::BAD_REQUEST, "dict-invalid", error),
@@ -341,16 +342,40 @@ async fn put_global(
     global_dictionary(st.repo_root, headers, query, Some(body.entries)).await
 }
 
+impl AppState {
+    pub(crate) fn pronunciation_dictionary(&self) -> Result<(String, u64), String> {
+        self.with_pronunciation_dictionary(Ok)
+    }
+
+    pub(crate) fn with_pronunciation_dictionary<T>(
+        &self, publish: impl FnOnce((String, u64)) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let unavailable = |_| "dictionary_unavailable".to_string();
+        let lock = global_lock(&self.repo_root).map_err(unavailable)?;
+        let _guard = lock.lock().map_err(|_| "dictionary_unavailable")?;
+        let entries = read_global(&self.repo_root).map_err(unavailable)?;
+        let revision = digest(&entries).map_err(unavailable)?;
+        let epoch = DICTIONARY_EPOCHS.lock().map_err(|_| "dictionary_unavailable")?
+            .get(&self.repo_root).copied().unwrap_or(0);
+        publish((revision, epoch))
+    }
+}
+
+static DICTIONARY_EPOCHS: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Mutex::default);
+
 async fn global_dictionary(
     root: PathBuf, headers: HeaderMap, query: Option<String>, replacement: Option<Vec<Entry>>,
 ) -> Result<Response, Response> {
     let query = query.as_deref().unwrap_or("");
     let expected = global_revision(&headers, query)?;
+    if replacement.is_some() && context::current_actor() == "agent" && expected.is_none() {
+        return Err(refuse(StatusCode::BAD_REQUEST, "invalid_revision", "dictionary snapshot"));
+    }
     let page = paging(query, expected.is_some())?;
     if replacement.is_some() && page.is_some() {
         return Err(invalid_page("PUT replaces the entire dictionary"));
     }
-    joined(tokio::task::spawn_blocking(move || {
+    joined(tokio::task::spawn_blocking(crate::app::carry(move || {
         let lock = global_lock(&root)?;
         let guard = lock.lock().map_err(dictionary_error)?;
         let current = read_global(&root)?;
@@ -359,10 +384,14 @@ async fn global_dictionary(
             return Err(refuse(StatusCode::CONFLICT, "dictionary_changed", "the dictionary changed: read it again"));
         }
         let (entries, revision) = if let Some(entries) = replacement {
-            let revision = digest(&entries)?;
+            let updated = digest(&entries)?;
             check_writable(&pron_dict::global_path(&root))?;
+            let mut epochs = DICTIONARY_EPOCHS.lock().map_err(dictionary_error)?;
             pron_dict::save_global(&root, &entries).map_err(|error| save_error(&entries, error))?;
-            (entries, revision)
+            if updated != revision {
+                *epochs.entry(root).or_default() += 1;
+            }
+            (entries, updated)
         } else {
             (current, revision)
         };
@@ -372,7 +401,7 @@ async fn global_dictionary(
             None => Json(EntriesResponse { entries }).into_response(),
         };
         Ok(([(DICTIONARY_REV_HEADER, revision)], response).into_response())
-    }).await)?
+    })).await)?
 }
 
 /// POST /dictionary/import (multipart `file`) — разобрать словарь Balabolka; записи возвращаются, не сохраняются:
@@ -715,6 +744,53 @@ mod tests {
         let error: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(error["error"], code);
         assert!(!error["detail"].as_str().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn agent_dictionary_requires_one_snapshot_and_never_echoes_private_errors() {
+        if !isolated_router_test("agent_dictionary_requires_one_snapshot_and_never_echoes_private_errors") { return; }
+        let root = tempfile::tempdir().unwrap();
+        let api = dictionary_app(root.path());
+        let marker = "private-dictionary-599";
+        for path in [GLOBAL, PROJECT] {
+            let base = full(&api, path, "GET", &[], &[]).await;
+            let put = |uri: &str, bases: &[&str]| {
+                let mut req = window_request("PUT", uri, json!({"entries":[{"id":"rule","find":"cat","say":marker}]}), bases);
+                req.headers_mut().insert("x-speech-agent", "1".parse().unwrap());
+                api.clone().oneshot(req)
+            };
+            let mut notices = crate::app::events::subscribe();
+            for invalid in [
+                put(path, &[]).await.unwrap(), put(path, &[&base, &base]).await.unwrap(),
+                put(path, &["-1"]).await.unwrap(), put(&format!("{path}?rev={base}"), &[&base]).await.unwrap(),
+            ] {
+                rejected(invalid, StatusCode::BAD_REQUEST, "invalid_revision").await;
+            }
+            assert!(notices.is_empty());
+            let saved = put(&format!("{path}?rev={base}"), &[]).await.unwrap();
+            assert_eq!(saved.status(), StatusCode::OK);
+            let revision = saved.headers()[revision_header(path)].to_str().unwrap();
+            assert_ne!(revision, base);
+            let message = notices.try_recv().unwrap();
+            assert!(!message.contains(marker));
+            assert_eq!(serde_json::from_str::<Value>(&message).unwrap()["by"], "agent");
+            assert_eq!(put(path, &[&base]).await.unwrap().status(), StatusCode::CONFLICT);
+            let file = if path == GLOBAL { pron_dict::global_path(root.path()) }
+                else { root.path().join("workspace/dictsnapshot/dictionary.json") };
+            let before = std::fs::read(&file).unwrap();
+            let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+            let original = permissions.clone();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(&file, permissions).unwrap();
+            let failure = put(path, &[revision]).await.unwrap();
+            std::fs::set_permissions(&file, original).unwrap();
+            assert!(failure.status().is_server_error());
+            let bytes = to_bytes(failure.into_body(), usize::MAX).await.unwrap();
+            let error = String::from_utf8(bytes.to_vec()).unwrap();
+            assert!(!error.contains(marker) && !error.contains("dictionary.json"));
+            assert_eq!(std::fs::read(file).unwrap(), before);
+            assert!(notices.is_empty());
+        }
     }
 
     #[tokio::test]

@@ -445,6 +445,14 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
     } else {
         None
     };
+    if actor == "agent" && method == Method::PUT {
+        let global = crate::app::text_api::DICTIONARY_REV_HEADER;
+        if (dictionary && (expected.is_none() || request.headers().contains_key(global)))
+            || (path == "/dictionary" && request.headers().contains_key(REV_HEADER))
+        {
+            return refuse(StatusCode::BAD_REQUEST, "invalid_revision", "dictionary snapshot");
+        }
+    }
     let mut context = RequestContext::new(actor.clone(), expected);
     let mut before = None;
     if document && matches!(method, Method::GET | Method::PUT | Method::POST) {
@@ -454,8 +462,14 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
         let dir = root.join(pid.as_ref().expect("a document has a validated pid"));
         let rev = match snapshot(dir.clone()).await {
             Ok(rev) => rev,
+            Err(response) if actor == "agent" && dictionary && response.status().is_server_error() => {
+                return refuse(response.status(), "revision_failed", "dictionary");
+            }
             Err(response) => return response,
         };
+        if actor == "agent" && dictionary && method == Method::PUT && expected != Some(rev) {
+            return conflict();
+        }
         if method == Method::GET {
             if expected.is_some_and(|base| base != rev) {
                 return conflict();
@@ -469,6 +483,19 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
     let mut response = context.run(next.run(request)).await;
     if outcome.conflicted() {
         return conflict();
+    }
+    if actor == "agent" && method == Method::PUT && (dictionary || path == "/dictionary")
+        && !response.status().is_success()
+    {
+        let status = response.status();
+        if status.is_server_error() {
+            return refuse(status, "dictionary_failed", "dictionary");
+        }
+        if status == StatusCode::UNPROCESSABLE_ENTITY || response.headers().get("content-type")
+            .is_some_and(|value| value.as_bytes().starts_with(b"text/plain"))
+        {
+            return refuse(status, "bad_request", "dictionary");
+        }
     }
     if (document || lifecycle) && response.status().is_success() {
         let shown = if let Some((dir, before)) = before {

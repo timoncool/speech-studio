@@ -290,6 +290,27 @@ async fn profiles_window(request: axum::extract::Request, next: axum::middleware
 }
 
 impl AppState {
+    /// Native IPC supplies the verified editor credentials, never the proposal.
+    pub fn author_pronunciation_request(
+        port: u16, pid: &str, bid: &str, editor: &str, nonce: &str, revision: u64,
+        operation: &str, body: serde_json::Value,
+    ) -> Result<axum::extract::Request, &'static str> {
+        if !matches!(operation, "pending" | "allow" | "reject" | "revoke" | "owner-status")
+            || bid.trim().is_empty() || matches!(bid, "." | "..") || bid.contains(['/', '\\', ':'])
+            || bid.chars().any(char::is_control)
+        {
+            return Err("bad_request");
+        }
+        let bid = percent_encoding::utf8_percent_encode(bid, percent_encoding::NON_ALPHANUMERIC);
+        let mut request = Self::author_performance_request(port, pid, editor, Some(nonce), Some(revision), false)?;
+        *request.uri_mut() = format!("/projects/{pid}/blocks/{bid}/pronunciation-requests/{operation}")
+            .parse().map_err(|_| "invalid_target")?;
+        *request.method_mut() = axum::http::Method::POST;
+        request.headers_mut().insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/json"));
+        *request.body_mut() = axum::body::Body::from(body.to_string());
+        Ok(request)
+    }
+
     /// Native IPC must verify the main author webview before calling this.
     pub fn author_stress_audition_request(
         port: u16, pid: &str, bid: &str, revision: u64, operation: &str, body: serde_json::Value,
@@ -561,6 +582,7 @@ async fn acting_window(mut request: axum::extract::Request, next: axum::middlewa
 
 pub fn build_router(state: AppState) -> Router {
     let stress_plans = speech_api::Plans::default();
+    let requests = crate::speech::pronunciation::Requests::install(&state, stress_plans.clone());
     crate::voices::voxcpm_apply::register(&state);
     crate::components::load_downloaded(&state.repo_root);
     journal::open(&state.repo_root);
@@ -887,6 +909,46 @@ pub fn build_router(state: AppState) -> Router {
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(axum::Extension(duplex_api::Sessions::default()))
         .layer(axum::middleware::from_fn(track_request))
+        .route(
+            "/projects/{pid}/blocks/{bid}/pronunciation-requests/pending",
+            post(crate::speech::pronunciation::owner)
+                .layer::<_, std::convert::Infallible>(axum::Extension(requests.clone()))
+                .layer(axum::extract::DefaultBodyLimit::max(16384))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/pronunciation-requests/allow",
+            post(crate::speech::pronunciation::owner)
+                .layer::<_, std::convert::Infallible>(axum::Extension(requests.clone()))
+                .layer(axum::extract::DefaultBodyLimit::max(16384))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/pronunciation-requests/reject",
+            post(crate::speech::pronunciation::owner)
+                .layer::<_, std::convert::Infallible>(axum::Extension(requests.clone()))
+                .layer(axum::extract::DefaultBodyLimit::max(16384))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/pronunciation-requests/revoke",
+            post(crate::speech::pronunciation::owner)
+                .layer::<_, std::convert::Infallible>(axum::Extension(requests.clone()))
+                .layer(axum::extract::DefaultBodyLimit::max(16384))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/pronunciation-requests/owner-status",
+            post(crate::speech::pronunciation::owner)
+                .layer::<_, std::convert::Infallible>(axum::Extension(requests.clone()))
+                .layer(axum::extract::DefaultBodyLimit::max(16384))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
         .route(
             "/projects/{pid}/blocks/{bid}/stress-audition/words",
             post(speech_api::stress_words)

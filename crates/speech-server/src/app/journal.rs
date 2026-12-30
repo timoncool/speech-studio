@@ -38,7 +38,7 @@ pub struct Line {
 
 impl Line {
     fn redact(&mut self) -> bool {
-        if self.source != "agent" || !matches!(self.kind.as_str(), "key" | "proxy") {
+        if self.source != "agent" || !matches!(self.kind.as_str(), "key" | "proxy" | "dictionary") {
             return false;
         }
         let changed = !self.target.is_empty() || !self.text.is_empty();

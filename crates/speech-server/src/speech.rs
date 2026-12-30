@@ -40,6 +40,7 @@ mod metrics;
 mod package;
 mod preparation;
 mod stress_audition;
+pub(crate) use stress_audition::agent as pronunciation;
 mod project;
 mod read_along;
 mod roles;

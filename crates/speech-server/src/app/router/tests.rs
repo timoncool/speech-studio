@@ -5,6 +5,50 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn pronunciation_requests_require_author_capability_and_lease() {
+    if !mcp::isolated_test("app::router::tests::pronunciation_requests_require_author_capability_and_lease") { return; }
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(workspace.join("acting.json"), br#"{"m1":true,"m2":false}"#).unwrap();
+    let state = AppState::new(root.path());
+    let mut book = crate::speech::from_text("Book", "Text.", "A");
+    book.chapters[0].blocks[0].id = "line".into();
+    crate::speech::save(&workspace, "book", &book).unwrap();
+    let api = build_router(state);
+    let open = AppState::author_performance_request(8797, "book", "one", None, None, false).unwrap();
+    let response = api.clone().oneshot(open).await.unwrap();
+    let nonce = response.headers()["x-acting-nonce"].to_str().unwrap();
+    for operation in ["pending", "allow", "reject", "revoke", "owner-status"] {
+        let request = || AppState::author_pronunciation_request(
+            8797, "book", "line", "one", nonce, 1, operation, json!({}),
+        ).unwrap();
+        let mut spoof = request();
+        spoof.extensions_mut().clear();
+        let mut other = request();
+        other.headers_mut().insert("x-acting-editor", "two".parse().unwrap());
+        let mut agent = request();
+        agent.headers_mut().insert("x-speech-agent", "1".parse().unwrap());
+        let mut duplicate = request();
+        duplicate.headers_mut().append("x-acting-nonce", nonce.parse().unwrap());
+        for denied in [spoof, other, agent, duplicate] {
+            assert_eq!(api.clone().oneshot(denied).await.unwrap().status(), StatusCode::FORBIDDEN);
+        }
+        let mut wrong = request();
+        *wrong.method_mut() = Method::GET;
+        assert_eq!(api.clone().oneshot(wrong).await.unwrap().status(), StatusCode::METHOD_NOT_ALLOWED);
+        let mut duplicate = request();
+        duplicate.headers_mut().append("x-project-rev", "1".parse().unwrap());
+        assert_eq!(api.clone().oneshot(duplicate).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        let mut stale = request();
+        stale.headers_mut().insert("x-project-rev", "0".parse().unwrap());
+        assert_eq!(api.clone().oneshot(stale).await.unwrap().status(), StatusCode::CONFLICT);
+        let expected = if operation == "pending" { StatusCode::OK } else { StatusCode::BAD_REQUEST };
+        assert_eq!(api.clone().oneshot(request()).await.unwrap().status(), expected);
+    }
+}
+
+#[tokio::test]
 async fn stress_audition_is_native_author_only() {
     if !mcp::isolated_test("app::router::tests::stress_audition_is_native_author_only") { return; }
     let root = tempfile::tempdir().unwrap();
