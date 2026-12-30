@@ -416,20 +416,41 @@ fn addresses() -> Vec<Arc<Slot>> {
     SLOTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// DUB keeps the logical config as its reuse key, but writes each attempt in a private directory.
+// Even a weak Server reference would prevent Dub from replacing the idle process.
+static BACKEND_INSTANCES: Mutex<Vec<(Backend, u32, PathBuf)>> = Mutex::new(Vec::new());
+
+pub(super) fn record_instance(server: &Arc<Server>, path: PathBuf) -> Result<(), String> {
+    let backend = server.config().backend;
+    let mut instances = BACKEND_INSTANCES.lock().map_err(|_| "device_registry_failed")?;
+    instances.retain(|(kind, _, _)| *kind != backend);
+    instances.push((backend, server.pid(), path));
+    Ok(())
+}
+
+pub(super) fn at_instance(mut config: ServerConfig, path: &Path) -> Result<ServerConfig, String> {
+    config.data_dir = path.parent().ok_or("generation_changed")?.into();
+    if config.config_path() != path { return Err("generation_changed".into()); }
+    Ok(config)
+}
+
+/// Dub keeps the logical config as its reuse key, but writes each attempt in a private directory.
 pub(crate) fn instance_config(server: &Arc<Server>) -> Result<ServerConfig, String> {
-    let mut config = server.config().clone();
+    let config = server.config().clone();
     if let Some(address) = address(server) {
         let current = address.slot.current.lock().map_err(|_| "device_registry_failed")?;
         let resident = current.as_ref().ok_or("generation_changed")?;
         if !running(resident.key, &config)?.is_some_and(|s| Arc::ptr_eq(server, &s)) {
             return Err("generation_changed".into());
         }
-        config.data_dir = resident.instance.parent().ok_or("generation_changed")?.into();
-    } else if !acpp_server::SERVERS.running(config.backend).is_some_and(|s| Arc::ptr_eq(server, &s)) {
+        return at_instance(config, &resident.instance);
+    }
+    if !acpp_server::SERVERS.running(config.backend).is_some_and(|s| Arc::ptr_eq(server, &s)) {
         return Err("generation_changed".into());
     }
-    Ok(config)
+    let instances = BACKEND_INSTANCES.lock().map_err(|_| "device_registry_failed")?;
+    let (_, _, path) = instances.iter().find(|(backend, pid, _)| *backend == config.backend && *pid == server.pid())
+        .ok_or("generation_changed")?;
+    at_instance(config, path)
 }
 
 pub(super) fn address(server: &Arc<Server>) -> Option<Address> {

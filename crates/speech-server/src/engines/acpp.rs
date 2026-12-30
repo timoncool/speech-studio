@@ -467,6 +467,14 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
         profile.verify()?;
     }
     if let Some(placement) = placement {
+        if matches!(model, SUPERTONIC | speech_engines::qwen::ENGINE | speech_engines::qwen::ENGINE_STRESS) {
+            let entry = config.models.iter().find(|entry| entry.id == model).ok_or("model_missing")?;
+            if let Some(lease) = voice_lease(entry, |unit| selected(snapshot, unit),
+                |lease, member| lease.lookup(member).map_err(|e| e.to_string()))?
+            {
+                leases.push(lease);
+            }
+        }
         validate_config(repo, &config, build, model)?;
         return placement.start(config, model, snapshot, leases, call);
     }
@@ -477,6 +485,46 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
         lease.confirm(lease.generation(), false).map_err(|e| e.to_string())?;
     }
     Ok(server)
+}
+
+// These voices already build their catalogue from the leased directory. Never
+// substitute a newer generation for the one the caller validated.
+fn voice_lease<L>(entry: &ModelEntry, acquire: impl FnOnce(&str) -> Result<Option<L>, String>,
+    lookup: impl Fn(&L, &str) -> Result<PathBuf, String>) -> Result<Option<L>, String>
+{
+    use speech_engines::{qwen, supertonic};
+    let (lease, expected) = match entry.id.as_str() {
+        SUPERTONIC => {
+            let Some(lease) = acquire(supertonic::DIR)? else { return Ok(None) };
+            let marker = lookup(&lease, "models/supertonic3/onnx/tts.json")?;
+            if marker != entry.path.join("onnx/tts.json") { return Err("generation_changed".into()); }
+            (lease, ModelEntry::supertonic(SUPERTONIC, &entry.path))
+        }
+        qwen::ENGINE | qwen::ENGINE_STRESS => {
+            let &(quant, _, base) = qwen::QUANTS.iter().find(|(_, _, base)| entry.path.ends_with(*base))
+                .ok_or("generation_changed")?;
+            let unit = match quant {
+                "Q4_K_M" => qwen::ENGINE,
+                "Q8_0" => "qwen3-tts-q8_0",
+                _ => return Err("generation_changed".into()),
+            };
+            let Some(lease) = acquire(unit)? else { return Ok(None) };
+            let member = |name: &str| lookup(&lease, &format!("models/{}/{name}", qwen::DIR));
+            let talker = member(base)?;
+            let dir = talker.parent().ok_or("generation_changed")?;
+            let stress = entry.id == qwen::ENGINE_STRESS;
+            if talker != entry.path || member(qwen::CODEC)? != dir.join(qwen::CODEC)
+                || stress && member(qwen::STRESS_LORA)? != dir.join(qwen::STRESS_LORA) {
+                return Err("generation_changed".into());
+            }
+            let root = dir.parent().ok_or("generation_changed")?;
+            let expected = qwen::server_model(root, quant, stress).ok_or("model_missing")?;
+            (lease, expected)
+        }
+        _ => return Err("unsupported_mode".into()),
+    };
+    if entry != &expected { return Err("generation_changed".into()); }
+    Ok(Some(lease))
 }
 
 pub(crate) fn bind_model(config: &mut ServerConfig, model: &str, path: &Path) -> Result<(), String> {
@@ -551,7 +599,13 @@ fn configured_server(repo_root: &Path, config: ServerConfig, build: Build, model
         tts_host::server_session(None)?;
     }
     let ready = tts_host::remaining(READY_WITHIN)?;
-    let server = acpp_server::SERVERS.get(&config, ready, &|_| {}).map_err(|e| localize(&e))?;
+    let attempt = std::cell::RefCell::new(None);
+    let server = acpp_server::SERVERS.get(&config, ready, &|command| {
+        *attempt.borrow_mut() = Some(placement::instance_path(command));
+    }).map_err(|e| localize(&e))?;
+    if let Some(path) = attempt.into_inner() {
+        placement::record_instance(&server, path?)?;
+    }
     tracing::info!("audiocpp_server {} ({build:?}) carries {:?}", server.pid(), config.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
     Ok(server)
 }
@@ -760,6 +814,24 @@ pub(super) struct SpeechServer<S = Server, M = &'static str> {
     current: Mutex<Arc<S>>,
 }
 
+pub(super) struct SpeechInstance {
+    server: Arc<Server>,
+    config: ServerConfig,
+}
+
+impl SpeechInstance {
+    fn new(server: Arc<Server>) -> Result<Self, String> {
+        Ok(Self { config: instance_config(&server)?, server })
+    }
+
+    pub(super) fn config(&self) -> &ServerConfig { &self.config }
+}
+
+impl std::ops::Deref for SpeechInstance {
+    type Target = Arc<Server>;
+    fn deref(&self) -> &Self::Target { &self.server }
+}
+
 impl SpeechServer {
     pub(super) fn load_profile(repo: &Path, library: &Path, profile: &super::profiles::synthesis::Session)
         -> Result<(Self, u32), String>
@@ -779,12 +851,12 @@ impl SpeechServer {
     }
 
     pub(super) fn refresh_profile(&self, held: &MutexGuard<'_, ()>, stop: &AtomicBool,
-        profile: &super::profiles::synthesis::Session) -> Result<Arc<Server>, String>
+        profile: &super::profiles::synthesis::Session) -> Result<SpeechInstance, String>
     {
         self.refresh_with(held, stop, |repo, library, build, model, _| {
             launch_bound(repo, config(repo, models(library), build), build, model, &audio_snapshot(repo)?,
                 Some(profile), Some(&placement::Call::backend(stop)))
-        })
+        }).and_then(SpeechInstance::new)
     }
 
     pub(super) fn load(repo_root: &Path, models_root: &Path, model: &'static str) -> Result<(Self, u32), String> {
@@ -804,8 +876,8 @@ impl SpeechServer {
         }, rate))
     }
 
-    pub(super) fn refresh(&self, held: &MutexGuard<'_, ()>, stop: &AtomicBool) -> Result<Arc<Server>, String> {
-        self.refresh_with(held, stop, server_under_gate)
+    pub(super) fn refresh(&self, held: &MutexGuard<'_, ()>, stop: &AtomicBool) -> Result<SpeechInstance, String> {
+        self.refresh_with(held, stop, server_under_gate).and_then(SpeechInstance::new)
     }
 }
 

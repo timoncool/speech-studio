@@ -6,6 +6,63 @@ use std::cell::Cell;
 use std::process::Command;
 
 #[test]
+fn audio8_reads_the_attempt_port_without_changing_the_reuse_key() {
+    let root = tempfile::tempdir().unwrap();
+    let logical = config(root.path(), vec![ModelEntry::audio8_tts(AUDIO8, Path::new("voice"))], Build::Cpu);
+    std::fs::create_dir_all(&logical.data_dir).unwrap();
+    std::fs::write(logical.config_path(), br#"{"port":1000}"#).unwrap();
+    for port in [2000, 3000] {
+        let dir = logical.data_dir.join(format!("attempt-{port}"));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("audiocpp_server.json");
+        std::fs::write(&path, json!({"port":port}).to_string()).unwrap();
+        let mut command = Command::new("fixture");
+        command.arg("--config").arg(&path);
+        let actual = placement::at_instance(logical.clone(), &placement::instance_path(&command).unwrap()).unwrap();
+        let data: Value = serde_json::from_slice(&std::fs::read(actual.config_path()).unwrap()).unwrap();
+        assert_eq!(data["port"], port);
+        assert_ne!(logical.config_path(), actual.config_path());
+        assert_eq!(logical.models, actual.models);
+    }
+    assert!(placement::at_instance(logical, Path::new("attempt/other.json")).is_err());
+}
+
+#[test]
+fn qwen_and_supertonic_pin_only_the_catalogued_weight_generation() {
+    use speech_engines::{qwen, supertonic};
+    let root = tempfile::tempdir().unwrap();
+    let models = root.path().join("models");
+    let dir = qwen::dir(&models);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in [qwen::CODEC, qwen::STRESS_LORA] {
+        std::fs::write(dir.join(file), b"fixture").unwrap();
+    }
+    let pin = |entry: &ModelEntry, unit: &str| {
+        let owner = Arc::new(root.path().to_owned());
+        let lease = voice_lease(entry, |id| {
+            assert_eq!(id, unit);
+            Ok(Some(owner.clone()))
+        }, |lease, member| Ok(lease.join(member))).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&lease, &owner));
+        assert_eq!(voice_lease(entry, |_| Ok(Some(())), |_, member| Ok(Path::new("other").join(member))),
+            Err("generation_changed".into()));
+    };
+    for (quant, unit) in [("Q4_K_M", qwen::ENGINE), ("Q8_0", "qwen3-tts-q8_0")] {
+        std::fs::write(qwen::talker(&models, quant, true).unwrap(), b"fixture").unwrap();
+        for stress in [false, true] {
+            let entry = qwen::server_model(&models, quant, stress).unwrap();
+            pin(&entry, unit);
+            let result = voice_lease(&entry, |_| Ok(Some(())), |_, member| {
+                if member.ends_with(qwen::STRESS_LORA) { return Err("unknown_member".into()); }
+                Ok(root.path().join(member))
+            });
+            assert_eq!(result.is_err(), stress);
+        }
+    }
+    pin(&ModelEntry::supertonic(SUPERTONIC, &supertonic::dir(&models)), supertonic::DIR);
+}
+
+#[test]
 fn same_name_and_local_zero_do_not_alias_different_child_masks() {
     let parent = std::env::var_os("CUDA_VISIBLE_DEVICES");
     let command = |mask: &str| {
