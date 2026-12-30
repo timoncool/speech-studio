@@ -333,11 +333,16 @@ mod tests {
         fs::write(&source, b"bad").unwrap();
         let update = prepare("test-b", Action::Update);
         assert_eq!(update.selection().bytes(), 3);
-        assert_eq!(update.transfer().unwrap().bytes(), 3);
+        let donor = sessions.pin().unwrap().acquire("roformer").unwrap()
+            .lookup(&format!("models/{}", SEP_WEIGHTS[0].2)).unwrap();
+        fs::write(&donor, b"bad").unwrap();
+        assert_eq!(update.transfer().unwrap().bytes(), update.selection().bytes());
         assert_eq!(update.execute(&downloads).err().unwrap().to_string(), "offline_missing");
+        fs::write(&donor, b"abc").unwrap();
         assert_eq!(current(), first.generation());
-        fs::write(&source, b"abc").unwrap();
-        prepare("test-b", Action::Update).execute(&downloads).unwrap();
+        assert_eq!(update.local_bytes().unwrap(), update.selection().bytes());
+        assert!(update.execute(&downloads).unwrap().is_none());
+        assert_eq!(fs::read(&source).unwrap(), b"bad");
         assert_eq!(current(), update.generation());
         assert_ne!(first.generation(), update.generation());
         prepare("test-a", Action::Rollback).execute(&downloads).unwrap();

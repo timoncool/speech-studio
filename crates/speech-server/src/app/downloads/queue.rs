@@ -334,6 +334,20 @@ impl Downloads {
             catalog, &addresses)?.check_space()
     }
 
+    #[cfg(test)]
+    pub(crate) fn enqueue_generation_held(&self, plan: &crate::app::component_sessions::Plan, prior: Option<&DownloadJob>)
+        -> Result<(DownloadJob, Box<dyn FnOnce() + Send>), DlError>
+    {
+        let mut held = None;
+        let job = self.enqueue(prior.map(|j| j.ids.clone()).unwrap_or_default(), None,
+            prior.and_then(|j| j.resume_target.clone()), prior.map(|j| (j.id.as_str(), j.attempt)),
+            Some(plan.token()?), |run| {
+            held = Some(run);
+            Ok(())
+        })?;
+        Ok((job, held.expect("expected an idle queue")))
+    }
+
     pub(super) fn enqueue(
         &self,
         ids: Vec<String>,

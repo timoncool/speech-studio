@@ -45,7 +45,9 @@ pub(crate) fn backend(variant: &str) -> Result<Build> {
         Build::Vulkan => matches!(&inv.vulkan, Availability::Available(cards) if !cards.is_empty()),
         Build::Cuda12 | Build::Cuda13 => matches!(&inv.cuda, Availability::Available(devices)
             if devices.cards.iter().any(|c| matches!((build, c.cuda_build),
-                (Build::Cuda12, Some(CudaBuild::Cuda12)) | (Build::Cuda13, Some(CudaBuild::Cuda13))))),
+                // cuda_build is the preferred build, not the only compatible
+                // runtime. A card eligible for 13 also meets the 12 threshold.
+                (Build::Cuda12, Some(_)) | (Build::Cuda13, Some(CudaBuild::Cuda13))))),
         Build::Cpu => true,
     };
     ensure!(supported, "backend_unavailable");

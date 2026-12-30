@@ -13,6 +13,8 @@ use tokio::sync::OwnedRwLockReadGuard;
 mod tests;
 #[cfg(test)]
 mod upgrade_tests;
+#[cfg(test)]
+mod qwen_tests;
 #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod compatible_tests;
 #[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
@@ -21,6 +23,7 @@ mod trainer_tests;
 mod device_flow_tests;
 pub(crate) mod devices;
 mod gemma_pair;
+mod reuse;
 mod separation;
 #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
 #[path = "../engines/separation_target/managed_tests.rs"]
@@ -105,8 +108,20 @@ impl Receipt {
                 file.mirrors.clear();
                 pins.push(file);
             }
+            // Qwen's accelerator builds depend on the SAME base archive. Device
+            // eligibility was checked by resolve above; it does not change the
+            // identity of a byte-identical shared library. Keep all roles, ABI,
+            // dependency pins, release and target platform in that identity.
+            let base;
+            let identity_build = if choice.unit_id == "qwen3-tts-engine" && build.variant.starts_with("bundle-") {
+                base = speech_setup::package_catalogue::Build {
+                    variant: "bundle-cpu".into(), backend: "cpu".into(),
+                    requirements: Default::default(), ..build.clone()
+                };
+                &base
+            } else { build };
             let identity = hash((&choice.unit_id, &choice.release_id, choice.kind, &choice.family,
-                &choice.protocol, &choice.abi, build, pins))?;
+                &choice.protocol, &choice.abi, identity_build, pins))?;
             units.insert(choice.unit_id.clone(), identity);
         }
         let mut files = Vec::new();
@@ -130,8 +145,17 @@ impl Receipt {
         // per-generation directory. Only in-process DLLs require restarting Speech.
         restart |= binding.is_none() && (units.contains_key("qwen3-tts-engine")
             || files.iter().any(|f| f.path.to_ascii_lowercase().ends_with(".dll")));
-        let key = hash((unit, &units))?;
+        // Distinct top-level requests still have distinct receipts.
+        let key = if unit == "qwen3-tts-engine" && variant != "bundle-cpu" {
+            hash((unit, &units, variant))?
+        } else { hash((unit, &units))? };
         let receipt = Self { unit: unit.into(), binding, release: release.into(), variant: variant.into(), key, units, files, restart };
+        if receipt.units.keys().any(|id| id.starts_with("qwen3-tts")) {
+            let mut projected = Set::new();
+            for member in &receipt.files {
+                ensure!(projected.insert(receipt.destination(member).to_ascii_lowercase()), "destination_conflict");
+            }
+        }
         if let Some(approved) = tinyasr::approval(&receipt)? {
             for (choice, build) in selection.choices().iter().zip(selection.builds()) {
                 ensure!(build.os == approved.os && build.arch == approved.arch &&
@@ -157,6 +181,21 @@ impl Receipt {
         self.unit == amphion::UNIT || tinyasr::is_pack(&self.unit)
     }
 
+    fn model_path<'a>(&self, member: &'a Member) -> std::borrow::Cow<'a, str> {
+        use std::borrow::Cow;
+        let path = member.path.as_str();
+        if let Some((id, rest)) = path.strip_prefix("models/modules/").and_then(|s| s.split_once('/')) {
+            if id.starts_with("qwen3-tts") && self.units.contains_key(id) {
+                if let Some((_, name)) = rest.split_once('/') {
+                    if name.starts_with("qwen3-tts/") {
+                        return Cow::Owned(format!("models/{name}"));
+                    }
+                }
+            }
+        }
+        Cow::Borrowed(path)
+    }
+
     fn destination(&self, member: &Member) -> String {
         // Qwen opens CUDA beside the library. Keep the two transport names
         // distinct; only project the matching module inside its own generation.
@@ -169,7 +208,7 @@ impl Receipt {
             // Keep the descriptor's relative layout; an existing member must match before reuse.
             format!("{}/{}", amphion::UNIT, member.path)
         } else {
-            format!("{}/{}", self.key, member.path)
+            format!("{}/{}", self.key, self.model_path(member))
         }
     }
 
@@ -208,7 +247,7 @@ struct Index {
 #[derive(Serialize)]
 pub(crate) struct Status {
     available: String,
-    verified: bool,
+    pub(crate) verified: bool,
     damaged: bool,
     pub(crate) selected: Option<String>,
     previous: Option<String>,
@@ -663,30 +702,22 @@ impl Plan {
             }
             return Ok(sources);
         }
-        if crate::engines::profiles::packages::base_unit(&self.receipt.unit)
-            && self.selection.files().iter().all(|f| f.extract == Extract::None)
-        {
-            let mut sources = Map::new();
-            for file in &self.receipt.files {
-                let path = speech_setup::MoveWriter::generation_source(&self.owner.root, &self.owner.models, &file.path)?;
-                if path.try_exists()? && std::fs::metadata(&path)?.len() == file.bytes
-                    && speech_setup::sha256_file(&path, &|| false)?.as_ref() == Some(&file.sha256)
-                {
-                    sources.insert(file.path.clone(), path);
-                }
-            }
-            return Ok(sources);
-        }
         if self.receipt.unit != "drama3" {
-            return Ok(Map::new());
+            return self.reusable_pins(false);
         }
         let selected = self.owner.access(|live| Ok(live.index.selected.get("drama3").cloned()))?;
         self.selection.drama_sources(&self.owner.root, &self.owner.models, selected.as_deref())
     }
 
     pub(crate) fn local_bytes(&self) -> Result<u64> {
-        let sources = self.reusable()?;
-        Ok(self.receipt.files.iter().filter(|f| sources.contains_key(&f.path)).map(|f| f.bytes).sum())
+        let sources = if self.receipt.shares_members() || self.receipt.unit == "drama3" {
+            self.reusable()?
+        } else {
+            self.reusable_pins(true)?
+        };
+        // The UI subtracts these bytes from the transport total, not the unpacked size.
+        self.pin_groups()?.into_iter().filter(|(_, group)| group.iter().all(|m| sources.contains_key(&m.path)))
+            .try_fold(0u64, |sum, (pin, _)| sum.checked_add(pin.bytes).context("invalid_size"))
     }
 
     pub(crate) fn transfer(&self) -> Result<speech_setup::TransferPlan, DlError> {
@@ -756,29 +787,12 @@ impl Plan {
         if !installed || action == Action::Repair {
             ensure!(matches!(action, Action::Install | Action::Update | Action::Repair), "not_installed");
             let _permit = self.owner.permit()?;
-            if self.receipt.shares_members() || self.receipt.unit == "drama3" || crate::engines::profiles::packages::base_unit(&self.receipt.unit) {
-                let sources = self.reusable()?;
-                if sources.len() != self.receipt.files.len() {
-                    ensure!(!self.intent.request.offline, "offline_missing");
-                    return downloads.enqueue_generation_for(self, window).map(Some).map_err(|e| anyhow::anyhow!("{}", e.code));
-                }
-                self.install_sources("", None, &sources)?;
-                self.owner.apply(&self.receipt, Some(&self.intent), false)?;
-                return Ok(None);
-            }
-            let mut available = true;
-            for file in &self.receipt.files {
-                let source = speech_setup::MoveWriter::generation_source(&self.owner.root, &self.owner.models, &file.path)?;
-                if !source.try_exists()? || verify_file(&source, file).is_err() {
-                    available = false;
-                    break;
-                }
-            }
-            if !available {
+            let sources = self.reusable()?;
+            if sources.len() != self.receipt.files.len() {
                 ensure!(!self.intent.request.offline, "offline_missing");
                 return downloads.enqueue_generation_for(self, window).map(Some).map_err(|e| anyhow::anyhow!("{}", e.code));
             }
-            self.install("", None)?;
+            self.install_sources("", None, &sources)?;
         }
         self.owner.apply(&self.receipt, Some(&self.intent), false)?;
         Ok(None)
@@ -1084,7 +1098,7 @@ impl Receipt {
     fn lookup(&self, root: &Path, relative: &str) -> Result<PathBuf> {
         let relative = self.binding.as_ref().filter(|b| b.logical == relative)
             .map_or(relative, |b| b.member.as_str());
-        let file = self.files.iter().find(|file| file.path == relative).context("unknown_member")?;
+        let file = self.files.iter().find(|file| file.path == relative || self.model_path(file) == relative).context("unknown_member")?;
         self.member_path(root, file)
     }
 }

@@ -238,6 +238,11 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             let install = prepare(id, "local", Action::Install);
             assert_eq!(json!(install.status().unwrap())["verified"], false);
+            let transfer = install.transfer().unwrap();
+            let cancelled = speech_setup::fetch_plan(&transfer, &|| true, &|_| (), || Ok((None, ())),
+                || panic!("published after cancellation"), |_| ()).unwrap_err();
+            assert_eq!(cancelled.code, speech_setup::CANCELLED);
+            assert_eq!(json!(install.status().unwrap())["verified"], false);
             let bytes = format!("{id}-weights");
             for invalid in [bytes[..3].to_owned(), bytes.to_uppercase()] {
                 fs::write(&path, invalid).unwrap();
@@ -287,10 +292,7 @@ mod tests {
         assert_eq!(stale.err().unwrap().to_string(), "digest_changed");
         let update = prepare(id, "next", Action::Update);
         assert_eq!(update.selection().choices().last().unwrap().release_id, "next");
-        let transfer = update.transfer().unwrap();
-        let cancelled = speech_setup::fetch_plan(&transfer, &|| true, &|_| (), || Ok((None, ())),
-            || panic!("published after cancellation"), |_| ()).unwrap_err();
-        assert_eq!(cancelled.code, speech_setup::CANCELLED);
+        assert_eq!(update.local_bytes().unwrap(), update.selection().bytes());
         assert_eq!(json!(update.status().unwrap())["verified"], false);
         prepare(id, "local", Action::Hold).execute(&downloads).unwrap();
         let held = prepare(id, "next", Action::Update).import_from_dir(import.path()).unwrap_err();

@@ -210,6 +210,21 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
             files: roles.iter().map(|(role, path)| file(role, Root::Models, path, Extract::None, &[])).collect(),
         });
     }
+    // Different pins cannot share a transport path within a catalogue.
+    // Keep the ABI and the exact file name fixed, and scope the transport
+    // to its signed owner/release. Receipts restore the stable local layout.
+    for &(owner, protocol, abi, variant, roles) in MODELS {
+        if !owner.starts_with("qwen3-tts") || roles.len() != 1
+            || protocol == "qwentts" && !release_qwen::native_supported(&registry.host, build) {
+            continue;
+        }
+        let (role, name) = roles[0];
+        if let Some(tail) = name.strip_prefix("qwen3-tts/") {
+            registry.register(Some(owner), Kind::Model, "tts", protocol, abi, variant,
+                file(role, Root::Models,
+                    &format!("modules/{{unit_id}}/{{release_id}}/qwen3-tts/{tail}"), Extract::None, &[]));
+        }
+    }
     registry.register_profiles("tts");
     release_qwen::register_module(registry, build);
     qwen_native::register(registry);

@@ -351,14 +351,16 @@ mod tests {
         }).unwrap();
         let selected = || sessions.pin().unwrap().acquire("audio8").unwrap().generation().to_owned();
         let first = prepare(&first_id, Action::Update);
+        let transfer = first.transfer().unwrap();
+        let error = speech_setup::fetch_plan(&transfer, &|| true, &|_| (), || Ok((None, ())),
+            || panic!("published after cancellation"), |_| ()).unwrap_err();
+        assert_eq!(error.code, speech_setup::CANCELLED);
+        assert!(!first.status().unwrap().verified);
         fs::write(&path, weights).unwrap();
         first.import_from_dir(import.path()).unwrap();
         assert_eq!(selected(), first.generation());
         let second = prepare("second", Action::Update);
-        let transfer = second.transfer().unwrap();
-        let error = speech_setup::fetch_plan(&transfer, &|| true, &|_| (), || Ok((None, ())),
-            || panic!("published after cancellation"), |_| ()).unwrap_err();
-        assert_eq!(error.code, speech_setup::CANCELLED);
+        assert_eq!(second.local_bytes().unwrap(), second.selection().bytes());
         for invalid in [b"GGUF".as_slice(), b"GGUFTest".as_slice()] {
             fs::write(&path, invalid).unwrap();
             assert_eq!(second.import_from_dir(import.path()).unwrap_err().to_string(), "offline_import_failed");

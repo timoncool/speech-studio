@@ -200,7 +200,12 @@ mod tests {
         assert_eq!(next.execute(&downloads).err().unwrap().to_string(), "offline_missing");
         assert!(downloads.snapshot().unwrap().queue.items.is_empty());
         let transfer = next.transfer().unwrap();
-        assert_eq!(transfer.bytes(), 46);
+        let pins = next.selection().files();
+        let program_size = pins.iter().find(|p| p.file_id == "program").unwrap().bytes;
+        let archive_size = pins.iter().find(|p| p.file_id == "runtime").unwrap().bytes;
+        assert_eq!(next.local_bytes().unwrap(), program_size);
+        assert_eq!(transfer.bytes(), archive_size);
+        assert_eq!(transfer.pins().len(), 1);
         let archive = transfer.components().iter().find(|c| c.id == "deno").unwrap();
         assert_eq!(archive.markers[0].expect, 4);
         assert!(archive.markers[0].rel.ends_with(&format!("/tools/yt-dlp/deno{EXE_SUFFIX}")));
@@ -214,7 +219,7 @@ mod tests {
         assert_eq!(fs::read(&previous).unwrap(), b"tool");
         let reused = [(relative.clone(), previous.clone())].into();
         let missing = next.selection().staged_missing(root, &root.join("models"), next.generation(), &reused).unwrap();
-        assert_eq!(missing.bytes(), 42);
+        assert_eq!(missing.bytes(), archive_size);
         assert_eq!(missing.pins().len(), 1);
         assert_eq!(missing.pins()[0].extract, speech_setup::Extract::Flat);
 

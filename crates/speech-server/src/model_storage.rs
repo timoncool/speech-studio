@@ -48,7 +48,7 @@ pub fn link_target(path: &Path) -> Option<PathBuf> {
 }
 
 /// Windows: link `link` to `target` as a directory junction; Unix: a symlink. Both need no rights to create.
-fn make_link(target: &Path, link: &Path) -> std::io::Result<()> {
+pub(crate) fn make_link(target: &Path, link: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         junction::make(target, link)

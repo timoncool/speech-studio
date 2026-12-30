@@ -169,6 +169,8 @@ impl Selection {
         let mut staged = STAGED.lock().expect("package staging pins");
         let mut count = 0;
         let mut bytes = 0;
+        let mut skipped = 0;
+        let mut matched = 0;
         let mut seen = std::collections::BTreeSet::new();
         for (choice, build) in self.choices.iter().zip(&self.builds) {
             let owner = super::families::direct_consumer(&choice.unit_id).map(|p| p.0).unwrap_or(&choice.unit_id);
@@ -178,7 +180,19 @@ impl Selection {
             for role in &build.roles {
                 let file = self.files.iter().find(|f| f.file_id == role.file_id)
                     .ok_or_else(|| anyhow::anyhow!("missing_pin"))?;
-                if !seen.insert(&file.file_id) || reused.contains_key(&file.root.destination(&file.path)) {
+                if !seen.insert(&file.file_id) { continue; }
+                // One archive is one transport pin. A partial group saves no bytes.
+                let (hits, needed) = if file.extract == pkg::Extract::None {
+                    (usize::from(reused.contains_key(&file.root.destination(&file.path))), 1)
+                } else {
+                    ensure!(!file.contents.is_empty(), "missing_members");
+                    let hits = file.contents.iter().filter(|member|
+                        reused.contains_key(&file.root.destination(&file.member_path(member)))).count();
+                    (hits, file.contents.len())
+                };
+                matched += hits;
+                if hits == needed {
+                    skipped += 1;
                     continue;
                 }
                 // resolve_scoped already matched *all* roles and destinations against one
@@ -223,7 +237,8 @@ impl Selection {
         let plan = TransferPlan::full(data, models, components, &ids)
             .and_then(|plan| plan.with_package_sources(&Self::incoming(data, models, key), &self.files))
             .map_err(|e| anyhow::anyhow!("{}", e.code))?;
-        ensure!(count + reused.len() == self.files.len() && plan.pins().len() == count && plan.bytes() == bytes,
+        ensure!(matched == reused.len() && count + skipped == self.files.len()
+            && plan.pins().len() == count && plan.bytes() == bytes,
             "incomplete_transfer");
         Ok(plan)
     }

@@ -194,14 +194,19 @@ mod tests {
         let selected = || sessions.pin().unwrap().acquire("haru").unwrap().generation().to_owned();
         assert_eq!(selected(), first.generation());
         let next = plan("two", Action::Update);
+        let donor = sessions.pin().unwrap().acquire("haru").unwrap().lookup(&format!("models/{PATH}")).unwrap();
         for corrupt in [b"ab".as_slice(), b"bad".as_slice()] {
             fs::write(&path, corrupt).unwrap();
+            fs::write(&donor, corrupt).unwrap();
             assert_eq!(next.local_bytes().unwrap(), 0);
             assert!(next.execute(&downloads).is_err());
+            assert!(sessions.pin().unwrap().acquire("haru").is_err());
+            fs::write(&donor, bytes).unwrap();
             assert_eq!(selected(), first.generation());
         }
-        fs::write(&path, bytes).unwrap();
-        next.execute(&downloads).unwrap();
+        assert_eq!(next.local_bytes().unwrap(), next.selection().bytes());
+        assert!(next.execute(&downloads).unwrap().is_none());
+        assert_eq!(fs::read(&path).unwrap(), b"bad");
         assert_eq!(selected(), next.generation());
         let stale = sessions.pin().unwrap();
         let mut changed = fixture.clone();

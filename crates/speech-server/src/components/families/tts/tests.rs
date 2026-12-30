@@ -130,11 +130,17 @@ fn mat3_pack_cancel_corruption_lease_and_offline_rollback() {
     let weights = models.join("mat-tts-v3/weights/int8.safetensors");
     let original = fs::read(&weights).unwrap();
     fs::write(&weights, vec![0; original.len()]).unwrap();
+    // The broken legacy file is not the only copy: the verified generation
+    // contains the exact pinned bytes. Corrupt both to exercise rejection.
+    let donor = held.lookup("models/mat-tts-v3/weights/int8.safetensors").unwrap();
+    fs::write(&donor, vec![0; original.len()]).unwrap();
     assert!(update.execute(&downloads).is_err());
+    fs::write(&donor, &original).unwrap();
     assert_eq!(consume().generation(), initial.generation());
-    fs::write(weights, original).unwrap();
     assert_ne!(initial.generation(), update.generation());
     assert!(update.execute(&downloads).unwrap().is_none());
+    assert_eq!(fs::read(&weights).unwrap(), vec![0; original.len()]);
+    fs::write(weights, original).unwrap();
     assert_eq!(consume().generation(), initial.generation());
     drop(held);
     assert_eq!(consume().generation(), update.generation());
@@ -433,12 +439,16 @@ fn offline_omograph_switch_waits_for_the_consumer_and_rolls_back_without_downloa
     let tokenizer = models.join("ruaccent/nn/nn_omograph/big_poetry/tokenizer.json");
     let original = fs::read(&tokenizer).unwrap();
     fs::write(&tokenizer, vec![0; original.len()]).unwrap();
+    let donor = held.lookup("models/ruaccent/nn/nn_omograph/big_poetry/tokenizer.json").unwrap();
+    fs::write(&donor, vec![0; original.len()]).unwrap();
     assert!(b.execute(&downloads).is_err());
+    fs::write(&donor, &original).unwrap();
     assert_eq!(consume().generation(), a.generation());
-    fs::write(tokenizer, original).unwrap();
     drop(plan("next", Action::Update));
     assert_eq!(consume().generation(), a.generation());
     assert!(b.execute(&downloads).unwrap().is_none());
+    assert_eq!(fs::read(&tokenizer).unwrap(), vec![0; original.len()]);
+    fs::write(tokenizer, original).unwrap();
     assert_eq!(consume().generation(), a.generation());
     drop(held);
     assert_eq!(consume().generation(), b.generation());
