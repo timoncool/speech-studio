@@ -58,9 +58,30 @@ tasks! {
     Asr: "asr", Vec<f32> => String;
     Ops: "ops", Vec<f32> => Vec<f32>;
     Beats: "ops", std::path::PathBuf => Vec<super::Marker>;
-    Live: "live", Vec<f32> => String;
+    Live: "live", LiveFrame => LiveResult;
     Vc: "vc", Vec<f32> => Vec<f32>;
     Duplex: "duplex", Vec<f32> => Vec<f32>;
+}
+
+pub(crate) enum LiveFrame {
+    OpenGiga { server: std::sync::Arc<acpp_server::Server>, model: &'static str, lang: String },
+    Clean { pcm: Vec<f32>, rate: u32 },
+    Recognize { pcm16k: Vec<f32>, lang: String },
+    Turn {
+        pcm16k: Vec<f32>, root: std::path::PathBuf, models: std::path::PathBuf,
+        threshold: f64, held: Option<acpp_server::Backend>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
+    Flush,
+    Reset,
+}
+
+pub(crate) enum LiveResult {
+    Opened(Result<acpp_server::LiveAsr, String>),
+    Clean(Vec<f32>),
+    Text(String, Vec<(f64, f64)>),
+    Turn(Result<bool, String>),
+    Done,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -116,7 +137,8 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                     && matches!(registration.handler, Handler::Beats(_)),
                 ("clon", _) => stage == "tts",
                 ("diar", _) => stage == "asr",
-                ("turn", _) | ("asr", Mode::Streaming) => stage == "live",
+                ("turn", _) | ("asr" | "live", Mode::Streaming) => stage == "live",
+                ("live", _) => false,
                 _ => route.task == stage,
             };
             if !compatible || !stages.contains(stage) || registration.protocol.is_empty()
@@ -263,6 +285,15 @@ fn annotate(slots: &[Slot], routes: &mut [Value]) {
             routes[index]["profile_stage"] = slot.registration.handler.stage().into();
         }
     }
+}
+
+pub(super) fn live_handler<'a>(routes: &'a [Value], row: &Value, selection: &ProfileSelection)
+    -> Result<(ProfileSnapshot, Plan<Live>), &'a str>
+{
+    let slot = SLOTS.iter().find(|s| matches(&s.registration, row)).ok_or("missing_contract")?;
+    let plan = Live::plan(&slot.registration.handler).ok_or("missing_contract")?;
+    let snapshot = check(slot, routes, selection, None)?;
+    Ok((snapshot, plan))
 }
 
 pub(crate) fn speech_slug(row: &Value) -> Check<&'static str> {

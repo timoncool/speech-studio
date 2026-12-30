@@ -8,7 +8,8 @@ import { PROJECT_CHANGED, ROLE_CHANGED, SETTINGS_CHANGED, useChanged } from "../
 import { voiceGateApi } from "../../lib/voiceGate";
 import { aloudPlayback, onLiveEvents } from "../../lib/livePlayback";
 import { talkApi } from "../../lib/talk";
-import { liveAvailable, liveRoutes, type LiveInput } from "../../lib/liveModel";
+import { liveAvailable, liveBinding, liveRoutes, type LiveInput } from "../../lib/liveModel";
+import ProfileSlot from "../ProfileSlot";
 import type { ModelRoute } from "../../lib/modelRoutes";
 import { errorText } from "../../lib/voices";
 import LevelMeter from "./LevelMeter";
@@ -353,6 +354,7 @@ function TalkSettings({ talk, running, relisten, onClose, testProblem, onTestPro
   const { active, profile, applying, chooseProfile } = talk;
   const locked = applying || (running && !active);
   const selectedAsr = active ? active.asr.route_id : profile.asr;
+  const selectedCleanup = active ? active.cleanup?.route_id : profile.cleanup;
   const selectedTurn = active ? active.turn_route?.route_id ?? active.turn_selection : profile.turn;
   useEffect(() => {
     let disposed = false;
@@ -360,9 +362,19 @@ function TalkSettings({ talk, running, relisten, onClose, testProblem, onTestPro
       (e: unknown) => { if (!disposed) setProblem(errorText(e)); });
     return () => { disposed = true; };
   }, []);
+  const slot = (task: "live" | "asr" | "turn", id?: string | null) => {
+    const row = routes.find(r => r.task === task && r.route_id === id);
+    if (!row?.profile_slug) return null;
+    const binding = liveBinding(routes, row);
+    const values = (active ?? profile).settings?.[task] ?? { route_id: row.route_id, session: {}, request: {} };
+    return <ProfileSlot key={row.route_id} binding={binding} values={values} allowed={!locked}
+      onChange={next => void chooseProfile({
+        [task === "live" ? "cleanup" : task]: row.route_id, settings: { [task]: next },
+      })} />;
+  };
   const options = (task: string) => routes.filter(r => r.task === task).map(route => (
-    <option key={route.route_id} value={route.route_id} disabled={!liveAvailable(route)}>
-      {route.engine} · {route.model} · {route.planned_backend} {!liveAvailable(route) && t("liveModel.unavailable")}
+    <option key={route.route_id} value={route.route_id} disabled={!liveAvailable(route, routes)}>
+      {route.engine} · {route.model} · {route.planned_backend} {!liveAvailable(route, routes) && t("liveModel.unavailable")}
     </option>
   ));
   useEffect(() => { api.capabilities().then((c) => setStudioAsr(c.asr_label), (e: unknown) => setProblem(errorText(e))); }, []);
@@ -409,6 +421,18 @@ function TalkSettings({ talk, running, relisten, onClose, testProblem, onTestPro
               <option value="half_duplex">{t("liveModel.echo")}</option>
             </select>
           </label>
+          {(selectedCleanup || routes.some(r => r.task === "live")) && <>
+            <label className={label}>{t("listen.denoise")}
+              <select className={field} disabled={locked} value={selectedCleanup ?? "default"}
+                onChange={e => void chooseProfile({ cleanup: e.target.value })}>
+                <option value="default">{t("listen.engine_default")}</option>
+                {selectedCleanup && selectedCleanup !== "default" && !routes.some(r => r.route_id === selectedCleanup) &&
+                  <option value={selectedCleanup} disabled>{active?.cleanup?.model} {t("liveModel.unavailable")}</option>}
+                {options("live")}
+              </select>
+            </label>
+            {slot("live", selectedCleanup)}
+          </>}
           <label className={label}>{t("talk.asr")}
             <select value={selectedAsr ?? prefs.asr} disabled={locked} onChange={e => {
               const value = e.target.value;
@@ -421,6 +445,7 @@ function TalkSettings({ talk, running, relisten, onClose, testProblem, onTestPro
               {options("asr")}
             </select>
           </label>
+          {slot("asr", selectedAsr)}
           <label className={label}>{t("liveModel.turn")}
             <select className={field} disabled={locked} value={selectedTurn ?? "default"}
               onChange={e => void chooseProfile({ turn: e.target.value })}>
@@ -431,10 +456,12 @@ function TalkSettings({ talk, running, relisten, onClose, testProblem, onTestPro
               {options("turn")}
             </select>
           </label>
+          {slot("turn", selectedTurn)}
           {active && <p role="status" className="wrap-anywhere text-[12px]">
+            {active.cleanup?.model}
             {t("liveModel.active")} {active.input_id === "half_duplex" ? t("liveModel.echo") : t("liveModel.text")} ·
             {" "}{active.asr.engine} · {active.asr.model} · {active.label} · {active.lang} ·
-            {" "}{active.turn === "timer" ? t("liveModel.timer") : t("liveModel.smart")}
+            {" "}{active.turn === "timer" ? t("liveModel.timer") : active.turn_route?.model ?? t("liveModel.smart")}
           </p>}
           {(talk.error || active?.reason) && <p role="alert" className="wrap-anywhere text-[12px] text-[var(--color-warn)]">
             {talk.error ?? t("liveModel.unavailable")} {active?.reason}

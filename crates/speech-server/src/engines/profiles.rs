@@ -20,22 +20,87 @@ pub(crate) enum LiveInput {
 #[serde(deny_unknown_fields)]
 pub(crate) struct LiveProfile {
     pub input: Option<LiveInput>,
+    pub cleanup: Option<String>,
     pub asr: Option<String>,
     pub turn: Option<String>,
+    #[serde(default)]
+    pub settings: BTreeMap<String, ProfileSelection>,
+}
+
+struct GigaLive;
+
+impl slots::Session<slots::Live> for GigaLive {
+    fn process(&mut self, input: slots::LiveFrame, cancelled: slots::Cancel<'_>) -> slots::Check<slots::LiveResult> {
+        use slots::{LiveFrame, LiveResult};
+        match input {
+            LiveFrame::Reset | LiveFrame::Flush => Ok(LiveResult::Done),
+            LiveFrame::OpenGiga { server, model, lang } => {
+                if cancelled() { return Err("cancelled"); }
+                Ok(LiveResult::Opened(server.live_asr(model, &lang, None).map_err(|e| super::acpp::localize(&e))))
+            }
+            _ => Err("unsupported_stage"),
+        }
+    }
+}
+
+struct SmartTurn;
+
+impl slots::Session<slots::Live> for SmartTurn {
+    fn process(&mut self, input: slots::LiveFrame, cancelled: slots::Cancel<'_>) -> slots::Check<slots::LiveResult> {
+        use slots::{LiveFrame, LiveResult};
+        match input {
+            LiveFrame::Reset | LiveFrame::Flush => Ok(LiveResult::Done),
+            LiveFrame::Turn { pcm16k, root, models, threshold, held, stop } => {
+                if cancelled() { return Err("cancelled"); }
+                Ok(LiveResult::Turn(super::acpp::turn_finished(&root, &models, &pcm16k,
+                    threshold, &stop, held).map(|(finished, _)| finished)))
+            }
+            _ => Err("unsupported_stage"),
+        }
+    }
 }
 
 impl LiveProfile {
+    fn builtin(row: &Value) -> Option<slots::Handler> {
+        if !registered(row) { return None; }
+        match row["task"].as_str()? {
+            "asr" if row["mode"] == json!(acpp_server::Mode::Streaming)
+                && super::acpp::SERVER_ASR.iter().filter_map(|id| super::acpp::live_id(id))
+                    .any(|model| row["model"] == model) =>
+                Some(slots::Handler::Live(|_, _| Ok(Box::new(GigaLive)))),
+            "turn" if row["model"] == super::acpp::SMART_TURN =>
+                Some(slots::Handler::Live(|_, _| Ok(Box::new(SmartTurn)))),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn handler<'a>(&self, routes: &'a [Value], id: &str, task: &str)
+        -> Result<(&'a Value, ProfileSnapshot, slots::Plan<slots::Live>), String>
+    {
+        use slots::{Live, Task};
+        let row = routes.iter().find(|r| r["route_id"] == id).ok_or("route_missing")?;
+        if row["task"] != task || (task != "turn" && row["mode"] != "streaming") {
+            return Err("unsupported_mode".into());
+        }
+        let mut selection = self.settings.get(task).cloned().unwrap_or_else(|| ProfileSelection {
+            route_id: id.into(), session: Fields::new(), request: Fields::new(), resource: None, target_id: None,
+        });
+        if selection.route_id != id || selection.target_id.is_some() || selection.resource.is_some() {
+            return Err("route_changed".into());
+        }
+        selection.target_id = row["requestedTargetId"].as_str().map(String::from);
+        if row["profile_stage"] == "live" || !registered(row) {
+            let (snapshot, plan) = slots::live_handler(routes, row, &selection)?;
+            return Ok((row, snapshot, plan));
+        }
+        let handler = Self::builtin(row).ok_or("missing_contract")?;
+        let snapshot = resolve_with(routes, &selection, None, registered)?;
+        Ok((row, snapshot, Live::plan(&handler).ok_or("missing_contract")?))
+    }
+
     pub(crate) fn route<'a>(routes: &'a [Value], id: &str, task: &str) -> Result<&'a Value, String> {
         let row = routes.iter().find(|r| r["route_id"] == id).ok_or("route_missing")?;
-        if row["engine"] != "audio.cpp" || row["task"] != task || !registered(row)
-            || match task {
-                "asr" => row["mode"] != json!(acpp_server::Mode::Streaming)
-                    || !super::acpp::SERVER_ASR.iter().filter_map(|id| super::acpp::live_id(id))
-                        .any(|model| row["model"] == model),
-                "turn" => row["model"] != super::acpp::SMART_TURN,
-                _ => true,
-            }
-        {
+        if row["task"] != task || Self::builtin(row).is_none() {
             return Err("unsupported_mode".into());
         }
         let selection = ProfileSelection {
@@ -399,4 +464,19 @@ pub(crate) fn describe(routes: &mut [Value]) {
         routes[index]["selection_reason"] = reason;
     }
     slots::describe(routes);
+    for row in routes {
+        let stage = match row["task"].as_str() {
+            Some("live") => "cleanup",
+            Some("turn") => "turn",
+            Some("asr") if row["mode"] == "streaming" => "asr",
+            _ => continue,
+        };
+        let reason = if row["profile_stage"] != "live" && LiveProfile::builtin(row).is_none() {
+            Some("missing_contract")
+        } else if row["selectable"] != true {
+            Some("unavailable")
+        } else { None };
+        row["live_stage"] = json!(reason.is_none().then_some(stage));
+        row["live_reason"] = json!(reason);
+    }
 }

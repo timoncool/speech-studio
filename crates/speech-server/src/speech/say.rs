@@ -753,7 +753,8 @@ pub async fn listen_start(State(st): State<AppState>, headers: HeaderMap, body: 
     };
     let mut routes = Vec::new();
     if let Some(p) = &profile {
-        if p.asr.is_some() || p.turn.as_deref().is_some_and(|id| !matches!(id, "default" | "timer")) {
+        if p.asr.is_some() || p.cleanup.as_deref().is_some_and(|id| id != "default")
+            || p.turn.as_deref().is_some_and(|id| !matches!(id, "default" | "timer")) {
             let selection = match crate::engines::models::try_load_selection(&st.models_root) {
                 Ok(value) => value,
                 Err(_) => return refuse(StatusCode::CONFLICT, "invalid_selection", "invalid_selection"),
@@ -796,7 +797,9 @@ pub async fn listen_start(State(st): State<AppState>, headers: HeaderMap, body: 
         None | Some("default") => crate::speech::floor_settings::turn(&st.models_root),
         Some(_) => crate::speech::floor_settings::Turn::SmartTurn,
     };
-    let turn_downloading = turn == crate::speech::floor_settings::Turn::SmartTurn && !crate::engines::acpp::smart_turn_gguf(&st.models_root).is_file();
+    let turn_downloading = profile.as_ref().and_then(|p| p.turn.as_deref()).is_none_or(|id| id == "default")
+        && (joining.is_none() || profile.as_ref().is_some_and(|p| p.turn.is_some()))
+        && turn == crate::speech::floor_settings::Turn::SmartTurn && !crate::engines::acpp::smart_turn_gguf(&st.models_root).is_file();
     if turn_downloading {
         let root = st.repo_root.clone();
         std::thread::spawn(move || {
@@ -837,7 +840,9 @@ pub async fn listen_start(State(st): State<AppState>, headers: HeaderMap, body: 
     if crate::app::agent::by_agent(&headers) {
         return refuse(StatusCode::CONFLICT, "mic_off", t!("say-mic-off"));
     }
-    let initial = if profile.as_ref().is_some_and(|p| p.asr.is_some()) { Some("gigaam") } else { engine };
+    let initial = if profile.as_ref().and_then(|p| p.asr.as_deref()).is_some_and(|id|
+        routes.iter().any(|row| row["route_id"] == id && row["family"] == "gigaam_asr" && row["engine"] == "audio.cpp"))
+    { Some("gigaam") } else { engine };
     let started = crate::listening::http::record_start(State(st.clone()), HeaderMap::new(), Some(Json(json!({ "live": true, "lang": lang, "device": body.get("device"), "engine": initial })))).await;
     if !started.status().is_success() {
         return started;

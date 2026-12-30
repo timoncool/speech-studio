@@ -25,6 +25,8 @@ export function useTalk({ fed }: { fed: boolean }) {
   const [active, setActive] = useState<ActiveLive | null>(null);
   const [applying, setApplying] = useState(false);
   const revision = useRef(0);
+  const changing = useRef<number | null>(null);
+  const stopping = useRef(false);
   const [muted, setMuted] = useState(false);
   const [heard, setHeard] = useState<HeardLine[]>([]);
   const [partial, setPartial] = useState("");
@@ -70,16 +72,21 @@ export function useTalk({ fed }: { fed: boolean }) {
     window.addEventListener("speech:played", playback);
 
     const id = window.setInterval(() => {
-      if (polling) return;
+      if (polling || stopping.current) return;
       polling = true;
       const request = revision.current;
       talkApi.heard().then((h: Awaited<ReturnType<typeof talkApi.heard>> & { live_profile?: ActiveLive }) => {
         if (disposed || request !== revision.current) return;
+        if (!h.running && changing.current !== null) {
+          revision.current++;
+          changing.current = null;
+          setApplying(false);
+        }
         setActive(h.running && h.live_profile ? h.live_profile : null);
         setRunning(h.running);
         setMuted(h.muted);
         setHeard(h.lines);
-        setPartial(h.partial?.text ?? "");
+        setPartial(h.running ? h.partial?.text ?? "" : "");
         if (h.error) setError(h.error);
         else if (h.turn_error) setError(h.turn_error);
         if (seen >= 0 && h.lines.length > seen) {
@@ -144,6 +151,7 @@ export function useTalk({ fed }: { fed: boolean }) {
     });
     return () => {
       disposed = true;
+      revision.current++;
       window.removeEventListener("speech:aloud-error", playbackError);
       window.removeEventListener("speech:played", playback);
       unsubscribe();
@@ -179,34 +187,52 @@ export function useTalk({ fed }: { fed: boolean }) {
   const chooseProfile = useCallback(async (change: LiveProfile, engine?: string) => {
     setError(null);
     if (running) {
-      if (!active || applying) return;
+      if (!active || changing.current !== null || stopping.current) return;
+      const request = ++revision.current;
+      changing.current = request;
       setApplying(true);
       try {
         const result = await applyLive(change, { generation: active.generation, engine });
+        if (request !== revision.current) return;
         revision.current++;
-        setActive(result.live_profile);
+        setActive(current => current && current.generation > result.live_profile.generation ? current : result.live_profile);
       } catch (e) {
-        setError(errorText(e));
+        if (request === revision.current) setError(errorText(e));
         return;
       } finally {
-        setApplying(false);
+        if (changing.current === request) {
+          changing.current = null;
+          setApplying(false);
+        }
       }
     }
     if (engine !== undefined) setTalkPrefs({ asr: engine });
-    setProfile(previous => ({ ...previous, ...change }));
-  }, [running, active, applying]);
+    setProfile(previous => {
+      const settings = { ...previous.settings };
+      if ("cleanup" in change) delete settings.live;
+      if ("asr" in change) delete settings.asr;
+      if ("turn" in change) delete settings.turn;
+      Object.assign(settings, change.settings);
+      return { ...previous, ...change, settings: Object.keys(settings).length ? settings : undefined };
+    });
+  }, [running, active]);
   const listen = useCallback(async () => {
+    if (stopping.current) return;
+    const request = ++revision.current;
     const { lang, device, asr } = talkPrefs();
     try {
-      const r = profile.input || profile.turn || profile.asr
+      const r = profile.input || profile.cleanup || profile.turn || profile.asr
         ? await applyLive(profile, { lang, device: device || undefined, engine: profile.asr ? undefined : asr || undefined })
         : await talkApi.listenStart(lang, device || undefined, asr || undefined);
+      if (revision.current !== request) return;
       revision.current++;
       if (r.turn?.note) setError(r.turn.note);
       setRunning(true);
       setMuted(false);
     } catch (e) {
-      if (!caught(e, () => again.current())) setError(errorText(e));
+      if (request === revision.current && !caught(e, () => {
+        if (request === revision.current) again.current();
+      })) setError(errorText(e));
     }
   }, [caught, profile]);
   useEffect(() => {
@@ -216,6 +242,11 @@ export function useTalk({ fed }: { fed: boolean }) {
   const toggleMic = useCallback(async () => {
     setError(null);
     if (!running) return listen();
+    if (stopping.current) return;
+    stopping.current = true;
+    revision.current++;
+    changing.current = null;
+    setApplying(false);
     try {
       // ending the conversation ends what the agent is saying too, as hanging up a call does
       await talkApi.silence();
@@ -226,13 +257,15 @@ export function useTalk({ fed }: { fed: boolean }) {
       setPartial("");
     } catch (e) {
       setError(errorText(e));
+    } finally {
+      stopping.current = false;
     }
   }, [running, listen]);
 
   // a recogniser, language or microphone chosen while listening applies at once: the microphone starts again with it
   const switching = useRef<"idle" | "busy" | "again">("idle");
   const relisten = useCallback(async () => {
-    if (!running) return;
+    if (!running || stopping.current) return;
     // changes made while the microphone restarts end in one restart with the last of them
     if (switching.current !== "idle") {
       switching.current = "again";
@@ -243,7 +276,9 @@ export function useTalk({ fed }: { fed: boolean }) {
       do {
         switching.current = "busy";
         setError(null);
+        const request = ++revision.current;
         await talkApi.listenStop();
+        if (revision.current !== request) return;
         await listen();
       } while (changedAgain(switching));
     } catch (e) {
