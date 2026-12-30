@@ -52,5 +52,14 @@
       "offline": "L’horodatage des mots, le traitement des enregistrements longs et le découpage aux pauses sont indisponibles.",
       "live": "La reconnaissance en direct et la détection de la parole sont indisponibles."
     }
+  },
+  "tr": {
+    "modelFluid": {
+      "clean": "Fluid Speech Pro · Düzenlenmiş döküm",
+      "verbatim": "Fluid Speech Pro · Birebir döküm",
+      "unverified": "Her stil için ayrı bir model paketi gerekir. Doğrulanmış bir sürüm yok.",
+      "offline": "Sözcük zaman damgaları, uzun kayıtlar ve duraklamalarda bölme desteklenmiyor.",
+      "live": "Akış ve konuşma algılama desteklenmiyor."
+    }
   }
 }

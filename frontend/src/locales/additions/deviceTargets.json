@@ -94,5 +94,21 @@
       "ram": "Mémoire vive",
       "vram": "Mémoire vidéo"
     }
+  },
+  "tr": {
+    "deviceTargets": {
+      "title": "Cihaz",
+      "ready": "Kullanılabilir",
+      "confirmed": "Onaylanan plan",
+      "unknown": "Kart kimliği doğrulanmadı",
+      "auto": "Otomatik mod yalnızca izin verilen cihazları kullanır. Harici kısıtlamalar geçerliliğini korur.",
+      "restart": "Değişiklikler stüdyo yeniden başlatıldığında uygulanır. Geçerli kart doğrulanmadı.",
+      "pending": "Etkinleştirme bekleniyor",
+      "local": "Bu cihazda kullanılabilir",
+      "plan": "Plan iste",
+      "intent": "Plan istediğinizde tercihiniz kaydedilir. Uygulamak için onaylayın. Dosyalar korunur.",
+      "ram": "RAM",
+      "vram": "VRAM"
+    }
   }
 }

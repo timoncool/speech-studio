@@ -40,5 +40,12 @@
       "multilingual": "GigaAM Multilingual v2：请从包括俄语在内的 21 种语言中选择一种。",
       "files": "transcribe.cpp 每次处理一个文件，不提供逐词时间戳。实时识别仍使用 audio.cpp。"
     }
+  },
+  "tr": {
+    "tcppGiga": {
+      "v4": "GigaAM v4: Rusça veya İngilizce seçin.",
+      "multilingual": "GigaAM Multilingual v2: Rusçanın da aralarında bulunduğu 21 dilden birini seçin.",
+      "files": "transcribe.cpp dosyaları teker teker işler ve sözcük zaman damgaları oluşturmaz. Live hâlâ audio.cpp kullanır."
+    }
   }
 }

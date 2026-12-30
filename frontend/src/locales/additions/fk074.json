@@ -70,5 +70,17 @@
       "choose": "Choisissez un moteur vocal",
       "mismatch": "Le serveur n’a pas confirmé le préréglage choisi."
     }
+  },
+  "tr": {
+    "appleSetup": {
+      "hardware": "Apple Silicon · yerel modeller",
+      "media": "FFmpeg veya ffprobe eksik ya da doğrulanamadı.",
+      "tts": "Yerel konuşma sentezi (TTS) doğrulanmadı.",
+      "llm": "Dil modeli (LLM) doğrulanmadı.",
+      "unavailable": "Kullanılamıyor. Ayarlar bölümündeki Modeller seçeneğini kontrol edin.",
+      "unknown": "Kullanılabilirlik doğrulanmadı",
+      "choose": "Konuşma motoru seçin",
+      "mismatch": "Sunucu seçilen ön ayarı doğrulamadı."
+    }
   }
 }

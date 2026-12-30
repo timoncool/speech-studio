@@ -46,5 +46,13 @@
       "voiceLanguageMismatch": "La langue du bloc est {{lang}} et celle de la voix est {{voiceLang}}. Vous pouvez garder cette voix.",
       "voiceTranscriptRequired": "Ce moteur nécessite la transcription de l’échantillon. Elle n’est pas encore disponible."
     }
+  },
+  "tr": {
+    "speech": {
+      "blockRefPriority": "Bloğun kendi referansı, kitaplıktan seçilen sese ve bu sesin varyantlarına göre önceliklidir.",
+      "blockRefInactive": "Bloğun referansı kaydedildi ancak bu seçimle kullanılmıyor.",
+      "voiceLanguageMismatch": "Blok dili {{lang}}, ses dili ise {{voiceLang}}. Bu sesi kullanmaya devam edebilirsiniz.",
+      "voiceTranscriptRequired": "Bu motor için referans kaydının dökümü gerekiyor. Henüz bir döküm yok."
+    }
   }
 }

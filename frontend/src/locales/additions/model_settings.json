@@ -172,5 +172,34 @@
       "on": "启用",
       "off": "禁用"
     }
+  },
+  "tr": {
+    "modelSettings": {
+      "empty": "Eşleşen profil yok",
+      "title": "Model profilleri",
+      "hint": "Kurulum yalnızca dosyaları ekler. Sürümü seçip profili uygulayın. Etkin oturumlar başka bir sürümü kullanmaya devam edebilir.",
+      "back": "Profile dön",
+      "task": "Görev",
+      "language": "Dil",
+      "backend": "Hesaplama arka ucu",
+      "all": "Tüm seçenekler",
+      "choose": "Profil seçin",
+      "requested": "İstenen cihaz",
+      "planned": "Planlanan cihaz",
+      "memory": " · Bellek: gereken {{need}}, kullanılabilir {{free}}",
+      "apply": "Profili uygula",
+      "verified": "Dosyalar doğrulandı",
+      "active": "Profil seçildi",
+      "invalid": "Profil parametrelerini ve sınırlarını kontrol edin.",
+      "session": "Oturum parametreleri",
+      "request": "İstek parametreleri",
+      "incremental": "Artımlı akış",
+      "frames": "Parça başına kare sayısı",
+      "seed": "Rastgelelik tohumu",
+      "context": "İleriye bakış (ms)",
+      "timestamps": "Zaman damgalarını dahil et",
+      "on": "Etkin",
+      "off": "Devre dışı"
+    }
   }
 }

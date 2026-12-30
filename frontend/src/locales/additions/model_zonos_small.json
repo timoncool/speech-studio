@@ -88,5 +88,20 @@
       "sizes": "Q4_0：{{q4}} 字节或 Q8_0：{{q8}} 字节。",
       "resources": "两项估算均包含 refcomp、波形编码器和 ZAC。请预留临时空间。内存和显存需求尚未确认。"
     }
+  },
+  "tr": {
+    "zonosSmall": {
+      "cache": "Önbellekteki sesler",
+      "instruction": "Talimat",
+      "reference": "Referans kaydının dökümü",
+      "pauses": "Duraklama etiketleri",
+      "headroom": "Çıkış zayıflatması (dB)",
+      "labels": "Konuşmacı etiketleri",
+      "target": "Hedef dil",
+      "language": "Otomatik mod, Rusça dahil tüm dillerde hazırlanmış metni yazıldığı gibi okur.",
+      "offline": "Konuşma tanıma yalnızca kayıtlarda çalışır.",
+      "sizes": "Q4_0: {{q4}} bayt veya Q8_0: {{q8}} bayt.",
+      "resources": "Her tahmine refcomp, dalga biçimi kodlayıcısı ve ZAC dahildir. Geçici dosyalar için ek alan ayırın. RAM ve GPU belleği gereksinimleri doğrulanmadı."
+    }
   }
 }

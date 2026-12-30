@@ -40,5 +40,12 @@
       "group": "Parar a narração de todo o grupo? Os blocos restantes desta tarefa também serão interrompidos.",
       "busy": "Outra tarefa está em andamento. Aguarde a conclusão antes de repetir."
     }
+  },
+  "tr": {
+    "pr036edit": {
+      "restart": "Kes ve yeniden seslendir",
+      "group": "Tüm grubun seslendirilmesi durdurulsun mu? Bu işlem, bu çalıştırmada kalan blokların seslendirilmesini de durdurur.",
+      "busy": "Başka bir görev etkin. Yeniden başlatmadan önce görevin bitmesini bekleyin."
+    }
   }
 }

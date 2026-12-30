@@ -154,5 +154,31 @@
       "until": "有效期至 {{date}}",
       "track": "音轨 {{n}}"
     }
+  },
+  "tr": {
+    "listenProcess": {
+      "title": "Seçimi önizle",
+      "hint": "Özgün kaydı geçici kanallarla karşılaştırın. Hiçbir şey kaydedilmez.",
+      "mark": "{{label}}: imleç konumu",
+      "here": "İmleç konumunu kullan",
+      "start": "Başlangıç (sn)",
+      "end": "Bitiş (sn)",
+      "range": "{{start}}–{{end}} sn aralığını işle",
+      "invalid": "Kayıt içinde boş olmayan bir aralık seçin.",
+      "reset": "Aralığı temizle",
+      "expired": "Önizlemenin süresi doldu. Yeniden çalıştırın.",
+      "missing": "Konuşmayı ayırma modeli kullanılamıyor.",
+      "invalidResult": "Önizleme yanıtı geçersiz.",
+      "cancelled": "İşlem iptal edildi.",
+      "audioError": "Bu ses oynatılamıyor.",
+      "unavailable": "Kullanılamıyor",
+      "volume": "Ses düzeyi: {{label}}",
+      "cancel": "İşlemi iptal et",
+      "run": "Konuşmayı ayır",
+      "position": "Seçim içindeki konum",
+      "original": "Özgün kayıt",
+      "until": "Son kullanım tarihi: {{date}}",
+      "track": "Kanal {{n}}"
+    }
   }
 }

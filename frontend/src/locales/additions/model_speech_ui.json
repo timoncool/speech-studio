@@ -58,5 +58,15 @@
       "install": "打开模型安装页面",
       "unsupported": "模型或模式不可用。请检查已安装的版本。"
     }
+  },
+  "tr": {
+    "modelSpeech": {
+      "title": "Konuşma modeli",
+      "builtin": "Yerleşik mod",
+      "own": "Özel ayarlar",
+      "inherit": "Devralınan ayarlar",
+      "install": "Model kurulumunu aç",
+      "unsupported": "Bu model veya mod kullanılamıyor. Yüklü sürümü kontrol edin."
+    }
   }
 }

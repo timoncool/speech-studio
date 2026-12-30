@@ -4,5 +4,17 @@
   "zh": { "idea13": { "written": "已写入", "unknown": "播放未确认", "partial": "部分播放已确认", "complete": "播放已确认", "interrupted": "播放已中断", "heard": "已确认：{{text}}", "copyHeard": "复制最近确认的语音文本", "copyError": "无法复制已确认的语音文本。" } },
   "es": { "idea13": { "written": "Escrito", "unknown": "Reproducción sin confirmar", "partial": "Reproducción parcialmente confirmada", "complete": "Reproducción confirmada", "interrupted": "Reproducción interrumpida", "heard": "Confirmado: {{text}}", "copyHeard": "Copiar la última intervención confirmada", "copyError": "No se pudo copiar la intervención confirmada." } },
   "pt": { "idea13": { "written": "Escrito", "unknown": "Reprodução não confirmada", "partial": "Reprodução parcialmente confirmada", "complete": "Reprodução confirmada", "interrupted": "Reprodução interrompida", "heard": "Confirmado: {{text}}", "copyHeard": "Copiar a última fala confirmada", "copyError": "Não foi possível copiar a fala confirmada." } },
-  "fr": { "idea13": { "written": "Écrit", "unknown": "Lecture non confirmée", "partial": "Lecture partiellement confirmée", "complete": "Lecture confirmée", "interrupted": "Lecture interrompue", "heard": "Confirmé : {{text}}", "copyHeard": "Copier la dernière parole confirmée", "copyError": "Impossible de copier la parole confirmée." } }
+  "fr": { "idea13": { "written": "Écrit", "unknown": "Lecture non confirmée", "partial": "Lecture partiellement confirmée", "complete": "Lecture confirmée", "interrupted": "Lecture interrompue", "heard": "Confirmé : {{text}}", "copyHeard": "Copier la dernière parole confirmée", "copyError": "Impossible de copier la parole confirmée." } },
+  "tr": {
+    "idea13": {
+      "written": "Yazıldı",
+      "unknown": "Oynatma doğrulanmadı",
+      "partial": "Oynatma kısmen doğrulandı",
+      "complete": "Oynatma doğrulandı",
+      "interrupted": "Oynatma kesildi",
+      "heard": "Doğrulanan: {{text}}",
+      "copyHeard": "Oynatıldığı doğrulanan son konuşmayı kopyala",
+      "copyError": "Oynatıldığı doğrulanan konuşma kopyalanamadı."
+    }
+  }
 }

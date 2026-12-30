@@ -46,5 +46,13 @@
       "installed": "Installé : {{list}}.",
       "unavailable": "Le serveur n’a pas confirmé la disponibilité de la reconnaissance vocale avec audio.cpp."
     }
+  },
+  "tr": {
+    "audioMigration": {
+      "retired": "Önceki motor artık desteklenmiyor. audio.cpp kullanmak için sunucuyu güncelleyin. Model ve dil seçimleriniz değişmedi.",
+      "available": "audio.cpp ile konuşma tanıma şu cihazlarda kullanılabilir: {{list}}.",
+      "installed": "Yüklü: {{list}}.",
+      "unavailable": "Sunucu, konuşma tanıma için kullanılabilir bir audio.cpp arka ucu olduğunu doğrulamadı."
+    }
   }
 }

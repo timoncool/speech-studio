@@ -34,5 +34,11 @@
       "catalogChanged": "Le catalogue a changé. Vérifiez la liste et sélectionnez à nouveau les voix.",
       "catalogPinned": "La dernière version du catalogue est indisponible. La version épinglée s’affiche à la place."
     }
+  },
+  "tr": {
+    "voices": {
+      "catalogChanged": "Katalog değişti. Listeyi gözden geçirip sesleri yeniden seçin.",
+      "catalogPinned": "En güncel kataloğa erişilemiyor. Sabitlenmiş sürümü görüyorsunuz."
+    }
   }
 }

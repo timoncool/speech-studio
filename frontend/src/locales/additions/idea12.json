@@ -136,5 +136,28 @@
       "review": "Vérifier la note proposée",
       "confirm": "Confirmer la note"
     }
+  },
+  "tr": {
+    "idea12": {
+      "title": "Yerel kaynak notları",
+      "name": "Not başlığı",
+      "search": "Not ara",
+      "add": "Not ekle",
+      "rename": "Yeniden adlandır",
+      "remove": "Sil",
+      "bind": "Seçime yeniden bağla",
+      "open": "Kaynağı aç",
+      "select": "Seslendirilmiş tek bir blok veya aynı satırdaki sözcükleri seçin.",
+      "range": "{{id}} · Seçim {{from}}–{{to}}",
+      "phrase": "İfadenin tamamı: {{start}}–{{end}} sn",
+      "words": "Sözcükler: {{start}}–{{end}} sn",
+      "invalid": "Kaynak kullanılamıyor, değişmiş veya eşleşmiyor. Seçimi kontrol edip bağlantıyı elle yeniden kurun.",
+      "storage": "Yerel notlar kullanılamıyor veya değişmiş. Notları yeniden açın ve cihazın depolama alanını kontrol edin.",
+      "unsaved": "Kaydedilemedi. Proje açık kalacak.",
+      "person": "Ben",
+      "assistant": "Asistan",
+      "review": "Önerilen notu gözden geçir",
+      "confirm": "Notu onayla"
+    }
   }
 }

@@ -124,5 +124,26 @@
       "sound_effects": "音效",
       "strings": "弦乐器"
     }
+  },
+  "tr": {
+    "deformer": {
+      "title": "Çalgıları ayır · {{model}}",
+      "missing": "DeFormer: Çalgıları ayırmak için doğrulanmış bir sürüm yok.",
+      "rights": "Yalnızca işleme hakkına sahip olduğunuz kendi kayıtlarınızı kullanın. Ticari amaçla kullanılamaz.",
+      "hint": "12 kanalın her birini özgün kayıtla karşılaştırın. Örtüşme dört saniyelik pencerelere uygulanır.",
+      "overlap": "Örtüşme (saniye)",
+      "drums": "Davul",
+      "bass": "Bas",
+      "vocals": "Vokaller",
+      "piano": "Piyano",
+      "acoustic_guitar": "Akustik gitar",
+      "electric_guitar": "Elektro gitar",
+      "wind": "Üflemeli çalgılar",
+      "pitched_percussion": "Belirli perdeli vurmalı çalgılar",
+      "keys": "Klavye türü çalgılar",
+      "sitar": "Sitar",
+      "sound_effects": "Ses efektleri",
+      "strings": "Yaylı çalgılar"
+    }
   }
 }

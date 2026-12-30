@@ -4,5 +4,10 @@
   "fr": { "meanVC2": { "seedHint": "Définit le bruit initial de cette conversion. Gardez la même valeur pour comparer les aperçus." } },
   "es": { "meanVC2": { "seedHint": "Define el ruido inicial de esta conversión. Usa la misma semilla para comparar las muestras." } },
   "pt": { "meanVC2": { "seedHint": "Define o ruído inicial desta conversão. Use a mesma semente para comparar as prévias." } },
-  "zh": { "meanVC2": { "seedHint": "设置本次转换的初始噪声。使用相同的种子可方便比较试听效果。" } }
+  "zh": { "meanVC2": { "seedHint": "设置本次转换的初始噪声。使用相同的种子可方便比较试听效果。" } },
+  "tr": {
+    "meanVC2": {
+      "seedHint": "Bu dönüştürmede başlangıç gürültüsünü belirler. Önizlemeleri karşılaştırmak için aynı tohum değerini kullanın."
+    }
+  }
 }

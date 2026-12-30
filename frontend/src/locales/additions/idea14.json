@@ -106,5 +106,23 @@
       "failed": "Impossible de lire la réponse. Vérifiez la voix de Live.",
       "stopFailed": "Impossible de confirmer l’arrêt de la lecture."
     }
+  },
+  "tr": {
+    "idea14": {
+      "mode": "Okuma modu",
+      "markdown": "Biçimlendirme işaretleri olmadan yanıt",
+      "literal": "Kelimesi kelimesine",
+      "play": "Dinle",
+      "stop": "Durdur",
+      "checking": "Ses kontrol ediliyor…",
+      "ready": "Yerel: {{engine}}",
+      "unavailable": "Yerel Live sesini ve ses düzeyini kontrol edin.",
+      "starting": "Hazırlanıyor…",
+      "waiting": "Oynatmanın bitmesi bekleniyor…",
+      "stopped": "Durduruldu",
+      "finished": "Oynatma tamamlandı",
+      "failed": "Bu yanıt okunamadı. Live sesini kontrol edin.",
+      "stopFailed": "Oynatmanın durduğu doğrulanamadı."
+    }
   }
 }

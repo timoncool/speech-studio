@@ -112,5 +112,24 @@
       "server": "Servidor configurado",
       "openrouter": "Nuvem da OpenRouter"
     }
+  },
+  "tr": {
+    "transferHelp": {
+      "operation": "Metin asistanı (isteğe bağlı)",
+      "punctuate": "Yalnızca noktalama işaretlerini düzelt",
+      "translate": "Süreye sığacak şekilde çevir",
+      "seconds": "Süre (saniye)",
+      "to": "Alıcı:",
+      "target": "{{seconds}} sn içine sığacak şekilde {{lang}} diline çevir",
+      "accept": "Bu metni kullan",
+      "send": "Alıcıyı onayla ve gönder",
+      "preview": "Metni ve alıcıyı gözden geçir",
+      "failure": "İstek başarısız oldu ({{code}}). Metni yine de elle düzenleyebilirsiniz.",
+      "cancelFailed": "İptal işlemi doğrulanamadı. Geciken yanıtlar dikkate alınmayacak.",
+      "network": "Asistana ulaşılamadı. Metni yine de elle düzenleyebilirsiniz.",
+      "local": "Bu bilgisayarda",
+      "server": "Yapılandırılmış sunucu",
+      "openrouter": "OpenRouter bulutu"
+    }
   }
 }
