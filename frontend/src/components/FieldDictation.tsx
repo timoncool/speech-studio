@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Mic, Square, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { recordPhrase } from "../lib/blockDictation";
+import DictationPreview from "./DictationPreview";
+import { recordPhrase, type DictationDraft } from "../lib/blockDictation";
 import { useEscapeLayer } from "../lib/escape";
 import { byPerson, PERSON_ONLY } from "../lib/person";
 import { textareaSourceRange, textareaText } from "../lib/textareaSource";
@@ -13,6 +14,7 @@ type Props = {
   onChange: (value: string) => void;
   targetKey: string;
   mcpRedactedSample?: boolean;
+  privateProse?: boolean;
   clipFilename?: string;
   lang?: string;
   disabled?: boolean;
@@ -28,14 +30,16 @@ type Session = {
   cancelled: boolean;
 };
 
-function editable(input: HTMLTextAreaElement, { mcpRedactedSample, clipFilename }: Props) {
+function editable(input: HTMLTextAreaElement, { mcpRedactedSample, privateProse, clipFilename }: Props) {
   if (!(input instanceof HTMLTextAreaElement)) return false;
   const ariaLabel = input.getAttribute("aria-label");
   const fieldLabel = clipFilename ? ariaLabel?.replace(clipFilename, "") : ariaLabel;
+  const allowedPrivateProse = privateProse === true && mcpRedactedSample === true &&
+    input.hasAttribute("data-dictation-prose") && input.hasAttribute("data-mcp-secret");
   return input.isConnected && !input.readOnly &&
     !input.disabled && !input.matches(":disabled") &&
     !input.closest("[inert],[data-secret],[aria-disabled=true],[aria-readonly=true]") &&
-    !input.parentElement?.closest("[data-mcp-secret]") &&
+    (!input.parentElement?.closest("[data-mcp-secret]") || allowedPrivateProse) &&
     input.hasAttribute("data-mcp-secret") === !!mcpRedactedSample &&
     ![input.name, input.id, input.autocomplete, input.getAttribute("type"), fieldLabel]
       .some(label => label && /password|passwd|secret|token|api[-_ ]?key|private[-_ ]?key|^key$|парол|ключ/i.test(label));
@@ -54,17 +58,20 @@ export default function FieldDictation(props: Props) {
   const { area, value, targetKey, lang = "auto", disabled } = props;
   const { t } = useTranslation();
   const controls = useRef<HTMLSpanElement>(null);
+  const preview = useRef<HTMLSpanElement>(null);
   const latest = useRef(props);
   const active = useRef<Session | null>(null);
   const composing = useRef<HTMLTextAreaElement | null>(null);
   const caret = useRef<{ input: HTMLTextAreaElement; value: string; offset: number } | null>(null);
   const [phase, setPhase] = useState<Phase | null>(null);
   const [error, setError] = useState("");
+  const [draft, setDraft] = useState<DictationDraft | null>(null);
 
   function cancel() {
     const session = active.current;
     if (!session || session.cancelled) return;
     session.cancelled = true;
+    setDraft(null);
     session.stop("cancel");
   }
   useEscapeLayer(cancel, !!phase, false);
@@ -102,11 +109,11 @@ export default function FieldDictation(props: Props) {
     const { input } = session;
     const check = () => { if (!matches(session, latest.current)) cancel(); };
     const outside = (event: Event) => {
-      if (event.target !== input && event.target instanceof Node && !controls.current?.contains(event.target)) cancel();
+      if (event.target !== input && event.target instanceof Node && !controls.current?.contains(event.target) && !preview.current?.contains(event.target)) cancel();
     };
     const observer = new MutationObserver(check);
     observer.observe(document.body, { subtree: true, childList: true, attributes: true,
-      attributeFilter: ["disabled", "readonly", "inert", "data-mcp-secret", "aria-disabled", "aria-readonly"] });
+      attributeFilter: ["disabled", "readonly", "inert", "data-mcp-secret", "data-dictation-prose", "aria-disabled", "aria-readonly"] });
     input.addEventListener("input", cancel);
     input.addEventListener("select", check);
     input.addEventListener("selectionchange", check);
@@ -147,6 +154,7 @@ export default function FieldDictation(props: Props) {
     }
 
     setError("");
+    setDraft(null);
     setPhase("starting");
     const session: Session = {
       input, key: targetKey, value, start, end, cancelled: false,
@@ -157,11 +165,13 @@ export default function FieldDictation(props: Props) {
         cancelled: () => {
           if (active.current !== session) return;
           active.current = null;
+          setDraft(null);
           setPhase(null);
         },
         failed: cause => {
           if (active.current !== session) return;
           active.current = null;
+          setDraft(null);
           setPhase(null);
           const code = errorText(cause);
           switch (code) {
@@ -173,8 +183,13 @@ export default function FieldDictation(props: Props) {
           }
         },
         answer: answer => {
-          if (!answer.final || active.current !== session) return;
+          if (active.current !== session || session.cancelled) return;
+          if (!answer.final) {
+            if (matches(session, latest.current)) setDraft({ ...answer, final: false });
+            return;
+          }
           active.current = null;
+          setDraft(null);
           setPhase(null);
           if (!matches(session, latest.current)) return;
           const phrase = textareaText(answer.text);
@@ -208,7 +223,7 @@ export default function FieldDictation(props: Props) {
 
   const label = phase ? t("fieldDictation.finish") : t("fieldDictation.start");
   const button = "inline-flex items-center justify-center rounded-md p-2 hover:bg-[var(--color-surface-2)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] disabled:opacity-40";
-  return <span ref={controls} className="inline-flex flex-wrap items-center gap-1 text-xs"
+  return <span ref={controls} {...(props.privateProse ? { "data-mcp-secret": "" } : {})} className="relative inline-flex flex-wrap items-center gap-1 text-xs"
     onKeyDown={event => event.stopPropagation()} onMouseDown={event => event.preventDefault()}
     onClick={event => event.stopPropagation()}>
     <button type="button" {...PERSON_ONLY} aria-label={label} title={label} aria-pressed={!!phase}
@@ -222,6 +237,7 @@ export default function FieldDictation(props: Props) {
       <button type="button" className={button} title={t("idea15.cancel")} aria-label={t("idea15.cancel")}
         disabled={phase === "cancelling"} onClick={cancel}><X size={16} /></button>
     </>}
+    {draft && draft.text && <DictationPreview draft={draft} anchor={controls} popup={preview} />}
     {error && <span role="alert" className="wrap-anywhere text-[var(--color-warn)]">{error}</span>}
   </span>;
 }

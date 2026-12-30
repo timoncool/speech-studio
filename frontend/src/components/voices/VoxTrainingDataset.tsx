@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, Pause, Play } from "lucide-react";
 import { named } from "../../lib/a11y";
+import FieldDictation from "../FieldDictation";
 import { ApiError } from "../../lib/api";
 import { readClip, writeDataset, type ClipEdit, type DatasetClip, type VoxDataset } from "../../lib/voxTraining";
 import type { VoxTrainingBatch } from "../../lib/voxTrainingClips";
@@ -55,6 +56,8 @@ export default function VoxTrainingDataset({ saved, disabled, stale, latest, acc
   const [rows, setRows] = useState<DatasetClip[]>(saved ? saved.clips : []);
   const [consent, setConsent] = useState(saved?.consent === true);
   const [playing, setPlaying] = useState("");
+  const [activeClip, setActiveClip] = useState<string | null>(null);
+  const textArea = useRef<HTMLTextAreaElement>(null);
   const [access, setAccess] = useState({ disabled, latest, stale, accessError });
   if (access.disabled !== disabled || access.latest !== latest || access.stale !== stale || access.accessError !== accessError) {
     setAccess({ disabled, latest, stale, accessError });
@@ -178,8 +181,12 @@ export default function VoxTrainingDataset({ saved, disabled, stale, latest, acc
             const known = warnings.find(w => w === code);
             return <p key={code} className="text-[var(--color-warn)]">{known ? t(`voxdata.${known}`) : code}</p>;
           })}
-          <textarea className={field + " w-full"} aria-label={t("voxclips.text", { name })} value={row.text}
+          <textarea ref={activeClip === name ? textArea : undefined} className={field + " w-full"} aria-label={t("voxclips.text", { name })} value={row.text}
+            onFocus={() => setActiveClip(name)}
             onChange={event => patch({ text: event.target.value })} />
+          {activeClip === name && <FieldDictation area={textArea} value={row.text}
+            onChange={text => patch({ text })} targetKey={JSON.stringify([saved.dataset_id, saved.revision, name])}
+            clipFilename={name} disabled={locked} />}
           {invalid(row.text) && <p role="alert">{row.text.trim() ? t("voxclips.invalidText") : t("voxclips.missing")}</p>}
           <div className="flex flex-wrap gap-2">
             <label>{t("voxdata.group")} <select className={field} value={row.split}

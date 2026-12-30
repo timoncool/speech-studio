@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ProfileModule, ProfileProps } from "../../lib/modelRoutes";
+import FieldDictation from "../FieldDictation";
 import Hint from "../Hint";
 
 type VocabularyProps = ProfileProps & {
@@ -58,6 +59,9 @@ export const { identity, Renderer }: ProfileModule = {
         aria-invalid={invalid || rejected} aria-describedby={invalid || rejected ? id + "-error" : undefined}
         className="block w-full resize-y rounded-md border border-border bg-surface-2 p-2 text-text focus-visible:outline-accent"
         onChange={event => { setEdit({ key, draft: event.currentTarget.value, rejected: false }); }} />
+      <FieldDictation area={area} value={draft}
+        onChange={value => setEdit({ key, draft: value, rejected: false })}
+        targetKey={JSON.stringify([key, "vocabulary"])} disabled={!allowed} />
       {(invalid || rejected) && <p id={id + "-error"} role="alert" className="text-warn">
         {invalid ? t("tcppVocabulary.invalid") : t("speech.engineUnavailable")}
       </p>}

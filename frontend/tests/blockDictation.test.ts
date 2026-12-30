@@ -457,7 +457,7 @@ it.each(["error", "empty", "empty first"])("retains an outstanding draft on blur
     ? new Response(JSON.stringify({ error: "dictation_asr" }), { status: 503 })
     : reply({ text: "", final: true })));
   if (outcome === "empty first") await deliver();
-  expect(ui.result().value).toBe("only words");
+  expect(ui.result().value).toBe(outcome === "empty first" ? "" : "only words");
   await ui.tick();
   expect(ui.network).toHaveBeenCalledTimes(outcome === "error" ? 4 : 3);
   expect(ui.edit).not.toHaveBeenCalled();
@@ -836,4 +836,32 @@ it("cancels a pending start once on project change without transferring the prop
   await act(async () => late.resolve(reply({ session: "late" })));
   expect(ui.calls).toEqual([{ op: "cancel", session: "late" }]);
   expect(ui.container.querySelector("dialog")).toBeNull();
+});
+
+it("displays server segments while recording, revises the tail, then lets the person edit and apply once", async () => {
+  const ui = await editor();
+  ui.network.mockResolvedValueOnce(reply({ session: "token", stream: true }))
+    .mockResolvedValueOnce(reply({ text: "грало радість", committed: "грало ", open: "раді", tail: "сть", final: false }))
+    .mockResolvedValueOnce(reply({ text: "грало радіо", committed: "грало ", open: "радіо", tail: "", final: false }))
+    .mockResolvedValueOnce(reply({ text: "грало радіо", final: true }));
+  await ui.begin();
+  await act(async () => { await vi.advanceTimersByTimeAsync(180); });
+  let preview = document.querySelector<HTMLElement>('[aria-label="dictationPreview.label"]')!;
+  expect(preview.textContent).toBe("грало радість");
+  expect(preview.children[1].textContent).toBe("раді");
+  expect(preview.children[2].textContent).toBe("сть");
+  expect(ui.writer.chapters[0].blocks[0].text).toBe(ui.original.text);
+  await act(async () => { await vi.advanceTimersByTimeAsync(180); });
+  preview = document.querySelector<HTMLElement>('[aria-label="dictationPreview.label"]')!;
+  expect(preview.textContent).toBe("грало радіо");
+  await ui.click("finish");
+  expect(document.querySelector('[aria-label="dictationPreview.label"]')).toBeNull();
+  expect(ui.result().readOnly).toBe(false);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(ui.result(), "грало радіо!");
+    ui.result().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await ui.click("apply");
+  expect(ui.edit).toHaveBeenCalledTimes(1);
+  expect(ui.writer.chapters[0].blocks[0].text).toContain("грало радіо!");
 });

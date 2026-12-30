@@ -9,6 +9,7 @@ import { followJob } from "../../lib/followJob";
 import { stopPreview } from "../../lib/voicePreview";
 import { errorText, voiceLabel } from "../../lib/voices";
 import { useStore } from "../../store";
+import FieldDictation from "../FieldDictation";
 import EngineTable from "../shell/EngineTable";
 
 type Analysis = ReferencePieces & { jobId: string };
@@ -51,6 +52,7 @@ function Guide({ draft, update, close }: { draft: Draft; update: (draft: Draft) 
   const engine = engines?.find(item => item.id === current || item.name === current);
   const dialog = useRef<HTMLDivElement>(null);
   const audio = useRef<HTMLAudioElement>(null);
+  const transcriptArea = useRef<HTMLTextAreaElement>(null);
   const request = useRef<AbortController | null>(null);
   const activeJob = useRef<string | null>(null);
   const saving = useRef(false);
@@ -251,12 +253,17 @@ function Guide({ draft, update, close }: { draft: Draft; update: (draft: Draft) 
               update({ ...draft, clip: { analysis, index }, text: candidate.text });
               setReview(false);
             }}>{t("voices.usePiece")} · {candidate.text}</button>)}
-          <label className="block">{t("voices.transcript")}
-            <textarea className={control + " block w-full"} value={text} onChange={event => {
+          <div className="space-y-1"><label className="block" htmlFor="clone-transcript">{t("voices.transcript")}</label>
+            <textarea ref={transcriptArea} id="clone-transcript" className={control + " block w-full"} value={text} onChange={event => {
               setReview(false);
               update({ ...draft, text: event.target.value });
             }} />
-          </label>
+            <FieldDictation area={transcriptArea} value={text} onChange={value => {
+              setReview(false);
+              update({ ...draft, text: value });
+            }} targetKey={JSON.stringify([voice?.name, voice?.revision, voice?.audio_revision,
+              file?.name, file?.size, file?.lastModified, created?.name, created?.revision])} disabled={busy} />
+          </div>
           <label className="block">{t("cloneGuide.name")} <input className={control} disabled={!!created} value={name}
             onChange={event => update({ ...draft, name: event.target.value })} /></label>
           <label className="block"><input type="checkbox" checked={review} onChange={event => setReview(event.target.checked)} /> {t("cloneGuide.review")}</label>

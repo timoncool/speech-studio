@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ActingEditor } from "../../lib/performance/editor";
 import { checkReply, selectReading, unresolved, validatePlan, type Commit, type Draft, type ReadingSession, type ReadingTarget } from "../../lib/performance/readingEditor";
 import { insertReadingRange, readingSelection } from "../../lib/performance/readingRanges";
 import { editTextareaSource, textareaText } from "../../lib/textareaSource";
+import FieldDictation from "../FieldDictation";
 
 type Preview = { draft: Draft; reply: Awaited<ReturnType<typeof checkReply>> };
 const button = "rounded-md border border-[var(--color-border)] px-2 py-1 disabled:opacity-40 hover:border-[var(--color-accent)]";
@@ -15,6 +16,7 @@ export default function ReadingEditor({ bid, source, context, session, target, b
   blocked: boolean; visible: boolean; saving: boolean; setSaving: (saving: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const selectedId = useId();
   const [base] = useState(() => structuredClone(target!));
   const [text, setText] = useState(base.text);
   const [plan, setPlan] = useState(base.plan);
@@ -119,8 +121,9 @@ export default function ReadingEditor({ bid, source, context, session, target, b
       <textarea ref={original} readOnly className={field} value={textareaText(source)}
         onSelect={e => { selectedArea.current = e.currentTarget; }} />
     </label>
-    <label className="block">{t("readingMode.selected")}
+    <div className="space-y-1"><label className="block" htmlFor={selectedId}>{t("readingMode.selected")}</label>
       <textarea ref={area} className={field} rows={4} value={textareaText(text)} readOnly={!!plan.segments.length}
+        id={selectedId}
         onSelect={e => { selectedArea.current = e.currentTarget; }}
         onChange={e => {
           reset();
@@ -128,7 +131,14 @@ export default function ReadingEditor({ bid, source, context, session, target, b
           setConfirmed(false);
           setText(editTextareaSource(text, e.target.value, e.target.selectionStart));
         }} />
-    </label>
+      <FieldDictation area={area} value={text} onChange={value => {
+        reset();
+        setApproved(false);
+        setConfirmed(false);
+        setText(value);
+      }} targetKey={JSON.stringify([key, target, session?.recipe])}
+        lang={plan.speechLang.effective} disabled={busy || saving || !!plan.segments.length} />
+    </div>
     {(["sourceLang", "textLang", "speechLang"] as const).map(name => unresolved(base.plan[name]) &&
       <label key={name} className="block">{t(`readingMode.${name}`)}
         <select className={field} value={unresolved(plan[name]) ? "" : plan[name].effective}

@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { byPerson, PERSON_ONLY } from "../../lib/person";
+import FieldDictation from "../FieldDictation";
 import { checkedReview, excerpt, recheckBody, type LineDriver, type Review } from "../../lib/performance/lineEditor";
 import type { ConfirmedLine } from "../../lib/performance/transport";
 import PrivateLineAudition from "./PrivateLineAudition";
@@ -28,6 +29,8 @@ function LineSession({ driver, lang }: { driver: LineDriver; lang: string }) {
   const [busy, setBusy] = useState(false);
   const [consent, setConsent] = useState(false);
   const timeout = useRef<number | undefined>(undefined);
+  const draftArea = useRef<HTMLTextAreaElement>(null);
+  const draftId = useId();
   const player = useRef<HTMLAudioElement>(null);
   const url = useRef<string | undefined>(undefined);
   const sequence = useRef(0);
@@ -155,10 +158,14 @@ function LineSession({ driver, lang }: { driver: LineDriver; lang: string }) {
         onChange={event => { if (byPerson(event)) { clear(); setLanguage(event.target.checked); } }} /> {t("lineReview.language", { lang })}</label>
       {review && <>
         <p className="whitespace-pre-wrap">{t("lineReview.heard", { text: review.transcript })}</p>
-        {review.canEditTranscript && <label className="block">{t("lineReview.format")}
-          <textarea className="block w-full border rounded p-1" data-line="draft" value={draft}
+        {review.canEditTranscript && <div className="space-y-1"><label className="block" htmlFor={draftId}>{t("lineReview.format")}</label>
+          <textarea ref={draftArea} id={draftId} className="block w-full border rounded p-1" data-line="draft"
+            data-mcp-secret="" data-dictation-prose="" value={draft}
             onChange={event => { clear(); setDraft(event.target.value); }} />
-        </label>}
+          <FieldDictation area={draftArea} value={draft} onChange={value => { clear(); setDraft(value); }}
+            targetKey={JSON.stringify([driver.key, driver.text, sample.sample_id, sample.rev, review.review_id])}
+            mcpRedactedSample privateProse lang={lang} disabled={busy || !review.canEditTranscript} />
+        </div>}
         <div className="flex flex-wrap gap-2">
           {review.groups.map((item, index) => <button type="button" key={index} className={button + " aria-pressed:border-[var(--color-accent)]"}
             data-line="group" aria-pressed={selected === index} disabled={!!changed}

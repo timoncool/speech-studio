@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Dictation now previews evolving words without rewriting your text. Added microphone controls to transcript review, alternate readings, ASR vocabulary, voice cloning, Vox training comparisons and the focused dataset caption.
+
 - Connect Speech’s existing TinyASR file and Live profiles to API 10. Decode timed words, separate delayed commits at voice gates, and finish the stream only once. For missing dictation packages return matching language choices without silently starting downloads. These routes still require a verified CPU package.
 
 - Use the selected BS-Roformer CLI and matching CUDA runtime for the whole separation job, including every window of a long recording. Keep the legacy installation when no package is selected.

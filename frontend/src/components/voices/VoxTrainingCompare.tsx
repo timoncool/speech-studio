@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { I18nextProvider, useTranslation } from "react-i18next";
 import { createInstance } from "i18next";
 import { api, ApiError } from "../../lib/api";
+import FieldDictation from "../FieldDictation";
 import { readDataset, type VoxDataset, type VoxStatus } from "../../lib/voxTraining";
 import { compatible, sameSet, type Adapter, type Run } from "../../lib/voxTrainingRuns";
 import {
@@ -200,6 +201,7 @@ function Form({ choice, status, disabled, start }: {
   const [dataset, setDataset] = useState<VoxDataset>();
   const [error, setError] = useState<string>();
   const [text, setText] = useState("");
+  const textArea = useRef<HTMLTextAreaElement>(null);
   const [seed, setSeed] = useState("0");
   const [device, setDevice] = useState("");
   const [reference, setReference] = useState("");
@@ -224,9 +226,11 @@ function Form({ choice, status, disabled, start }: {
     {!current && <p role="alert">{t("voxdata.stale")}</p>}
     {dataset && !dataset.consent && <p role="alert">{t("voxdata.revoked")}</p>}
     {!devices.length && <p role="alert">{t("voxsetup.device")}</p>}
-    <label className="block">{t("voxcompare.text")}
-      <textarea className={field} value={text} onChange={e => setText(e.target.value)} />
-    </label>
+    <div className="space-y-1"><label className="block" htmlFor="voxcompare-text">{t("voxcompare.text")}</label>
+      <textarea ref={textArea} id="voxcompare-text" className={field} value={text} onChange={e => setText(e.target.value)} />
+      <FieldDictation area={textArea} value={text} onChange={setText}
+        targetKey={JSON.stringify([id, run.dataset_id, run.revision, run.profile_id])} disabled={disabled} />
+    </div>
     <label className="block">{t("voxrun.seed")}
       <input className={field} inputMode="numeric" value={seed} onChange={e => setSeed(e.target.value)} />
     </label>

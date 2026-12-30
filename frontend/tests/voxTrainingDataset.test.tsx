@@ -130,6 +130,18 @@ it("catalog", async () => {
   expect(posts()).toHaveLength(0);
 });
 
+it("mounts one dataset-row dictation control only for the focused editable row", async () => {
+  const { container } = await enter();
+  await click(button("A · version 1"));
+  expect(container.querySelectorAll("span.relative.inline-flex button")).toHaveLength(0);
+  const [first, second] = container.querySelectorAll<HTMLTextAreaElement>("li textarea");
+  await act(async () => first.focus());
+  expect(container.querySelectorAll("span.relative.inline-flex button")).toHaveLength(1);
+  await act(async () => second.focus());
+  expect(container.querySelectorAll("span.relative.inline-flex button")).toHaveLength(1);
+  expect(container.querySelector("span.relative.inline-flex button")?.closest("li")).toBe(second.closest("li"));
+});
+
 it("multipart", async () => {
   sets = [];
   const { unmount } = await enter();

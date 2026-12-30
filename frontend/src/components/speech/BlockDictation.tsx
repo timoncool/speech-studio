@@ -1,7 +1,8 @@
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Mic } from "lucide-react";
-import { captureSelection, DictationTarget, matchesTarget, recordPhrase, replaceSelection, sameSelection, type Target } from "../../lib/blockDictation";
+import DictationPreview from "../DictationPreview";
+import { captureSelection, DictationTarget, matchesTarget, recordPhrase, replaceSelection, sameSelection, type DictationDraft, type Target } from "../../lib/blockDictation";
 import { byPerson, PERSON_ONLY } from "../../lib/person";
 import { useEscapeLayer } from "../../lib/escape";
 import { textareaText } from "../../lib/textareaSource";
@@ -67,6 +68,7 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
   const [names, setNames] = useState("");
   const [phase, setPhase] = useState<Phase>("setup");
   const [phrase, setPhrase] = useState("");
+  const [draft, setDraft] = useState<DictationDraft | null>(null);
   const [error, setError] = useState("");
   const [interrupted, setInterrupted] = useState(false);
   const [dialogActive, setDialogActive] = useState(true);
@@ -340,10 +342,12 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
     </>}
     <p role="status">{t(`idea15.${phase}`)}</p>
     {phase !== "setup" && <textarea ref={result} data-mcp-secret="" aria-label={t("idea15.review")} className={field} rows={3}
+      style={phase === "recording" && draft?.text ? { display: "none" } : undefined}
       readOnly={running || phase === "cancelling" || applying} value={phrase} onChange={event => {
         edited.current = true;
         setPhrase(event.target.value);
       }} />}
+    {phase === "recording" && draft && draft.text && <DictationPreview draft={draft} />}
     {manual && <p role="alert" className="text-[var(--color-warn)]">{t("idea15.changed")}</p>}
     {error && <p role="alert" className="wrap-anywhere text-[var(--color-warn)]">{error}</p>}
     <div className="flex flex-wrap gap-2">
@@ -354,13 +358,20 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
           stop.current = recordPhrase(lang, names.split(",").map(name => name.trim()).filter(Boolean), {
             recording: () => setPhase("recording"),
             finishing: () => setPhase("finishing"),
-            cancelling: () => setPhase("cancelling"),
-            cancelled: () => setPhase("cancelled"),
+            cancelling: () => { setDraft(null); setPhase("cancelling"); },
+            cancelled: () => { setDraft(null); setPhase("cancelled"); },
             answer: answer => {
-              if (!edited.current && answer.text.trim()) setPhrase(answer.text);
-              if (answer.final) setPhase(answer.text.trim() ? "review" : "failed");
+              if (!answer.final) {
+                setDraft({ ...answer, final: false });
+                if (!edited.current) setPhrase(answer.text);
+              } else {
+                setDraft(null);
+                if (!edited.current && answer.text.trim()) setPhrase(answer.text);
+                setPhase(answer.text.trim() ? "review" : "failed");
+              }
             },
             failed: cause => {
+              setDraft(null);
               const code = errorText(cause);
               switch (code) {
                 case "invalid_dictation": case "dictation_asr": case "dictation_session":

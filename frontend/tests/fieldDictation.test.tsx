@@ -17,7 +17,7 @@ const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body)
   status, headers: { "Content-Type": "application/json" },
 });
 
-async function field(attrs: TextareaHTMLAttributes<HTMLTextAreaElement> = {}) {
+async function field(attrs: TextareaHTMLAttributes<HTMLTextAreaElement> = {}, options: { privateProse?: boolean; mcpRedactedSample?: boolean } = {}) {
   vi.useFakeTimers();
   const area = createRef<HTMLTextAreaElement>();
   const change = vi.fn();
@@ -42,7 +42,7 @@ async function field(attrs: TextareaHTMLAttributes<HTMLTextAreaElement> = {}) {
     return <form onSubmit={event => { event.preventDefault(); submit(); }}
       onKeyDown={event => { if (event.key === "Enter") submit(); }}>
       <textarea {...attrs} ref={area} value={value.replace(/\r\n/g, "\n")} onChange={event => onChange(event.target.value)} />
-      <FieldDictation area={area} value={value} onChange={onChange} targetKey={id} lang="ru" disabled={disabled} />
+      <FieldDictation area={area} value={value} onChange={onChange} targetKey={id} lang="ru" disabled={disabled} {...options} />
       <input />
     </form>;
   }
@@ -166,3 +166,127 @@ for (const stage of ["start", "finish"]) {
       expect(ui.change).not.toHaveBeenCalled();
     });
 }
+
+it("shows and revises streamed speech without editing the field, and inserts only the final answer", async () => {
+  const ui = await field(); ui.trust();
+  vi.spyOn(document, "queryCommandSupported").mockReturnValue(false);
+  ui.network.mockResolvedValueOnce(reply({ session: "token", stream: true }))
+    .mockResolvedValueOnce(reply({ text: "грало радість", committed: "грало ", open: "раді", tail: "сть", final: false }))
+    .mockResolvedValueOnce(reply({ text: "грало радіо", committed: "грало ", open: "радіо", tail: "", final: false }))
+    .mockResolvedValueOnce(reply({ text: "", committed: "", open: "", tail: "", final: false }))
+    .mockResolvedValueOnce(reply({ text: "грало радіо", final: true }));
+  const original = ui.input.value;
+  await ui.click();
+  await act(async () => { await vi.advanceTimersByTimeAsync(179); });
+  expect(ui.network.mock.calls.map(([, init]) => JSON.parse(String(init.body)).op)).toEqual(["start"]);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  let preview = document.querySelector<HTMLElement>('[role="region"][aria-label="dictationPreview.label"]')!;
+  expect(preview.textContent).toBe("грало радість");
+  expect(preview.getAttribute("aria-live")).toBe("off");
+  expect(preview.hasAttribute("data-mcp-secret")).toBe(true);
+  expect(preview.children[1].textContent).toBe("раді");
+  expect(preview.children[2].textContent).toBe("сть");
+  expect(ui.input.value).toBe(original);
+  expect(ui.change).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(180); });
+  preview = document.querySelector<HTMLElement>('[role="region"][aria-label="dictationPreview.label"]')!;
+  expect(preview.textContent).toBe("грало радіо");
+  await act(async () => { await vi.advanceTimersByTimeAsync(180); });
+  expect(document.querySelector('[aria-label="dictationPreview.label"]')).toBeNull();
+  await ui.click();
+  expect(ui.change).toHaveBeenCalledExactlyOnceWith("A\r\n😀грало радіо!");
+  expect(document.querySelector('[aria-label="dictationPreview.label"]')).toBeNull();
+});
+
+it("does not overlap streamed drafts and discards an outstanding draft after final", async () => {
+  const ui = await field(); ui.trust();
+  vi.spyOn(document, "queryCommandSupported").mockReturnValue(false);
+  let resolve!: (response: Response) => void;
+  ui.network.mockResolvedValueOnce(reply({ session: "token", stream: true }))
+    .mockReturnValueOnce(new Promise(done => { resolve = done; }))
+    .mockResolvedValueOnce(reply({ text: "final words", final: true }));
+  await ui.click();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1800); });
+  expect(ui.network.mock.calls.map(([, init]) => JSON.parse(String(init.body)).op)).toEqual(["start", "draft"]);
+  await ui.click();
+  expect(ui.change).toHaveBeenCalledTimes(1);
+  await act(async () => resolve(reply({ text: "late", final: false })));
+  expect(ui.change).toHaveBeenCalledTimes(1);
+  expect(document.querySelector('[aria-label="dictationPreview.label"]')).toBeNull();
+});
+
+it("cancels the live preview once when the selection moves and never writes a late draft", async () => {
+  const ui = await field(); ui.trust();
+  let resolve!: (response: Response) => void;
+  ui.network.mockResolvedValueOnce(reply({ session: "token", stream: true }))
+    .mockReturnValueOnce(new Promise(done => { resolve = done; }))
+    .mockResolvedValueOnce(reply({ ok: true }));
+  await ui.click();
+  await act(async () => { await vi.advanceTimersByTimeAsync(180); });
+  await act(async () => { ui.input.setSelectionRange(0, 0); ui.input.dispatchEvent(new Event("selectionchange")); });
+  await act(async () => resolve(reply({ text: "late", final: false })));
+  expect(ui.network.mock.calls.map(([, init]) => JSON.parse(String(init.body)).op).filter(op => op === "cancel")).toHaveLength(1);
+  expect(ui.change).not.toHaveBeenCalled();
+  expect(document.querySelector('[aria-label="dictationPreview.label"]')).toBeNull();
+});
+
+it("clears an already visible preview on target switch and keeps the original field unchanged", async () => {
+  const ui = await field(); ui.trust();
+  ui.network.mockResolvedValueOnce(reply({ session: "token", stream: true }))
+    .mockResolvedValueOnce(reply({ text: "temporary", final: false }))
+    .mockResolvedValueOnce(reply({ ok: true }));
+  const original = ui.input.value;
+  await ui.click();
+  await act(async () => { await vi.advanceTimersByTimeAsync(180); });
+  expect(document.querySelector('[aria-label="dictationPreview.label"]')?.textContent).toBe("temporary");
+  await ui.switchTo("b");
+  expect(document.querySelector('[aria-label="dictationPreview.label"]')).toBeNull();
+  expect(ui.input.value).toBe(original);
+  expect(ui.change).not.toHaveBeenCalled();
+  expect(ui.network.mock.calls.map(([, init]) => JSON.parse(String(init.body)).op).filter(op => op === "cancel")).toHaveLength(1);
+});
+
+it("allows explicitly marked private prose inside a secret section while hiding controls and preview", async () => {
+  const ui = await field({}, { privateProse: true, mcpRedactedSample: true }); ui.trust();
+  ui.input.setAttribute("data-mcp-secret", "");
+  ui.input.setAttribute("data-dictation-prose", "");
+  ui.input.parentElement!.setAttribute("data-mcp-secret", "");
+  ui.network.mockResolvedValueOnce(reply({ session: "token", stream: true }))
+    .mockResolvedValueOnce(reply({ text: "private speech", final: false }))
+    .mockResolvedValueOnce(reply({ ok: true }));
+  expect(ui.mic.closest('[data-mcp-secret]')).not.toBeNull();
+  await ui.click();
+  await act(async () => { await vi.advanceTimersByTimeAsync(180); });
+  const preview = document.querySelector<HTMLElement>('[aria-label="dictationPreview.label"]')!;
+  expect(preview.textContent).toBe("private speech");
+  expect(preview.hasAttribute("data-mcp-secret")).toBe(true);
+  expect(ui.change).not.toHaveBeenCalled();
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+  expect(document.querySelector('[aria-label="dictationPreview.label"]')).toBeNull();
+  expect(ui.network.mock.calls.map(([, init]) => JSON.parse(String(init.body)).op)).toEqual(["start", "draft", "cancel"]);
+});
+
+it.each([
+  { privateProse: false, mcpRedactedSample: true, own: true, prose: true },
+  { privateProse: true, mcpRedactedSample: false, own: true, prose: true },
+  { privateProse: true, mcpRedactedSample: true, own: false, prose: true },
+  { privateProse: true, mcpRedactedSample: true, own: true, prose: false },
+  { privateProse: true, mcpRedactedSample: true, own: true, prose: true, password: true },
+])("rejects incomplete or password-like private prose markers %j", async options => {
+  const ui = await field(options.password ? { name: "apiKey" } : {}, options); ui.trust();
+  ui.input.parentElement!.setAttribute("data-mcp-secret", "");
+  if (options.own) ui.input.setAttribute("data-mcp-secret", "");
+  if (options.prose) ui.input.setAttribute("data-dictation-prose", "");
+  await ui.click();
+  expect(ui.network).not.toHaveBeenCalled();
+});
+
+it("cancels if the private prose marker is revoked during recording", async () => {
+  const ui = await field({}, { privateProse: true, mcpRedactedSample: true }); ui.trust();
+  ui.input.setAttribute("data-mcp-secret", ""); ui.input.setAttribute("data-dictation-prose", "");
+  ui.input.parentElement!.setAttribute("data-mcp-secret", "");
+  await ui.click();
+  await act(async () => { ui.input.removeAttribute("data-dictation-prose"); await Promise.resolve(); });
+  expect(ui.network.mock.calls.map(([, init]) => JSON.parse(String(init.body)).op)).toEqual(["start", "cancel"]);
+  expect(ui.change).not.toHaveBeenCalled();
+});

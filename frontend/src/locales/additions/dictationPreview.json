@@ -1,0 +1,37 @@
+{
+  "en": {
+    "dictationPreview": {
+      "label": "Live speech preview. Underlined text may be revised; italic text is preliminary."
+    }
+  },
+  "ru": {
+    "dictationPreview": {
+      "label": "Диктовка. Подчёркнутые слова уточняются, курсивом показан предварительный вариант."
+    }
+  },
+  "fr": {
+    "dictationPreview": {
+      "label": "Aperçu vocal. Le texte souligné peut être corrigé ; le texte en italique est provisoire."
+    }
+  },
+  "es": {
+    "dictationPreview": {
+      "label": "Vista previa de voz. El texto subrayado puede cambiar; la cursiva es provisional."
+    }
+  },
+  "pt": {
+    "dictationPreview": {
+      "label": "Prévia da fala. O texto sublinhado pode mudar; o itálico é preliminar."
+    }
+  },
+  "tr": {
+    "dictationPreview": {
+      "label": "Konuşma önizlemesi. Altı çizili metin değişebilir; italik metin geçicidir."
+    }
+  },
+  "zh": {
+    "dictationPreview": {
+      "label": "语音预览。带下划线的文字可能会修改，斜体文字为初步结果。"
+    }
+  }
+}

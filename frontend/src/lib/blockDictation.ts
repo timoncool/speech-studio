@@ -40,14 +40,15 @@ export function replaceSelection(target: Target, phrase: string) {
 }
 
 const path = "/record/dictation";
-type Answer = { text: string; final: boolean };
+export type DictationAnswer = { text: string; final: boolean; committed?: string; open?: string; tail?: string };
+export type DictationDraft = DictationAnswer & { final: false };
 
 export function recordPhrase(lang: string, names: string[], update: {
   recording: () => void;
   finishing: () => void;
   cancelling: () => void;
   cancelled: () => void;
-  answer: (answer: Answer) => void;
+  answer: (answer: DictationAnswer) => void;
   failed: (error: unknown) => void;
 }) {
   let session: string | undefined;
@@ -58,7 +59,7 @@ export function recordPhrase(lang: string, names: string[], update: {
   let cancelTimedOut = false;
   let finished = false;
   let cleanup: { cause: unknown } | undefined;
-  let hasFinalText = false;
+  let interval = 1500;
   let timer: number;
   let limit: number;
 
@@ -82,11 +83,10 @@ export function recordPhrase(lang: string, names: string[], update: {
         if (cleanup) update.failed(cleanup.cause);
         else update.cancelled();
       } else {
-        const answer = await coded<Answer>(response);
+        const answer = await coded<DictationAnswer>(response);
         if (finishing.signal.aborted) return;
         if (answer.final !== true || typeof answer.text !== "string") throw new Error("invalid_dictation");
         finished = true;
-        hasFinalText = !!answer.text.trim();
         update.answer(answer);
       }
     } catch (error) {
@@ -128,15 +128,20 @@ export function recordPhrase(lang: string, names: string[], update: {
     const started = performance.now();
     timer = window.setTimeout(() => stop("finish"), 12000);
     try {
-      const answer = await postCoded<Answer>(path, { op: "draft", session });
-      if (hasFinalText || (terminal === "cancel" && !cleanup)) return;
+      const answer = await postCoded<DictationAnswer>(path, { op: "draft", session });
+      if (finished || terminal === "cancel") return;
       if (answer.final !== false || typeof answer.text !== "string") throw new Error("invalid_dictation");
-      if (answer.text.trim()) update.answer(answer);
+      const segments = [answer.committed, answer.open, answer.tail];
+      if (segments.some(part => part !== undefined && typeof part !== "string") ||
+          (segments.some(part => part !== undefined) && segments.map(part => part ?? "").join("") !== answer.text)) {
+        throw new Error("invalid_dictation");
+      }
+      update.answer(answer);
       if (!terminal) {
         window.clearTimeout(timer);
         const elapsed = performance.now() - started;
         if (elapsed >= 12000) stop("finish");
-        else timer = window.setTimeout(draft, Math.max(0, 1500 - elapsed));
+        else timer = window.setTimeout(draft, Math.max(0, interval - elapsed));
       }
     } catch (error) {
       if (terminal) return;
@@ -145,12 +150,18 @@ export function recordPhrase(lang: string, names: string[], update: {
     }
   }
 
-  void postCoded<{ session: string }>(path, { op: "start", lang, names }).then(result => {
+  void postCoded<{ session: string; stream?: boolean }>(path, { op: "start", lang, names }).then(result => {
     if (!result.session || typeof result.session !== "string") throw new Error("invalid_dictation");
     session = result.session;
     if (terminal) return close(terminal, session);
+    if (result.stream !== undefined && typeof result.stream !== "boolean") {
+      cleanup = { cause: new Error("invalid_dictation") };
+      stop("cancel");
+      return;
+    }
+    interval = result.stream ? 180 : 1500;
     update.recording();
-    timer = window.setTimeout(draft, 1500);
+    timer = window.setTimeout(draft, interval);
     // Leave time for the final snapshot before the server's 90-second lease ends.
     limit = window.setTimeout(() => stop("finish"), 85000);
   }).catch(error => {
