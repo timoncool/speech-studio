@@ -3,10 +3,16 @@ import { useTranslation } from "react-i18next";
 import { byPerson, PERSON_ONLY } from "../../lib/person";
 import { checkedReview, excerpt, recheckBody, type LineDriver, type Review } from "../../lib/performance/lineEditor";
 import type { ConfirmedLine } from "../../lib/performance/transport";
+import PrivateLineAudition from "./PrivateLineAudition";
+import VoiceConversionUnavailable from "./VoiceConversionUnavailable";
 
 const button = "rounded-md border border-[var(--color-border)] px-2 py-1 hover:border-[var(--color-accent)] disabled:opacity-40";
 
 export default function LineReviewEditor({ driver, lang }: { driver: LineDriver; lang: string }) {
+  return driver.current() ? <LineSession key={driver.key + lang} driver={driver} lang={lang} /> : null;
+}
+
+function LineSession({ driver, lang }: { driver: LineDriver; lang: string }) {
   const { t, i18n } = useTranslation();
   const [entry, setEntry] = useState<{ driver: LineDriver; sample?: ConfirmedLine }>();
   const [open, setOpen] = useState(false);
@@ -19,32 +25,42 @@ export default function LineReviewEditor({ driver, lang }: { driver: LineDriver;
   const [pause, setPause] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [consent, setConsent] = useState(false);
+  const timeout = useRef<number | undefined>(undefined);
   const player = useRef<HTMLAudioElement>(null);
   const url = useRef<string | undefined>(undefined);
   const sequence = useRef(0);
 
   function stop() {
+    window.clearTimeout(timeout.current);
     if (!url.current) return;
     player.current?.pause();
+    player.current?.removeAttribute("src");
     URL.revokeObjectURL(url.current);
     url.current = undefined;
   }
 
   useLayoutEffect(() => {
     const id = ++sequence.current;
+    const unsubscribe = driver.onInvalidate?.(() => {
+      sequence.current++;
+      stop();
+      setEntry(undefined);
+    });
     driver.capture.openLine().then(sample => {
       if (sequence.current === id && driver.current()) setEntry({ driver, sample });
     }, () => {
       if (sequence.current === id) setEntry({ driver });
     });
-    return () => { sequence.current++; stop(); };
+    return () => { unsubscribe?.(); sequence.current++; stop(); };
   }, [driver]);
 
   if (entry?.driver !== driver || !driver.current()) return null;
   const sample = entry.sample;
   if (!sample) return <p role="alert">{t("sample.denied")}</p>;
+  const reopen = driver.linePrivateAuditionEnabled && sample.storage === "project";
   if (!open) return <button className={button} type="button" data-line="open" onClick={() => setOpen(true)}>
-    {t("lineReview.title")}
+    {reopen ? t("fk046.reopen") : t("lineReview.title")}
   </button>;
 
   const changed = review && draft !== review.transcript;
@@ -53,21 +69,34 @@ export default function LineReviewEditor({ driver, lang }: { driver: LineDriver;
 
   function clear() {
     stop();
+    setConsent(false);
     setSelected(null);
     setFocus(null);
     setPause(null);
   }
 
-  async function run(listen: boolean, source: ConfirmedLine) {
+  async function run(action: "listen" | "check" | "retain", source: ConfirmedLine) {
     if (busy || !driver.current() || !reading || !language) return;
     const id = ++sequence.current;
     const current = () => id === sequence.current && driver.current();
     setBusy(true);
     setError("");
     stop();
+    const listen = action === "listen";
+    setConsent(false);
     let replaced = false;
     try {
       if (lang !== driver.sampleLang || (lang !== "ru" && lang !== "zh")) throw Error("line_mismatch");
+      if (action === "retain") {
+        if (!consent || !review || changed || source.storage !== "session" || focus !== null || pause !== null)
+          throw Error("line_mismatch");
+        await driver.request("retain", {
+          request_id: crypto.randomUUID(), review_id: review.review_id, sample_id: source.sample_id,
+          storage: "project", consent: true, reading: review.context.selected, transcript: review.transcript,
+          units: review.units, pronunciation_confirmed: true,
+        });
+        return;
+      }
       if (listen) {
         if (!review || !group || changed) throw Error("invalid_frames");
         const audio = await driver.request("listen", {
@@ -77,6 +106,7 @@ export default function LineReviewEditor({ driver, lang }: { driver: LineDriver;
         if (!(audio instanceof Blob) || audio.type !== "audio/wav" || !audio.size || !player.current) throw Error("invalid_frames");
         url.current = URL.createObjectURL(audio);
         player.current.src = url.current;
+        timeout.current = window.setTimeout(stop, 120_000);
         await player.current.play();
         return;
       }
@@ -84,7 +114,7 @@ export default function LineReviewEditor({ driver, lang }: { driver: LineDriver;
         request_id: crypto.randomUUID(), sample_id: source.sample_id, rev: source.rev, reading: source.reading,
         language: lang, pronunciation_confirmed: true,
       };
-      const raw = await driver.request(review ? "recheck" : "analyze", body);
+      const raw = await driver.request(review ? "recheck" : reopen ? "reopen" : "analyze", body);
       if (!current()) return;
       replaced = true;
       const result = await checkedReview(driver, source, lang, raw, "anchors" in body ? body.anchors : [],
@@ -119,9 +149,9 @@ export default function LineReviewEditor({ driver, lang }: { driver: LineDriver;
     <p className="whitespace-pre-wrap">{driver.text}</p>
     <fieldset disabled={busy} className="space-y-2">
       <label className="block"><input {...PERSON_ONLY} type="checkbox" data-line="reading" checked={reading}
-        onChange={event => { if (byPerson(event)) setReading(event.target.checked); }} /> {t("lineReview.reading")}</label>
+        onChange={event => { if (byPerson(event)) { clear(); setReading(event.target.checked); } }} /> {t("lineReview.reading")}</label>
       <label className="block"><input {...PERSON_ONLY} type="checkbox" data-line="language" checked={language}
-        onChange={event => { if (byPerson(event)) setLanguage(event.target.checked); }} /> {t("lineReview.language", { lang })}</label>
+        onChange={event => { if (byPerson(event)) { clear(); setLanguage(event.target.checked); } }} /> {t("lineReview.language", { lang })}</label>
       {review && <>
         <p className="whitespace-pre-wrap">{t("lineReview.heard", { text: review.transcript })}</p>
         {review.canEditTranscript && <label className="block">{t("lineReview.format")}
@@ -140,18 +170,28 @@ export default function LineReviewEditor({ driver, lang }: { driver: LineDriver;
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" {...PERSON_ONLY} className={button} data-line="listen" disabled={!group || !reading || !language}
-            onClick={event => { if (byPerson(event)) void run(true, sample); }}>{t("lineReview.listen")}</button>
+            onClick={event => { if (byPerson(event)) void run("listen", sample); }}>{t("lineReview.listen")}</button>
           <label><input type="checkbox" data-line="focus" disabled={!group} checked={focus !== null && selected === focus}
-            onChange={event => setFocus(event.target.checked ? selected : null)} /> {t("lineReview.focus")}</label>
+            onChange={event => { stop(); setConsent(false); setFocus(event.target.checked ? selected : null); }} /> {t("lineReview.focus")}</label>
           <label><input type="checkbox" data-line="pause" disabled={!group || !next || group.frames[1] >= next.frames[0]}
-            checked={pause !== null && pause === selected} onChange={event => setPause(event.target.checked ? selected : null)} />
+            checked={pause !== null && pause === selected} onChange={event => { stop(); setConsent(false); setPause(event.target.checked ? selected : null); }} />
             {t("lineReview.pause")}</label>
         </div>
       </>}
       <button type="button" {...PERSON_ONLY} className={button} data-line="check" disabled={!language || !reading}
-        onClick={event => { if (byPerson(event)) void run(false, sample); }}>
-        {review ? t("lineReview.recheck") : t("lineReview.analyze")}
+        onClick={event => { if (byPerson(event)) void run("check", sample); }}>
+        {review ? t("lineReview.recheck") : reopen ? t("fk046.reopen") : t("lineReview.analyze")}
       </button>
+      {driver.linePrivateAuditionEnabled && review && reading && language && !busy && !changed && focus === null && pause === null && <>
+        {!consent && <PrivateLineAudition key={review.review_id} driver={driver} review={review} project={!!reopen} />}
+        {!reopen && <div className="space-y-1 border-t pt-2">
+          <label className="block"><input {...PERSON_ONLY} type="checkbox" data-line="consent" checked={consent}
+            onChange={event => { if (byPerson(event)) { stop(); setConsent(event.target.checked); } }} /> {t("fk046.consent")}</label>
+          <button type="button" {...PERSON_ONLY} className={button} data-line="retain" disabled={!consent}
+            onClick={event => { if (byPerson(event)) void run("retain", sample); }}>{t("fk046.retain")}</button>
+        </div>}
+        <VoiceConversionUnavailable />
+      </>}
     </fieldset>
     <audio ref={player} onEnded={stop} />
     {busy && <p role="status">{t("sample.pending")}</p>}

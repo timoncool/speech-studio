@@ -109,6 +109,9 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   let discovery = 0;
   let batchEnabled = false;
   let lineEnabled = false;
+  let linePrivateAuditionEnabled = false;
+  const lineListeners = new Set<() => void>();
+  const notifyLines = () => { for (const listener of lineListeners) listener(); };
   let pending: PendingTrial | undefined;
   let expires = 0;
   let grant: { revision: number; blocks: Map<string, string | null> } | undefined;
@@ -131,8 +134,10 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
       const serial = ++discovery;
       batchEnabled = false;
       lineEnabled = false;
+      linePrivateAuditionEnabled = false;
       revisionAtOpen = undefined;
       grant = undefined;
+      notifyLines();
       const resume = pending && (revision === pending.revision || revision === pending.revision + 1) && Date.now() < expires;
       if (!resume) {
         pending = undefined;
@@ -151,6 +156,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
         && Number.isSafeInteger(revision) && revision >= 0;
       if (data?.capture === true && data.pid === pid && data.rev === revision && Array.isArray(data.blocks)) {
         lineEnabled = "lineEnabled" in data && data.lineEnabled === true && Number.isSafeInteger(revision) && revision >= 0;
+        linePrivateAuditionEnabled = lineEnabled && "linePrivateAuditionEnabled" in data && data.linePrivateAuditionEnabled === true;
         grant = { revision, blocks: new Map(data.blocks.map(block => [block.id, block.role_id])) };
       }
       return response;
@@ -264,6 +270,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
       if (!current() || !opened || body.draft.expected_revision !== revisionAtOpen || !window.ipc.commitReading) throw Error("acting_forbidden");
       revisionAtOpen = undefined;
       grant = undefined;
+      notifyLines();
       return window.ipc.commitReading(pid, editor, bid, body);
     },
     capture(bid: string, role: string | null, revision: number, text: string, reading: Reading | undefined,
@@ -304,10 +311,36 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
             const current = () => lineEnabled && sample === line && driver.lineEnabled;
             channel = {
               key: crypto.randomUUID(), capture: driver, text: lineText, reading, current, sampleLang, sampleRate,
+              linePrivateAuditionEnabled,
+              onInvalidate(listener) {
+                const check = () => { if (!current()) listener(); };
+                lineListeners.add(check);
+                const unsubscribe = subscribe(check);
+                const timeout = globalThis.setTimeout(check, Math.max(0, expires - Date.now()));
+                return () => {
+                  globalThis.clearTimeout(timeout);
+                  unsubscribe();
+                  lineListeners.delete(check);
+                };
+              },
               async request(operation, body) {
                 if (!current()) throw Error("stale_source");
+                const session = sample.storage === "session";
+                if (((operation.startsWith("audition/") || operation === "retain") && (!linePrivateAuditionEnabled || !session))
+                  || ((operation === "reopen" || operation === "preview") && (!linePrivateAuditionEnabled || session))
+                  || (operation === "retain" && !refresh)) throw Error("acting_forbidden");
                 const result = await dispatch(pid, editor, revision, bid, operation, body);
                 if (!current()) throw Error("stale_source");
+                if (operation === "retain") {
+                  const receipt = result as { storage: string; sample_id: string; rev: number; revision: number; reopen_required: boolean };
+                  if (receipt?.storage !== "project" || receipt.reopen_required !== true
+                    || typeof receipt.sample_id !== "string" || !receipt.sample_id.trim() || receipt.sample_id === sample.sample_id
+                    || !Number.isSafeInteger(receipt.rev) || receipt.rev < 1 || !Number.isSafeInteger(receipt.revision)
+                    || receipt.revision !== revision + 1) throw Error("acting_response");
+                  published = true;
+                  notifyLines();
+                  refresh!(receipt.revision);
+                }
                 return result;
               },
             };
@@ -379,12 +412,14 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
               phase = "released";
               if (storage === "project") {
                 published = true;
+                notifyLines();
                 refresh?.(revision + 1);
               } else if (selected && live() && !signal.aborted) {
                 line = { sample_id: ticket, rev: 1, storage, from, to, reading: selected };
                 channel = undefined;
                 sampleLang = lang;
                 sampleRate = rate;
+                notifyLines();
               }
             },
           };
@@ -394,6 +429,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
     },
     close() {
       closed = true;
+      notifyLines();
       void release();
     },
     unlink: (async (book, bid, body) => {

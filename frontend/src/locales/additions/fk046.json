@@ -1,0 +1,104 @@
+{
+  "en": {
+    "fk046": {
+      "temporary": "This rehearsal lasts up to two minutes. It creates no take or library voice.",
+      "plan": "Preview rehearsal plan",
+      "start": "Generate temporary audio",
+      "play": "Play rehearsal",
+      "protected": "Allow a trial even if the line is protected",
+      "consent": "I agree to save the original microphone clip and checked transcript in this project, not the rehearsal.",
+      "retain": "Save source in project",
+      "reopen": "Reopen source and analyze again",
+      "preview": "Preview trial plan",
+      "noRender": "Plan checked. This mode cannot render a take from the saved source.",
+      "expired": "The rehearsal expired. Request a new plan.",
+      "failed": "Trial unavailable. Check the line and its permissions again.",
+      "conversion": "Voice conversion is unavailable here. This mode uses the recording to guide speech synthesis, not to replace the recorded voice."
+    }
+  },
+  "ru": {
+    "fk046": {
+      "temporary": "Репетиция доступна не более двух минут. Дубль и голос в библиотеке не создаются.",
+      "plan": "Проверить план репетиции",
+      "start": "Создать временную запись",
+      "play": "Прослушать репетицию",
+      "protected": "Разрешаю пробу, даже если реплика защищена",
+      "consent": "Разрешаю сохранить в проекте исходный фрагмент с микрофона и проверенную расшифровку, а не репетицию.",
+      "retain": "Сохранить исходник в проекте",
+      "reopen": "Открыть исходник и повторить анализ",
+      "preview": "Проверить план пробы",
+      "noRender": "План проверен. В этом режиме создать дубль по сохранённому исходнику нельзя.",
+      "expired": "Срок репетиции истёк. Запросите новый план.",
+      "failed": "Проба недоступна. Проверьте реплику и права доступа.",
+      "conversion": "Конверсия голоса здесь недоступна. В этом режиме запись служит ориентиром для синтеза речи, а не для замены голоса в записи."
+    }
+  },
+  "zh": {
+    "fk046": {
+      "temporary": "排练音频最多保留两分钟。不会创建录音版本，也不会向音色库添加声音。",
+      "plan": "预览排练计划",
+      "start": "生成临时音频",
+      "play": "播放排练音频",
+      "protected": "即使台词受保护，也允许试音",
+      "consent": "我同意将原始麦克风片段和已核对的转写文本保存到项目中，不保存排练音频。",
+      "retain": "将原始片段保存到项目",
+      "reopen": "重新打开原始片段并再次分析",
+      "preview": "预览试音计划",
+      "noRender": "计划已检查。此模式无法使用已保存的原始片段生成录音版本。",
+      "expired": "排练音频已过期。请重新请求计划。",
+      "failed": "无法试音。请重新检查台词和访问权限。",
+      "conversion": "此处不支持声音转换。此模式仅使用录音指导语音合成，不会替换录音中的声音。"
+    }
+  },
+  "es": {
+    "fk046": {
+      "temporary": "El ensayo dura como máximo dos minutos. No crea una toma ni añade una voz a la biblioteca.",
+      "plan": "Ver el plan de ensayo",
+      "start": "Generar audio temporal",
+      "play": "Escuchar el ensayo",
+      "protected": "Permitir la prueba aunque la línea esté protegida",
+      "consent": "Acepto guardar en el proyecto el fragmento original del micrófono y la transcripción revisada, no el ensayo.",
+      "retain": "Guardar el original en el proyecto",
+      "reopen": "Volver a abrir y analizar el original",
+      "preview": "Ver el plan de prueba",
+      "noRender": "Plan revisado. Este modo no permite generar una toma a partir del original guardado.",
+      "expired": "El ensayo ha caducado. Solicita otro plan.",
+      "failed": "Prueba no disponible. Revisa la línea y los permisos.",
+      "conversion": "La conversión de voz no está disponible aquí. Este modo usa la grabación para guiar la síntesis de voz, no para sustituir la voz grabada."
+    }
+  },
+  "pt": {
+    "fk046": {
+      "temporary": "O ensaio fica disponível por até dois minutos. Não cria uma tomada nem adiciona uma voz à biblioteca.",
+      "plan": "Ver plano de ensaio",
+      "start": "Gerar áudio temporário",
+      "play": "Ouvir ensaio",
+      "protected": "Permitir o teste mesmo se a fala estiver protegida",
+      "consent": "Concordo em salvar no projeto o trecho original do microfone e a transcrição revisada, não o ensaio.",
+      "retain": "Salvar original no projeto",
+      "reopen": "Reabrir e analisar o original novamente",
+      "preview": "Ver plano de teste",
+      "noRender": "Plano verificado. Este modo não permite gerar uma tomada a partir do original salvo.",
+      "expired": "O ensaio expirou. Solicite outro plano.",
+      "failed": "Teste indisponível. Confira a fala e as permissões.",
+      "conversion": "A conversão de voz não está disponível aqui. Este modo usa a gravação para orientar a síntese de fala, não para substituir a voz gravada."
+    }
+  },
+  "fr": {
+    "fk046": {
+      "temporary": "La répétition reste disponible deux minutes au maximum. Elle ne crée ni prise ni voix dans la bibliothèque.",
+      "plan": "Voir le plan de répétition",
+      "start": "Générer un extrait temporaire",
+      "play": "Écouter la répétition",
+      "protected": "Autoriser un essai même si la réplique est protégée",
+      "consent": "J’accepte d’enregistrer dans le projet l’extrait original du micro et la transcription vérifiée, pas la répétition.",
+      "retain": "Enregistrer la source dans le projet",
+      "reopen": "Rouvrir la source et relancer l’analyse",
+      "preview": "Voir le plan d’essai",
+      "noRender": "Plan vérifié. Ce mode ne permet pas de générer une prise à partir de la source enregistrée.",
+      "expired": "La répétition a expiré. Demandez un nouveau plan.",
+      "failed": "Essai indisponible. Vérifiez la réplique et les autorisations.",
+      "conversion": "La conversion vocale est indisponible ici. Ce mode utilise l’enregistrement pour guider la synthèse vocale, pas pour remplacer la voix enregistrée."
+    }
+  }
+}

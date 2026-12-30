@@ -2,8 +2,11 @@ import { textDigest, type CaptureDriver, type ConfirmedLine } from "./transport"
 import type { LineAnchor, LineLexicalUnit, LineReviewContext, Reading, TextRevision } from "./types";
 import { toSelection } from "./ranges";
 
-export type LineOperation = "analyze" | "listen" | "recheck" | "preview";
+export type LineOperation = "analyze" | "listen" | "recheck" | "preview" | "retain" | "reopen"
+  | "audition/plan" | "audition/start" | "audition/listen";
 export type LineDriver = {
+  readonly linePrivateAuditionEnabled?: boolean;
+  onInvalidate?(listener: () => void): () => void;
   key: string;
   capture: CaptureDriver;
   text: string;
