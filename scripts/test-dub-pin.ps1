@@ -25,6 +25,10 @@ function Read-CargoGraph([string]$manifest, [switch]$Declarations) {
 function Read-PinPackages($graph, [string]$lockPath) {
     $resolved = [Collections.Generic.HashSet[string]]::new()
     foreach ($node in $graph['resolve']['nodes']) { [void]$resolved.Add($node['id']) }
+    $servers = @($graph['packages'] | Where-Object { $_['name'] -ceq 'speech-server' })
+    if ($servers.Count -ne 1 -or $servers[0]['source'] -or !$resolved.Contains($servers[0]['id'])) {
+        throw "$lockPath expected one local speech-server"
+    }
     $lock = Get-Content -Raw -Encoding utf8 -LiteralPath $lockPath
     $blocks = $lock -csplit '(?m)^\[\[package\]\]\s*$'
     $locked = foreach ($block in ($blocks | Select-Object -Skip 1)) {
@@ -44,10 +48,13 @@ function Read-PinPackages($graph, [string]$lockPath) {
             @{ name = $name; version = $package['version']; source = $package['source']; id = $package['id'] }
         }
     }
-    return @{ metadata = @($packages); lock = @($locked) }
+    return @{ metadata = @($packages); lock = @($locked); serverId = $servers[0]['id'] }
 }
 
 function Assert-DubPin($data) {
+    if ($data.root.serverId -cne $data.desktop.serverId) {
+        throw 'Desktop does not use the workspace speech-server'
+    }
     $direct = $data.direct
     $core = $direct['speech-server/dub-core']
     if (!$core -or $core.source -cnotmatch ('^' + [regex]::Escape($remote) + '\?rev=([0-9a-f]{40})$')) {
@@ -120,11 +127,12 @@ function Assert-TreeRoot($lines, $code, $graph, $name) {
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
     $declarations = Read-CargoGraph Cargo.toml -Declarations
-    $direct = @{}
+    $direct = [hashtable]::new([StringComparer]::Ordinal)
     foreach ($package in $declarations['packages']) {
         foreach ($dep in $package['dependencies']) {
             $name = $dep['name']
-            if ($name -notmatch $dubNames -and $dep['source'] -notmatch 'dub-studio') { continue }
+            if ($name -notmatch $dubNames -and $dep['rename'] -notmatch $dubNames -and
+                $dep['source'] -notmatch 'dub-studio') { continue }
             $kind = if ($dep['kind']) { "$($dep['kind'])/" }
             $key = "$($package['name'])/$kind$name"
             if ($dep['rename'] -or $direct.ContainsKey($key)) { throw "Alias or duplicate: $key" }
@@ -139,8 +147,9 @@ try {
     $sha = Assert-DubPin $data
     Write-Host "[OK] Both graphs: $sha"
     $other = $sha.Substring(0,39) + $(if ($sha.EndsWith('0')) { '1' } else { '0' })
+    $baseline = $serializer.Serialize($data)
     foreach ($case in 'last digit','old desktop lock','missing dependency','two revisions','missing dev') {
-        $copy = $serializer.DeserializeObject($serializer.Serialize($data))
+        $copy = $serializer.DeserializeObject($baseline)
         $changed = "$remote" + "?rev=$other#$other"
         switch ($case) {
             'last digit' {
