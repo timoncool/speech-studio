@@ -12,7 +12,7 @@ use super::voxcpm_train::{Factors, VerifiedAdapter};
 pub(crate) use format::validate;
 pub(crate) use storage::{ArtifactWriter, Attempt, Library, Production, Success};
 
-pub(crate) const VOXR: &str = "6e48c3f1b66ce9106e6e885810d1b57304dd23e4";
+pub(crate) const VOXR: &str = speech_setup::voxcpm_runner::REV;
 pub(crate) const CAN_RESUME: bool = false;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

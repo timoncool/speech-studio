@@ -5,6 +5,7 @@ mod analysis;
 mod audio;
 mod runtime;
 mod tools;
+pub(super) mod trainer;
 mod tts;
 mod voices;
 
@@ -82,7 +83,8 @@ impl Registry {
     pub fn accepts(&self, index: usize, unit: &Unit) -> bool {
         match self.owners[index] {
             Some(owner) => owner == unit.unit_id,
-            None => !runtime::reserved_cuda_id(&unit.unit_id)
+            None => unit.unit_id != speech_setup::voxcpm_runner::RUNNER
+                && !runtime::reserved_cuda_id(&unit.unit_id)
                 && direct_consumer(&unit.unit_id).is_none()
                 && !self.owners.iter().flatten().any(|owner| *owner == unit.unit_id),
         }

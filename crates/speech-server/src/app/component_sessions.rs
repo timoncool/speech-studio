@@ -15,6 +15,8 @@ mod tests;
 mod upgrade_tests;
 #[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod compatible_tests;
+#[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
+mod trainer_tests;
 #[cfg(test)]
 mod device_flow_tests;
 pub(crate) mod devices;
@@ -71,6 +73,8 @@ impl Receipt {
     fn resolve(snapshot: &Snapshot, unit: &str, release: &str, variant: &str) -> Result<(Self, Selection)> {
         let backend = if cfg!(test) && unit == amphion::UNIT {
             acpp_server::asset::Build::Cuda13
+        } else if unit == speech_setup::voxcpm_runner::RUNNER {
+            acpp_server::asset::Build::Cuda13
         } else if variant.starts_with("bundle-") {
             compatible::backend(variant)?
         } else if matches!(variant, "cpu" | "q8_0" | "portable-q8_0") {
@@ -83,7 +87,8 @@ impl Receipt {
         let mut units = Map::new();
         let mut restart = false;
         for (choice, build) in selection.choices().iter().zip(selection.builds()) {
-            restart |= choice.kind == Kind::Runtime;
+            // Trainers bind their credentialed service during startup, after pending installs.
+            restart |= matches!(choice.kind, Kind::Runtime | Kind::Trainer);
             let mut pins = Vec::new();
             for role in &build.roles {
                 let mut file = selection.files().iter().find(|f| f.file_id == role.file_id).context("missing_pin")?.clone();
@@ -130,6 +135,11 @@ impl Receipt {
             }
         }
         Ok((receipt, selection))
+    }
+
+    fn repairable_module(&self) -> bool {
+        use speech_setup::voxcpm_runner::{MODEL_ID, RUNNER};
+        self.binding.is_some() || matches!(self.unit.as_str(), RUNNER | MODEL_ID)
     }
 
     fn shares_members(&self) -> bool {
@@ -698,7 +708,7 @@ impl Plan {
         })?;
         if status.verified {
             if let Err(error) = self.owner.verify_members(receipt, true) {
-                if receipt.binding.is_none() { return Err(error); }
+                if !receipt.repairable_module() { return Err(error); }
                 // A corrupt private module cannot authorize use, but must not
                 // take the entire setup catalogue (and its repair action) down.
                 status.damaged = true;
@@ -765,7 +775,7 @@ impl Plan {
         let receipt = &self.receipt;
         receipt.validate(&sessions.catalogue())?;
         let key = &receipt.key;
-        let repairing_module = receipt.binding.is_some() && self.intent.request.action == Action::Repair;
+        let repairing_module = receipt.repairable_module() && self.intent.request.action == Action::Repair;
         let (mut index, expected) = sessions.access(|live| {
             let repair = receipt.unit == amphion::UNIT && self.intent.request.action == Action::Repair;
             if repair {
@@ -894,6 +904,26 @@ impl Drop for Removal {
 pub(crate) struct JobSnapshot(Arc<Pinned>);
 
 impl JobSnapshot {
+    /// Only return pins derived again from the signed catalogue, never arbitrary
+    /// paths from the index. No selection and a broken selection are distinct.
+    pub(crate) fn training_asset(&self, unit: &str) -> Result<Option<(Selection, String)>> {
+        use speech_setup::voxcpm_runner::{MODEL_ID, RUNNER};
+        ensure!(matches!(unit, RUNNER | MODEL_ID), "unsupported_training_asset");
+        let Some(receipt) = self.0.selected.get(unit) else { return Ok(None) };
+        let snapshot = self.0.owner.catalogue();
+        let (expected, selection) = Receipt::resolve(&snapshot, unit, &receipt.release, &receipt.variant)?;
+        ensure!(expected == *receipt && expected.unit == unit, "generation_changed");
+        if unit == MODEL_ID {
+            let [pin] = selection.files() else { anyhow::bail!("missing_model_pin") };
+            let model = &speech_setup::voxcpm_runner::MODEL;
+            ensure!(pin.bytes == model.size && pin.sha256 == model.sha256
+                && pin.root.destination(&pin.path) == model.dest_rel, "model_pin_changed");
+        }
+        self.0.owner.verify_members(receipt, true)?;
+        ensure!(self.0.owner.catalogue().digest() == snapshot.digest(), "catalogue_changed");
+        Ok(Some((selection, format!("{BASE}/{}", receipt.key))))
+    }
+
     /// For UI and planning only. An absent selection permits the legacy layout;
     /// a broken selection never does. Starting a process still requires acquire.
     pub(crate) fn inspect(&self, root: &Path, slot: &str, logical: &str) -> Result<Option<PathBuf>> {

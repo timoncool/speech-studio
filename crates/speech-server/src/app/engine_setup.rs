@@ -99,7 +99,7 @@ pub struct VoxcpmTraining {
     pub component_ids: Vec<&'static str>,
     pub model_revision: Option<&'static str>,
     pub runner_revision: Option<&'static str>,
-    pub reason: &'static str,
+    pub reason: Option<&'static str>,
 }
 
 fn voxcpm_training(manifest: &[Component]) -> Option<VoxcpmTraining> {
@@ -114,11 +114,13 @@ fn voxcpm_training(manifest: &[Component]) -> Option<VoxcpmTraining> {
             None
         }
     };
+    let offered = snapshot.offers_voxr();
     Some(VoxcpmTraining {
-        component_ids: vec![voxcpm_runner::MODEL_ID],
+        component_ids: if offered { vec![voxcpm_runner::RUNNER, voxcpm_runner::MODEL_ID] }
+            else { vec![voxcpm_runner::MODEL_ID] },
         model_revision,
-        runner_revision: None,
-        reason: "unconfirmed_release_report",
+        runner_revision: offered.then_some(voxcpm_runner::REV),
+        reason: (!offered).then_some("unconfirmed_release_report"),
     })
 }
 

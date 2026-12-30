@@ -12,7 +12,7 @@ use speech_sys::hw::{cards, CudaBuild};
 
 use super::voxcpm_train::{Base, Binary, Device, Tool};
 
-const REVISION: &str = "6e48c3f1b66ce9106e6e885810d1b57304dd23e4";
+const REVISION: &str = voxcpm_runner::REV;
 const FINETUNE: &str = "voxcpm_finetune.exe";
 const CLONE: &str = "voxcpm_clone.exe";
 // ml-rust/VoxCPM2-Q8_0-GGUF c4e9349121809f40e16d9d1a7e254eff5aa7b2b5
@@ -99,6 +99,10 @@ enum Build {
     Cuda13(u32),
 }
 
+use speech_setup::voxcpm_runner::allowed_library;
+
+pub(crate) mod applied;
+
 impl Release {
     fn members(&self) -> impl Iterator<Item = &Pin> {
         self.programs.iter().chain(&self.libraries).chain(&self.notices)
@@ -111,9 +115,7 @@ impl Release {
             || !self.archive.name.ends_with(".zip")
             || !self.programs.iter().any(|pin| pin.name == FINETUNE)
             || !self.programs.iter().any(|pin| pin.name == CLONE)
-            || self.libraries.iter().any(|pin| !matches!(pin.name.to_ascii_lowercase().as_str(),
-                "cudart64_13.dll" | "curand64_10.dll" | "cusolver64_12.dll" | "cusparse64_12.dll"
-                | "nvjitlink_130_0.dll" | "nvrtc64_130_0.dll" | "nvrtc-builtins64_133.dll"))
+            || self.libraries.iter().any(|pin| !allowed_library(pin.name))
             || self.notices.iter().any(|pin| !matches!(pin.name,
                 "NOTICE.txt" | "THIRD-PARTY-LICENSES.txt" | "CUDA-LICENSE.txt"
                 | "voxr-license.txt" | "voxr-notice.txt"))
@@ -318,7 +320,9 @@ impl<'a> Catalogue<'a> {
     }
 
     fn component_ids(&self) -> Vec<&'static str> {
-        self.manifest.iter().filter(|c| c.id == RUNNER || self.matches_model(c)).map(|c| c.id).collect()
+        let mut ids = self.manifest.iter().filter(|c| c.id == RUNNER || self.matches_model(c)).map(|c| c.id).collect::<Vec<_>>();
+        if self.release.is_some() && !ids.contains(&RUNNER) { ids.push(RUNNER); }
+        ids
     }
 
     fn matches_model(&self, component: &Component) -> bool {
@@ -337,7 +341,12 @@ impl<'a> Catalogue<'a> {
         if self.release.is_none() && !self.manifest.iter().any(|c| c.id == RUNNER) {
             return Err(Reason::UnconfirmedReleaseReport);
         }
-        let runner = runners.next().ok_or(Reason::MissingRunnerComponent)?;
+        let Some(runner) = runners.next() else {
+            let mut bases = self.manifest.iter().filter(|c| self.matches_model(c));
+            let component = bases.next().ok_or(Reason::MissingModelPin)?;
+            if bases.next().is_some() { return Err(Reason::AmbiguousComponent); }
+            return applied::inspect(repo, models, component, self.release.ok_or(Reason::MissingRelease)?, verify);
+        };
         if runners.next().is_some() {
             return Err(Reason::AmbiguousComponent);
         }
@@ -532,7 +541,7 @@ impl<K: Eq> Scan<K> {
 #[derive(Clone)]
 enum Target<K> {
     Cpu,
-    Inherited { id: K, visibility: Visibility, driver: Driver },
+    Inherited { id: K, ordinal: u32, visibility: Visibility, driver: Driver },
 }
 
 pub(crate) struct DeviceRow<K = cards::CardId> {
@@ -606,11 +615,13 @@ impl Catalogue<'_> {
                         card.nvml.map_err(Reason::Gpu)?;
                         let id = card.id.as_ref().ok_or(Reason::Gpu(cards::Error::UnknownIdentity))?;
                         scan.bind(id, k.build)?;
-                        Ok(Target::Inherited { id: id.clone(), visibility: scan.visibility.clone(), driver: scan.driver.clone() })
+                        Ok(Target::Inherited { id: id.clone(), ordinal: card.ordinal,
+                            visibility: scan.visibility.clone(), driver: scan.driver.clone() })
                     });
                     let reason = match &target {
                         Err(reason) => Some(*reason),
-                        Ok(_) if card.ordinal != 0 => Some(Reason::SelectorRequired),
+                        // Only the signed launcher binds a child CUDA mask for each physical card.
+                        Ok(_) if card.ordinal != 0 && self.manifest.iter().any(|c| c.id == RUNNER) => Some(Reason::SelectorRequired),
                         Ok(_) if card.free.is_none() => Some(Reason::UnknownFreeMemory),
                         Ok(_) if card.free == Some(0) => Some(Reason::NoFreeMemory),
                         Ok(_) => None,
@@ -671,10 +682,10 @@ impl<K: Eq> Selection<K> {
         }
         let (device, free_bytes) = match &self.target {
             Target::Cpu => (Device::Cpu, None),
-            Target::Inherited { id, visibility, driver } => {
+            Target::Inherited { id, ordinal, visibility, driver } => {
                 let scan = inventory()?;
                 let card = scan.bind(id, kit.build)?;
-                if card.ordinal != 0 {
+                if card.ordinal != *ordinal {
                     return Err(Reason::SelectorRequired);
                 }
                 if *visibility != scan.visibility {

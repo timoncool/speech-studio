@@ -6,6 +6,9 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- The component catalogue can deliver a separately pinned voxr training and comparison pair for the qualified Windows CUDA 13 / SM 8.9 host. Selection takes effect after restart; a damaged pair can be repaired or rolled back without replacing the base model.
+- Added strict package checks for independent audio.cpp providers and streaming analysis support for VoxLingua107 and Silero.
+
 - Pronunciation trials are available in the delivery editor for a matching active take. The Russian vowel number and the exact Chinese character now stay tied to the selected occurrence.
 - Long recordings use bounded WAV windows for the speech envelope and cut edges. Model download statistics exclude local checks, tools and failures of unrelated files.
 

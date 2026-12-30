@@ -90,6 +90,9 @@ impl Runner {
         if matches!(operation, Operation::Train { .. }) != producer.is_some() {
             return Err(Error::Validation);
         }
+        let _files = super::voxcpm_profile::render_pass();
+        let _pinned = super::voxcpm_profile::applied::hold(repo, models,
+            release.ok_or(Error::Profile(Reason::MissingRelease))?).map_err(Error::Profile)?;
         let check = || {
             let resolved = self.selection.recheck(repo, models, release).map_err(Error::Profile)?;
             if matches!(operation, Operation::Train { warm_start: Some(_), .. })

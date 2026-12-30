@@ -52,6 +52,16 @@ impl Snapshot {
         self.loaded.catalogue.packages.as_ref().map(pkg::Catalogue::units)
     }
 
+    /// Availability is a host-resolved signed offer, not evidence of installation.
+    pub(crate) fn offers_voxr(&self) -> bool {
+        use speech_setup::voxcpm_runner::{RUNNER, SUPPORTED};
+        SUPPORTED && self.units().is_some_and(|units| units.iter().any(|unit|
+            unit.unit_id == RUNNER && unit.releases.iter().any(|r| !r.withdrawn &&
+                self.resolve(Build::Cuda13, &[RUNNER.into()],
+                    &BTreeMap::from([(RUNNER.into(), r.release_id.clone())]),
+                    BTreeMap::from([(RUNNER.into(), super::families::trainer::VARIANT.into())])).is_ok())))
+    }
+
     pub(crate) fn resolve(&self, backend: Build, ids: &[String], releases: &BTreeMap<String, String>,
         variants: BTreeMap<String, String>) -> Result<Selection>
     {
@@ -104,11 +114,13 @@ fn resolve(doc: &pkg::Catalogue, backend: Build, ids: &[String], releases: &BTre
     ensure!(variants.keys().all(|id| ids.contains(id)), "unknown_unit");
     let mut registry = Registry::new(backend, doc.units());
     compatible::register(&mut registry, doc, backend);
+    super::families::trainer::register(&mut registry, doc);
     registry.host.variants = variants;
     registry.require_drama_runtime(ids)?;
     let plan = doc.resolve_scoped(&registry.host, ids, releases, |i, unit| registry.accepts(i, unit))?;
     registry.check_drama(&plan)?;
     super::amphion::check(&plan)?;
+    super::families::trainer::check(&plan)?;
     compatible::check(&plan, &registry.host, backend)?;
     Ok(Selection::from_plan(plan, digest))
 }

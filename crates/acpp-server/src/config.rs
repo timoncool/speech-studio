@@ -319,6 +319,14 @@ impl ModelEntry {
         Ok(entry)
     }
 
+    pub fn voxlingua107(id: &str, gguf: &Path) -> Self {
+        Self::new(id, "voxlingua107", gguf, "cls", Mode::Offline)
+    }
+
+    pub fn silero_vad(id: &str, gguf: &Path) -> Self {
+        Self::new(id, "silero_vad", gguf, "vad", Mode::Streaming)
+    }
+
     /// Parakeet-TDT recognition of a whole file; long files switch to long-form windows past 30 s.
     pub fn parakeet_tdt(id: &str, gguf: &Path) -> ModelEntry {
         ModelEntry {

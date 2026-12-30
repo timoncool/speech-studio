@@ -749,6 +749,170 @@ try {
     Assert-Condition ($coverage.confirmed -eq 2 -and $coverage.counts.bindings -eq 2 -and
         $coverage.accounted -eq 15 -and $coverage.extensions.Count -eq 2 -and
         $coverage.artifacts -eq 4 -and $coverage.extensions.status -cnotcontains 'blocked') 'extension accounting'
+    $audio = Get-Fixture $sourceFile
+    $audio.extensions = @('other-server','other-weights')
+    $server = New-FixtureUnit 'other-server' 'engine' 'windows' 'x86_64' 'cpu' 'server-win' 'server'
+    $server.family = 'audio'
+    $server.releases[0].protocol = 'audiocpp'
+    $server.releases[0].abi = 'v1'
+    $server.releases[0].builds = @()
+    foreach ($spec in @(
+        @('windows','x86_64','cpu','audiocpp-cpu','_server.zip','audiocpp_server.exe','Test.dll','5'),
+        @('linux','x86_64','cuda13','audiocpp','_server.tar.gz','audiocpp_server','libtest.so.1.2','6'),
+        @('macos','aarch64','metal','audiocpp-metal','_server.tar.gz','audiocpp_server','test.dylib','7')
+    )) {
+        $os,$arch,$backend,$folder,$archive,$exe,$dll,$digit = $spec
+        $directory = "modules/other-server/v1/$os-$arch/$folder"
+        $pin = @{file_id="server-$os";url="https://example.org/$os";bytes=100;sha256=$digit*64
+            marker="$directory/$exe";contents=@(
+                @{role='program';path=$exe;bytes=30;sha256='a'*64}
+                @{role=$dll.ToLowerInvariant();path=$dll;bytes=15;sha256='b'*64}
+                @{role='license';path='LICENSE';bytes=10;sha256='c'*64}
+            )}
+        $audio.proofs += $pin
+        $audio.files += $pin + @{role='server';root='tools';path="$directory/$archive";extract='flat'}
+        $server.releases[0].builds += @{variant="bundle-$backend";os=$os;arch=$arch;backend=$backend
+            roles=@(@{role='server';file_id=$pin.file_id});needs=@()}
+    }
+    $weights = New-FixtureUnit 'other-weights' 'model' 'any' 'any' 'any' 'portable' 'weights'
+    $weights.family = 'audio'
+    $weights.releases[0].protocol = 'audio8'
+    $weights.releases[0].abi = 'gguf'
+    $weights.releases[0].builds[0].variant = 'portable-q8_0'
+    $audio.units = @($server,$weights)
+    $pin = @{file_id='portable';url='https://example.org/model';bytes=200;sha256='8'*64
+        marker='modules/other-weights/v1/audio8/Audio8-TTS-Realistic-Air-Q8_0.gguf'}
+    $audio.proofs += $pin
+    $audio.files += $pin + @{role='weights';root='models';path=$pin.marker;extract='none'}
+    Write-Fixture $sourceFile $audio
+    $toolsFile = Join-Path $sourceDir 'tools.json'
+    $tools = Get-Fixture $toolsFile
+    $tools.extensions = @('voxcpm-runner')
+    $digest = '9'*64
+    $trainer = New-FixtureUnit 'voxcpm-runner' 'trainer' 'windows' 'x86_64' 'cuda13' "voxcpm-$digest" 'bundle'
+    $trainer.family = 'tools'
+    $release = $trainer.releases[0]
+    $release.protocol = 'voxr-voxcpm2'
+    $release.version = '0.14.0-r1'
+    $release.abi = 'windows-x64-msvc-cuda13-sm89'
+    $release.builds[0].variant = 'cuda13-sm89'
+    $release.builds[0].requirements = @{min_driver=@(580);training=@{
+        base_revision='c4e9349121809f40e16d9d1a7e254eff5aa7b2b5';quant='q8_0';resume_schema=1;outputs=@('lora-ab-qv-v1')
+    }}
+    $tools.units += $trainer
+    $pin = @{file_id="voxcpm-$digest";url='https://example.org/pair.zip';bytes=500;sha256=$digest
+        marker="voxcpm-runner/$digest/voxcpm_finetune.exe";contents=@(
+            @{role='program';path='voxcpm_clone.exe';bytes=50;sha256='a'*64}
+            @{role='program';path='voxcpm_finetune.exe';bytes=60;sha256='b'*64}
+            @{role='notice';path='NOTICE.txt';bytes=10;sha256='c'*64}
+            @{role='license';path='THIRD-PARTY-LICENSES.txt';bytes=10;sha256='d'*64}
+            @{role='license';path='voxr-license.txt';bytes=10;sha256='e'*64}
+        )}
+    $tools.proofs += $pin
+    $tools.files += $pin + @{role='bundle';root='tools';extract='flat'
+        path="voxcpm-runner/$digest/voxcpm-runner-0.14.0-6e48c3f1b66ce9106e6e885810d1b57304dd23e4-windows-x64-msvc-cuda13-sm89.zip"}
+    Write-Fixture $toolsFile $tools
+    Invoke-Importer -CheckStrict
+    $draft = Get-Fixture $locked
+    Assert-Condition ($draft.packages.units.Count -eq 7 -and $draft.packages.files.Count -eq 9 -and
+        (Get-Fixture $coverageFile).extensions.Count -eq 5) 'independent extension draft'
+    $tools.files[1].contents = $tools.proofs[1].contents = $pin.contents + @(
+        @{role='library';path='CuDart64_13.DLL';bytes=20;sha256='f'*64}
+        @{role='license';path='CUDA-LICENSE.txt';bytes=10;sha256='0'*64}
+    )
+    Write-Fixture $toolsFile $tools
+    Invoke-Importer -CheckStrict
+    $bundle = (Get-Fixture $locked).packages.files | Where-Object { $_.role -ceq 'bundle' }
+    Assert-Condition ($bundle.contents.Count -eq 7 -and $bundle.marker -ceq $pin.marker) 'complete runner draft'
+    foreach ($change in @(
+        { $file.contents = $proof.contents = $file.contents[1..6] }
+        { $file.contents[0].path = $proof.contents[0].path = 'wrong.exe' }
+        { $file.contents[0].sha256 = $proof.contents[0].sha256 = 'b'*64 }
+        { $file.contents[1].role = $proof.contents[1].role = 'clone' }
+        { $file.contents[5].path = $proof.contents[5].path = 'nvcuda.dll' }
+        { $file.contents = $proof.contents = $file.contents[0..5] }
+        { $file.contents = $proof.contents = $file.contents[0,1,2,3,4,6] }
+        { $file.contents = $proof.contents = $file.contents[0,1,2,4,5,6] }
+        { $file.marker = $proof.marker = "voxcpm-runner/$digest/voxcpm_clone.exe" }
+        { $file.path = $file.path.Replace('0.14.0','0.14.1') }
+        { $file.extract = 'pick' }
+        { $proof.contents[1].Remove('bytes') }
+        { $proof.contents[0].Remove('sha256') }
+        { $release.abi = 'windows-x64-msvc-cuda13-sm90' }
+        { $release.version = '0.14.0-r0' }
+        { $build.requirements.training.outputs += 'extra' }
+        { $build.requirements.training.base_revision = 'other' }
+        { $build.requirements.Remove('min_driver') }
+        { $build.backend = 'cpu' }
+        { $build.needs = @(@{unit_id='ffmpeg';release_id='v1';abi='cli';optional=$true}) }
+    )) {
+        Write-Fixture $toolsFile $tools
+        $bad = Get-Fixture $toolsFile
+        $file = $bad.files[1]
+        $proof = $bad.proofs[1]
+        $release = $bad.units[1].releases[0]
+        $build = $release.builds[0]
+        & $change
+        Write-Fixture $toolsFile $bad
+        Assert-Rejected { Invoke-Importer -CheckStrict } 'strict_blockers'
+    }
+    Invoke-Importer
+    Assert-Condition ('voxcpm-runner' -cnotin (Get-Fixture $locked).packages.units.unit_id) 'blocked runner leaked'
+    Write-Fixture $toolsFile $providers.tools
+    & {
+        $matrix = Get-Fixture $inventoryFile
+        $id = 'voxcpm2-training-q8'
+        $unit = New-FixtureUnit $id 'model' 'any' 'any' 'any' $id 'weights'
+        $unit.family = 'tts'
+        $declarations = @{format=1; files=@(); proofs=@(); units=@($unit); bindings=@()}
+        $row = Add-FixtureRow $id 'all' 'model' 'any' 'any'
+        Add-FixtureFile $row $id $id 'weights' 'models/training/VoxCPM2-Q8_0.gguf' 'a'
+        $row.files_bytes = $row.files[0].size = 2814248320
+        $pin = $declarations.files[0]
+        $proof = $declarations.proofs[0]
+        $pin.bytes = $proof.bytes = $row.files_bytes
+        $pin.sha256 = $proof.sha256 = $row.files[0].sha256 = '73c9c5c8a079f77fdda474b865b81b15f450b72a2dfd37a4c1dffc99dfcd9b68'
+        $pin.url = $proof.url = $row.files[0].url = 'https://huggingface.co/ml-rust/VoxCPM2-Q8_0-GGUF/resolve/c4e9349121809f40e16d9d1a7e254eff5aa7b2b5/VoxCPM2-Q8_0.gguf'
+        $matrix.counts.rows++
+        $matrix.counts.bindings++
+        $matrix.counts.common_rows++
+        $matrix.counts.total_markers++
+        foreach ($platform in $matrix.counts.platforms.Values) { $platform.rows++; $platform.files++ }
+        Write-Fixture $inventoryFile $matrix
+        $ttsFile = Join-Path $sourceDir 'tts.json'
+        Write-Fixture $ttsFile $declarations
+        Invoke-Importer -CheckStrict
+        $pin.sha256 = $proof.sha256 = 'a'*64
+        $declarations.bindings[0].replaces = Get-FixtureDigest $inventoryFile
+        Write-Fixture $ttsFile $declarations
+        Assert-Rejected { Invoke-Importer -CheckStrict } 'strict_blockers'
+        [IO.File]::Delete($ttsFile)
+    }
+    Write-Fixture $inventoryFile $matrix
+    foreach ($change in @(
+        { $bad.files[0].contents[0].role = $bad.proofs[0].contents[0].role = 'server' }
+        { $bad.units[0].unit_id = $bad.extensions[0] = 'audiocpp-metal'
+          foreach ($entry in $bad.files + $bad.proofs) {
+              $entry.marker = $entry.marker.Replace('other-server','audiocpp-metal')
+              if ($entry.path) { $entry.path = $entry.path.Replace('other-server','audiocpp-metal') }
+          } }
+        { $bad.files[1].contents[1].path = $bad.proofs[1].contents[1].path = 'lib.so.x'
+          $bad.files[1].contents[1].role = $bad.proofs[1].contents[1].role = 'lib.so.x' }
+        { $bad.proofs[2].contents = @($bad.proofs[2].contents[0]) }
+        { $bad.files[0].marker = $bad.proofs[0].marker = 'modules/other-server/v1/windows-x86_64/audiocpp-cpu/LICENSE' }
+        { $bad.units[0].releases[0].builds[0].arch = 'aarch64' }
+        { $bad.units[0].releases[0].abi = 'v2' }
+        { $bad.units[1].releases[0].builds[0].variant = 'q8_0' }
+        { $bad.units[1].releases[0].builds[0].roles += @{role='server';file_id='server-windows'} }
+    )) {
+        Write-Fixture $sourceFile $audio
+        $bad = Get-Fixture $sourceFile
+        & $change
+        Write-Fixture $sourceFile $bad
+        Assert-Rejected { Invoke-Importer -CheckStrict } 'strict_blockers'
+    }
+    Write-Fixture $sourceFile @{format=1; files=@(); proofs=@(); units=@(); bindings=@()}
+    Write-Output 'audio.cpp and voxr extension drafts and refusals OK'
     $tiny = Get-Fixture $sourceFile
     $tiny.extensions = @()
     foreach ($part in @(

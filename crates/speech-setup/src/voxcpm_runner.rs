@@ -5,6 +5,44 @@ pub const SUPPORTED: bool = cfg!(all(windows, target_arch = "x86_64", target_env
 pub const RUNNER: &str = "voxcpm-runner";
 pub const MODEL_ID: &str = "voxcpm2-training-q8";
 pub const MODEL_REVISION: &str = "c4e9349121809f40e16d9d1a7e254eff5aa7b2b5";
+pub const ABI: &str = "windows-x64-msvc-cuda13-sm89";
+pub const REV: &str = "6e48c3f1b66ce9106e6e885810d1b57304dd23e4";
+pub const VERSION: &str = "0.14.0";
+
+pub fn allowed_library(name: &str) -> bool {
+    matches!(name.to_ascii_lowercase().as_str(),
+                "cudart64_13.dll" | "curand64_10.dll" | "cusolver64_12.dll" | "cusparse64_12.dll"
+                | "nvjitlink_130_0.dll" | "nvrtc64_130_0.dll" | "nvrtc-builtins64_133.dll")
+}
+
+/// Only this audited flat layout can repeat member roles. Paths and all member
+/// pins are still checked by the general parser, even before host selection.
+pub fn bundle(file: &crate::package_catalogue::FileEntry) -> bool {
+    use crate::package_catalogue::{Extract, Root};
+    let parent = format!("{RUNNER}/{}", file.sha256);
+    if file.file_id != format!("voxcpm-{}", file.sha256)
+        || file.path != format!("{parent}/{RUNNER}-{VERSION}-{REV}-{ABI}.zip")
+        || file.marker.as_deref() != Some(format!("{parent}/voxcpm_finetune.exe").as_str())
+        || file.extract != Extract::Flat || file.role != "bundle" || file.root != Root::Tools
+    { return false; }
+    let mut libraries = false;
+    let mut programs = std::collections::HashSet::new();
+    let mut folded = std::collections::HashSet::new();
+    let mut present = std::collections::BTreeSet::new();
+    for item in &file.contents {
+        if !folded.insert(item.path.to_ascii_lowercase()) || !present.insert(item.path.as_str()) { return false; }
+        match (item.path.as_str(), item.role.as_str()) {
+            ("voxcpm_finetune.exe" | "voxcpm_clone.exe", "program") => { programs.insert(&item.sha256); }
+            ("NOTICE.txt" | "voxr-notice.txt", "notice") |
+            ("THIRD-PARTY-LICENSES.txt" | "voxr-license.txt" | "CUDA-LICENSE.txt", "license") => {}
+            (name, "library") if allowed_library(name) => libraries = true,
+            _ => return false,
+        }
+    }
+    programs.len() == 2 && ["voxcpm_finetune.exe", "voxcpm_clone.exe", "NOTICE.txt", "THIRD-PARTY-LICENSES.txt", "voxr-license.txt"]
+        .iter().all(|p| present.contains(p)) && present.contains("CUDA-LICENSE.txt") == libraries
+}
+
 pub const MODEL: FileSpec = FileSpec {
     url: "https://huggingface.co/ml-rust/VoxCPM2-Q8_0-GGUF/resolve/c4e9349121809f40e16d9d1a7e254eff5aa7b2b5/VoxCPM2-Q8_0.gguf",
     dest_rel: "models/voxcpm2-training-q8/VoxCPM2-Q8_0.gguf",

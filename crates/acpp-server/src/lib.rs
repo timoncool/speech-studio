@@ -6,6 +6,7 @@
 //! The API is blocking: the studios call engines from their worker threads. Cancelling a speech request closes its
 //! connection; the server stops generating at its next delta, when writing to the closed socket fails.
 
+mod analysis;
 mod asr;
 pub mod asset;
 mod config;
@@ -21,6 +22,7 @@ mod speech;
 mod sse;
 mod tasks;
 
+pub use analysis::VadStream;
 pub use tasks::{task_artifact, task_artifacts, task_audio, TaskArtifact, TaskAudio};
 pub use asr::{TranscribeRequest, Transcript, TranscriptSpan, TranscriptWord};
 pub use config::{Backend, DuplexFilePin, DuplexModel, DuplexPackage, DuplexProfile, Mode, ModelEntry, ServerConfig};

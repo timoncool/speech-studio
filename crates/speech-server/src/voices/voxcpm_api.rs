@@ -223,13 +223,16 @@ pub(crate) async fn status(State(state): State<AppState>) -> Reply {
             if row.reason.is_none() { ids.push(id); }
             devices.push(device);
         }
-        let can_render = installed.is_some_and(|(_, release)| {
-            snapshot.can_compare && snapshot.devices.iter().any(|row| {
-                snapshot.select(row, super::voxcpm_train::Tool::VoxcpmClone)
-                    .and_then(|s| s.recheck(&state.repo_root, &state.models_root, Some(release))).is_ok()
-            })
-        });
-        let reason = if installed.is_none() {
+        // The applied snapshot has verified generation identities and pins. Opening the
+        // native process performs an independent, uncached check under file guards.
+        let can_render = installed.is_some() && snapshot.can_compare && !ids.is_empty();
+        let offered = installed.is_none() && state.sessions.catalogue().offers_voxr();
+        let component_ids = if offered {
+            vec![speech_setup::voxcpm_runner::RUNNER, speech_setup::voxcpm_runner::MODEL_ID]
+        } else { snapshot.component_ids };
+        let reason = if offered {
+            Some("MissingRunnerComponent".to_owned())
+        } else if installed.is_none() {
             Some(super::voxcpm_apply::BLOCKED.to_owned())
         } else if !can_render {
             Some(snapshot.reason.map(|r| format!("{r:?}")).unwrap_or_else(|| "render_unavailable".into()))
@@ -238,7 +241,7 @@ pub(crate) async fn status(State(state): State<AppState>) -> Reply {
         };
         let profile = json!({"profile_id":installed.map_or(speech_setup::voxcpm_runner::MODEL_ID, |(id, _)| id),
             "label":"VoxCPM2 Q8_0 · voxr","ready":snapshot.ready,"reason":reason,
-            "component_ids":snapshot.component_ids,"device_ids":ids,"can_train":snapshot.can_train,
+            "component_ids":component_ids,"device_ids":ids,"can_train":snapshot.can_train,
             "can_compare":snapshot.can_compare,"can_render":can_render,"can_warm_start":snapshot.can_warm_start,
             "loader":can_render.then_some("voxr"),"can_resume":false,"can_scale":false});
         Ok(Json(json!({"profiles":[profile],"devices":devices,"datasets":datasets})).into_response())

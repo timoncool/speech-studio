@@ -346,7 +346,7 @@ function Read-Inventory($Document) {
     return @{ rows=$rows; adjacent=$adjacent; counts=$counts; reserved=$known }
 }
 
-function Get-Members($Members, $Errors) {
+function Get-Members($Members, $Errors, $Runner) {
     $index = New-Index
     $roles = New-ReasonSet
     $paths = @{}
@@ -355,7 +355,7 @@ function Get-Members($Members, $Errors) {
         Assert-Fields $member 'path role' 'bytes sha256'
         Assert-Relative $member.path
         Assert-Id $member.role
-        if (!$roles.Add($member.role)) { [void]$Errors.Add('bad_roles') }
+        if (!$roles.Add($member.role) -and !$Runner) { [void]$Errors.Add('bad_roles') }
         Add-Destination $paths $member.path
         if ($member.bytes -isnot [uint64] -or !$member.bytes) { [void]$Errors.Add('bad_member_bytes') }
         else { $total += [decimal]$member.bytes }
@@ -388,7 +388,9 @@ function Read-SourceFile($File, $Proof, $Pins) {
     if ($File.bytes -isnot [uint64] -or !$File.bytes) { [void]$errors.Add('bad_bytes') }
     if (!(Test-Hash $File.sha256)) { [void]$errors.Add('bad_sha256') }
     if ($File.Contains('contents')) { Assert-Arrays $File 'contents' }
-    $contents = Get-Members $File.contents $errors
+    $runner = $File.root -ceq 'tools' -and $File.role -ceq 'bundle' -and $File.extract -ceq 'flat' -and
+        $File.path.StartsWith('voxcpm-runner/',[StringComparison]::Ordinal)
+    $contents = Get-Members $File.contents $errors $runner
     $targets = New-Index
     $root = $roots[$File.root]
     $path = "$root/$($File.path)"
@@ -422,7 +424,7 @@ function Read-SourceFile($File, $Proof, $Pins) {
         if ($Proof.bytes -isnot [uint64] -or $Proof.bytes -ne $File.bytes -or !(Test-Hash $Proof.sha256) -or
             $Proof.sha256 -cne $File.sha256 -or !$Proof.url.Equals($File.url)) { [void]$errors.Add('pin_mismatch') }
         if (![object]::Equals($Proof.marker,$File.marker)) { [void]$errors.Add('marker_mismatch') }
-        $actual = Get-Members $Proof.contents $errors
+        $actual = Get-Members $Proof.contents $errors $runner
         if ($layout -cne (ConvertTo-Json -InputObject $actual -Compress -Depth 8)) { [void]$errors.Add('contents_mismatch') }
     }
     if (Test-Hash $File.sha256) {
@@ -500,6 +502,35 @@ function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
              ($layout -ceq 'probe:tools:ffmpeg/_ffprobe.zip:pick' -and $members -ceq 'ffprobe:ffprobe'))
     }
     if ($Build.roles.Count -ne 1) { return $false }
+    if ($Unit.unit_id -ceq 'voxcpm-runner' -or $File.path -match '^voxcpm-runner/') {
+        $training = $Build.requirements.training
+        $base = "voxcpm-runner/$($File.sha256)"
+        $archive = "voxcpm-runner-0.14.0-6e48c3f1b66ce9106e6e885810d1b57304dd23e4-windows-x64-msvc-cuda13-sm89.zip"
+        if ($Unit.unit_id -cne 'voxcpm-runner' -or
+            $contract -cne 'trainer:tools:voxr-voxcpm2:windows-x64-msvc-cuda13-sm89:cuda13-sm89' -or
+            $hostKey -cne 'windows:x86_64:cuda13' -or $Build.needs.Count -or
+            $Release.version -cnotmatch '^0\.14\.0(-r[1-9][0-9]*)?\z' -or !$Build.requirements.min_driver.Count -or
+            $training.base_revision -cne 'c4e9349121809f40e16d9d1a7e254eff5aa7b2b5' -or
+            $training.quant -cne 'q8_0' -or $training.resume_schema -ne 1 -or
+            $training.outputs.Count -ne 1 -or $training.outputs[0] -cne 'lora-ab-qv-v1' -or
+            $File.file_id -cne "voxcpm-$($File.sha256)" -or $layout -cne "bundle:tools:$base/$archive`:flat" -or
+            $File.marker -cne "$base/voxcpm_finetune.exe") { return $false }
+        $required = 'program:voxcpm_finetune.exe','program:voxcpm_clone.exe','notice:NOTICE.txt',
+            'license:THIRD-PARTY-LICENSES.txt','license:voxr-license.txt'
+        if ('library' -cin $File.contents.role) { $required += 'license:CUDA-LICENSE.txt' }
+        $seen = New-ReasonSet
+        $programs = New-ReasonSet
+        foreach ($member in $File.contents) {
+            $pair = "$($member.role):$($member.path)"
+            if ($member.role -ceq 'library') {
+                if ($member.path.ToLowerInvariant() -cnotin 'cudart64_13.dll','curand64_10.dll','cusolver64_12.dll',
+                    'cusparse64_12.dll','nvjitlink_130_0.dll','nvrtc64_130_0.dll','nvrtc-builtins64_133.dll') { return $false }
+            } elseif ($pair -cnotin $required -and $pair -cne 'notice:voxr-notice.txt') { return $false }
+            if ($member.role -ceq 'program') { [void]$programs.Add($member.sha256) }
+            [void]$seen.Add($pair)
+        }
+        return $programs.Count -eq 2 -and $seen.IsSupersetOf([string[]]$required)
+    }
     if ($Release.protocol -ceq 'tinyasr' -or $Unit.unit_id -clike 'tinyasr-*') {
         if ($members -or $File.marker -cne $File.path -or $Build.backend -cne 'cpu') { return $false }
         $library = switch -CaseSensitive ($hostKey) {
@@ -526,6 +557,44 @@ function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
             }
         }
         return $false
+    }
+    if ($Unit.family -ceq 'audio' -and $Release.protocol -cin 'audio8','audiocpp') {
+        if ($Build.needs.Count -or $Unit.unit_id -cin 'deno','ytdlp','dpdfnet','silero-vad','smart-turn',
+            'voice-gate','wespeaker','sortformer','wake-word','langid','parakeet','qwen3-tts-cuda',
+            'qwen3-tts-cuda12','qwen3-tts-cuda13','official-voices','ffmpeg','onnxruntime','higgs-engine',
+            'voxcpm2-training-q8') { return $false }
+        $base = "modules/$($Unit.unit_id)/$($Release.release_id)"
+        $slot = $Unit.unit_id -cmatch '^audiocpp-(cpu|cuda12|cuda13|metal|vulkan)\z'
+        if ($contract -ceq 'model:audio:audio8:gguf:portable-q8_0') {
+            $weights = "$base/audio8/Audio8-TTS-Realistic-Air-Q8_0.gguf"
+            return !$slot -and $hostKey -ceq 'any:any:any' -and $File.marker -ceq $weights -and
+                $layout -ceq "weights:models:$weights`:none" -and !$members
+        }
+        if ($contract -cne "engine:audio:audiocpp:v1:bundle-$($Build.backend)" -or
+            $Unit.unit_id -ceq 'audio8' -or ($slot -and $Unit.unit_id -cne "audiocpp-$($Build.backend)") -or
+            $hostKey -cnotmatch '^((windows|linux):x86_64:(cpu|cuda12|cuda13|vulkan)|macos:aarch64:metal)\z') { return $false }
+        $folder = if ($Build.backend -ceq 'cuda13') { 'audiocpp' } else { "audiocpp-$($Build.backend)" }
+        $directory = "$base/$($Build.os)-$($Build.arch)/$folder"
+        $archive = if ($Build.os -ceq 'windows') { '_server.zip' } else { '_server.tar.gz' }
+        $program = if ($Build.os -ceq 'windows') { 'audiocpp_server.exe' } else { 'audiocpp_server' }
+        if ($layout -cne "server:tools:$directory/$archive`:flat" -or $File.marker -cne "$directory/$program" -or
+            $program -cnotin $File.contents.path) { return $false }
+        foreach ($member in $File.contents) {
+            if ($member.path -ceq $program) {
+                if ($member.role -cne 'program') { return $false }
+                continue
+            }
+            $leaf = $member.path.ToLowerInvariant()
+            if ($leaf.Contains('/') -or $member.role -cne $leaf) { return $false }
+            if ($member.path -ceq 'LICENSE') { continue }
+            if (!(($Build.os -ceq 'windows' -and $leaf.EndsWith('.dll')) -or
+                  ($Build.os -ceq 'macos' -and $leaf.EndsWith('.dylib')) -or
+                  ($Build.os -ceq 'linux' -and ($leaf.EndsWith('.so') -or
+                      ($leaf -csplit '\.so\.',2)[1] -cmatch '^[0-9]+(\.[0-9]+)*\z')))) {
+                return $false
+            }
+        }
+        return $true
     }
     switch -CaseSensitive ($contract) {
         'tool:tools:deno:cli:cpu' {
@@ -647,7 +716,20 @@ function Read-Unit($Unit, $Catalogue, $Provider, $Extension) {
                         }
                     }
                 }
-                if ($Extension -or $Unit.unit_id -clike 'tinyasr-*' -or $release.protocol -ceq 'tinyasr' -or
+                if ($Unit.unit_id -ceq 'voxcpm2-training-q8') {
+                    $modelUrl = 'https://huggingface.co/ml-rust/VoxCPM2-Q8_0-GGUF/resolve/c4e9349121809f40e16d9d1a7e254eff5aa7b2b5/VoxCPM2-Q8_0.gguf'
+                    if ($Provider -cne 'tts.json' -or $file.provider -cne $Provider -or
+                        $Unit.kind -cne 'model' -or $Unit.family -cne 'tts' -or $build.roles.Count -ne 1 -or
+                        $build.needs.Count -or $pin.root -cnotin 'models','training' -or $pin.extract -cne 'none' -or
+                        $pin.path.Split('/')[-1] -cne 'VoxCPM2-Q8_0.gguf' -or $pin.marker -cne $pin.path -or
+                        !$pin.url.Equals($modelUrl) -or $pin.bytes -ne 2814248320 -or
+                        $pin.sha256 -cne '73c9c5c8a079f77fdda474b865b81b15f450b72a2dfd37a4c1dffc99dfcd9b68') {
+                        [void]$errors.Add('layout_denied')
+                    }
+                }
+                if ($Extension -or $Unit.unit_id -ceq 'voxcpm-runner' -or $pin.path -match '^voxcpm-runner/' -or
+                    ($Unit.family -ceq 'audio' -and ($build.variant -ceq 'portable-q8_0' -or $build.variant -clike 'bundle-*')) -or
+                    $Unit.unit_id -clike 'tinyasr-*' -or $release.protocol -ceq 'tinyasr' -or
                     $pin.extract -cin 'tree','pick' -or $pin.root -ceq 'voice' -or
                     $Provider -cin 'voices.json','tools.json' -or $Unit.family -cin 'voices','tools' -or
                     $Unit.unit_id -cin 'ffmpeg','onnxruntime','official-voices','deno','ytdlp' -or
@@ -979,7 +1061,10 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
         }
         if (!$release.extension) { continue }
         foreach ($row in $Audit.rows.Values) {
-            if ($row.data.id -ceq $release.unit.unit_id) { throw 'extension_overlaps_inventory' }
+            if ($row.data.id -ceq $release.unit.unit_id -or ($release.unit.family -ceq 'audio' -and
+                $release.data.protocol -cin 'audio8','audiocpp' -and $release.unit.unit_id -cin $row.data.runtime_ids)) {
+                throw 'extension_overlaps_inventory'
+            }
             foreach ($role in $release.data.builds.roles) {
                 $file = $Catalogue.files[$role.file_id]
                 if ($file.path -in $row.data.files.dest_rel -or $file.path -in $row.data.markers.rel) {
@@ -1012,6 +1097,10 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
             $path = 'models/drama3/.gitattributes'
         }
         if (!$row -or !$row.files.ContainsKey($path)) { throw 'unknown_inventory_binding' }
+        if ('voxcpm2-training-q8' -cin $binding.id,$binding.unit_id -and
+            ($binding.id -cne $binding.unit_id -or $link.provider -cne 'tts.json' -or $row.files.Count -ne 1)) {
+            throw 'binding_path_mismatch'
+        }
         $inventoryLinks.Add("$rowKey/$path",$link)
     }
     foreach ($key in $Audit.rows.Keys) {

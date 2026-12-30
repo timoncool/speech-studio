@@ -585,8 +585,16 @@ async fn acting_window(mut request: axum::extract::Request, next: axum::middlewa
 pub fn build_router(state: AppState) -> Router {
     let stress_plans = speech_api::Plans::default();
     let requests = crate::speech::pronunciation::Requests::install(&state, stress_plans.clone());
-    crate::voices::voxcpm_apply::register(&state);
     crate::components::load_downloaded(&state.repo_root);
+    #[cfg(windows)]
+    let state = {
+        let mut state = state;
+        if let Err(error) = crate::voices::voxcpm_profile::applied::bind(&mut state) {
+            tracing::warn!("Cannot bind selected VoxCPM2 trainer: {error}");
+        }
+        state
+    };
+    crate::voices::voxcpm_apply::register(&state);
     journal::open(&state.repo_root);
     tts_host::watch_idle(state.models_root.clone());
     hub::note_backend();

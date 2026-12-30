@@ -112,6 +112,7 @@ fn check_file(file: &FileEntry, places: &mut Destinations) -> Result<(), Error> 
     let mut members = Destinations::default();
     let mut marker_found = file.marker.is_none();
     let mut unpacked = 0u64;
+    let qualified_pair = crate::voxcpm_runner::bundle(file);
     let mut roles = HashSet::new();
     let mut names = BTreeSet::new();
     for member in &file.contents {
@@ -124,7 +125,7 @@ fn check_file(file: &FileEntry, places: &mut Destinations) -> Result<(), Error> 
         let name = member.path.rsplit('/').next().unwrap();
         let target = file.member_path(member);
         places.install(file.root, &target)?;
-        if !roles.insert(&member.role) {
+        if !roles.insert(&member.role) && !qualified_pair {
             return Err(Error::new("bad_roles"));
         }
         names.insert(name);

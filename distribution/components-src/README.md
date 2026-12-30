@@ -163,7 +163,7 @@ TrustedSources ключ — относительный путь с /, значе
    Устанавливается basename рядом с архивом. Marker указывает установленный
    файл относительно root, а не имя в архиве. Все исходные markers.rel должны
    быть покрыты; expect > 0 совпадает с размером, 0 означает только присутствие.
-   Для всех архивов роли уникальны, рядом с архивом резервируется также
+   Роли членов уникальны (кроме пары voxr, описанной ниже), рядом с архивом резервируется также
    `<path>.json`. В Tree и Pick marker обязателен. Состав в files и proofs
    должен точно совпадать с локальным адаптером, включая регистр:
    * `runtime.json`: onnxruntime, ABI 1.31.1, вариант cpu, роль runtime,
@@ -253,6 +253,55 @@ path и marker voices.json, none, без зависимостей). Это не 
 голоса. Смежные legacy-записи non_filespec, включая trainers и user-data,
 учитываются отдельно, не становятся пакетами и не требуют фиктивных bindings.
 Общий неподписанный пример результата — `crates/speech-server/tests/fixtures/components/source-roundtrip.json`.
+
+### Независимые расширения audio.json
+
+Один файл на сборку, без needs. В путях ниже M означает
+`modules/<unit_id>/<release_id>`. Можно использовать новый id поставщика;
+слот `audiocpp-<backend>` нельзя занимать другой сборкой.
+
+* engine/audio, audiocpp/v1, вариант `bundle-<backend>`: роль server, root tools,
+  flat, путь `M/<os>-<arch>/<папка>/_server.zip` на Windows, на остальных ОС
+  имя архива `_server.tar.gz`. Для windows/linux x86_64 допустимы cpu, cuda12,
+  cuda13 и vulkan; для macos aarch64 — metal. Папка — `audiocpp-<backend>`,
+  для cuda13 — `audiocpp`. Marker указывает рядом с архивом на единственный
+  program: `audiocpp_server.exe` на Windows, иначе `audiocpp_server`.
+  В корне архива дополнительно допустимы LICENSE и библиотеки своей ОС
+  (.dll, .so с необязательной числовой версией, .dylib); роль каждого такого
+  файла — его имя в нижнем регистре.
+* model/audio, audio8/gguf, portable-q8_0, any/any/any: роль weights, root
+  models, none, path и marker `M/audio8/Audio8-TTS-Realistic-Air-Q8_0.gguf`.
+
+### Отдельная пара voxr
+
+В tools.json расширение voxcpm-runner — trainer/tools, voxr-voxcpm2,
+ABI windows-x64-msvc-cuda13-sm89, версия 0.14.0 или 0.14.0-rN (N от 1).
+Только cuda13-sm89, windows/x86_64/cuda13, без needs, с min_driver и training:
+`{"base_revision":"c4e9349121809f40e16d9d1a7e254eff5aa7b2b5","quant":"q8_0","resume_schema":1,"outputs":["lora-ab-qv-v1"]}`.
+Единственная роль bundle, root tools, flat. Из одного проверенного отчёта
+PACK берут SHA-256 архива H, file_id `voxcpm-<H>`, путь
+`voxcpm-runner/<H>/voxcpm-runner-0.14.0-6e48c3f1b66ce9106e6e885810d1b57304dd23e4-windows-x64-msvc-cuda13-sm89.zip`
+и marker `voxcpm-runner/<H>/voxcpm_finetune.exe`. В корне архива:
+
+* program — voxcpm_finetune.exe и voxcpm_clone.exe с разными SHA-256;
+* notice — NOTICE.txt и необязательный voxr-notice.txt;
+* license — THIRD-PARTY-LICENSES.txt и voxr-license.txt;
+* library — только cudart64_13.dll, curand64_10.dll, cusolver64_12.dll,
+  cusparse64_12.dll, nvjitlink_130_0.dll, nvrtc64_130_0.dll,
+  nvrtc-builtins64_133.dll (без учёта регистра). Только при наличии DLL
+  обязательна ещё одна license — CUDA-LICENSE.txt.
+
+Клиент разрешает повторение ролей только у этой проверенной пары и только с точным составом.
+Strict не заменяет проверку клиентом.
+Скрипт не читает review.json и не подтверждает происхождение сборки,
+фактические зависимости, драйвер или SM.
+
+Для отдельной связи ведомости voxcpm2-training-q8 в tts.json проверяется
+один прямой файл VoxCPM2-Q8_0.gguf (root models или training, marker равен
+path), 2814248320 байт, SHA-256
+`73c9c5c8a079f77fdda474b865b81b15f450b72a2dfd37a4c1dffc99dfcd9b68`,
+URL `https://huggingface.co/ml-rust/VoxCPM2-Q8_0-GGUF/resolve/c4e9349121809f40e16d9d1a7e254eff5aa7b2b5/VoxCPM2-Q8_0.gguf`.
+Зеркала не заменяют основной URL. Это не веса audio.cpp и не часть архива.
 
 Тест проверяет и присутствующие декларации на структуру, доказательства и
 внутренние ссылки. Полная сверка с оригиналом требует отдельного запуска с
