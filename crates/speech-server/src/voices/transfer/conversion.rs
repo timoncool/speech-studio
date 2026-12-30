@@ -22,18 +22,23 @@ struct Request {
     generation: String,
     seed_vc: Option<slots::SeedRequest>,
     meanvc2: Option<slots::MeanRequest>,
+    rvc: Option<slots::RvcRequest>,
 }
 
 pub(in crate::voices) struct Binding {
     state: AppState,
     runtime: tokio::runtime::Handle,
     pub(super) source: VoiceSnapshot,
-    target: VoiceSnapshot,
+    target: Option<VoiceSnapshot>,
     input: Request,
     profile: ProfileSnapshot,
 }
 
-fn routes(state: &AppState, runtime: &tokio::runtime::Handle) -> Result<Vec<Value>, String> {
+fn routes(state: &AppState, runtime: &tokio::runtime::Handle, packaged: bool) -> Result<Vec<Value>, String> {
+    #[cfg(test)]
+    if let Some((dir, row, _)) = slots::RVC_TRIAL.get() {
+        if packaged && dir == &state.voices_dir { return Ok(vec![row.clone()]); }
+    }
     #[cfg(test)]
     if let Some(row) = slot_tests::probe(&state.voices_dir) {
         return Ok(vec![row]);
@@ -43,7 +48,7 @@ fn routes(state: &AppState, runtime: &tokio::runtime::Handle) -> Result<Vec<Valu
         return Ok(vec![slots::conversion_fixture::row()]);
     }
     if !slots::has_conversion() {
-        return Err("missing_contract".into());
+        return Err(if packaged { "missing_release" } else { "missing_contract" }.into());
     }
     let selection = crate::engines::models::public_selection(&state.models_root);
     let mut caps = runtime.block_on(crate::components::capabilities::snapshot(state, selection));
@@ -53,10 +58,27 @@ fn routes(state: &AppState, runtime: &tokio::runtime::Handle) -> Result<Vec<Valu
     caps["routes"].as_array_mut().map(std::mem::take).ok_or_else(|| "unavailable".into())
 }
 
+enum Converter {
+    Reference(slots::Bound<'static, Vc>),
+    Packaged(slots::Bound<'static, slots::PackagedVc>),
+}
+
+impl Converter {
+    fn snapshot(&self) -> &ProfileSnapshot {
+        match self {
+            Self::Reference(bound) => bound.snapshot(),
+            Self::Packaged(bound) => bound.snapshot(),
+        }
+    }
+}
+
 fn resolve(rows: &[Value], input: &Request, prior: Option<&ProfileSnapshot>)
-    -> Result<slots::Bound<'static, Vc>, String>
+    -> Result<Converter, String>
 {
     let row = rows.iter().find(|r| r["route_id"] == input.method).ok_or("unavailable")?;
+    if input.rvc.is_some() && row["model"] == "rvc_f16" && row["selection_reason"] == "missing_release" {
+        return Err("missing_release".into());
+    }
     if row["task"] != "vc" || row["mode"] != "offline" || row["profile_stage"] != "vc"
         || row["generation"] != input.generation || row["selectable"] == false
         || !row["selection_reason"].is_null()
@@ -67,6 +89,17 @@ fn resolve(rows: &[Value], input: &Request, prior: Option<&ProfileSnapshot>)
     if rows.iter().filter(|r| r["profile_stage"] == "vc" && r["profile_slug"] == slug).count() != 1 {
         return Err("unavailable".into());
     }
+    if let Some(rvc) = &input.rvc {
+        if slug != "rvc" || input.seed_vc.is_some() || input.meanvc2.is_some() { return Err("unavailable".into()); }
+        let selection = ProfileSelection {
+            route_id: input.method.clone(), session: Default::default(),
+            request: rvc.fields(row, &input.target, &input.target_revision)?,
+            resource: None, target_id: row["requestedTargetId"].as_str().map(str::to_owned),
+        };
+        return slots::resolve::<slots::PackagedVc>(slug, rows, &selection, prior)?
+            .map(Converter::Packaged).ok_or_else(|| "missing_contract".into());
+    }
+    if slug == "rvc" { return Err("missing_contract".into()); }
     let request = match (slug, &input.seed_vc, &input.meanvc2) {
         ("meanvc2", None, Some(mean)) => mean.fields(row)?,
         ("seed_vc", Some(seed), None) => seed.fields(row)?,
@@ -81,7 +114,7 @@ fn resolve(rows: &[Value], input: &Request, prior: Option<&ProfileSnapshot>)
     };
     slots::resolve::<Vc>(slug, rows, &selection, prior)
         .map_err(|reason| if reason == "missing_contract" { "missing_contract" } else { "unavailable" })?
-        .ok_or_else(|| "missing_contract".into())
+        .map(Converter::Reference).ok_or_else(|| "missing_contract".into())
 }
 
 fn permitted(voice: &VoiceSnapshot) -> bool {
@@ -94,11 +127,12 @@ pub(in crate::voices) fn prepare(state: AppState, body: Value) -> Result<Binding
     if body.get("span").is_some_and(|span| span.as_object().is_none_or(|fields| fields.len() != 2))
         || body.get("seed_vc").is_some_and(|seed| !seed.is_object())
         || body.get("meanvc2").is_some_and(|mean| !mean.is_object())
+        || body.get("rvc").is_some_and(|rvc| !rvc.is_object() || body.get("seed_vc").is_some() || body.get("meanvc2").is_some())
     {
         return Err(t!("voice-ref-invalid"));
     }
     let input: Request = serde_json::from_value(body).map_err(|_| t!("voice-ref-invalid"))?;
-    if input.mode != "conversion" || input.source.eq_ignore_ascii_case(&input.target)
+    if input.mode != "conversion" || (input.rvc.is_none() && input.source.eq_ignore_ascii_case(&input.target))
         || lib::check_name(&input.source)? != input.source || lib::check_name(&input.target)? != input.target
         || input.span.as_ref().is_some_and(Range::is_empty)
         || input.method.strip_prefix("r1-").is_none_or(|id| id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -109,15 +143,20 @@ pub(in crate::voices) fn prepare(state: AppState, body: Value) -> Result<Binding
     let capture = |name| snapshot::capture_in(&state.voices_dir, name, "current")
         .map_err(|error| if error == lib::CHANGED { error } else { t!("voice-ref-invalid") });
     let source = capture(&input.source)?;
-    let target = capture(&input.target)?;
-    if source.revision != input.source_revision || target.revision != input.target_revision {
+    let target = if let Some(rvc) = &input.rvc {
+        rvc.validate(&input.target, &input.target_revision)?;
+        None
+    } else {
+        Some(capture(&input.target)?)
+    };
+    if source.revision != input.source_revision || target.as_ref().is_some_and(|t| t.revision != input.target_revision) {
         return Err(lib::CHANGED.into());
     }
-    if !permitted(&source) || !permitted(&target) || source.audio_revision == target.audio_revision {
+    if !permitted(&source) || target.as_ref().is_some_and(|t| !permitted(t) || source.audio_revision == t.audio_revision) {
         return Err(t!("voice-ref-invalid"));
     }
     let runtime = tokio::runtime::Handle::current();
-    let profile = resolve(&routes(&state, &runtime)?, &input, None)?.snapshot().clone();
+    let profile = resolve(&routes(&state, &runtime, input.rvc.is_some())?, &input, None)?.snapshot().clone();
     Ok(Binding { state, runtime, source, target, input, profile })
 }
 
@@ -135,10 +174,10 @@ fn recording(voice: &VoiceSnapshot, span: Option<Range<usize>>) -> Result<Record
 }
 
 impl Binding {
-    fn checked_route(&self) -> Result<(slots::Bound<'static, Vc>, Vec<Value>), String> {
-        let rows = routes(&self.state, &self.runtime)?;
+    fn checked_route(&self) -> Result<(Converter, Vec<Value>), String> {
+        let rows = routes(&self.state, &self.runtime, self.input.rvc.is_some())?;
         let bound = resolve(&rows, &self.input, Some(&self.profile))?;
-        for voice in [&self.source, &self.target] {
+        for voice in std::iter::once(&self.source).chain(&self.target) {
             if !snapshot::same_snapshot_in(&self.state.voices_dir, voice)? {
                 return Err(lib::CHANGED.into());
             }
@@ -153,7 +192,7 @@ impl Binding {
     pub(super) fn locks(&self) -> Result<Vec<std::fs::File>, String> {
         let dir = &self.state.voices_dir;
         let mut locks = vec![lib::namespace_access(dir)?];
-        for voice in [&self.source, &self.target] {
+        for voice in std::iter::once(&self.source).chain(&self.target) {
             locks.push(lib::read_lock(dir, &voice.name)?);
             if let Some(parent) = &voice.parent {
                 locks.push(lib::read_lock(dir, &parent.name)?);
@@ -167,15 +206,21 @@ impl Binding {
         jobs::check_cancelled()?;
         progress(json!({"stage":"voice_transfer","msg":t!("voice-transfer-preparing"),"pct":5}));
         let source = recording(&self.source, self.input.span.clone())?;
-        let target = recording(&self.target, None)?;
+        let target = self.target.as_ref().map(|voice| recording(voice, None)).transpose()?;
         let original = source.samples.clone();
         let rate = source.rate;
-        let reference = (target.samples.len() == original.len()).then(|| target.samples.clone());
+        let reference = target.as_ref().filter(|t| t.samples.len() == original.len()).map(|t| t.samples.clone());
         progress(json!({"stage":"voice_transfer","msg":t!("voice-transfer-generating"),"pct":25}));
         jobs::check_cancelled()?;
         let (bound, rows) = self.checked_route()?;
         let seed_vc = self.input.seed_vc.as_ref().map(|seed| seed.options.clone());
-        let output = bound.run(&rows, ConversionInput { source, target, seed_vc }, &jobs::cancelled);
+        let output = match (bound, target, &self.input.rvc) {
+            (Converter::Reference(bound), Some(target), None) =>
+                bound.run(&rows, ConversionInput { source, target, seed_vc }, &jobs::cancelled),
+            (Converter::Packaged(bound), None, Some(request)) =>
+                bound.run(&rows, (source, request.clone()), &jobs::cancelled),
+            _ => return Err("missing_contract".into()),
+        };
         jobs::check_cancelled()?;
         let output = output?;
         if output.rate != rate || output.samples.len() != original.len()
@@ -196,6 +241,10 @@ impl Binding {
         if let Some(mean) = &self.input.meanvc2 {
             self.verify()?;
             recipe["meanvc2"] = json!(mean);
+        }
+        if let Some(rvc) = &self.input.rvc {
+            self.verify()?;
+            recipe["rvc"] = json!(rvc);
         }
         let dir = self.state.voices_dir.clone();
         let lang = self.source.card.lang.clone();

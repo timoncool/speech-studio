@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { ConversionRequest, SeedVCRequest, TransferBinding } from "../../lib/api";
+import type { ConversionRequest, RvcRequest, SeedVCRequest, TransferBinding } from "../../lib/api";
 import ConversionProfile from "./ConversionProfile";
 import ConfirmDialog from "../ConfirmDialog";
 import FieldDictation from "../FieldDictation";
@@ -19,6 +19,20 @@ import TransferAssistant from "./TransferAssistant";
 import TrialComparison from "./TrialComparison";
 
 type TransferLanguage = keyof typeof samples;
+function sameMeanRequest(a: ConversionRequest["meanvc2"], b: ConversionRequest["meanvc2"]) {
+  if (!a || !b) return a === b;
+  return a.release_id === b.release_id && a.targetId === b.targetId && a.plannedTargetId === b.plannedTargetId
+    && a.revision === b.revision && a.seed === b.seed;
+}
+
+function sameRvcRequest(a?: RvcRequest, b?: RvcRequest) {
+  if (!a || !b) return a === b;
+  return a.release_id === b.release_id && a.targetId === b.targetId && a.plannedTargetId === b.plannedTargetId
+    && a.revision === b.revision && a.options?.voice_id === b.options.voice_id
+    && a.options.pitch_extractor === b.options.pitch_extractor && a.options.semitone_shift === b.options.semitone_shift
+    && a.options.unvoiced_protection === b.options.unvoiced_protection
+    && a.options.retrieval_blend === b.options.retrieval_blend;
+}
 function sameSeedRequest(a?: SeedVCRequest, b?: SeedVCRequest) {
   if (!a || !b) return a === b;
   return a.release_id === b.release_id && a.targetId === b.targetId && a.plannedTargetId === b.plannedTargetId
@@ -296,6 +310,8 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
           recipe.method !== request.method || recipe.source !== request.source || recipe.source_revision !== request.source_revision ||
           recipe.target !== request.target || recipe.target_revision !== request.target_revision ||
           !sameSeedRequest(recipe.seed_vc, request.seed_vc) ||
+          !sameMeanRequest(recipe.meanvc2, request.meanvc2) ||
+          !sameRvcRequest(recipe.rvc, request.rvc) ||
           recipe.span?.start !== request.span?.start || recipe.span?.end !== request.span?.end)) {
         throw new ApiError("invalid_response", "recipe");
       }

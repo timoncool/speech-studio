@@ -1,0 +1,80 @@
+{
+  "en": {
+    "rvc": {
+      "missing": "No approved RVC release is available.",
+      "hint": "Convert one recording offline with HuBERT and RMVPE. A blend above zero requires a verified FAISS index for this voice.",
+      "compare": "For each role, compare the same original recording with Seed-VC and RVC, with and without retrieval. Listen for pitch, voice identity and timing.",
+      "voice": "Packaged voice",
+      "v1": "Voice {{id}} (v1)",
+      "v2": "Voice {{id}} (v2)",
+      "semitone_shift": "Pitch shift (semitones)",
+      "unvoiced_protection": "Unvoiced consonant protection",
+      "retrieval_blend": "Retrieval blend"
+    }
+  },
+  "ru": {
+    "rvc": {
+      "missing": "Нет подтверждённой поставки RVC.",
+      "hint": "Преобразование одной записи офлайн с HuBERT и RMVPE. Если доля поиска выше нуля, нужен проверенный индекс FAISS этого голоса.",
+      "compare": "Для каждой роли сравните одну и ту же исходную запись с Seed-VC и RVC с поиском и без. Оцените высоту тона, различимость голосов и длительность.",
+      "voice": "Голос из пакета",
+      "v1": "Голос {{id}} (v1)",
+      "v2": "Голос {{id}} (v2)",
+      "semitone_shift": "Сдвиг тона (полутоны)",
+      "unvoiced_protection": "Защита глухих согласных",
+      "retrieval_blend": "Доля поиска по индексу"
+    }
+  },
+  "fr": {
+    "rvc": {
+      "missing": "Aucune version approuvée de RVC n’est disponible.",
+      "hint": "Conversion hors ligne d’un enregistrement avec HuBERT et RMVPE. Au-delà de zéro, la recherche exige un index FAISS vérifié pour cette voix.",
+      "compare": "Pour chaque rôle, comparez le même original aux résultats de Seed-VC et de RVC avec et sans recherche. Évaluez la hauteur, le timbre et la durée.",
+      "voice": "Voix du paquet",
+      "v1": "Voix {{id}} (v1)",
+      "v2": "Voix {{id}} (v2)",
+      "semitone_shift": "Transposition (demi-tons)",
+      "unvoiced_protection": "Protection des consonnes sourdes",
+      "retrieval_blend": "Part de la recherche par index"
+    }
+  },
+  "es": {
+    "rvc": {
+      "missing": "No hay una versión aprobada de RVC.",
+      "hint": "Convierte una grabación sin conexión con HuBERT y RMVPE. Una mezcla superior a cero requiere un índice FAISS verificado para esta voz.",
+      "compare": "Para cada papel, compara la misma grabación original con Seed-VC y RVC con y sin búsqueda. Evalúa el tono, la identidad de la voz y la duración.",
+      "voice": "Voz del paquete",
+      "v1": "Voz {{id}} (v1)",
+      "v2": "Voz {{id}} (v2)",
+      "semitone_shift": "Cambio de tono (semitonos)",
+      "unvoiced_protection": "Protección de consonantes sordas",
+      "retrieval_blend": "Proporción de búsqueda por índice"
+    }
+  },
+  "pt": {
+    "rvc": {
+      "missing": "Não há versão aprovada do RVC.",
+      "hint": "Converta uma gravação offline com HuBERT e RMVPE. Uma mistura acima de zero exige um índice FAISS verificado para esta voz.",
+      "compare": "Para cada papel, compare a mesma gravação original com Seed-VC e RVC com e sem busca. Avalie a altura, o timbre e a duração.",
+      "voice": "Voz do pacote",
+      "v1": "Voz incluída {{id}} (v1)",
+      "v2": "Voz incluída {{id}} (v2)",
+      "semitone_shift": "Mudança de tom (semitons)",
+      "unvoiced_protection": "Proteção das consoantes surdas",
+      "retrieval_blend": "Proporção da busca por índice"
+    }
+  },
+  "zh": {
+    "rvc": {
+      "missing": "没有经过批准的 RVC 版本。",
+      "hint": "使用 HuBERT 和 RMVPE 离线转换一段录音。检索混合比例大于零时，需要该声音经过验证的 FAISS 索引。",
+      "compare": "对每个角色，将同一段原始录音与 Seed-VC 及开启和关闭检索的 RVC 结果进行比较。注意音高、声音辨识度和时长。",
+      "voice": "包内声音",
+      "v1": "声音 {{id}}（v1）",
+      "v2": "声音 {{id}}（v2）",
+      "semitone_shift": "音高偏移（半音）",
+      "unvoiced_protection": "清辅音保护",
+      "retrieval_blend": "检索混合比例"
+    }
+  }
+}

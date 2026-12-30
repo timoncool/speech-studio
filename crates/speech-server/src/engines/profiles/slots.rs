@@ -104,6 +104,7 @@ tasks! {
     Beats: "ops", std::path::PathBuf => Vec<super::Marker>;
     Live: "live", LiveFrame => LiveResult;
     Vc: "vc", ConversionInput => Recording;
+    PackagedVc: "vc", (Recording, RvcRequest) => Recording;
     Duplex: "duplex", Vec<f32> => Vec<f32>;
 }
 
@@ -181,9 +182,10 @@ pub(crate) struct ConversionInput {
 
 pub(crate) use super::seed_vc::{Options as SeedOptions, Request as SeedRequest};
 pub(crate) use super::meanvc2::{Request as MeanRequest, Stream as ConversionStream};
+pub(crate) use super::rvc::Request as RvcRequest;
 
 pub(crate) fn has_conversion() -> bool {
-    SLOTS.iter().any(|slot| matches!(slot.registration.handler, Handler::Vc(_))
+    SLOTS.iter().any(|slot| matches!(slot.registration.handler, Handler::Vc(_) | Handler::PackagedVc(_))
         && slot.registration.unit != Unit::Unavailable)
 }
 
@@ -268,7 +270,7 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 Unit::Unavailable if slug == "meanvc2" && route.task == "vc"
                     && matches!((&route.mode, stage), (Mode::Offline, "vc") | (Mode::Streaming, "live")) => {}
                 Unit::Unpackaged if family == "-" => {}
-                Unit::Unavailable if slug == "seed_vc" && stage == "vc" && route.mode == Mode::Offline => {}
+                Unit::Unavailable if matches!(slug, "seed_vc" | "rvc") && stage == "vc" && route.mode == Mode::Offline => {}
                 Unit::Builtin(id) if super::packages::legacy_unit(id)
                     && super::packages::legacy_family(id) == family => {}
                 Unit::Model { id, variant, files } if family != "-" && !id.is_empty()
@@ -385,7 +387,7 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
 {
     let r = &slot.registration;
     if r.unit == Unit::Unavailable {
-        if slot.slug == "meanvc2" { return Err("missing_release"); }
+        if matches!(slot.slug, "meanvc2" | "rvc") { return Err("missing_release"); }
         return Err("missing_contract");
     }
     let profile = super::resolve_with(routes, selection, previous, |row| matches(r, row))?;
@@ -483,6 +485,14 @@ pub(crate) fn resolve<'a, T: Task>(slug: &str, routes: &'a [Value], selection: &
     if slug == "fixture_vc" {
         return bind(&conversion_fixture::TEST, slug, routes, selection, previous);
     }
+    #[cfg(test)]
+    if slug == "rvc" {
+        if let Some((_, row, registry)) = RVC_TRIAL.get() {
+            if routes == std::slice::from_ref(row) {
+                return bind(&registry.0, slug, routes, selection, previous);
+            }
+        }
+    }
     bind(&SLOTS, slug, routes, selection, previous)
 }
 
@@ -522,6 +532,10 @@ impl<T: Task> Bound<'_, T> {
 
 #[cfg(test)]
 pub(crate) struct TestRegistry(Vec<Slot>);
+
+#[cfg(test)]
+pub(crate) static RVC_TRIAL: std::sync::OnceLock<(std::path::PathBuf, Value, TestRegistry)> =
+    std::sync::OnceLock::new();
 
 #[cfg(test)]
 impl TestRegistry {

@@ -481,8 +481,15 @@ export type SeedVCRequest = {
     intelligibility_guidance_scale: number; similarity_guidance_scale: number;
   };
 };
+export type RvcRequest = Omit<SeedVCRequest, "options"> & {
+  options: {
+    voice_id: "default" | "manthos" | "chocola" | "fraise";
+    pitch_extractor: "rmvpe"; semitone_shift: number; retrieval_blend: number; unvoiced_protection: number;
+  };
+};
 export type ConversionRequest = {
   meanvc2?: Omit<SeedVCRequest, "options"> & { seed: number };
+  rvc?: RvcRequest;
   seed_vc?: SeedVCRequest;
   mode: "conversion"; source: string; source_revision: string; span?: { start: number; end: number };
   target: string; target_revision: string; method: string; generation: string;

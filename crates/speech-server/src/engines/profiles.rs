@@ -187,22 +187,32 @@ pub(crate) mod synthesis;
 pub(crate) enum Parameter {
     Flag(bool),
     Integer(u64),
+    Signed(i64),
     Decimal(f64),
     Choice(Choice),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Choice { Cpu, Same, Embedding, Reference, V2Vc }
+pub(crate) enum Choice { Cpu, Same, Embedding, Reference, V2Vc, Default, Manthos, Chocola, Fraise, Rmvpe }
 
 type Fields = BTreeMap<String, Parameter>;
 
 fn profile_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::Error> {
-    let fields = Fields::deserialize(d)?;
-    for (key, value) in &fields {
+    let mut fields = Fields::deserialize(d)?;
+    for (key, value) in &mut fields {
+        if key != "semitone_shift" {
+            if let Parameter::Signed(number) = value {
+                *value = Parameter::Decimal(*number as f64);
+            }
+        }
         let valid = match value {
             Parameter::Decimal(_) => matches!(key.as_str(), "speaking_rate_bps" | "headroom_db"
-                | "intelligibility_guidance_scale" | "similarity_guidance_scale"),
+                | "intelligibility_guidance_scale" | "similarity_guidance_scale"
+                | "unvoiced_protection" | "retrieval_blend"),
+            Parameter::Signed(_) => key == "semitone_shift",
+            Parameter::Choice(Choice::Default | Choice::Manthos | Choice::Chocola | Choice::Fraise) => key == "voice_id",
+            Parameter::Choice(Choice::Rmvpe) => key == "pitch_extractor",
             Parameter::Choice(Choice::V2Vc) => key == "route",
             Parameter::Choice(_) => matches!(key.as_str(), "encoder_backend" | "speaker_mode"),
             _ => true,
@@ -256,7 +266,7 @@ fn registered(row: &Value) -> bool {
 }
 
 fn schema(row: &Value) -> Value {
-    let mut supported = registered(row);
+    let mut supported = registered(row) || rvc::matches(row);
     #[cfg(speech_profile = "meanvc2")]
     { supported |= meanvc2::matches(row); }
     #[cfg(speech_profile = "seed_vc")]
@@ -277,6 +287,7 @@ fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
     if meanvc2::matches(row) && has("request_params", "seed") {
         return json!({"session":{}, "request":{"seed":{"type":"integer","minimum":0,"maximum":meanvc2::MAX_SEED}}});
     }
+    if rvc::matches(row) { return rvc::rules(has); }
     #[cfg(speech_profile = "seed_vc")]
     if seed_vc::matches(row) {
         return seed_vc::rules(has);
@@ -410,7 +421,12 @@ fn validate(fields: &Fields, rules: &Value, unknown: &'static str) -> Result<(),
                     && rule["exclusiveMinimum"].as_f64().is_none_or(|min| n > min)
                     && rule["maximum"].as_f64().is_none_or(|max| n <= max))
             }
-            Parameter::Decimal(_) => false,
+            Parameter::Signed(_) | Parameter::Integer(_) if key == "semitone_shift" => {
+                rule["type"] == "integer" && json!(value).as_i64().is_some_and(|n|
+                    rule["minimum"].as_i64().is_some_and(|min| n >= min)
+                    && rule["maximum"].as_i64().is_some_and(|max| n <= max))
+            }
+            Parameter::Signed(_) | Parameter::Decimal(_) => false,
             Parameter::Flag(_) => rule["type"] == "boolean",
             Parameter::Integer(n) => rule["type"] == "integer" && match rule["enum"].as_array() {
                 Some(values) => values.iter().any(|v| v.as_u64() == Some(*n)),
@@ -545,6 +561,9 @@ impl RouteInventory for [Value] {}
 impl<const N: usize> RouteInventory for [Value; N] {}
 impl RouteInventory for Vec<Value> {
     fn add_candidates(&mut self) {
+        if self.iter().any(|row| row["engine"] == "audio.cpp") && !self.iter().any(rvc::matches) {
+            self.push(rvc::candidate());
+        }
         #[cfg(speech_profile = "pocket")]
         if self.iter().any(|row| row["engine"] == "audio.cpp" && row["task"] == "tts")
             && !self.iter().any(pocket::matches)

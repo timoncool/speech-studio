@@ -53,12 +53,23 @@ pub(super) fn tools() -> [Tool; 5] {
         },
         Tool {
             name: "voice_transfer",
-            description: "Preview a local reading (lang, text) or convert authorized local audio (mode conversion, both names and revisions, VC method route_id and generation, optional native frame span). Only for an available Seed-VC route, supply seed_vc with its release, target identities and explicit v2_vc options. Keep preview_key private. Does not save.",
+            description: "Preview a local reading (lang, text) or convert authorized local audio (mode conversion, source and target identities with revisions, VC method route_id and generation, optional native frame span). Only for an available Seed-VC route, supply seed_vc with its release, target identities and explicit v2_vc options. For offline RVC use rvc only, target = packaged voice_id and target_revision = release_id, never a second recording. Keep preview_key private. Does not save.",
             schema: || {
                 let mut schema = object(json!({"source":{"type":"string"},"lang":{"type":"string"},
                     "text":{"type":"string","maxLength":240},"mode":{"type":"string","enum":["conversion"]},
                     "source_revision":{"type":"string"},"target":{"type":"string"},"target_revision":{"type":"string"},
                     "method":{"type":"string"},"generation":{"type":"string"},
+                    "rvc":{"type":"object","additionalProperties":false,"required":["release_id","options"],
+                        "properties":{"release_id":{"type":"string","minLength":1},
+                            "targetId":{"type":["string","null"]},"plannedTargetId":{"type":["string","null"]},
+                            "revision":{"type":["string","null"]},
+                            "options":{"type":"object","additionalProperties":false,
+                                "required":["voice_id","pitch_extractor","semitone_shift","unvoiced_protection","retrieval_blend"],
+                                "properties":{"voice_id":{"enum":["default","manthos","chocola","fraise"]},
+                                    "pitch_extractor":{"enum":["rmvpe"]},
+                                    "semitone_shift":{"type":"integer","minimum":-24,"maximum":24},
+                                    "unvoiced_protection":{"type":"number","minimum":0,"maximum":1},
+                                    "retrieval_blend":{"type":"number","minimum":0,"maximum":1}}}}},
                     "seed_vc":{"type":"object","additionalProperties":false,"required":["release_id","options"],
                         "properties":{"release_id":{"type":"string","minLength":1},
                             "targetId":{"type":["string","null"]},"plannedTargetId":{"type":["string","null"]},
@@ -74,14 +85,21 @@ pub(super) fn tools() -> [Tool; 5] {
                         "properties":{"start":{"type":"integer","minimum":0},"end":{"type":"integer","minimum":1}}}
                 }), &["source"]);
                 schema["oneOf"] = json!([
-                    {"required":["lang","text"],"not":{"required":["seed_vc"]}},
-                    {"required":["mode","source_revision","target","target_revision","method","generation"]}
+                    {"required":["lang","text"],"not":{"anyOf":[{"required":["seed_vc"]},{"required":["rvc"]}]}},
+                    {"required":["mode","source_revision","target","target_revision","method","generation"],
+                        "not":{"required":["seed_vc","rvc"]}}
                 ]);
                 schema
             },
             call: |args| {
                 if args["mode"] == "conversion" {
-                    fields(args, &["source","source_revision","span","target","target_revision","method","generation","mode","seed_vc"])?;
+                    fields(args, &["source","source_revision","span","target","target_revision","method","generation","mode","seed_vc","rvc"])?;
+                    if let Some(rvc) = args.get("rvc") {
+                        if args.get("seed_vc").is_some() { return Err("invalid rvc".into()); }
+                        let request: crate::engines::profiles::slots::RvcRequest =
+                            serde_json::from_value(rvc.clone()).map_err(|_| "invalid rvc")?;
+                        request.validate(&text(args, "target")?, &text(args, "target_revision")?)?;
+                    }
                     if let Some(seed) = args.get("seed_vc") {
                         let request: crate::engines::profiles::slots::SeedRequest =
                             serde_json::from_value(seed.clone()).map_err(|_| "invalid seed_vc")?;
