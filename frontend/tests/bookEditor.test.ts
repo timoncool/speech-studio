@@ -2,7 +2,7 @@ import { act, createElement, type ComponentType, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import type { ParseKeys, TypeOptions } from "i18next";
-import { expect, expectTypeOf, it, vi } from "vitest";
+import { beforeAll, expect, expectTypeOf, it, vi } from "vitest";
 import type {} from "../src/i18next";
 import type {} from "../src/locales/additions/pr026";
 import { bundles, LANGS, type Lang } from "../src/locales/additions";
@@ -151,6 +151,21 @@ async function expectPrivateCancel(button: HTMLButtonElement) {
   await expect(agentClick(button, { ref: ref! })).rejects.toThrow(bridgeError("no_ref").message);
 }
 
+// A cold editor import can outlive the first test on a busy build machine.
+// Finish it inside the setup budget, never while another test owns the mocks.
+let ProjectEditor: Editor;
+beforeAll(async () => {
+  const startup = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (url !== "/settings/ui-lang" || init?.method !== "PUT") throw new Error("Unexpected startup request");
+    return new Response(null, { status: 204 });
+  });
+  try {
+    ProjectEditor = (await vi.importActual<{ default: Editor }>("../src/components/speech/ProjectEditor")).default;
+  } finally {
+    startup.mockRestore();
+  }
+});
+
 async function mount(lang: Lang, container: HTMLElement, root: ReturnType<typeof createRoot>) {
   const { default: i18n } = await import("../src/lib/i18n");
   await i18n.changeLanguage(lang);
@@ -177,7 +192,6 @@ async function mount(lang: Lang, container: HTMLElement, root: ReturnType<typeof
   const cancel = vi.spyOn(speechApi, "cancelBookImport");
   const submit = vi.spyOn(speechApi, "fromBook");
   const read = vi.spyOn(speechApi, "bookChapter");
-  const { default: ProjectEditor } = await vi.importActual<{ default: Editor }>("../src/components/speech/ProjectEditor");
   const onBack = vi.fn();
   const render = async (pid: string) => {
     await act(async () => { root.render(createElement(ProjectEditor, { pid, onBack })); });
@@ -933,8 +947,7 @@ it("blocks agent palette navigation even when filtering and submitting in one co
   await withEditor("en", async ({ root, preview, cancel, choose, fixed, container, status, onBack }) => {
     const { default: CommandPalette } = await import("../src/components/shell/CommandPalette");
     const { useCommands } = await import("../src/lib/commands");
-    const { default: ProjectEditor } = await vi.importActual<{ default: Editor }>("../src/components/speech/ProjectEditor");
-    const navigate = vi.fn();
+      const navigate = vi.fn();
     const inspect = vi.fn();
     const listening = fixed("hotkeys.modeListening");
     function WindowWithPalette({ open }: { open: boolean }) {
@@ -980,8 +993,7 @@ it.each(["local", "another window"])("protects background palette navigation aft
     const { bridgeError } = await import("../src/lib/mcpBridge");
     const { useTranslation } = await import("react-i18next");
     const { default: i18n } = await import("../src/lib/i18n");
-    const { default: ProjectEditor } = await vi.importActual<{ default: Editor }>("../src/components/speech/ProjectEditor");
-    const navigate = vi.fn();
+      const navigate = vi.fn();
     function BackgroundWindow() {
       const { t } = useTranslation();
       const shortcuts = useShortcuts();
@@ -1231,8 +1243,7 @@ it.each(["count", "apply"])("lets agent Escape close Settings above a private %s
     const { useState } = await import("react");
     const { useBridgeCommand } = await import("../src/lib/mcpBridge");
     const { useEscapeLayer } = await import("../src/lib/escape");
-    const { default: ProjectEditor } = await vi.importActual<{ default: Editor }>("../src/components/speech/ProjectEditor");
-    function Settings() {
+      function Settings() {
       const [open, setOpen] = useState(false);
       useBridgeCommand("open_settings", () => { setOpen(true); return { open: "settings" }; });
       useEscapeLayer(() => setOpen(false), open);

@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import { defineConfig } from "vitest/config";
 import { readFileSync } from "node:fs";
 
@@ -14,6 +15,6 @@ export default defineConfig({
     hookTimeout: 30000,
     // On large shared build hosts, a fork per CPU starves DOM timers during cold imports.
     // CLI --maxWorkers remains available for dedicated hosts.
-    maxWorkers: "25%",
+    maxWorkers: availableParallelism() >= 20 ? "25%" : undefined,
   },
 });
