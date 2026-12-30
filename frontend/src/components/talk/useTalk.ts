@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { api, type McpStatus } from "../../lib/api";
 import { aloudPlayback, onLiveEvents } from "../../lib/livePlayback";
 import { receiveTalkFeed } from "../../lib/talkFeed";
-import { setTalkPrefs, talkPrefs } from "../../lib/talkPrefs";
+import { AMPHION, AmphionSupport, readyForDuplex, setTalkPrefs, talkPrefs } from "../../lib/talkPrefs";
 import { talkApi, type HeardLine, type Played } from "../../lib/talk";
 import { useAfterDownload } from "../../lib/useAfterDownload";
 import { errorText } from "../../lib/voices";
@@ -21,6 +22,10 @@ const changedAgain = (s: { current: string }) => s.current === "again";
 
 export function useTalk({ fed }: { fed: boolean }) {
   const [running, setRunning] = useState(false);
+  const { t } = useTranslation();
+  const support = useContext(AmphionSupport);
+  const starting = useRef(false);
+  const duplex = useRef(false);
   const [profile, setProfile] = useState<LiveProfile>({});
   const [active, setActive] = useState<ActiveLive | null>(null);
   const [applying, setApplying] = useState(false);
@@ -217,24 +222,33 @@ export function useTalk({ fed }: { fed: boolean }) {
     });
   }, [running, active]);
   const listen = useCallback(async () => {
-    if (stopping.current) return;
+    if (stopping.current || starting.current) return;
+    const { lang, device, asr, profile: selected } = talkPrefs();
+    if (selected && (selected !== AMPHION || !readyForDuplex(support))) {
+      setError(t("amphion.blocked"));
+      return;
+    }
+    starting.current = true;
     const request = ++revision.current;
-    const { lang, device, asr } = talkPrefs();
     try {
-      const r = profile.input || profile.cleanup || profile.turn || profile.asr
+      const r = selected ? await talkApi.listenStart(lang, device || undefined, undefined, selected)
+        : profile.input || profile.cleanup || profile.turn || profile.asr
         ? await applyLive(profile, { lang, device: device || undefined, engine: profile.asr ? undefined : asr || undefined })
         : await talkApi.listenStart(lang, device || undefined, asr || undefined);
       if (revision.current !== request) return;
       revision.current++;
       if (r.turn?.note) setError(r.turn.note);
+      duplex.current = !!selected;
       setRunning(true);
       setMuted(false);
     } catch (e) {
-      if (request === revision.current && !caught(e, () => {
-        if (request === revision.current) again.current();
-      })) setError(errorText(e));
+      if (request === revision.current && (selected || !caught(e, () => {
+        if (request === revision.current && !talkPrefs().profile) again.current();
+      }))) setError(errorText(e));
+    } finally {
+      starting.current = false;
     }
-  }, [caught, profile]);
+  }, [caught, profile, support, t]);
   useEffect(() => {
     again.current = () => { void listen(); };
   }, [listen]);
@@ -249,8 +263,9 @@ export function useTalk({ fed }: { fed: boolean }) {
     setApplying(false);
     try {
       // ending the conversation ends what the agent is saying too, as hanging up a call does
-      await talkApi.silence();
-      await talkApi.listenStop();
+      if (duplex.current) aloudPlayback()?.stopDuplex();
+      await Promise.all([talkApi.listenStop(), duplex.current ? undefined : talkApi.silence()]);
+      duplex.current = false;
       revision.current++;
       setActive(null);
       setRunning(false);
@@ -265,7 +280,7 @@ export function useTalk({ fed }: { fed: boolean }) {
   // a recogniser, language or microphone chosen while listening applies at once: the microphone starts again with it
   const switching = useRef<"idle" | "busy" | "again">("idle");
   const relisten = useCallback(async () => {
-    if (!running || stopping.current) return;
+    if (!running || stopping.current || duplex.current || talkPrefs().profile) return;
     // changes made while the microphone restarts end in one restart with the last of them
     if (switching.current !== "idle") {
       switching.current = "again";
@@ -294,7 +309,7 @@ export function useTalk({ fed }: { fed: boolean }) {
       const paused = (await talkApi.toggleMute()).muted;
       setMuted(paused);
       // a pause stops the agent's speech too: what it says next waits for the person's next phrase
-      if (paused) await talkApi.silence();
+      if (paused && !duplex.current) await talkApi.silence();
     } catch (e) {
       setError(errorText(e));
     }

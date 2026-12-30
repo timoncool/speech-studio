@@ -1,8 +1,15 @@
-import { useEffect, useState } from "react";
+import { createContext, useEffect, useState } from "react";
 import i18n from "i18next";
+
+export const AMPHION = "amphionlive_9b_fp8";
+export type LiveSupport = Record<"compatible" | "installed" | "memory" | "language", boolean | null>;
+export const AmphionSupport = createContext<LiveSupport | null>(null);
+export const readyForDuplex = (support: LiveSupport | null) =>
+  support?.compatible === true && support.installed === true && support.memory === true && support.language === true;
 
 /** The talk screen's choices, shared by the window and the widget: a change in one shows in the other. */
 export type TalkPrefs = {
+  profile?: typeof AMPHION;
   style: string;
   lang: string;
   /** the recogniser: parakeet, nemotron, gigaam or whisper; empty is the one in the settings */

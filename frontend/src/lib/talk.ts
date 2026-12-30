@@ -3,6 +3,7 @@ import type { SpeechParams } from "./speech";
 import type { SampleRef } from "./performance/types";
 import type { SavedRoleManners } from "./performance/roleStyles";
 import { ROLE_CHANGED } from "./mcpBridge";
+import type { AMPHION } from "./talkPrefs";
 
 export type Played = { attempt: number; frames: number; status: "unknown" | "partial" | "complete" | "interrupted"; prefix: string };
 export type SayPhrase = { id: string; text: string; state: "said" | "waiting" | "failed" | "interrupted"; first_ms: number | null; seconds: number | null; played?: Played };
@@ -98,7 +99,9 @@ export const talkApi = {
     const result = await postCoded<{ pid: string; promoted: true }>(`${archive}/${encodeURIComponent(pid)}/promote`, { revision });
     if (result.pid !== pid || result.promoted !== true) throw new ApiError("invalid_response", "promote");
   },
-  listenStart: (lang: string, device?: string, engine?: string) => postCoded<{ pid: string; turn?: { mode: string; downloading: boolean; note: string | null } }>("/speech/listen", { lang, device, engine }),
+  listenStart: (lang: string, device?: string, engine?: string, profile?: typeof AMPHION) =>
+    postCoded<{ pid: string; turn?: { mode: string; downloading: boolean; note: string | null } }>(
+      "/speech/listen", profile ? { lang, device, profile } : { lang, device, engine }),
   listenStop: () => sendCoded<unknown>("DELETE", "/speech/listen"),
   toggleMute: () => postCoded<{ muted: boolean }>("/speech/listen/mute", { toggle: true }),
   type: (text: string) => postCoded<{ ok: boolean }>("/speech/listen/text", { text }),

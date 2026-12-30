@@ -79,7 +79,11 @@ export function raise(samples: Float32Array, db: number): void {
   for (let i = 0; i < samples.length; i++) samples[i] *= k;
 }
 
+export type DuplexReply = { session_id: string; epoch: number; reply_id: string; attempt: number };
+type DuplexFeedback = (reply: DuplexReply, played_frames: number, interrupted: boolean) => Promise<void>;
+
 type Take = {
+  duplex?: { reply: DuplexReply; feedback: DuplexFeedback };
   lease?: ReturnType<typeof acquireArchive>;
   project: string;
   block: string;
@@ -124,6 +128,61 @@ export class LivePlayer {
   private active = new Set<Take>();
   private held = false;
   private boundaryRequired = false;
+  private duplexSession: object | null = null;
+
+  stopDuplex(): void {
+    this.duplexSession = null;
+    this.cancel(take => !!take.duplex);
+  }
+
+  openDuplex(player: number, session: string, epoch: number, feedback: DuplexFeedback) {
+    if (this.pid !== null || this.me !== player) throw new ApiError("invalid_response", "player");
+    this.stopDuplex();
+    const token = {};
+    this.duplexSession = token;
+    let current: Take | undefined;
+    const owns = (reply: DuplexReply) => this.duplexSession === token && this.me === player &&
+      reply.session_id === session && reply.epoch === epoch;
+    const matches = (reply: DuplexReply, take?: Take): take is Take => owns(reply) && !!take &&
+      take.block === reply.reply_id && take.attempt === reply.attempt && this.active.has(take);
+    return {
+      start: (reply: DuplexReply) => {
+        if (!owns(reply) || (current?.attempt !== undefined && current.attempt >= reply.attempt)) return;
+        this.cancel(take => take === current);
+        const take: Take = {
+          project: session, block: reply.reply_id, attempt: reply.attempt, player,
+          ended: false, next: 0, heard: 0, duplex: { reply, feedback },
+        };
+        current = take;
+        this.active.add(take);
+        take.timer = window.setInterval(() => {
+          this.sample(take);
+          this.report(take, "progress");
+          this.drain(take);
+        }, 50);
+      },
+      pcm: (reply: DuplexReply, from: number, samples: Int16Array) => {
+        if (!matches(reply, current) || current.ended || !samples.length) return;
+        try {
+          if (from > current.next) throw new ApiError("invalid_response", "frame gap");
+          this.enqueue(current, from, Float32Array.from(samples, value => value / 32768), 48000);
+        } catch (error) {
+          this.cancel(take => take === current);
+          this.playbackError(error);
+        }
+      },
+      yield: (reply: DuplexReply) => {
+        if (matches(reply, current)) this.cancel(take => take === current);
+      },
+      end: (reply: DuplexReply) => {
+        if (!matches(reply, current)) return;
+        current.ended = true;
+        current.ok = true;
+        this.finish(current);
+      },
+      stop: () => { if (this.duplexSession === token) this.stopDuplex(); },
+    };
+  }
 
   get paused(): boolean { return this.held; }
 
@@ -250,6 +309,7 @@ export class LivePlayer {
   }
 
   handle(ev: LiveEvent, reserved = false): void {
+    if (ev.kind === "lagged" || ev.kind === "hello") this.stopDuplex();
     if (this.pid !== null && (ev.kind === "lagged" || ev.kind === "hello")) this.interrupt();
     if (ev.kind === "hello") { for (const take of this.active) this.sample(take); this.me = ev.id; return; }
     if (ev.kind === "duck") { if (this.pid === null) this.setDuck(ev.db); return; }
@@ -328,7 +388,7 @@ export class LivePlayer {
     }
     if (ev.kind !== "chunk") return;
     try {
-      this.enqueue(take, ev);
+      this.enqueue(take, ev.from ?? take.next, samplesOf(ev.data), ev.sr, ev.gain_db);
     } catch (error) {
       take.ended = true;
       this.cancel((other) => other === take);
@@ -336,13 +396,11 @@ export class LivePlayer {
     }
   }
 
-  private enqueue(take: Take, ev: Extract<LiveEvent, { kind: "chunk" }>): void {
-    const from = ev.from ?? take.next;
-    const samples = samplesOf(ev.data);
+  private enqueue(take: Take, from: number, samples: Float32Array<ArrayBuffer>, rate: number, gainDb?: number): void {
     take.issued = Math.max(take.issued ?? 0, from + samples.length);
     const skip = Math.max(0, take.next - from);
     if (skip >= samples.length) return;
-    if (ev.gain_db) raise(samples, ev.gain_db);
+    if (gainDb) raise(samples, gainDb);
     this.ctx ??= this.makeContext();
     if (!this.out) {
       this.out = this.ctx.createAnalyser();
@@ -357,8 +415,9 @@ export class LivePlayer {
       this.cancel((other) => other === take);
       this.playbackError(error);
     });
-    const at = Math.max(this.ctx.currentTime + 0.05, this.playing.at(-1)?.until ?? 0);
-    this.playing.push(this.schedule(take, from + skip, samples.subarray(skip), ev.sr, at));
+    const earliest = Math.max(this.ctx.currentTime + 0.05, this.playing.at(-1)?.until ?? 0);
+    const at = take.duplex ? Math.ceil(earliest * rate) / rate : earliest;
+    this.playing.push(this.schedule(take, from + skip, samples.subarray(skip), rate, at));
     take.next = from + samples.length;
   }
 
@@ -369,7 +428,8 @@ export class LivePlayer {
     const node = this.ctx.createBufferSource();
     node.buffer = buffer;
     node.connect(this.out);
-    const piece: Piece = { take, attempt: take.attempt, from, samples, rate, at, until: at + buffer.duration, node, observed: 0, rendered: false };
+    const until = take.duplex ? (Math.round(at * rate) + samples.length) / rate : at + buffer.duration;
+    const piece: Piece = { take, attempt: take.attempt, from, samples, rate, at, until, node, observed: 0, rendered: false };
     node.onended = () => {
       if (!this.playing.includes(piece)) return;
       if (this.active.has(take)) {
@@ -420,7 +480,11 @@ export class LivePlayer {
     const now = Number.isFinite(timestamp) ? timestamp : this.ctx.currentTime;
     for (const piece of this.playing) {
       if (piece.take !== take) continue;
-      const played = Math.min(piece.samples.length, Math.max(0, Math.floor((now - piece.at) * piece.rate)));
+      const elapsed = take.duplex
+        ? now >= piece.until ? piece.samples.length
+          : Math.floor(now * this.ctx.sampleRate) * 48000 / this.ctx.sampleRate - Math.round(piece.at * 48000)
+        : (now - piece.at) * piece.rate;
+      const played = Math.min(piece.samples.length, Math.max(0, Math.floor(elapsed)));
       if (valid && piece.from + piece.observed <= take.heard) take.heard = Math.max(take.heard, piece.from + played);
       piece.observed = Math.max(piece.observed, played);
     }
@@ -433,6 +497,20 @@ export class LivePlayer {
   }
 
   private report(take: Take, end: "progress" | "finished" | "interrupted"): void {
+    if (take.duplex && !take.reportFailed) {
+      const { feedback, reply } = take.duplex;
+      const frames = take.heard;
+      if (end === "progress" && frames === (take.reported ?? 0)) return;
+      take.reported = frames;
+      take.reports = Promise.resolve(take.reports).then(async () => {
+        if (!take.reportFailed) await feedback(reply, frames, end === "interrupted");
+      }).catch((error: unknown) => {
+        take.reportFailed = true;
+        this.cancel(other => other === take);
+        this.playbackError(error);
+      });
+      return;
+    }
     if (!take.lease || take.attempt === undefined || take.reportFailed) return;
     if (take.reportAttempt !== take.attempt) {
       take.reportAttempt = take.attempt;
@@ -473,6 +551,7 @@ export class LivePlayer {
   }
 
   interrupt(): void {
+    this.stopDuplex();
     this.held = false;
     this.boundaryRequired = true;
     for (const take of this.takes.values()) {
@@ -483,6 +562,7 @@ export class LivePlayer {
   }
 
   stop(): void {
+    this.stopDuplex();
     this.held = false;
     this.cancel(() => true);
     this.takes.clear();

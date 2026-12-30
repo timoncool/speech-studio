@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AMPHION, AmphionSupport, readyForDuplex, setTalkPrefs, useTalkPrefs } from "../lib/talkPrefs";
 import { useTranslation } from "react-i18next";
 import { Bot, Check, CircleAlert, KeyRound, Loader2, Send, Square, Trash2, Wrench, X } from "lucide-react";
 import {
@@ -89,6 +90,9 @@ function storedProject(mode: Mode) {
 
 export default function AssistantPanel({ onClose }: { onClose: () => void }) {
   const { t, i18n } = useTranslation();
+  const support = useContext(AmphionSupport);
+  const ready = readyForDuplex(support);
+  const { profile } = useTalkPrefs();
   useEscapeLayer(onClose, true, false);
   const mode = useStore((s) => s.mode);
   const fresh = useStore(s => s.fresh);
@@ -434,6 +438,21 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
         <button onClick={onClose} {...named(t("a11y.close"))} className="grid size-9 shrink-0 place-items-center rounded text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={15} /></button>
       </div>
       {actionState && <p role="alert" className="shrink-0 p-2 text-[11px] text-[var(--color-warn)]">{t(`assistantProvider.${actionState}`)}</p>}
+      <div className="shrink-0 space-y-1 border-b border-[var(--color-border)] p-3 text-[12px]">
+        <label className="block">{t("amphion.profile")}
+          <select name="liveProfile" className={`${box} w-full`} value={profile ?? ""}
+            onChange={e => setTalkPrefs({ profile: ready && e.target.value === AMPHION ? AMPHION : undefined })}>
+            <option value="">{t("amphion.classic")}</option>
+            {ready && <option value={AMPHION}>{t("amphion.model")}</option>}
+            {!ready && profile && <option disabled value={profile}>{t("amphion.blocked")}</option>}
+          </select>
+        </label>
+        <div role="status">
+          {support && (["compatible", "installed", "memory", "language"] as const).map(key =>
+            <p key={key}>{t(`amphion.${key}`)} {t(support[key] === true ? "amphion.yes" : support[key] === false ? "amphion.no" : "amphion.unknown")}</p>)}
+          {t(ready ? "amphion.start" : "amphion.blocked")}
+        </div>
+      </div>
       {body()}
     </aside>
   );
