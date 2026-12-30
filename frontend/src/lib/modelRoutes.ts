@@ -143,6 +143,24 @@ function voxtreamNotice(route: ModelRoute, registry = profileRegistry) {
   return { Renderer: mod.Renderer, stage: route.profile_stage, model: route.model };
 }
 
+function dramaNv(route: ModelRoute) {
+  return route.profile_slug === "drama_nv" || route.model === "fish_drama3_ru_en_nvfp4";
+}
+
+function unavailableDramaNv(route: ModelRoute, registry: typeof profileRegistry) {
+  const module = registry("drama_nv");
+  if (module?.identity.slug !== "drama_nv" || !module.identity.stages.includes("tts")
+    || route.profile_slug !== "drama_nv" || route.profile_stage !== "tts"
+    || route.engine !== "audio.cpp" || route.family !== "fish_drama3" || route.model !== "fish_drama3_ru_en_nvfp4"
+    || route.task !== "tts" || route.mode !== "offline" || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
+    || route.packages.length || route.release_id !== null || route.generation !== null || route.runningReleaseId !== null
+    || route.running !== false || route.usable !== false || route.selectable !== false || route.backend !== null
+    || route.reason !== "missing_release" || route.packageReason !== "missing_release"
+    || route.selection_reason !== "missing_release" || route.runningReason !== "missing_release"
+    || route.requestedTargetId || route.plannedTargetId || route.runningTargetId || targetProblem(route)) return null;
+  return { Renderer: module.Renderer, stage: "tts" as const, model: route.model };
+}
+
 function thinker(route: ModelRoute, pkg: Package) {
   return route.profile_slug === "fish_thinker" || route.family === "fish_realtime"
     || route.model === "fish_realtime_q8_0" || pkg.unitId === "fish_realtime_q8_0";
@@ -170,6 +188,7 @@ function fluid(route: ModelRoute) {
 export function unavailableProfile(route: ModelRoute, registry = profileRegistry):
   { Renderer: ProfileModule["Renderer"]; stage: ProfileStage; model: string } | null {
   if (isVoxtream(route)) return voxtreamNotice(route, registry);
+  if (dramaNv(route)) return unavailableDramaNv(route, registry);
   const stage = route.profile_stage;
   if (isGradium(route)) {
     if (stage !== "tts" || !gradiumCandidate(route)) return null;
@@ -190,7 +209,7 @@ export function unavailableProfile(route: ModelRoute, registry = profileRegistry
 
 export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Package, stage: ProfileStage | undefined,
   registry = profileRegistry): ProfileBinding | null {
-  if (fluid(route) || isGradium(route)) return null;
+  if (fluid(route) || isGradium(route) || dramaNv(route)) return null;
   const { profile_slug: slug, task, mode } = route;
   if (isVoxtream(route)) return null;
   if (slug === "delta_drama" && (task !== "tts" || mode !== "offline" || route.engine !== "audio.cpp"
@@ -340,7 +359,7 @@ export function targetProblem(r: ModelRoute) {
 }
 
 export function matchRelease(r: ModelRoute, p: Package, releases?: Release[]) {
-  if (fluid(r) || isGradium(r) || isVoxtream(r)) return null;
+  if (fluid(r) || isGradium(r) || isVoxtream(r) || dramaNv(r)) return null;
   const row = releases?.find(x => x.releaseId === p.release_id && x.variant === p.variant && x.unitId === p.unitId);
   if (!row || p.route_id !== r.route_id || !id(p.generation) || (row.backend !== "any" && row.backend !== r.planned_backend)
     || (p.targetId ?? null) !== (r.plannedTargetId ?? null) || (p.revision ?? null) !== (r.revision ?? null)
@@ -388,7 +407,7 @@ export function sameFields(a: Fields, b: Fields) {
 type Receipt = ProfileSelection & Pick<Package, "release_id" | "variant" | "generation" | "unitId" | "selected" | "targetId" | "revision">
   & { planId?: string; plannedTargetId?: string; reason?: string; restartRequired?: boolean };
 export async function selectProfile(r: ModelRoute, p: Package, values: ProfileSelection, plan?: Receipt) {
-  if (fluid(r)) throw new ApiError("missing_release", "");
+  if (fluid(r) || dramaNv(r)) throw new ApiError("missing_release", "");
   if (isGradium(r)) {
     const invalidSession = Object.entries(values.session).some(([key, value]) =>
       key !== "voice_state_cache_slots" || typeof value !== "number" || !size(value));

@@ -105,9 +105,9 @@ impl Session {
     pub(crate) fn capture(root: &Path, library: &Path, engine: &str, selection: &ProfileSelection) -> Result<Self, String> {
         crate::jobs::check_cancelled()?;
         let route = selection.checked(Some(engine))?;
-        #[cfg(speech_profile = "gradium")]
-        if slots::speech_slug(route) == Ok("gradium") {
-            slots::resolve::<slots::Tts>("gradium", std::slice::from_ref(route), selection, None)?
+        #[cfg(any(speech_profile = "gradium", speech_profile = "drama_nv"))]
+        if let Ok(slug @ ("gradium" | "drama_nv")) = slots::speech_slug(route) {
+            slots::resolve::<slots::Tts>(slug, std::slice::from_ref(route), selection, None)?
                 .ok_or("route_changed")?;
             return Err("missing_contract".into());
         }

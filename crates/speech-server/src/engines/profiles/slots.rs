@@ -340,6 +340,8 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                     && route.engine == "audio.cpp" && route.family == "voxtream3"
                     && route.model == "voxtream3" && route.mode == Mode::Streaming => {}
                 Unit::Unavailable if slug == "deformer" && route.task == "sep" && stage == "ops" => {}
+                Unit::Unavailable if slug == "drama_nv" && stage == "tts" && route.task == "tts"
+                    && route.engine == "audio.cpp" && route.mode == Mode::Offline => {}
                 Unit::Unavailable if slug == "meanvc2" && route.task == "vc"
                     && matches!((&route.mode, stage), (Mode::Offline, "vc") | (Mode::Streaming, "live")) => {}
                 Unit::Unpackaged if family == "-" => {}
@@ -508,15 +510,17 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
             (r.verify)(row)?;
         }
         if matches!(slot.slug, "meanvc2" | "rvc") { return Err("missing_release"); }
-        if r.handler.window() == "asr" || matches!(slot.slug, "reuse" | "fluid" | "voxtream") {
+        if r.handler.window() == "asr" || matches!(slot.slug, "reuse" | "fluid" | "voxtream" | "drama_nv") {
             let mut matching = routes.iter().filter(|row| row["route_id"] == selection.route_id);
             let row = matching.next().ok_or("route_missing")?;
             if !matches(r, row) || super::route_id(row) != selection.route_id {
                 return Err("route_changed");
             }
+            if matches!(slot.slug, "drama_nv" | "fluid") && matching.next().is_some() {
+                return Err("ambiguous_route");
+            }
             #[cfg(speech_profile = "fluid")]
             if slot.slug == "fluid" {
-                if matching.next().is_some() { return Err("ambiguous_route"); }
                 super::fluid::validate(selection, row)?;
             }
             if slot.slug == "voxtream" && matching.next().is_some() { return Err("ambiguous_route"); }
@@ -585,7 +589,7 @@ fn annotate(slots: &[Slot], routes: &mut [Value]) {
                         routes[index]["profile_slug"] = slot.slug.into();
                         routes[index]["profile_stage"] = window.into();
                     }
-                    if window == "asr" || matches!(slot.slug, "reuse" | "fluid" | "gradium" | "voxtream" | "deformer") {
+                    if window == "asr" || matches!(slot.slug, "reuse" | "fluid" | "gradium" | "voxtream" | "deformer" | "drama_nv") {
                         for key in ["installed", "available", "selected", "running", "usable"] {
                             routes[index][key] = false.into();
                         }

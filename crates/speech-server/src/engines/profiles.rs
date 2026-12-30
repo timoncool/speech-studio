@@ -188,6 +188,8 @@ profiles! {
 mod tests;
 
 pub(crate) mod synthesis;
+#[cfg(speech_profile = "drama_nv")]
+pub(crate) use drama_nv::{MODEL as DRAMA_NV, REASON as DRAMA_NV_REASON};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(untagged)]
@@ -420,6 +422,11 @@ impl ProfileSelection {
                 let mut row = index_tail::route();
                 row["planned_backend"] = super::acpp::backend_key(backend).into();
                 row["profile_params"] = parameter_rules(&row, |_, _| true);
+                routes.insert(route_id(&row), row);
+            }
+            #[cfg(speech_profile = "drama_nv")]
+            {
+                let row = drama_nv::candidate();
                 routes.insert(route_id(&row), row);
             }
             #[cfg(speech_profile = "delta_drama")]
@@ -697,14 +704,20 @@ impl RouteInventory for Vec<Value> {
         if self.iter().any(|row| row["engine"] == "audio.cpp" && row["model"] == super::acpp::CRISPERWHISPER) {
             slots::add_unavailable_listening(self);
         }
-        #[cfg(speech_profile = "delta_drama")]
+        #[cfg(any(speech_profile = "delta_drama", speech_profile = "drama_nv"))]
         if crate::components::capabilities::audio_specs().into_iter().any(|(model, family, task, mode)|
             task == "tts" && mode == acpp_server::Mode::Offline && self.iter().any(|row|
                 row["engine"] == "audio.cpp" && row["task"] == task && row["mode"] == json!(mode)
                     && row["model"] == model && row["family"] == family))
-            && !self.iter().any(|row| slots::speech_slug(row) == Ok("delta_drama"))
         {
-            self.push(delta_drama::candidate());
+            #[cfg(speech_profile = "delta_drama")]
+            if !self.iter().any(|row| slots::speech_slug(row) == Ok("delta_drama")) {
+                self.push(delta_drama::candidate());
+            }
+            #[cfg(speech_profile = "drama_nv")]
+            if !self.iter().any(|row| row["model"] == DRAMA_NV) {
+                self.push(drama_nv::candidate());
+            }
         }
         #[cfg(speech_profile = "voxtream")]
         if self.iter().any(|row| row["engine"] == "audio.cpp" && row["task"] == "tts")
@@ -756,6 +769,13 @@ pub(crate) fn describe(routes: &mut (impl RouteInventory + ?Sized)) {
             row["live_reason"] = json!("package_not_selected");
             row["live_stage"] = Value::Null;
             continue;
+        }
+        #[cfg(speech_profile = "drama_nv")]
+        if slots::speech_slug(row) == Ok("drama_nv") && row["selection_reason"] == DRAMA_NV_REASON {
+            row["profile_slug"] = "drama_nv".into();
+            row["profile_stage"] = "tts".into();
+            row["runningReleaseId"] = Value::Null;
+            row["runningReason"] = DRAMA_NV_REASON.into();
         }
         #[cfg(speech_profile = "delta_drama")]
         if slots::speech_slug(row) == Ok("delta_drama") && row["selection_reason"] == "missing_release" {

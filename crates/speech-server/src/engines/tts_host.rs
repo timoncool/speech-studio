@@ -503,6 +503,8 @@ impl HostSnapshot {
             crate::engines::supertonic::ENGINE => crate::engines::supertonic::ENGINE,
             crate::engines::audio8::ENGINE => crate::engines::audio8::ENGINE,
             models::DRAMA_TTS => models::DRAMA_TTS,
+            #[cfg(speech_profile = "drama_nv")]
+            super::profiles::DRAMA_NV => super::profiles::DRAMA_NV,
             _ => return VersionedSnapshot::capture(root, id, preset).map(|s| s.map(Self::Versioned)),
         };
         Ok(Some(Self::Fixed { root: root.into(), engine, preset, profile: OnceLock::new(),
@@ -561,6 +563,8 @@ impl HostSnapshot {
                     crate::engines::supertonic::ENGINE => supertonic(repo_root, root),
                     crate::engines::audio8::ENGINE => audio8_selected(repo_root, root, session.get().cloned()),
                     models::DRAMA_TTS => drama(root),
+                    #[cfg(speech_profile = "drama_nv")]
+                    super::profiles::DRAMA_NV => Err(super::profiles::DRAMA_NV_REASON.into()),
                     _ => Err(t!("render-model-changed")),
                 }
             }

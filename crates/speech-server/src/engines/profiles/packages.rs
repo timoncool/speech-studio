@@ -108,6 +108,8 @@ pub(super) fn legacy_unit(id: &str) -> bool {
 
 fn owner(row: &Value, models_root: &Path, settings: &Value) -> Check<&'static str> {
     use acpp::*;
+    #[cfg(speech_profile = "drama_nv")]
+    if row["model"] == super::DRAMA_NV { return Err(super::DRAMA_NV_REASON); }
     if let Some((id, _, _)) = super::slots::package(row) {
         return Ok(id);
     }
@@ -320,6 +322,14 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
         if row["family"] == "deformer" && row["selection_reason"] == "missing_release" {
             row["runningReleaseId"] = Value::Null;
             row["runningReason"] = json!("missing_release");
+            continue;
+        }
+        #[cfg(speech_profile = "drama_nv")]
+        if super::slots::speech_slug(row) == Ok("drama_nv") {
+            row["packages"] = json!([]);
+            row["packageReason"] = super::DRAMA_NV_REASON.into();
+            row["runningReleaseId"] = Value::Null;
+            row["runningReason"] = super::DRAMA_NV_REASON.into();
             continue;
         }
         let result = if snapshot.units().is_none() { Err("packages_absent") } else {

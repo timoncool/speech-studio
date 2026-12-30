@@ -1,0 +1,32 @@
+{
+  "en": {
+    "dramaNv": {
+      "unavailable": "Drama-3 RU/EN NVFP4 is unavailable. Usage and distribution rights, a safe codec and a compatible GPU build have not been verified."
+    }
+  },
+  "ru": {
+    "dramaNv": {
+      "unavailable": "Drama-3 RU/EN NVFP4 недоступна. Не подтверждены права на использование и распространение, безопасность кодека и совместимость сборки с видеокартой."
+    }
+  },
+  "fr": {
+    "dramaNv": {
+      "unavailable": "Drama-3 RU/EN NVFP4 est indisponible. Les droits d’utilisation et de distribution, la sécurité du codec et la compatibilité de la version avec le GPU restent à vérifier."
+    }
+  },
+  "es": {
+    "dramaNv": {
+      "unavailable": "Drama-3 RU/EN NVFP4 no está disponible. Falta verificar los derechos de uso y distribución, la seguridad del códec y la compatibilidad de la compilación con la GPU."
+    }
+  },
+  "pt": {
+    "dramaNv": {
+      "unavailable": "Drama-3 RU/EN NVFP4 está indisponível. Ainda é preciso verificar os direitos de uso e distribuição, a segurança do codec e a compatibilidade da versão com a GPU."
+    }
+  },
+  "zh": {
+    "dramaNv": {
+      "unavailable": "Drama-3 RU/EN NVFP4 暂不可用。使用和分发权限、编解码器的安全性以及构建版本与显卡的兼容性尚未得到验证。"
+    }
+  }
+}

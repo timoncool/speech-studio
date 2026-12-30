@@ -77,7 +77,21 @@ async fn selected(args: &Value, task: &str) -> Result<Option<LocalModel>, String
     let id = value.as_str().ok_or("Invalid model")?;
     let caps = ok(Method::GET, "/engine/capabilities".into(), None).await?;
     let routes = caps["engine_capabilities"]["routes"].as_array().ok_or("Missing engine routes")?;
-    local_model(routes, id, task).map(Some)
+    selected_model(routes, id, task).map(Some)
+}
+
+fn selected_model(routes: &[Value], id: &str, task: &str) -> Result<LocalModel, String> {
+    #[cfg(speech_profile = "drama_nv")]
+    if task == "tts" {
+        use crate::engines::profiles;
+        let mut matching = routes.iter().filter(|row| row["route_id"] == id);
+        if let Some(row) = matching.next().filter(|_| matching.next().is_none()) {
+            if profiles::slots::speech_slug(row) == Ok("drama_nv") && profiles::route_id(row) == id {
+                return Err(profiles::DRAMA_NV_REASON.into());
+            }
+        }
+    }
+    local_model(routes, id, task)
 }
 
 pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
@@ -492,6 +506,20 @@ async fn separate(args: &Value, until: Instant) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(speech_profile = "drama_nv")]
+    #[test]
+    fn speak_text_and_openai_never_admit_unreleased_drama() {
+        let mut rows = vec![crate::components::capabilities::route(
+            "audio.cpp", "voxcpm2", "voxcpm2", "tts", acpp_server::Mode::Offline, false,
+        )];
+        crate::engines::profiles::describe(&mut rows);
+        let nv = rows.iter().find(|r| r["model"] == crate::engines::profiles::DRAMA_NV).unwrap();
+        let id = nv["route_id"].as_str().unwrap();
+        assert_eq!(super::selected_model(&rows, id, "tts").err().as_deref(), Some("missing_release"));
+        assert_eq!(super::local_model(&rows, id, "tts").err().as_deref(), Some("unsupported_mode"));
+        assert_eq!(super::selected_model(&rows, id, "asr").err().as_deref(), Some("unsupported_mode"));
+    }
+
     use super::*;
     use crate::app::tools::LIMIT;
 
