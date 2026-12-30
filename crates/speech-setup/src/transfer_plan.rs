@@ -30,6 +30,7 @@ pub struct TransferPlan {
     ids: Vec<String>,
     addresses: Vec<(&'static str, &'static str)>,
     pins: Vec<&'static FileSpec>,
+    mirrors: PackageMirrors,
     reservation: Mutex<Option<transaction::Transaction>>,
 }
 
@@ -119,7 +120,37 @@ impl TransferPlan {
                 return Err(DlError::new("invalid_installation", pin.dest_rel));
             }
         }
-        Ok(Self { roots, all, ids, addresses, pins, reservation: Mutex::new(None) })
+        Ok(Self { roots, all, ids, addresses, pins, mirrors: PackageMirrors::new(), reservation: Mutex::new(None) })
+    }
+
+    /// Carry the signed source list with this plan, not the static legacy component.
+    /// Changing mirrors must not repin or redirect an already running transfer.
+    pub fn with_package_sources(mut self, prefix: &str, files: &[package_catalogue::FileEntry]) -> Result<Self, DlError> {
+        self.mirrors.clear();
+        let mut by_path = std::collections::BTreeMap::new();
+        for f in files {
+            let dest = format!("{prefix}{}", f.root.destination(&f.path));
+            if by_path.insert(dest, f).is_some() {
+                return Err(DlError::new("invalid_installation", "Ambiguous package file"));
+            }
+        }
+        for pin in &self.pins {
+            let file = by_path.get(pin.dest_rel)
+                .ok_or_else(|| DlError::new("invalid_installation", pin.dest_rel))?;
+            if pin.sha256 != file.sha256 || pin.size != file.bytes || pin.url != file.url
+                || !file.mirrors.iter().all(|url| package_catalogue::valid_source(url))
+            {
+                return Err(DlError::new("invalid_installation", pin.dest_rel));
+            }
+            if !file.mirrors.is_empty() {
+                self.mirrors.insert(pin.dest_rel, file.mirrors.clone());
+            }
+        }
+        Ok(self)
+    }
+
+    pub fn mirrors(&self, dest_rel: &str) -> &[String] {
+        self.mirrors.get(dest_rel).map(Vec::as_slice).unwrap_or_default()
     }
 
     pub fn ids(&self) -> &[String] { &self.ids }
@@ -179,7 +210,7 @@ pub fn fetch_plan<T, G>(
     installation::execute(&plan.roots, reservation,
         #[cfg(all(test, windows, target_arch = "x86_64"))]
         plan.roots.data.as_path(),
-        &plan.all, &plan.ids, &plan.addresses, cancel, progress, |dest, size| {
+        &plan.all, &plan.ids, &plan.addresses, &plan.mirrors, cancel, progress, |dest, size| {
             studio_hub_client::neighbors::find_file(dest.file_name()?, size, dest.parent().and_then(Path::file_name))
         }, activate, verify, completed)
 }

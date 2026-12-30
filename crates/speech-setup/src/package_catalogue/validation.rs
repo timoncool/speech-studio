@@ -11,7 +11,7 @@ fn text(value: &str) -> bool {
     !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
 }
 
-fn address(value: &str) -> bool {
+pub(crate) fn address(value: &str) -> bool {
     let Some(rest) = value.strip_prefix("https://") else { return false };
     if rest.starts_with('/') || value.contains(['\\', '@', '?', '#'])
         || value.chars().any(|c| c.is_whitespace() || c.is_control())

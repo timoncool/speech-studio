@@ -290,7 +290,19 @@ pub(super) fn pending_file_space(
         let data = regular_below(&cache, &part)?;
         let done = regular_below(&cache, &done_manifest_path(&part))?;
         if data.is_some_and(|m| m.len() == f.size) && done.is_some() {
-            offset_bytes(&part, f.size)?
+            // Budget only chunks the downloader can actually resume for this pin.
+            let verified = verified_parts::read(&part, f.size, Some(f.sha256), &|| false)?;
+            // Older releases left bare offsets. They cannot prove an individual
+            // chunk, but an already complete file can still be reused by hash.
+            if verified.is_empty() && done.is_some_and(|m| m.len() == f.size.div_ceil(CHUNK) * 8)
+                && super::cached_digest(part.clone(), f.sha256, &|| false, || {
+                    super::opened_identity(&std::fs::File::open(&part)?)
+                })?
+            {
+                f.size
+            } else {
+                verified.keys().map(|&off| CHUNK.min(f.size - off)).sum()
+            }
         } else {
             0
         }
@@ -911,13 +923,14 @@ pub(super) fn fetch_in<'a, T>(
     execute(&roots.absolute()?, None,
         #[cfg(all(test, windows, target_arch = "x86_64"))]
         context,
-        all, ids, &[], cancel, progress, neighbor, || Ok((None, ())), || Ok(()), completed)
+        all, ids, &[], &PackageMirrors::new(), cancel, progress, neighbor, || Ok((None, ())), || Ok(()), completed)
 }
 
 pub(super) fn execute<'a, T, G>(
     roots: &Roots, reservation: Option<Transaction>,
     #[cfg(all(test, windows, target_arch = "x86_64"))] context: impl Into<legacy_tcpp::TestRoot<'a>>,
-    all: &[Component], ids: &[String], addresses: &[(&str, &str)], cancel: &dyn Fn() -> bool, progress: &ProgressCb,
+    all: &[Component], ids: &[String], addresses: &[(&str, &str)], mirrors: &PackageMirrors,
+    cancel: &dyn Fn() -> bool, progress: &ProgressCb,
     neighbor: impl Fn(&Path, u64) -> Option<(PathBuf, String)>,
     activate: impl FnOnce() -> Result<(Option<Vec<u8>>, G), DlError>,
     verify: impl FnOnce() -> Result<(), DlError>, completed: impl FnOnce(&[&Component]) -> T,
@@ -1031,7 +1044,7 @@ pub(super) fn execute<'a, T, G>(
     }
     if !downloads.is_empty() {
         checkpoint(cancel)?;
-        download_parts(roots, &selected, &downloads, cancel, progress)?;
+        download_parts(roots, &selected, &downloads, mirrors, cancel, progress)?;
         let total = downloads.iter().map(|p| p.f.size).fold(0u64, u64::saturating_add);
         let mut checked = 0u64;
         for p in downloads {

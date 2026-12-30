@@ -162,9 +162,9 @@ impl Selection {
                 if !seen.insert(&file.file_id) || reused.contains_key(&file.root.destination(&file.path)) {
                     continue;
                 }
-                ensure!(build.roles.len() == 1 || matches!(choice.unit_id.as_str(),
-                    "drama3" | "higgs" | "higgs-q6_k" | "higgs-q4_k_m" | "crisperwhisper-turbo"
-                    | "supertonic3" | "sortformer" | super::amphion::UNIT), "missing_consumer");
+                // resolve_scoped already matched *all* roles and destinations against one
+                // compatible adapter. Staging private generation files is independent of
+                // the model name. Only the legacy, in-place projection needs a consumer.
                 count += 1;
                 bytes += file.bytes;
                 let id: &str = if build.roles.len() == 1 { owner } else { &file.file_id };
@@ -201,7 +201,9 @@ impl Selection {
             }
         }
         drop(staged);
-        let plan = TransferPlan::full(data, models, components, &ids).map_err(|e| anyhow::anyhow!("{}", e.code))?;
+        let plan = TransferPlan::full(data, models, components, &ids)
+            .and_then(|plan| plan.with_package_sources(&Self::incoming(data, models, key), &self.files))
+            .map_err(|e| anyhow::anyhow!("{}", e.code))?;
         ensure!(count + reused.len() == self.files.len() && plan.pins().len() == count && plan.bytes() == bytes,
             "incomplete_transfer");
         Ok(plan)
@@ -276,6 +278,7 @@ impl Selection {
             }
         }
         let transfer = TransferPlan::full(data, models, manifest, &ids)
+            .and_then(|plan| plan.with_package_sources("", &self.files))
             .map_err(|error| anyhow::anyhow!("{}", error.code))?;
         ensure!(transfer.pins().len() == self.files.len() && self.files.iter().all(|file| {
             let destination = file.root.destination(&file.path);

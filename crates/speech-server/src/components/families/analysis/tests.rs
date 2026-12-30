@@ -24,6 +24,21 @@ fn every_published_role_resolves_with_the_local_host() {
 }
 
 #[test]
+fn wake_word_generation_stages_both_weights_and_vocabulary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let snapshot = Snapshot::fixture(serde_json::from_value(catalogue()).unwrap());
+    let selection = snapshot.resolve(Build::Cpu, &["wake-word".into()], &Default::default(), Default::default()).unwrap();
+    let key = "e".repeat(64);
+    let plan = selection.staged_transfer(tmp.path(), &tmp.path().join("models"), &key).unwrap();
+    assert_eq!(plan.pins().len(), 2);
+    for name in ["vocab.json", "model.int8.onnx"] {
+        let dest = format!("models/.speech-incoming/{key}/models/wake-word/{name}");
+        assert!(plan.pins().iter().any(|pin| pin.dest_rel == dest));
+    }
+    assert_eq!(plan.bytes(), selection.bytes());
+}
+
+#[test]
 fn gate_rejects_foreign_protocol_abi_backend_role_and_marker() {
     for (field, value) in [
         ("/units/3/releases/0/protocol", "fbank"),

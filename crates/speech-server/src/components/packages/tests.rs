@@ -266,6 +266,11 @@ fn transfer_owns_the_original_pin_and_the_production_marker() {
     let moved = choose(&snapshot(&doc), "langid").unwrap();
     assert_ne!(moved.digest(), plan.digest());
     assert!(plan.same_execution(&moved));
+    let next_transfer = moved.transfer(root.path(), &models, vec![langid()]).unwrap();
+    assert_eq!(next_transfer.mirrors(next_transfer.pins()[0].dest_rel), ["https://example.net/mirror"]);
+    assert!(transfer.mirrors(transfer.pins()[0].dest_rel).is_empty());
+    let staged = moved.staged_transfer(root.path(), &models, &"3".repeat(64)).unwrap();
+    assert_eq!(staged.mirrors(staged.pins()[0].dest_rel), ["https://example.net/mirror"]);
     doc["packages"]["files"][0]["sha256"] = json!("c".repeat(64));
     let next = choose(&snapshot(&doc), "langid").unwrap();
     assert!(!plan.same_execution(&next));

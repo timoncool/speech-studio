@@ -439,6 +439,7 @@ fn resumed_bytes(part: &Path, total: u64) -> u64 {
     offset_bytes(part, total).unwrap()
 }
 
+#[cfg(test)]
 fn offset_bytes(part: &Path, total: u64) -> std::io::Result<u64> {
     Ok(completed_offsets(part, total)?.iter().map(|off| CHUNK.min(total - off)).fold(0, u64::saturating_add))
 }
@@ -1115,13 +1116,39 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-fn source_on_attempt<'a>(original: &'a str, mirror: &'a str, attempt: u32) -> &'a str {
-    let primary = download_url(original, mirror);
-    if attempt == 0 || primary == original || !original.starts_with("https://") {
-        return primary;
+type PackageMirrors = std::collections::BTreeMap<&'static str, Vec<String>>;
+
+/// One cursor per pinned file, shared by the probe and all its chunk workers.
+/// A late failure must not skip a healthy source selected by another worker.
+struct DownloadSources {
+    urls: Vec<String>,
+    active: AtomicUsize,
+}
+
+impl DownloadSources {
+    fn new(pin: &FileSpec, mirrors: &[String]) -> Self {
+        let mirrored = mirror_url(pin.url);
+        let mut urls = vec![download_url(pin.url, &mirrored).to_owned()];
+        for url in std::iter::once(pin.url).chain(mirrors.iter().map(String::as_str)) {
+            if !urls.iter().any(|s| s == url) { urls.push(url.to_owned()); }
+        }
+        Self { urls, active: AtomicUsize::new(0) }
     }
-    tracing::info!("Retrying pinned transfer at original source");
-    original
+
+    fn current(&self) -> (usize, &str) {
+        let index = self.active.load(Ordering::Acquire);
+        (index, &self.urls[index])
+    }
+
+    fn advance(&self, index: usize, error: &DlError) -> bool {
+        if index + 1 == self.urls.len() || !matches!(error.code, "network" | "http_status") {
+            return false;
+        }
+        if self.active.compare_exchange(index, index + 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            tracing::info!("Retrying pinned transfer at next source");
+        }
+        true
+    }
 }
 
 /// Один GET со слотом из общего бюджета. 429/5xx — не ошибка, а очередь: ждём, сколько попросил сервер, не
@@ -1237,19 +1264,19 @@ fn dl_proxy(url: &reqwest::Url) -> Result<ureq::Proxy, String> {
 
 /// Размер файла + поддержка byte-range: 1-байтовый ranged-пробник. HF CDN (в т.ч. Xet-CAS) отдаёт 206 +
 /// content-range на ureq-запрос (reqwest/curl-UA CAS душит 403). Сетевой сбой — повтор с паузой.
-fn probe(agent: &ureq::Agent, url: &str, stop: &dyn Fn() -> bool) -> Result<(u64, bool), DlError> {
-    let mirrored = mirror_url(url);
+fn probe(agent: &ureq::Agent, sources: &DownloadSources, stop: &dyn Fn() -> bool) -> Result<(u64, bool), DlError> {
     let mut last = String::new();
     for attempt in 0..RETRIES {
-        let url = source_on_attempt(url, &mirrored, attempt);
+        let (index, url) = sources.current();
         match probe_once(agent, url, stop) {
             Ok(v) => return Ok(v),
+            Err(e) if sources.advance(index, &e) => { last = e.detail; continue; }
             Err(e) if e.code != "network" => return Err(e),
             Err(e) => last = e.detail,
         }
         sleep_or_stop(Duration::from_millis(500 << attempt.min(7)), stop)?;
     }
-    Err(DlError::new("network", t!("setup-start-failed", url = url.to_string(), retries = RETRIES, error = last.clone()),
+    Err(DlError::new("network", t!("setup-start-failed", url = sources.current().1.to_string(), retries = RETRIES, error = last.clone()),
     ))
 }
 
@@ -1312,6 +1339,7 @@ fn write_at(f: &File, buf: &[u8], off: u64) -> std::io::Result<usize> {
 fn download_range(
     agent: &ureq::Agent,
     pin: &FileSpec,
+    sources: &DownloadSources,
     file: &Arc<File>,
     start: u64,
     end: u64,
@@ -1319,8 +1347,6 @@ fn download_range(
     abort: &Arc<AtomicBool>,
     done: &Arc<Mutex<File>>,
 ) -> Result<(), DlError> {
-    let url = pin.url;
-    let mirrored = mirror_url(url);
     let stop = || abort.load(Ordering::Relaxed);
     let want = end - start + 1;
     let mut last = String::new();
@@ -1329,7 +1355,7 @@ fn download_range(
             return Err(cancelled());
         }
         let mut got = 0u64;
-        let source = source_on_attempt(url, &mirrored, attempt);
+        let (index, source) = sources.current();
         let res = download_range_once(agent, source, file, pin.size, start, end, downloaded, &stop, &mut got);
         match res {
             Ok(hash) if got == want => {
@@ -1342,12 +1368,14 @@ fn download_range(
                 return Ok(());
             }
             Ok(_) => last = t!("setup-range-incomplete", got = got, want = want),
-            Err(e) if e.code != "network" => {
-                downloaded.fetch_sub(got.min(downloaded.load(Ordering::Relaxed)), Ordering::Relaxed,
-                );
-                return Err(e);
+            Err(e) => {
+                downloaded.fetch_sub(got, Ordering::Relaxed);
+                if sources.advance(index, &e) { last = e.detail; continue; }
+                if e.code != "network" { return Err(e); }
+                last = e.detail;
+                sleep_or_stop(Duration::from_millis(500 << attempt.min(7)), &stop)?;
+                continue;
             }
-            Err(e) => last = e.detail,
         }
         downloaded.fetch_sub(got.min(downloaded.load(Ordering::Relaxed)), Ordering::Relaxed,
         );
@@ -1373,6 +1401,9 @@ fn download_range_once(
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     let (resp, _slot) = send(agent, url, Some((start, end)), stop)?;
+    if matches!(resp.status().as_u16(), 404 | 410) {
+        return Err(DlError::new("http_status", t!("setup-range-status", start = start, end = end, status = resp.status().as_u16())));
+    }
     check_response(&resp, total, Some((start, end)))?;
     let status = resp.status().as_u16();
     if status != 206 {
@@ -1412,27 +1443,26 @@ fn download_range_once(
 /// Скачать файл целиком одним потоком (сервер без Range): каждая попытка начинает файл заново.
 fn download_whole(
     agent: &ureq::Agent,
-    url: &str,
+    sources: &DownloadSources,
     total: u64,
     dest: &Path,
     downloaded: &Arc<AtomicU64>,
     abort: &Arc<AtomicBool>,
 ) -> Result<(), DlError> {
-    let mirrored = mirror_url(url);
     use std::io::Write;
     let stop = || abort.load(Ordering::Relaxed);
     let mut last = String::new();
     for attempt in 0..RETRIES {
-        let url = source_on_attempt(url, &mirrored, attempt);
+        let (index, url) = sources.current();
         let mut got = 0u64;
         let res = (|| -> Result<(), DlError> {
             let (resp, _slot) = send(agent, url, None, &stop)?;
-            check_response(&resp, total, None)?;
             let status = resp.status().as_u16();
             if !(200..300).contains(&status) {
                 return Err(DlError::new("http_status", t!("setup-http-status", url = url.to_string(), status = status),
                 ));
             }
+            check_response(&resp, total, None)?;
             let mut reader = resp.into_body().into_reader();
             let mut file = File::create(dest).map_err(|e| DlError::new("io", t!("setup-create", path = dest.display().to_string(), error = e.to_string())))?;
             let mut buf = vec![0u8; 262_144];
@@ -1457,6 +1487,7 @@ fn download_whole(
             Err(e) => {
                 downloaded.fetch_sub(got.min(downloaded.load(Ordering::Relaxed)), Ordering::Relaxed,
                 );
+                if sources.advance(index, &e) { last = e.detail; continue; }
                 if e.code != "network" {
                     return Err(e);
                 }
@@ -1465,7 +1496,7 @@ fn download_whole(
         }
         sleep_or_stop(Duration::from_millis(500 << attempt.min(7)), &stop)?;
     }
-    Err(DlError::new("network", t!("setup-download-failed", url = url.to_string(), retries = RETRIES, error = last.clone()),
+    Err(DlError::new("network", t!("setup-download-failed", url = sources.current().1.to_string(), retries = RETRIES, error = last.clone()),
     ))
 }
 
@@ -1619,7 +1650,8 @@ struct Planned {
     part: PathBuf,
 }
 
-fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<(), DlError> {
+fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], mirrors: &PackageMirrors,
+    cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<(), DlError> {
     progress(json!({ "msg": t!("setup-downloading"), "stage": "download", "phase": "download", "downloaded": 0, "total": 0 }));
     if cancel() {
         return Err(cancelled());
@@ -1629,9 +1661,10 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
     // Чанки всех файлов в ОДНУ очередь; счётчик прогресса — на КАЖДЫЙ компонент (comp_done[ci]).
     enum Task {
         // done — манифест завершённых чанков (дозапись offset при успехе) для РЕЗЮМА при следующем запуске.
-        Range { file: Arc<File>, pin: &'static FileSpec, start: u64, end: u64, ci: usize, done: Arc<Mutex<File>>,
+        Range { file: Arc<File>, pin: &'static FileSpec, sources: Arc<DownloadSources>,
+            start: u64, end: u64, ci: usize, done: Arc<Mutex<File>>,
         },
-        Whole { pin: &'static FileSpec, dest: PathBuf, ci: usize,
+        Whole { pin: &'static FileSpec, sources: Arc<DownloadSources>, dest: PathBuf, ci: usize,
         },
     }
     let ncomp = selected.len();
@@ -1649,7 +1682,8 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
         if let Some(parent) = p.part.parent() {
             std::fs::create_dir_all(parent).map_err(|e| DlError::new("io", t!("setup-create", path = parent.display().to_string(), error = e.to_string())))?;
         }
-        let (total, ranged) = probe(&agent, p.f.url, cancel)?;
+        let sources = Arc::new(DownloadSources::new(p.f, mirrors.get(p.f.dest_rel).map(Vec::as_slice).unwrap_or_default()));
+        let (total, ranged) = probe(&agent, &sources, cancel)?;
         if total != 0 && total != p.f.size {
             return Err(DlError::new(
                 "size_mismatch",
@@ -1658,7 +1692,7 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
         }
         comp_total[p.ci] = comp_total[p.ci].saturating_add(p.f.size);
         if !(ranged && total > 0) {
-            tasks.push(Task::Whole { pin: p.f, dest: p.part.clone(), ci: p.ci,
+            tasks.push(Task::Whole { pin: p.f, sources, dest: p.part.clone(), ci: p.ci,
             });
             continue;
         }
@@ -1703,7 +1737,7 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
             if completed.contains_key(&start) {
                 comp_done[p.ci].fetch_add(end - start + 1, Ordering::Relaxed);
             } else {
-                tasks.push(Task::Range { file: file.clone(), pin: p.f, start, end, ci: p.ci, done: done.clone(),
+                tasks.push(Task::Range { file: file.clone(), pin: p.f, sources: sources.clone(), start, end, ci: p.ci, done: done.clone(),
                 });
             }
             start = end + 1;
@@ -1731,11 +1765,11 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
                     let Some(task) = lock(&queue).pop_front() else { break;
                     };
                     let res = match &task {
-                        Task::Range { file, pin, start, end, ci, done,
-                        } => download_range(&agent, pin, file, *start, *end, &comp_done[*ci], &abort, done,
+                        Task::Range { file, pin, sources, start, end, ci, done,
+                        } => download_range(&agent, pin, sources, file, *start, *end, &comp_done[*ci], &abort, done,
                         ),
-                        Task::Whole { pin, dest, ci } => {
-                            download_whole(&agent, pin.url, pin.size, dest, &comp_done[*ci], &abort)
+                        Task::Whole { pin, sources, dest, ci } => {
+                            download_whole(&agent, sources, pin.size, dest, &comp_done[*ci], &abort)
                         }
                     };
                     if let Err(e) = res {

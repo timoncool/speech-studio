@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod resolve;
 #[path = "package_catalogue/validation.rs"]
 mod validation;
+pub(crate) use validation::address as valid_source;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Error {

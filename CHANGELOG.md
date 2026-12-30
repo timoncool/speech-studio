@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **Component downloads.** A signed package can supply alternate download locations. Retries keep the same verified file and version, and the installer only charges free space for the bytes still needed after checking saved chunks.
+
 - **Voice comparisons.** After a blind choice, reveal the mode and settings for each take and see which similarity measurements are available. The comparison also indicates when the settings differ.
 
 - **Expression library.** Search by how a tag sounds and see a short example for the selected emotion, style, pause or sound.
@@ -34,6 +36,8 @@ release notes on GitHub are taken from the release's section.
 - **Agent connections.** Copy separate settings for Claude Code, Cursor and OpenCode V2. When the server supports MCP profiles, you can choose one for a connection without changing the default.
 
 ### Fixed
+
+- **Multi-file installs.** The installer now stages every file required by a validated package, including the companion files for Mat-TTS v3, wake words and the large Russian stress model.
 
 - **Books and playback.** Rebuilding a book no longer assigns a recording or approval to an ambiguous repeated line. Batch autoplay respects approved takes and the chosen generation range.
 

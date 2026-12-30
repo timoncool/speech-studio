@@ -38,6 +38,32 @@ fn mat3_pack_only_ru_int8_and_separate_clone() {
 }
 
 #[test]
+fn multi_role_generation_downloads_only_missing_validated_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path();
+    let models = data.join("external");
+    let doc = source();
+    for (unit, count) in [("mat-tts-v3", 4), ("ruaccent-omograph-big", 11)] {
+        let selected = resolve(&doc, &[unit]).unwrap();
+        let key = "d".repeat(64);
+        let plan = selected.staged_transfer(data, &models, &key).unwrap();
+        assert_eq!(plan.pins().len(), count);
+        assert_eq!(plan.bytes(), selected.bytes());
+        for file in selected.files() {
+            let dest = format!("models/runtime/.speech-incoming/{key}/{}", file.root.destination(&file.path));
+            let pin = plan.pins().iter().find(|pin| pin.dest_rel == dest).unwrap();
+            assert_eq!((pin.sha256, pin.size, pin.url), (file.sha256.as_str(), file.bytes, file.url.as_str()));
+        }
+        let reuse = &selected.files()[0];
+        let sources = [(reuse.root.destination(&reuse.path), models.join(&reuse.path))].into();
+        let remaining = selected.staged_missing(data, &models, &key, &sources).unwrap();
+        assert_eq!(remaining.pins().len(), count - 1);
+        assert_eq!(remaining.bytes(), selected.bytes() - reuse.bytes);
+        assert!(remaining.pins().iter().all(|pin| pin.url != reuse.url));
+    }
+}
+
+#[test]
 fn mat3_pack_rejects_other_precisions_missing_prior_and_resnet() {
     for (id, variant) in [("mat-tts-v3", "bf16"), ("mat-tts-v3", "fp32"),
         ("mat-tts-v3-campplus", "resnet34")] {

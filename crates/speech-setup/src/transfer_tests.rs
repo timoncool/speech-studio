@@ -85,7 +85,8 @@ fn measured_range_rejects_wrong_responses_and_cancel_before_retry() {
                 .body(ureq::Body::builder().data(body.as_bytes())).unwrap())
         }));
     });
-    let get = || download_range(&agent, &pin, &file, 0, 2, &downloaded, &abort, &done);
+    let sources = DownloadSources::new(&pin, &[]);
+    let get = || download_range(&agent, &pin, &sources, &file, 0, 2, &downloaded, &abort, &done);
     for _ in 0..4 {
         assert_eq!(get().unwrap_err().code, "invalid_range");
         assert_eq!(file.metadata().unwrap().len(), 0);
@@ -95,6 +96,95 @@ fn measured_range_rejects_wrong_responses_and_cancel_before_retry() {
     assert_eq!(get().unwrap_err().code, CANCELLED);
     assert_eq!(*lock(&calls), vec![Some((0, 2)); 6]);
     TEST_TRANSPORT.with(|slot| *slot.borrow_mut() = None);
+}
+
+#[test]
+fn signed_mirror_follows_the_pin_from_probe_to_chunks_and_whole_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("model.part");
+    let pin = spec("models/pin", b"abc", Extract::None);
+    let abort = Arc::new(AtomicBool::new(false));
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let mirror = "https://example.net/alternate";
+    let sources = DownloadSources::new(&pin, &[pin.url.into(), mirror.into(), mirror.into()]);
+    assert_eq!(sources.urls.len(), 2);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    TEST_TRANSPORT.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |url, range| {
+            lock(&seen).push((url.to_string(), range));
+            let response = ureq::http::Response::builder();
+            let body = |data: &'static [u8]| ureq::Body::builder().data(data);
+            if url != mirror { return Ok(response.status(404).body(body(b"")).unwrap()); }
+            Ok(match range {
+                Some((0, 0)) => response.status(206).header("content-range", "bytes 0-0/3").body(body(b"a")).unwrap(),
+                Some((0, 2)) => response.status(206).header("content-range", "bytes 0-2/3").body(body(b"abc")).unwrap(),
+                None => response.status(200).body(body(b"abc")).unwrap(),
+                _ => panic!("unexpected range"),
+            })
+        }));
+    });
+    assert_eq!(probe(&agent, &sources, &|| false).unwrap(), (3, true));
+    assert_eq!(sources.current(), (1, mirror));
+    let downloaded = Arc::new(AtomicU64::new(0));
+    {
+        let file = Arc::new(File::create(&part).unwrap());
+        let done = Arc::new(Mutex::new(File::create(done_manifest_path(&part)).unwrap()));
+        download_range(&agent, &pin, &sources, &file, 0, 2, &downloaded, &abort, &done).unwrap();
+    }
+    assert_eq!(downloaded.load(Ordering::Relaxed), pin.size);
+    verify_download(&pin, &part, &|| false, &|_| {}, 0, pin.size).unwrap();
+    assert_eq!(verified_parts::read(&part, pin.size, Some(pin.sha256), &|| false).unwrap().len(), 1);
+    let whole = tmp.path().join("whole");
+    let next = DownloadSources::new(&pin, &[mirror.into()]);
+    download_whole(&agent, &next, pin.size, &whole, &Arc::new(AtomicU64::new(0)), &abort).unwrap();
+    verify_download(&pin, &whole, &|| false, &|_| {}, 0, pin.size).unwrap();
+    assert_eq!(*lock(&calls), vec![
+        (pin.url.into(), Some((0,0))), (mirror.into(), Some((0,0))), (mirror.into(), Some((0,2))),
+        (pin.url.into(), None), (mirror.into(), None),
+    ]);
+    TEST_TRANSPORT.with(|slot| *slot.borrow_mut() = None);
+}
+
+#[test]
+fn late_errors_cannot_skip_sources_or_retry_bad_data() {
+    let pin = spec("models/pin", b"x", Extract::None);
+    let sources = DownloadSources::new(&pin, &["https://one.test/model".into(), "https://two.test/model".into()]);
+    for code in ["invalid_range", "size_mismatch", "hash_mismatch", CANCELLED, "io"] {
+        assert!(!sources.advance(0, &DlError::new(code, "stop")));
+    }
+    assert_eq!(sources.current(), (0, pin.url));
+    let error = DlError::new("network", "disconnected");
+    assert!(sources.advance(0, &error));
+    assert!(sources.advance(0, &error));
+    assert_eq!(sources.current(), (1, "https://one.test/model"));
+    assert!(sources.advance(1, &error));
+    assert_eq!(sources.current(), (2, "https://two.test/model"));
+    assert!(!sources.advance(2, &error));
+}
+
+#[test]
+fn budget_reuses_only_intact_chunks_for_the_selected_pin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = Roots::new(tmp.path(), &tmp.path().join("models"));
+    let bytes = vec![5; CHUNK as usize + 5];
+    let pin = spec("models/chunks", &bytes, Extract::None);
+    let part = roots.part(&pin);
+    let manifest = done_manifest_path(&part);
+    let budget = || installation::admission_space(&roots, &pin, &mut storage::Budget::default()).unwrap();
+    let mut partial = bytes.clone();
+    partial[0] = 8;
+    write(&part, &partial);
+    write(&manifest, &CHUNK.to_le_bytes());
+    assert_eq!(budget(), (0, 2 * pin.size));
+    let hash = Sha256::digest(&bytes[CHUNK as usize..]).into();
+    let other = spec("models/chunks", &partial, Extract::None);
+    verified_parts::append(&mut File::create(&manifest).unwrap(), &other, CHUNK, &hash).unwrap();
+    assert_eq!(budget(), (0, 2 * pin.size));
+    verified_parts::append(&mut File::create(&manifest).unwrap(), &pin, CHUNK, &hash).unwrap();
+    assert_eq!(budget(), (5, 2 * pin.size - 5));
+    write_at(&File::options().write(true).open(&part).unwrap(), &[9], CHUNK).unwrap();
+    assert_eq!(budget(), (0, 2 * pin.size));
 }
 
 #[test]
@@ -583,7 +673,7 @@ fn addressed_snapshot_publishes_only_requested_pins_and_rolls_back_selection() {
         let result = installation::execute(&roots, None,
             #[cfg(all(windows, target_arch = "x86_64"))]
             data.as_path(),
-            plan.components(), plan.ids(), &addresses, &|| round == 1 && !lock.try_lock().is_ok(), &|_| {},
+            plan.components(), plan.ids(), &addresses, &PackageMirrors::new(), &|| round == 1 && !lock.try_lock().is_ok(), &|_| {},
             |dest, size| {
                 assert_eq!(dest, roots.target(codec.dest_rel));
                 assert_eq!(size, 3);
@@ -1044,7 +1134,12 @@ fn sparse_cache_credits_only_distinct_completed_offsets_and_rejects_bad_paths() 
     assert_eq!(pending(), (0, f.size * 2));
     let done = done_manifest_path(&part);
     write(&done, &[CHUNK, CHUNK, 1, 2 * CHUNK].map(u64::to_le_bytes).concat());
+    assert_eq!(pending(), (0, f.size * 2), "bare offsets cannot authenticate a chunk");
+    let hash = Sha256::digest([0u8; 5]).into();
+    verified_parts::append(&mut File::create(&done).unwrap(), &f, CHUNK, &hash).unwrap();
     assert_eq!(pending(), (5, f.size * 2 - 5));
+    verified_parts::append(&mut File::options().append(true).open(&done).unwrap(), &f, CHUNK, &hash).unwrap();
+    assert_eq!(pending(), (0, f.size * 2), "duplicate journal entries are not resumable");
     fs::remove_file(&done).unwrap();
     fs::create_dir(&done).unwrap();
     let all = [component("bad-cache-path", vec![f], &[])];
