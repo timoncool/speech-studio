@@ -95,7 +95,7 @@ impl Request {
             }
             self.engine = profile.route_id.clone();
             self.lang = project.settings.lang.clone();
-        } else if !matches!(self.engine.as_str(), "parakeet" | "nemotron" | "gigaam" | "whisper") {
+        } else if !matches!(self.engine.as_str(), "parakeet" | "nemotron" | "gigaam" | "whisper" | "tinyasr") {
             return Err(t!("listen-live-engine", engine = self.engine));
         }
         if self.lang != "auto" && (!(2..=3).contains(&self.lang.len()) || !self.lang.bytes().all(|c| c.is_ascii_lowercase())) {
@@ -116,6 +116,7 @@ impl Request {
         let choice = crate::app::recognition::choice_of(&p.repo_root, &p.models_root, &self.lang, "Listening", &self.engine)?;
         // choice_of may select Whisper for a language Parakeet does not know.
         let actual = match &choice {
+            AsrChoice::TinyAsr(_) => "tinyasr",
             AsrChoice::CrisperWhisper { .. } => "whisper",
             AsrChoice::Server { model, .. } => match model.id {
                 "nemotron" => "nemotron",
@@ -180,6 +181,7 @@ impl Request {
 pub(super) fn route(choice: &AsrChoice) -> (&'static str, &'static str, Option<(&'static str, &'static str)>) {
     match choice {
         AsrChoice::Server { langid_choice, choice, model, .. } => (*choice, *langid_choice, Some((model.id, model.file))),
+        AsrChoice::TinyAsr(_) => ("cpu", "cpu", Some(("tinyasr", "10"))),
         AsrChoice::CrisperWhisper { langid_choice, choice, .. } => (*choice, *langid_choice, None),
     }
 }

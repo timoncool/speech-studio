@@ -28,6 +28,7 @@ import ModelRouteSettings from "./ModelRouteSettings";
 import MatTts from "./MatTts";
 import { LegacyDevice } from "./DeviceTargets";
 import { modelRoutes } from "../../lib/modelRoutes";
+import { defaultAsrEngine } from "../listening/engines";
 import DramaRuntimeStatus from "./DramaRuntimeStatus";
 import { queueItems, queueSupported } from "../../lib/setupQueue";
 import SetupRequirements from "./SetupRequirements";
@@ -165,11 +166,12 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   const { t, i18n } = useTranslation();
   const errText = useDownloadErrorText();
   const gpuReasonText = useGpuReasonText();
-  // Выбор ASR-движка (parakeet | nemotron | gigaam | whisper = CrisperWhisper) — из capabilities.selection.
+  // Выбор ASR-движка — из capabilities.selection. Legacy selection.asr остаётся старше нового default.
   const [cap, setCap] = useState<Capabilities | null>(null);
   const [capError, setCapError] = useState<string | null>(null);
   const capRequest = useRef<Promise<Capabilities> | null>(null);
-  const [asrEngine, setAsrEngine] = useState<string>("parakeet");
+  const asrEngine = defaultAsrEngine(cap ?? undefined);
+  const [savingAsr, setSavingAsr] = useState(false);
   const [dramaVram, setDramaVram] = useState<string>("0");
   // Сохранения по очереди: при быстрой смене (стрелками) последним на сервер приходит последнее значение.
   const dramaSaves = useRef<Promise<unknown>>(Promise.resolve());
@@ -185,6 +187,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     return () => window.removeEventListener(OPEN_SETTINGS_EVENT, open);
   }, []);
   const modelPanel = useRef<HTMLDivElement>(null);
+  const settingsPanel = useRef<HTMLDivElement>(null);
+  const tinyLanguage = /^tinyasr\/([a-z]{2,3})$/.exec(focusId)?.[1] ?? "";
   const queuePanel = useRef<HTMLDivElement>(null);
   const scrolledFor = useRef<string | null>(null);
   // Выбор варианта в дропдаунах поднят СЮДА (а не в локальный useState VariantPicker) — иначе ре-рендер
@@ -202,7 +206,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       if (request !== capRequest.current) return;
       setCap(c);
       setCapError(null);
-      setAsrEngine(slot(c.selection, "asr_engine") ?? "parakeet");
+
       setDramaVram(slot(c.selection, "drama_vram_gb") || "0");
     }, (e: unknown) => {
       if (request === capRequest.current) setCapError(e instanceof Error ? e.message : String(e));
@@ -232,11 +236,12 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   useLayoutEffect(() => {
     if (part !== "models" || !focusId || tab !== "models") return;
     if (scrolledFor.current === focusId) return;
-    if (!modelPanel.current) return;
-    const target = Array.from(modelPanel.current.querySelectorAll<HTMLElement>("[data-model]")).find(el => el.dataset.model === focusId);
+    if (!settingsPanel.current) return;
+    const target = Array.from(settingsPanel.current.querySelectorAll<HTMLElement>("[data-model]"))
+      .find(el => el.dataset.model === (tinyLanguage ? "tinyasr" : focusId));
     if (!target) return;
     target.scrollIntoView({ block: "nearest" });
-    if (focusId === "drama3") target.focus({ preventScroll: true });
+    if (focusId === "drama3" || target.dataset.model === "tinyasr") target.focus({ preventScroll: true });
     scrolledFor.current = focusId;
   });
 
@@ -246,6 +251,21 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   }, [loadCap]);
   const selv = (k: string) => slot(cap?.selection, k) ?? "";
   const hasOrKey = cap?.selection?.or_key_set === true;
+  async function chooseAsr(id: string, cloud: boolean) {
+    if (savingAsr) return;
+    if (cloud && !hasOrKey) { openSettings("cloud:key"); return; }
+    setSavingAsr(true);
+    try {
+      // Keep the previous provider until the requested local engine has been saved.
+      if (!cloud) await api.setSelection("asr_engine", id);
+      if (cloud || selv("or_asr_on") === "1") await api.setSelection("or_asr_on", cloud ? "1" : "0");
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : String(error));
+    } finally {
+      await loadCap();
+      setSavingAsr(false);
+    }
+  }
   // the status follows too: which engine build and which components a choice owes is the server's answer
   const setSel = (k: string, v: string) => api.setSelection(k, v).catch((error) => {
     setupErr(error);
@@ -610,7 +630,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     && status.packages.some(row => row?.unitId === MAT3 || row?.unitId === MAT_CAM));
 
   return (
-    <div>
+    <div ref={settingsPanel}>
       {confirmDownload()}
       <div ref={queuePanel}>
         <DownloadQueuePanel status={status} refresh={refreshStatus} onResume={startDownload} onResumeRequirement={startDownload} />
@@ -621,8 +641,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       {statusErr && (!get("voxcpm2") || ttsProvider !== "local") && <div role="alert" className="text-[var(--color-warn)]">{t("setup.catalogError")}{" "}
         <button type="button" onClick={() => refreshStatus().catch(setupErr)}>{t("url.retry")}</button>
       </div>}
-      <TinyAsrLanguages setup={setup} status={status} loadCap={loadCap}
-        selection={JSON.stringify([cap?.selection, picks, tab])}
+      <TinyAsrLanguages key={tinyLanguage} initialLanguage={tinyLanguage} setup={setup} status={status} loadCap={loadCap}
+        selection={JSON.stringify([cap?.selection, picks, tab])} preferredPack={slot(cap?.selection, "tinyasr_pack") ?? "auto"}
         disabled={requirementsDisabled || !!capError || !cap || !!asking} />
       <div role="tablist" aria-label={t("engineTable.pageTitle")} className="flex gap-1 mb-3">
         {([["models", t("engineTable.modelsByTask")], ["engines", t("engineTable.engines")], ["storage", t("engineTable.storage")]] as const).map(([id, label]) => (
@@ -763,21 +783,29 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       {window.__SPEECH_DICTIONARIES__ && <IpaDictionaryDownload focus={focusId} />}
       {group(t("settings.roleAsr"), <>
         {/* Модель ASR — одна кнопка на модель: Parakeet-TDT и Nemotron 3.5 на audio.cpp, CrisperWhisper в audiocpp_server, OpenRouter (облако). */}
-        <div className="flex gap-1 mb-1.5">
-          {[{ id: "parakeet", label: "Parakeet-TDT", cloud: false }, { id: "nemotron", label: "Nemotron 3.5", cloud: false }, { id: "gigaam", label: "GigaAM", cloud: false }, { id: "whisper", label: "CrisperWhisper", cloud: false }, { id: "openrouter", label: "OpenRouter", cloud: true }].map((e) => {
+        <div className="flex flex-wrap gap-1 mb-1.5">
+          {[
+            { id: "parakeet", label: "Parakeet-TDT", cloud: false },
+            { id: "nemotron", label: "Nemotron 3.5", cloud: false },
+            { id: "gigaam", label: "GigaAM", cloud: false },
+            { id: "whisper", label: "CrisperWhisper", cloud: false },
+            ...(cap?.asr_engines?.includes("tinyasr") ? [{ id: "tinyasr", label: t("tinyAsrLanguages.engine"), cloud: false }] : []),
+            { id: "openrouter", label: "OpenRouter", cloud: true },
+          ].map((e) => {
             const asrCloud = selv("or_asr_on") === "1";
             const active = e.cloud ? asrCloud : (!asrCloud && asrEngine === e.id);
             const dis = e.cloud && !hasOrKey;
             return (
-              <button key={e.id} title={dis ? t("cloud.needKey") : ""}
-                onClick={() => { if (dis) { openSettings("cloud:key"); } else if (e.cloud) { setSel("or_asr_on", "1"); } else { setSel("or_asr_on", "0"); setAsrEngine(e.id); api.setSelection("asr_engine", e.id).catch((er) => { setErr(er instanceof Error ? er.message : String(er)); loadCap(); }); } }}
-                className={`flex-1 px-2 py-1.5 rounded-md text-[12px] font-medium border transition-colors ${active ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] text-[var(--color-text)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"} ${dis ? "opacity-50" : ""}`}>
+              <button key={e.id} type="button" title={dis ? t("cloud.needKey") : ""}
+                aria-pressed={active} disabled={savingAsr || !cap || !!capError}
+                onClick={() => { void chooseAsr(e.id, e.cloud); }}
+                className={`min-w-0 flex-1 basis-28 px-2 py-1.5 rounded-md text-[12px] font-medium border transition-colors ${active ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] text-[var(--color-text)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"} ${dis ? "opacity-50" : ""}`}>
                 {e.label}
               </button>
             );
           })}
         </div>
-        {selv("or_asr_on") !== "1" && backendTabs("asr_backend")}
+        {selv("or_asr_on") !== "1" && asrEngine !== "tinyasr" && backendTabs("asr_backend")}
         {selv("or_asr_on") === "1" ? (
           <div className={`${orRowCls} space-y-2`}>
             {orModelSelect("asr", "or_asr", t("providers.pickAsrModel"))}
@@ -795,7 +823,9 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           <>
             {variantPicker("GigaAM", ["asr-gguf-gigaam-v4", "asr-gguf-gigaam-multilingual"], GIGAAM_VARIANT_I18N)}
           </>
-        ) : asrEngine === "whisper" ? rowOf("crisperwhisper-turbo") : (
+        ) : asrEngine === "whisper" ? rowOf("crisperwhisper-turbo") : asrEngine === "tinyasr" ? (
+          <p className="text-[11px] text-[var(--color-muted)]">{t("tinyAsrLanguages.installHint")}</p>
+        ) : (
           <p role="alert" className="text-xs text-warn">{t("speech.engineUnavailable")} · {asrEngine}</p>
         )}
         {rowOf("silero-vad")}

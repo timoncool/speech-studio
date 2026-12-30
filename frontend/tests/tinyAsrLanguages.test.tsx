@@ -4,8 +4,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import TinyAsrLanguages from "../src/components/setup/TinyAsrLanguages";
 import type { Release } from "../src/lib/componentUpdates";
-import type { SetupStatus } from "../src/lib/api";
+import { api, type SetupStatus } from "../src/lib/api";
 
+vi.hoisted(() => vi.stubGlobal("fetch", async () => new Response()));
 vi.mock("react-i18next", async importOriginal => ({
   ...await importOriginal<typeof import("react-i18next")>(),
   useTranslation: () => ({ i18n: { language: "en" }, t: (key: string) => key }),
@@ -27,9 +28,11 @@ let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 const request = vi.fn();
 const settlePackage = vi.fn();
+const loadCap = vi.fn();
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", request);
+  request.mockResolvedValue(Response.json({ tinyasr_pack: "auto" }));
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -40,17 +43,18 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function show(packages: Release[], check_status = "current") {
+function show(packages: Release[], check_status = "current", preferredPack = "auto", initialLanguage = "") {
   const status = { components: [], packages } as unknown as SetupStatus;
   const setup = {
     catalogue: { revision: 1, check_status, digest, status: "ok" }, settlePackage,
   } as unknown as ComponentProps<typeof TinyAsrLanguages>["setup"];
-  act(() => root.render(<TinyAsrLanguages setup={setup} status={status} selection="explicit-fr"
-    disabled={false} loadCap={vi.fn()} />));
+  act(() => root.render(<TinyAsrLanguages setup={setup} status={status} selection="explicit-fr" preferredPack={preferredPack} initialLanguage={initialLanguage}
+    disabled={false} loadCap={loadCap} />));
 }
 
 function choose(value: string, selector = "select") {
-  const input = host.querySelector<HTMLInputElement | HTMLSelectElement>(selector)!;
+  const input = host.querySelector<HTMLInputElement | HTMLSelectElement>(selector === "select"
+    ? 'select[aria-label="tinyAsrLanguages.title"]' : selector)!;
   act(() => {
     if (input instanceof HTMLSelectElement) input.value = value;
     else Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
@@ -61,7 +65,10 @@ function choose(value: string, selector = "select") {
 it("lists each language once, keeps all variants and never activates a language by filtering", () => {
   const ru = pack("en-ru-uk");
   show([pack("fr-de"), pack("zh"), pack("en-es-it-pt"), ru, { ...ru, variant: "alternate" }]);
-  const codes = Array.from(host.querySelectorAll("option"), o => o.value);
+  expect(Array.from(host.querySelector<HTMLSelectElement>('select[aria-label="tinyAsrLanguages.preference"]')!.options,
+    option => option.value)).toEqual(["auto"]);
+  const languageSelect = host.querySelector<HTMLSelectElement>('select[aria-label="tinyAsrLanguages.title"]')!;
+  const codes = Array.from(languageSelect.options, option => option.value);
   expect(codes.slice(1, 3)).toEqual(["ru", "en"]);
   expect(codes.filter(code => code === "en")).toHaveLength(1);
   for (const [code, count] of [["ru", 2], ["en", 3], ["fr", 1], ["es", 1], ["zh", 1], ["pt", 1]] as const) {
@@ -71,6 +78,16 @@ it("lists each language once, keeps all variants and never activates a language 
   choose("French", "input[type=search]");
   expect(host.querySelector("article")?.textContent).toContain("tinyasr-fr-de");
   expect(host.querySelectorAll("article")).toHaveLength(1);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("opens the requested language from dictation and offers every compatible receipt", () => {
+  show([pack("en-ru-uk"), pack("uz"), pack("fr-de")], "current", "auto", "en");
+  const list = host.querySelector<HTMLSelectElement>('select[aria-label="tinyAsrLanguages.title"]')!;
+  expect(list.value).toBe("en");
+  expect(host.querySelectorAll("article")).toHaveLength(2);
+  expect(host.textContent).toContain("tinyasr-uz");
+  expect(host.textContent).not.toContain("tinyasr-fr-de");
   expect(request).not.toHaveBeenCalled();
 });
 
@@ -113,5 +130,36 @@ it("keeps verified offline installations visible but rejects missing dependencie
     expect(host.querySelector("article")).toBeNull();
     expect(host.textContent).toContain("tinyAsrLanguages.unavailable");
   }
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("offers only signed, installed, active TinyASR packs as preferences and saves the exact package id", async () => {
+  const active = (row: Release): Release => ({ ...row, installedReleaseId: row.releaseId, selectedReleaseId: row.releaseId,
+    actions: ["hold"], downloadBytes: 0 });
+  const enRu = active(pack("en-ru-uk"));
+  const enEs = active(pack("en-es-it-pt"));
+  const rows = [{ ...enRu, busy: true }, enEs, pack("zh"), { ...pack("fr-de"), damaged: true, selectedReleaseId: "v1" }];
+  show(rows, "current", "auto");
+  const setSelection = vi.spyOn(api, "setSelection").mockResolvedValue({ tinyasr_pack: "auto" });
+  const preference = host.querySelector<HTMLSelectElement>('select[aria-label="tinyAsrLanguages.preference"]')!;
+  expect(Array.from(preference.options, option => option.value)).toEqual(["auto", enRu.unitId, enEs.unitId]);
+  await act(async () => {
+    preference.value = enEs.unitId;
+    preference.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(setSelection).toHaveBeenCalledExactlyOnceWith("tinyasr_pack", enEs.unitId);
+  expect(loadCap).toHaveBeenCalledOnce();
+});
+
+it("keeps a selected English preference while Russian remains available and never starts a download", () => {
+  const active = (row: Release): Release => ({ ...row, installedReleaseId: row.releaseId, selectedReleaseId: row.releaseId,
+    actions: ["hold"], downloadBytes: 0 });
+  const rows = [active(pack("en-ru-uk")), active(pack("en-es-it-pt"))];
+  show(rows, "current", "tinyasr-en-es-it-pt");
+  const preference = host.querySelector<HTMLSelectElement>('select[aria-label="tinyAsrLanguages.preference"]')!;
+  choose("ru");
+  expect(preference.value).toBe("tinyasr-en-es-it-pt");
+  expect(Array.from(preference.options, option => option.value)).toContain("tinyasr-en-ru-uk");
+  expect(host.querySelectorAll('button[aria-label^="up08.install:"]')).toHaveLength(0);
   expect(request).not.toHaveBeenCalled();
 });

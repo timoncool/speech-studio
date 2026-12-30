@@ -467,7 +467,7 @@ pub(crate) mod recognition {
     pub(crate) use super::asr::{parse_reference_asr, reference_asr_options, reference_language, transcribe_reference};
     #[cfg(test)]
     pub(crate) use super::asr::choice;
-    pub(crate) use super::asr::{choice_of, ensure, missing_parts, second_opinion, spoken_language, transcribe, transcribe_many, Heard};
+    pub(crate) use super::asr::{tinyasr_requested, run, choice_of, ensure, missing_parts, second_opinion, spoken_language, transcribe, transcribe_many, Heard};
     pub(crate) use super::asr::{CheckModel, BATCH_FILES, BATCH_SECONDS};
 }
 

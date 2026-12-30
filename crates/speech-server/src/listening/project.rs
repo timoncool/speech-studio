@@ -66,7 +66,7 @@ pub struct Line {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    /// `""` — распознаватель из настроек студии; `parakeet`, `whisper`, `openrouter`, `fal`.
+    /// `""` — распознаватель из настроек студии; `tinyasr`, `parakeet`, `whisper`, `openrouter`, `fal`.
     pub engine: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profiles: Option<super::model_routes::Profiles>,
@@ -303,8 +303,8 @@ impl ListenProject {
         if self.settings.speakers > MAX_SPEAKERS {
             return Err(format!("speakers {} is outside 0..{MAX_SPEAKERS}", self.settings.speakers));
         }
-        if !matches!(self.settings.engine.as_str(), "" | "parakeet" | "nemotron" | "gigaam" | "whisper" | "openrouter" | "fal") {
-            return Err(format!("engine {} is not one of parakeet, nemotron, gigaam, whisper, openrouter, fal", self.settings.engine));
+        if !matches!(self.settings.engine.as_str(), "" | "parakeet" | "nemotron" | "gigaam" | "whisper" | "tinyasr" | "openrouter" | "fal") {
+            return Err(format!("engine {} is not one of tinyasr, parakeet, nemotron, gigaam, whisper, openrouter, fal", self.settings.engine));
         }
         if self.source.contains(['/', '\\']) || self.source.contains("..") {
             return Err(format!("source {} must be a file name in the project folder", self.source));

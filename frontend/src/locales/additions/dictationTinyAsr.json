@@ -1,0 +1,51 @@
+{
+  "en": {
+    "dictationTinyAsr": {
+      "choose": "Choose or install a TinyASR package for {{language}}.",
+      "unspecified": "the selected language",
+      "openSettings": "Open TinyASR languages in Settings"
+    }
+  },
+  "ru": {
+    "dictationTinyAsr": {
+      "choose": "Выберите или установите пакет TinyASR для {{language}}.",
+      "unspecified": "выбранного языка",
+      "openSettings": "Открыть языки TinyASR в настройках"
+    }
+  },
+  "fr": {
+    "dictationTinyAsr": {
+      "choose": "Choisissez ou installez un paquet TinyASR pour {{language}}.",
+      "unspecified": "la langue sélectionnée",
+      "openSettings": "Ouvrir les langues TinyASR dans les paramètres"
+    }
+  },
+  "es": {
+    "dictationTinyAsr": {
+      "choose": "Elige o instala un paquete TinyASR para {{language}}.",
+      "unspecified": "el idioma seleccionado",
+      "openSettings": "Abrir los idiomas de TinyASR en Ajustes"
+    }
+  },
+  "pt": {
+    "dictationTinyAsr": {
+      "choose": "Escolha ou instale um pacote TinyASR para {{language}}.",
+      "unspecified": "o idioma selecionado",
+      "openSettings": "Abrir os idiomas do TinyASR nas Configurações"
+    }
+  },
+  "zh": {
+    "dictationTinyAsr": {
+      "choose": "请选择或安装适用于{{language}}的 TinyASR 软件包。",
+      "unspecified": "所选语言",
+      "openSettings": "在设置中打开 TinyASR 语言"
+    }
+  },
+  "tr": {
+    "dictationTinyAsr": {
+      "choose": "{{language}} için bir TinyASR paketi seçin veya yükleyin.",
+      "unspecified": "seçilen dil",
+      "openSettings": "Ayarlarda TinyASR dillerini aç"
+    }
+  }
+}

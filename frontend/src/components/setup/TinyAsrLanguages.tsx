@@ -1,42 +1,23 @@
 import { useState, type ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
 import { checks, packagesFor, validCandidate, validDigest } from "../../lib/componentUpdates";
+import { api } from "../../lib/api";
 import ComponentUpdates from "./ComponentUpdates";
 import RemoveComponent from "../RemoveComponent";
 
-// Explicit support by registry unit, not by download filename or localized label.
-const support = new Map<string, string[]>([
-  ["tinyasr-en-ru-uk", ["ru", "en", "uk"]],
-  ["tinyasr-en-es-it-pt", ["en", "es", "it", "pt"]],
-  ["tinyasr-en-fa", ["en", "fa"]],
-  ["tinyasr-en-km", ["en", "km"]],
-  ["tinyasr-fr-de", ["fr", "de"]],
-  ["tinyasr-bg-sr-hr-bs-sl-mk", ["bg", "sr", "hr", "bs", "sl", "mk"]],
-  ["tinyasr-gu-bn-pa-si-or-as", ["gu", "bn", "pa", "si", "or", "as"]],
-  ["tinyasr-hi-mr-ur", ["hi", "mr", "ur"]],
-  ["tinyasr-hu-fi-et", ["hu", "fi", "et"]],
-  ["tinyasr-id-ms", ["id", "ms"]],
-  ["tinyasr-ka-hy", ["ka", "hy"]],
-  ["tinyasr-kk-ky", ["kk", "ky"]],
-  ["tinyasr-lt-lv", ["lt", "lv"]],
-  ["tinyasr-nl-sv-no-da-is-af", ["nl", "sv", "no", "da", "is", "af"]],
-  ["tinyasr-pl-cs-sk", ["pl", "cs", "sk"]],
-  ["tinyasr-ro-sq", ["ro", "sq"]],
-  ["tinyasr-ta-te-kn-ml", ["ta", "te", "kn", "ml"]],
-  ["tinyasr-th-lo", ["th", "lo"]],
-  ["tinyasr-tr-az", ["tr", "az"]],
-  ["tinyasr-tt-ba", ["tt", "ba"]],
-]);
-for (const code of ["am", "ar", "be", "bn", "el", "fa", "he", "ja", "ko", "ku", "mn", "my", "tg", "tk", "uz", "vi", "yue", "zh"]) {
-  support.set("tinyasr-" + code, [code]);
-}
+import availableLanguages from "../../lib/tinyAsrPackLanguages.json";
 
-export default function TinyAsrLanguages(props: ComponentProps<typeof ComponentUpdates>) {
+const support = new Map<string, string[]>(Object.entries(availableLanguages));
+
+type Props = ComponentProps<typeof ComponentUpdates> & { preferredPack?: string; initialLanguage?: string };
+
+export default function TinyAsrLanguages(props: Props) {
   const { t, i18n } = useTranslation();
   const { status, setup, disabled, loadCap } = props;
-  const [language, setLanguage] = useState("");
+  const [language, setLanguage] = useState(props.initialLanguage ?? "");
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
+  const [savingPreference, setSavingPreference] = useState(false);
   const catalog = setup.catalogue;
   const groups = packagesFor(status, catalog?.digest);
   const trusted = catalog && !setup.error && !setup.catalogueErr && Number.isSafeInteger(catalog.revision)
@@ -68,15 +49,46 @@ export default function TinyAsrLanguages(props: ComponentProps<typeof ComponentU
   }
   const rank = (code: string) => code === "ru" ? 0 : code === "en" ? 1 : 2;
   const sorted = [...codes].sort((a, b) => rank(a) - rank(b) || label(a).localeCompare(label(b), i18n.language));
+  const installedPacks = trusted && groups ? [...groups.entries()].flatMap(([unit, rows]) => {
+    if (!unit.startsWith("tinyasr-") || !support.has(unit)) return [];
+    const installed = rows.find(row => row.kind === "model" && row.family === "audio" && row.backend === "cpu"
+      && row.installedReleaseId === row.releaseId && row.selectedReleaseId === row.releaseId
+      && !row.damaged && !row.restartRequired && row.dependencies.length === 2
+      // Active package receipts cover both dependencies; neither has a standalone row.
+      && ["tinyasr-engine", "tinyasr-silero"].every(id => row.dependencies.some(dep =>
+        dep.unitId === id && dep.variant === "cpu" && !!dep.releaseId)));
+    return installed ? [{ unit, label: unit + " · " + support.get(unit)!.join(", ") }] : [];
+  }) : [];
+  const preferredPack = props.preferredPack || "auto";
+  async function setPreferredPack(value: string) {
+    if (disabled || savingPreference || (value !== "auto" && !installedPacks.some(pack => pack.unit === value))) return;
+    setSavingPreference(true);
+    setError("");
+    try {
+      await api.setSelection("tinyasr_pack", value);
+      await loadCap();
+    } catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
+    finally { setSavingPreference(false); }
+  }
   const filtered = language || query;
   const view = groups && "packages" in status ? {
     ...status, packages: filtered ? visible.filter(row => matches.has(row.unitId)) : visible,
   } : status;
   const field = "min-w-0 flex-1 basis-40 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 focus-visible:outline-[var(--color-accent)]";
   return <>
-    <section data-model="tinyasr" className="mb-2 space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3 text-xs">
+    <section tabIndex={-1} data-model="tinyasr" data-settings-part="tinyasr" className="mb-2 space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3 text-xs focus-visible:outline-[var(--color-accent)]">
       <h3 className="font-semibold">{t("tinyAsrLanguages.title")}</h3>
       {!codes.size && <p role="status" className="text-[var(--color-muted)]">{t("tinyAsrLanguages.unavailable")}</p>}
+      <label className="flex min-w-0 flex-wrap items-center gap-2">
+        <span>{t("tinyAsrLanguages.preference")}</span>
+        <select className={field} aria-label={t("tinyAsrLanguages.preference")} value={preferredPack}
+          disabled={disabled || savingPreference} onChange={event => { void setPreferredPack(event.target.value); }}>
+          <option value="auto">{t("tinyAsrLanguages.auto")}</option>
+          {preferredPack !== "auto" && !installedPacks.some(pack => pack.unit === preferredPack)
+            && <option value={preferredPack} disabled>{t("tinyAsrLanguages.notInstalled", { unit: preferredPack })}</option>}
+          {installedPacks.map(pack => <option key={pack.unit} value={pack.unit}>{pack.label}</option>)}
+        </select>
+      </label>
       {(codes.size > 0 || filtered) && <>
         <div className="flex flex-wrap gap-2">
           <input type="search" className={field} aria-label={t("tinyAsrLanguages.search")} placeholder={t("tinyAsrLanguages.search")}

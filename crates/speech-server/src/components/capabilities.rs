@@ -501,10 +501,13 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
     use acpp::*;
     use models::AsrChoice;
 
-    let selected = match models::resolve_asr_choice(root, library, selection) {
+    let selected = if crate::app::recognition::tinyasr_requested(selection, "") {
+        "tinyasr"
+    } else { match models::resolve_asr_choice(root, library, selection) {
+        AsrChoice::TinyAsr(_) => "tinyasr",
         AsrChoice::CrisperWhisper { .. } => CRISPERWHISPER,
         AsrChoice::Server { model, .. } => model.id,
-    };
+    }};
     let local_asr = !models::openrouter_asr_on(library);
     let mut routes = Vec::new();
     for task in ["llm", "vision"] {

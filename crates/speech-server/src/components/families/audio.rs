@@ -15,20 +15,14 @@ mod tests;
 pub(super) fn register(registry: &mut Registry, build: Build) {
     if build == Build::Cpu {
         if let Ok(lib) = packs::library(&registry.host.os, &registry.host.arch) {
-            let mut shared = false;
             for &(unit, model, _) in packs::PACKS {
-                if packs::approvals().iter().any(|a| a.unit == unit && a.os == registry.host.os && a.arch == registry.host.arch) {
-                    registry.register(Some(unit), Kind::Model, "audio", "tinyasr", "10", "cpu",
-                        file("int4", Root::Models, &format!("tinyasr/{model}"), Extract::None, &[]));
-                    shared = true;
-                }
+                registry.register(Some(unit), Kind::Model, "audio", "tinyasr", "10", "cpu",
+                    file("int4", Root::Models, &format!("tinyasr/{model}"), Extract::None, &[]));
             }
-            if shared {
-                registry.register(Some(packs::ENGINE), Kind::Engine, "audio", "tinyasr", "10", "cpu",
-                    file("library", Root::Models, &format!("tinyasr/{{release_id}}/{lib}"), Extract::None, &[]));
-                registry.register(Some(packs::SILERO), Kind::Data, "audio", "tinyasr", "10", "cpu",
-                    file("vad", Root::Models, "tinyasr/silero_vad.onnx.gz", Extract::None, &[]));
-            }
+            registry.register(Some(packs::ENGINE), Kind::Engine, "audio", "tinyasr", "10", "cpu",
+                file("library", Root::Models, &format!("tinyasr/{{release_id}}/{lib}"), Extract::None, &[]));
+            registry.register(Some(packs::SILERO), Kind::Data, "audio", "tinyasr", "10", "cpu",
+                file("vad", Root::Models, "tinyasr/silero_vad.onnx.gz", Extract::None, &[]));
         }
     }
     let Some(asset) = release_acpp::descriptor(&registry.host, build) else { return };
@@ -105,7 +99,11 @@ mod tinyasr {
     #[test]
     fn reviewed_inventory_is_not_a_release() {
         let registry = Registry::new(Build::Cpu, &[]);
-        assert!(!registry.host.adapters.iter().any(|a| a.protocol == "tinyasr"));
+        let supported = packs::library(&registry.host.os, &registry.host.arch).is_ok();
+        assert_eq!(registry.host.adapters.iter().filter(|a| a.protocol == "tinyasr").count(),
+            if supported { packs::PACKS.len() + 2 } else { 0 });
+        assert_eq!(packs::languages().len(), 73);
+        assert_eq!(packs::languages_for("tinyasr-uz"), ["en", "uz"]);
         let mut names = std::collections::BTreeSet::new();
         for &(unit, file, pin) in packs::PACKS {
             assert!(names.insert(file));

@@ -70,6 +70,9 @@ fn check_profile_devices(settings: &lp::Settings, full: bool) -> Result<(), Stri
 /// The recogniser a recording in `lang` gets: the project's, else the studio's, and Whisper for a language the studio's
 /// audio.cpp ASR model does not know (then `true`).
 fn picked_engine(sel: &Value, project: &ListenProject, lang: &str) -> (String, bool) {
+    if crate::app::recognition::tinyasr_requested(sel, &project.settings.engine) {
+        return ("tinyasr".into(), false);
+    }
     let studio = sel.get("asr_engine").and_then(Value::as_str).unwrap_or("parakeet").to_string();
     match project.settings.engine.as_str() {
         "" => match crate::engines::recognition::chosen(&studio, sel.get("asr").and_then(Value::as_str)) {
@@ -97,6 +100,10 @@ fn ready_engine(p: &ListenPaths, project: &ListenProject, lang: &str, progress: 
 fn engine_for(p: &ListenPaths, project: &ListenProject, lang: &str, progress: Option<&dyn Fn(Value)>) -> Result<Engine, String> {
     let mut sel = crate::engines::models::load_selection(&p.models_root);
     let (picked, for_lang) = picked_engine(&sel, project, lang);
+    if picked == "tinyasr" {
+        let choice = crate::app::recognition::choice_of(&p.repo_root, &p.models_root, lang, "Listening", &picked)?;
+        return Ok(Engine::Local(choice, "tinyasr", None));
+    }
     if picked == "fal" {
         let model = project.settings.cloud_model.trim().to_string();
         if model.is_empty() {
@@ -119,6 +126,7 @@ fn engine_for(p: &ListenPaths, project: &ListenProject, lang: &str, progress: Op
     }
     let choice = crate::engines::models::resolve_asr_choice(&p.repo_root, &p.models_root, &sel);
     match &choice {
+        crate::engines::models::AsrChoice::TinyAsr(_) => Ok(Engine::Local(choice, "tinyasr", None)),
         crate::engines::models::AsrChoice::CrisperWhisper { .. } => {
             let plan = ServerPlan::for_choice(&choice)?;
             Ok(Engine::Local(choice, "whisper", plan))
@@ -543,6 +551,9 @@ fn recognise_planned(
     s: &lp::Settings, pass: LocalPass<'_>, prompt: Option<String>, progress: &dyn Fn(Value),
 ) -> Result<Vec<Line>, String> {
     let lang = if s.lang.is_empty() { "auto" } else { s.lang.as_str() };
+    // Project corrections are applied after timing, not passed as a Whisper
+    // decoder prompt to the native CPU recognizer.
+    let prompt = if matches!(choice, crate::engines::models::AsrChoice::TinyAsr(_)) { None } else { prompt };
     let segments = match choice {
         crate::engines::models::AsrChoice::Server { model, .. }
             if model.id == acpp::ULTRA && !matches!(pass, LocalPass::Interval) =>
@@ -653,12 +664,20 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
     }
     let custom_diar = diar_profile.map(|profile| model_routes::slotted(profile, "diar")).transpose()?.unwrap_or(false);
     let pinned = diar_profile.filter(|_| !custom_diar).map(|profile| model_routes::diar(p, profile)).transpose()?;
-    let mut engine = ready_engine(p, &project, &s.lang, progress)?;
+    // Auto file language is determined from the recording, not the UI. Don't
+    // require the UI-language package before the detected language is known.
+    let native = s.profiles.as_ref().is_none_or(|profiles| profiles.asr.is_none())
+        && crate::app::recognition::tinyasr_requested(&crate::engines::models::try_load_selection(&p.models_root)
+            .map_err(|e| e.to_string())?, &s.engine);
+    let auto_tiny = native && matches!(s.lang.as_str(), "" | "auto");
+    let prepared = (!auto_tiny).then(|| ready_engine(p, &project, &s.lang, progress)).transpose()?;
     crate::engines::tts_host::make_room(&p.models_root);
     let diar = s.speakers != 1;
     let diar_server = (diar && !custom_diar)
         .then(|| diar_plan(p, &pinned.as_ref().unwrap_or(p).models_root, diar_profile)).transpose()?;
-    crate::app::ensure_job_components(&p.repo_root, &p.models_root, s.speakers > 1 && !custom_diar, diar && diar_profile.is_none(), &|ev| progress(ev))?;
+    if !native || diar || s.separate {
+        crate::app::ensure_job_components(&p.repo_root, &p.models_root, s.speakers > 1 && !custom_diar, diar && diar_profile.is_none(), &|ev| progress(ev))?;
+    }
     let mut extra = Vec::new();
 
     if s.denoise {
@@ -684,6 +703,23 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
     };
     let mix = audio_work.join("audio16.wav");
     crate::audio::media::to_16k_mono(&src, &mix)?;
+    let mut detected_lang = None;
+    let mut engine = if let Some(engine) = prepared { engine } else {
+        let helper = crate::engines::asr::HelperPlan::new(&p.models_root, "langid", &acpp_server::recognition::LANGID)?;
+        let missing = helper.missing()?;
+        if !missing.is_empty() {
+            crate::app::ensure_components(&p.repo_root, &missing.iter().map(String::as_str).collect::<Vec<_>>(), &|ev| progress(ev))?;
+        }
+        let lang = crate::app::recognition::spoken_language(&p.models_root, &mix,
+            &crate::app::component_sessions::tinyasr::languages(), "")?
+            .ok_or_else(|| t!("voice-reference-language-needed"))?;
+        step(progress, t!("listen-step-langid", lang = lang.to_uppercase()), 7);
+        detected_lang = Some(lang.clone());
+        s.lang = lang;
+        let engine = ready_engine(p, &project, &s.lang, progress)?;
+        if !matches!(engine, Engine::Local(_, "tinyasr", _)) { return Err("selection_changed".into()); }
+        engine
+    };
     let studio_model = match &engine {
         Engine::Local(crate::engines::models::AsrChoice::Server { model, .. }, _, _)
             if matches!(s.lang.as_str(), "" | "auto") =>
@@ -692,7 +728,6 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
         }
         _ => None,
     };
-    let mut detected_lang = None;
     if let Some(model) = studio_model {
         let helper = crate::engines::asr::HelperPlan::new(&p.models_root, "langid", &acpp_server::recognition::LANGID)?;
         let missing = helper.missing()?;

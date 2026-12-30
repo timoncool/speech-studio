@@ -182,6 +182,7 @@ fn local_device(device: Option<&'static str>) -> Option<&'static str> {
 pub(crate) fn recognized(model: &str, device: Option<&'static str>) {
     use speech_engines::acpp;
     let key = match model {
+        "tinyasr" => "asr:tinyasr",
         acpp::PARAKEET => "asr:parakeet-int8",
         acpp::ULTRA => "asr:parakeet-ultra-int8",
         acpp::NEMOTRON => "asr:nemotron-3.5-int8",

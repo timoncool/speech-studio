@@ -403,7 +403,7 @@ pub fn voice_clean_default(mroot: &Path) -> bool {
 pub fn is_selection_key(key: &str) -> bool {
     matches!(
         key,
-        "mat3_openrail" | "tts" | "higgs_model" | "asr" | "mt" | "sep" | "asr_engine"
+        "mat3_openrail" | "tts" | "higgs_model" | "asr" | "mt" | "sep" | "asr_engine" | "tinyasr_pack"
             // Backend КАЖДОЙ локальной стадии независимо (auto|gpu|cpu): любой движок на любой инстанс.
             // gpu = CUDA, cpu = без NVIDIA. sep=сепарация(BSRoformer CUDA/CPU-сборка), diar=диаризация
             // (Nemotron 3 Diarization в audiocpp_server), asr=локальный ASR (GGUF и CrisperWhisper в audiocpp_server).
@@ -472,6 +472,8 @@ pub fn is_selection_key(key: &str) -> bool {
 /// Допустимое значение слота, у которого значения — перечень. Для прочих слотов — любое непустое.
 pub fn is_selection_value(key: &str, value: &str) -> bool {
     match key {
+        "tinyasr_pack" => value == "auto" ||
+            crate::app::component_sessions::tinyasr::PACKS.iter().any(|(unit, _, _)| *unit == value),
         "mat3_openrail" => matches!(value, "0" | "1"),
 
         key if BACKENDS.contains(&key) => matches!(value, "auto" | "cpu" | "gpu" | "cuda" | "vulkan"),

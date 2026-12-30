@@ -42,6 +42,20 @@ export function replaceSelection(target: Target, phrase: string) {
 const path = "/record/dictation";
 export type DictationAnswer = { text: string; final: boolean; committed?: string; open?: string; tail?: string };
 export type DictationDraft = DictationAnswer & { final: false };
+export type TinyAsrPackFailure = { language: string; packages: string[] };
+
+const languageCode = (value: unknown) => typeof value === "string" && /^[a-z]{2,3}$/.test(value) ? value : "";
+const packageId = (value: unknown) => typeof value === "string" && value.length <= 96
+  && /^tinyasr-[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(value) ? value : null;
+
+export function tinyAsrPackFailure(error: unknown): TinyAsrPackFailure | null {
+  if (!(error instanceof ApiError) || error.code !== "dictation_tinyasr_pack") return null;
+  const language = languageCode(error.args.language);
+  const packages = Array.isArray(error.args.packages)
+    ? [...new Set(error.args.packages.map(packageId).filter((id): id is string => id !== null))] : [];
+  return { language, packages };
+}
+
 
 export function recordPhrase(lang: string, names: string[], update: {
   recording: () => void;

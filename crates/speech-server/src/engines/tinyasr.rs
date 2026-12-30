@@ -29,6 +29,9 @@ enum Session {}
 enum File {}
 
 mod native;
+mod choice;
+pub(crate) mod dictation;
+pub(crate) use choice::{Choice, snapshot};
 use native::NativeFile;
 
 struct Api10 {
@@ -172,7 +175,7 @@ pub(crate) const FILE_LANGUAGES: [&str; 3] = ["en", "ru", "uk"];
 
 impl<L> Runtime<L> {
     pub(crate) fn file(&mut self, language: &str) -> Result<Box<dyn File10 + '_>, &'static str> {
-        if !FILE_LANGUAGES.contains(&language) || !self.has_language(language) {
+        if language.is_empty() || !self.has_language(language) {
             return Err("invalid_language");
         }
         Ok(Box::new(NativeFile::open(&self.api, self.models, language)?))
@@ -253,7 +256,11 @@ impl<L> Runtime<L> {
         let count = unsafe { (self.api.lang_count)(self.models.as_ptr()) };
         (0..count).any(|index| {
             let code = unsafe { (self.api.lang)(self.models.as_ptr(), index) };
-            !code.is_null() && unsafe { CStr::from_ptr(code) }.to_bytes().eq_ignore_ascii_case(language.as_bytes())
+            if code.is_null() { return false; }
+            let Ok(code) = unsafe { CStr::from_ptr(code) }.to_str() else { return false; };
+            let code = code.replace('_', "-");
+            code.eq_ignore_ascii_case(&language.replace('_', "-"))
+                || code.split_once('-').is_some_and(|(base, _)| base.eq_ignore_ascii_case(language))
         })
     }
 

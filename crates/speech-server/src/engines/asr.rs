@@ -15,6 +15,7 @@ use crate::engines::recognition;
 mod device_tests;
 
 mod analysis;
+mod tiny;
 pub(crate) use analysis::HelperPlan;
 
 fn helper_request<T>(
@@ -39,6 +40,7 @@ fn stage(id: &str) -> &'static str {
 
 #[derive(Debug, Clone)]
 pub enum AsrChoice {
+    TinyAsr(crate::engines::tinyasr::Choice),
     /// ASR and language identification have independent server/device selections.
     CrisperWhisper { repo_root: PathBuf, models_root: PathBuf, choice: &'static str, langid_choice: &'static str },
     Server { repo_root: PathBuf, models_root: PathBuf, choice: &'static str, langid_choice: &'static str, model: &'static recognition::Model },
@@ -59,20 +61,23 @@ impl AsrChoice {
     pub(crate) fn live_choice(&self, selection: &serde_json::Value, snapshot: &JobSnapshot,
         auto: bool) -> Result<Self, String> {
         let mut next = self.clone();
+        let detect = auto && !matches!(self, Self::Server { model, .. }
+            if !dub_asr::recognition::told_the_language(model));
         match &mut next {
+            Self::TinyAsr(choice) => {
+                choice.confirm()?;
+                return Ok(next);
+            }
             Self::Server { model, .. } if !acpp::SERVER_ASR.contains(&model.id) =>
                 return Err("unsupported_model".into()),
-            Self::CrisperWhisper { choice, langid_choice, .. } | Self::Server { choice, langid_choice, .. } => {
+            Self::CrisperWhisper { choice, langid_choice, models_root, .. }
+            | Self::Server { choice, langid_choice, models_root, .. } => {
                 *choice = super::models::backend(selection, "asr_backend");
                 *langid_choice = super::models::backend(selection, "langid_backend");
+                if detect {
+                    HelperPlan::pinned(models_root, "langid", &acpp_server::recognition::LANGID, snapshot.clone())?;
+                }
             }
-        }
-        if auto && !matches!(&next, Self::Server { model, .. }
-            if !dub_asr::recognition::told_the_language(model)) {
-            let root = match &next {
-                Self::CrisperWhisper { models_root, .. } | Self::Server { models_root, .. } => models_root,
-            };
-            HelperPlan::pinned(root, "langid", &acpp_server::recognition::LANGID, snapshot.clone())?;
         }
         Ok(next)
     }
@@ -109,6 +114,7 @@ impl AsrChoice {
     /// Model, quantization and backend. No absolute paths in the cache key.
     pub fn label(&self) -> String {
         match self {
+            AsrChoice::TinyAsr(choice) => format!("TinyASR {} {} (CPU)", choice.unit(), choice.language()),
             AsrChoice::CrisperWhisper { choice, .. } => format!("CrisperWhisper 2.0 turbo ({})", server_device(choice)),
             AsrChoice::Server { model, choice, .. } => {
                 let quant = model.file.trim_end_matches(".gguf").rsplit('-').next().unwrap_or(model.file);
@@ -119,7 +125,7 @@ impl AsrChoice {
 
     pub fn describe(&self) -> String {
         match self {
-
+            AsrChoice::TinyAsr(_) => "TinyASR API 10 (CPU)".into(),
             AsrChoice::CrisperWhisper { choice, .. } => format!("CrisperWhisper 2.0 turbo (intended, {choice})"),
             AsrChoice::Server { model, .. } => format!("audiocpp_server ({})", model.file),
         }
@@ -130,6 +136,7 @@ impl AsrChoice {
         lang.is_empty()
             || lang == "auto"
             || match self {
+                AsrChoice::TinyAsr(choice) => tiny::accepts(choice.language(), lang),
                 AsrChoice::Server { model, .. } => crate::engines::recognition::knows(model, lang),
                 AsrChoice::CrisperWhisper { .. } => {
                     let primary = lang.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
@@ -296,6 +303,7 @@ impl ServerPlan {
 
     pub(crate) fn for_choice(choice: &AsrChoice) -> Result<Option<Self>, String> {
         let (repo, root, backend, id) = match choice {
+            AsrChoice::TinyAsr(_) => return Ok(None),
             AsrChoice::Server { repo_root, models_root, choice, model, .. } =>
                 (repo_root, models_root, choice, model.id),
             AsrChoice::CrisperWhisper { repo_root, models_root, choice, .. } =>
@@ -675,6 +683,9 @@ pub fn build_engine(choice: &AsrChoice, prompt: Option<String>) -> Result<Box<dy
 pub(crate) fn planned_engine(choice: &AsrChoice, prompt: Option<String>, plan: Option<ServerPlan>, lang: &str)
     -> Result<Box<dyn dub_asr::AsrEngine>, String>
 {
+    if matches!(choice, AsrChoice::TinyAsr(_)) && !choice.knows(lang) {
+        return Err("unsupported_language".into());
+    }
     build(choice, prompt, None, plan, lang.trim().is_empty() || lang.trim().eq_ignore_ascii_case("auto"), None)
 }
 
@@ -688,19 +699,21 @@ pub(crate) fn build_engine_live(choice: &AsrChoice, stop: Arc<LiveStop>, snapsho
 fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>, plan: Option<ServerPlan>,
     auto: bool, pinned: Option<JobSnapshot>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
     tracing::info!("recognition: {} [{}]", choice.label(), choice.describe());
-    let repo = match choice {
-        AsrChoice::CrisperWhisper { repo_root, .. } | AsrChoice::Server { repo_root, .. } => repo_root.as_path(),
-    };
-    let snapshot = match &plan {
-        Some(plan) => plan.snapshot.clone(),
-        None => match pinned {
-            Some(snapshot) => snapshot,
-            None => acpp::audio_snapshot(repo)?,
-        },
-    };
-    let engine: Box<dyn dub_asr::AsrEngine> = match choice {
-        AsrChoice::CrisperWhisper { models_root, langid_choice, .. }
-        | AsrChoice::Server { models_root, langid_choice, .. } => {
+    let (engine, snapshot): (Box<dyn dub_asr::AsrEngine>, _) = match choice {
+        AsrChoice::TinyAsr(choice) => {
+            if plan.is_some() { return Err("selection_changed".into()); }
+            return tiny::open(choice, prompt.as_deref(), stop);
+        }
+        AsrChoice::CrisperWhisper { repo_root, models_root, langid_choice, .. }
+        | AsrChoice::Server { repo_root, models_root, langid_choice, .. } => {
+            let repo = repo_root.as_path();
+            let snapshot = match &plan {
+                Some(plan) => plan.snapshot.clone(),
+                None => match pinned {
+                    Some(snapshot) => snapshot,
+                    None => acpp::audio_snapshot(repo)?,
+                },
+            };
             let id = if let AsrChoice::Server { model, .. } = choice {
                 model.id
             } else {
@@ -729,13 +742,13 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
                 let held = recognition_gate(plan.key(), stop.as_deref())?;
                 plan.open(&held, stop.as_deref())?
             };
-            Box::new(ServerUnloading {
+            (Box::new(ServerUnloading {
                 plan,
                 whisper,
                 detector,
                 last: Some(server),
                 stop: stop.clone(),
-            })
+            }), snapshot)
         }
     };
     let engine = match choice {

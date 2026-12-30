@@ -30,6 +30,25 @@ fn reference_catalog<'a>(repo: &'a Path, root: &'a Path) -> ReferenceCatalog<'a>
 }
 
 #[test]
+fn new_profile_prefers_local_tinyasr_without_overwriting_prior_recognizers() {
+    assert!(tinyasr_default(&json!({}), true));
+    assert!(!tinyasr_default(&json!({}), false));
+    for previous in [json!({"asr_engine":"parakeet"}), json!({"asr":"int8"}),
+        json!({"or_asr_on":"1"}), json!({"asr_engine":"whisper"})] {
+        assert!(!tinyasr_default(&previous, true));
+        assert!(tinyasr_requested(&previous, "tinyasr"));
+    }
+    assert!(tinyasr_default(&json!({"asr_engine":"tinyasr"}), false));
+    assert!(!tinyasr_requested(&json!({"asr_engine":"tinyasr"}), "gigaam"));
+    for &(unit, _, _) in super::super::component_sessions::tinyasr::PACKS {
+        assert!(models::is_selection_value("tinyasr_pack", unit));
+    }
+    for malformed in ["", "en", "../tinyasr-ru", "tinyasr-engine", "tinyasr-silero", "auto "] {
+        assert!(!models::is_selection_value("tinyasr_pack", malformed));
+    }
+}
+
+#[test]
 fn eng_stream_selection_reference_ids_are_strict_and_the_resolver_cannot_substitute() {
     assert_eq!(parse_reference_asr(None), Ok(None));
     assert_eq!(parse_reference_asr(Some(&json!("auto"))), Ok(None));

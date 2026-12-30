@@ -175,6 +175,31 @@ fn plan_live(profile: &ProfileSnapshot, cancelled: Cancel<'_>) -> Check<Box<dyn 
     Ok(Box::new(session))
 }
 
+/// Open the already selected, pinned CPU pack on the stream worker, without going through the legacy route.
+pub(crate) fn choice_live(choice: tinyasr::Choice, cancelled: Cancel<'_>) -> Check<Box<dyn slots::Session<slots::Live>>> {
+    if cancelled() { return Err("cancelled"); }
+    let language = choice.language().to_owned();
+    let decoder = tinyasr::live_decoder();
+    let (ready, opened) = mpsc::channel();
+    let session = Streaming::start(move |receiver| {
+        let mut runtime = match choice.open() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                tracing::error!("TinyASR Live: {error}");
+                let _ = ready.send(Err("unavailable"));
+                return;
+            }
+        };
+        if ready.send(Ok(())).is_err() { return; }
+        let model = &mut runtime;
+        serve_language(receiver, decoder, move |lang| model.session(lang).map_err(native_failure),
+            move |lang| if lang == language { Ok(()) } else { Err("language_changed") });
+    })?;
+    opened.recv().map_err(|_| "worker_failed")??;
+    if cancelled() { return Err("cancelled"); }
+    Ok(Box::new(session))
+}
+
 fn native_failure(error: String) -> &'static str {
     tracing::error!("TinyASR Live: {error}");
     "recognition_failed"
@@ -182,6 +207,11 @@ fn native_failure(error: String) -> &'static str {
 
 fn serve<S: Stream>(receiver: mpsc::Receiver<Message>, decoder: LiveDecoder,
     open: impl FnOnce(&str) -> Check<S>) {
+    serve_language(receiver, decoder, open, tinyasr::live_language);
+}
+
+fn serve_language<S: Stream>(receiver: mpsc::Receiver<Message>, decoder: LiveDecoder,
+    open: impl FnOnce(&str) -> Check<S>, accepts: impl Fn(&str) -> Check<()>) {
     let mut hypothesis = Hypothesis::default();
     let mut turn = 0u64..0u64;
     let mut audio = Vec::new();
@@ -192,7 +222,7 @@ fn serve<S: Stream>(receiver: mpsc::Receiver<Message>, decoder: LiveDecoder,
         let result = (|| {
             match frame {
                 LiveFrame::Recognize { lang, pcm16k } => {
-                    tinyasr::live_language(&lang)?;
+                    accepts(&lang)?;
                     if active.as_ref().is_some_and(|(current, _)| current != &lang) {
                         return Err("language_changed");
                     }

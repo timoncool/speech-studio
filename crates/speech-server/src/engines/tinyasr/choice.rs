@@ -1,0 +1,92 @@
+//! One immutable CPU pack per job, independent of audio.cpp device settings.
+use super::Runtime;
+use crate::app::component_sessions::{tinyasr as packs, JobSnapshot, Lease};
+use std::{path::Path, sync::Arc};
+
+#[derive(Clone)]
+pub(crate) struct Choice {
+    lease: Arc<Lease>,
+    unit: String,
+    language: String,
+    release: String,
+    generation: String,
+}
+
+impl std::fmt::Debug for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TinyASR").field("unit", &self.unit).field("language", &self.language)
+            .field("generation", &self.generation).finish()
+    }
+}
+
+// One Spanish package may be preferred for English; that preference must not
+// preclude use of the Russian pack when dictating in Russian.
+fn selected<'a>(candidates: &'a [String], preferred: Option<&str>, active: impl Fn(&str) -> bool)
+    -> Result<Option<&'a str>, &'static str>
+{
+    if let Some(unit) = candidates.iter().find(|u| Some(u.as_str()) == preferred) {
+        return Ok(active(unit).then_some(unit.as_str()));
+    }
+    let mut choices = candidates.iter().filter(|unit| active(unit));
+    let result = choices.next();
+    if choices.next().is_some() { return Err("ambiguous_pack"); }
+    Ok(result.map(String::as_str))
+}
+
+pub(crate) fn snapshot(repo: &Path, models: &Path) -> Result<JobSnapshot, String> {
+    let selected = match super::components() {
+        Some(job) => job,
+        None => crate::app::component_sessions::Sessions::pin_live(repo, models)
+            .map_err(|e| e.to_string())?,
+    };
+    selected.belongs_to(repo, models).then_some(selected).ok_or_else(|| "selection_changed".into())
+}
+
+impl Choice {
+    pub(crate) fn resolve(job: &JobSnapshot, language: String, options: &[String], preferred: Option<&str>)
+        -> Result<Option<Self>, String>
+    {
+        let Some(unit) = selected(options, preferred, |unit| packs::active(job, unit))? else { return Ok(None) };
+        let lease = job.acquire(unit).map_err(|e| e.to_string())?;
+        let result = Self {
+            release: packs::release(&lease).to_owned(),
+            generation: lease.generation().to_owned(),
+            language, unit: unit.to_owned(), lease,
+        };
+        result.confirm()?;
+        Ok(Some(result))
+    }
+
+    pub(crate) fn language(&self) -> &str { &self.language }
+    pub(crate) fn unit(&self) -> &str { &self.unit }
+    pub(crate) fn generation(&self) -> &str { &self.generation }
+    pub(crate) fn confirm(&self) -> Result<(), String> {
+        // The immutable lease pins validated files through the last event.
+        // Opening a new runtime, not each partial update, verifies the bytes.
+        packs::file_approval(&self.lease, &self.release, &self.generation)
+            .map(|_| ()).map_err(|e| e.to_string())
+    }
+    pub(crate) fn open(&self) -> Result<Runtime, String> {
+        self.confirm()?;
+        let runtime = packs::open_file_model(&self.lease, &self.release).map_err(|e| e.to_string())?;
+        if !runtime.has_language(&self.language) { return Err("unsupported_language".into()); }
+        Ok(runtime)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::selected;
+    #[test]
+    fn pack_preference_is_language_scoped_and_never_falls_back_if_broken() {
+        let a = "tinyasr-en-ru-uk";
+        let b = "tinyasr-en-es-it-pt";
+        let en = [a.to_owned(), b.to_owned()];
+        assert_eq!(selected(&en, Some("auto"), |_| true), Err("ambiguous_pack"));
+        assert_eq!(selected(&en, Some(b), |_| true), Ok(Some(b)));
+        assert_eq!(selected(&en, Some(b), |unit| unit == a), Ok(None));
+        assert_eq!(selected(&en[..1], Some(b), |_| true), Ok(Some(a)));
+        assert_eq!(selected(&en, None, |unit| unit == a), Ok(Some(a)));
+        assert_eq!(selected(&en, None, |_| false), Ok(None));
+    }
+}

@@ -2,6 +2,11 @@
   "en": {
     "tinyAsrLanguages": {
       "title": "TinyASR languages",
+      "engine": "TinyASR",
+      "installHint": "Install a verified language package above. It will be selectable only after installation and verification.",
+      "preference": "Preferred installed package",
+      "auto": "Automatic (use a matching installed package)",
+      "notInstalled": "Unavailable: {{unit}}",
       "search": "Search by language or code",
       "all": "All packages",
       "unavailable": "No verified language packs available.",
@@ -12,6 +17,11 @@
   "ru": {
     "tinyAsrLanguages": {
       "title": "Языки TinyASR",
+      "engine": "Движок TinyASR",
+      "installHint": "Установите проверенный языковой пакет выше. Он станет доступен для выбора после установки и проверки.",
+      "preference": "Предпочтительный установленный пакет",
+      "auto": "Автоматически (подходящий установленный пакет)",
+      "notInstalled": "Недоступен: {{unit}}",
       "search": "Поиск по языку или коду",
       "all": "Все пакеты",
       "unavailable": "Нет доступных проверенных языковых пакетов.",
@@ -22,6 +32,11 @@
   "fr": {
     "tinyAsrLanguages": {
       "title": "Langues de TinyASR",
+      "engine": "Moteur TinyASR",
+      "installHint": "Installez ci-dessus un paquet linguistique vérifié. Il ne sera sélectionnable qu’après installation et vérification.",
+      "preference": "Paquet installé préféré",
+      "auto": "Automatique (paquet installé compatible)",
+      "notInstalled": "Indisponible : {{unit}}",
       "search": "Rechercher une langue ou un code",
       "all": "Tous les paquets",
       "unavailable": "Aucun paquet linguistique vérifié disponible.",
@@ -32,6 +47,11 @@
   "es": {
     "tinyAsrLanguages": {
       "title": "Idiomas de TinyASR",
+      "engine": "Motor TinyASR",
+      "installHint": "Instala arriba un paquete de idioma verificado. Solo se podrá elegir después de instalarlo y verificarlo.",
+      "preference": "Paquete instalado preferido",
+      "auto": "Automático (paquete instalado compatible)",
+      "notInstalled": "No disponible: {{unit}}",
       "search": "Buscar por idioma o código",
       "all": "Todos los paquetes",
       "unavailable": "No hay paquetes de idiomas verificados disponibles.",
@@ -42,6 +62,11 @@
   "pt": {
     "tinyAsrLanguages": {
       "title": "Idiomas do TinyASR",
+      "engine": "Mecanismo TinyASR",
+      "installHint": "Instale acima um pacote de idioma verificado. Ele só poderá ser escolhido após a instalação e verificação.",
+      "preference": "Pacote instalado preferido",
+      "auto": "Automático (pacote instalado compatível)",
+      "notInstalled": "Indisponível: {{unit}}",
       "search": "Buscar por idioma ou código",
       "all": "Todos os pacotes",
       "unavailable": "Nenhum pacote de idiomas verificado disponível.",
@@ -52,6 +77,11 @@
   "zh": {
     "tinyAsrLanguages": {
       "title": "TinyASR 语言",
+      "engine": "TinyASR 引擎",
+      "installHint": "请先在上方安装经过验证的语言包。安装并验证后才能选择。",
+      "preference": "首选已安装软件包",
+      "auto": "自动（使用匹配的已安装软件包）",
+      "notInstalled": "不可用：{{unit}}",
       "search": "按语言或代码搜索",
       "all": "所有软件包",
       "unavailable": "暂无可用的已验证语言包。",
@@ -62,6 +92,11 @@
   "tr": {
     "tinyAsrLanguages": {
       "title": "TinyASR dilleri",
+      "engine": "TinyASR motoru",
+      "installHint": "Yukarıdan doğrulanmış bir dil paketi yükleyin. Yalnızca yükleme ve doğrulama tamamlanınca seçilebilir.",
+      "preference": "Tercih edilen yüklü paket",
+      "auto": "Otomatik (uygun yüklü paketi kullan)",
+      "notInstalled": "Kullanılamıyor: {{unit}}",
       "search": "Dile veya koda göre ara",
       "all": "Tüm paketler",
       "unavailable": "Doğrulanmış dil paketi yok.",

@@ -13,14 +13,15 @@ async fn explicit_tinyasr_never_prepares_parakeet_or_opens_the_mic_without_a_pac
         assert_eq!(app::asr::missing_parts(&state.repo_root, &state.models_root, "tinyasr"), [unit]);
         for lang in ["auto", locale] {
             let action = serde_json::from_value(json!({"op":"start","lang":lang,"engine":"tinyasr"})).unwrap();
-            assert_eq!(sessions.apply(&state, "window:test".into(), action), Err(MODEL));
+            assert_eq!(sessions.apply(&state, "window:test".into(), action), Err(PACK));
             assert!(sessions.active.lock().unwrap().is_none());
             assert!(record::in_use().is_none());
         }
     }
     let _language = crate::i18n::test_language("en");
     let options = app::asr::missing_parts(&state.repo_root, &state.models_root, "tinyasr");
-    assert!(options.len() > 1 && options.iter().all(|id| id.starts_with("tinyasr-en-")));
+    assert!(options.contains(&"tinyasr-en-ru-uk".to_owned()) && options.contains(&"tinyasr-uz".to_owned()));
+    assert!(options.iter().all(|id| crate::app::component_sessions::tinyasr::languages_for(id).contains(&"en")));
     let error = app::asr::choice_of(&state.repo_root, &state.models_root, "fr", "", "tinyasr").err().unwrap();
     assert!(error.contains("tinyasr-fr-de"));
     assert!(!error.contains("tinyasr-en-"));

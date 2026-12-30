@@ -10,7 +10,7 @@ export type ListenLine = {
   id: string; start: number; end: number; speaker: string; text: string; words: ListenWord[];
   approx: boolean; flag: HallucinationFlag | null; evidence: string | null; hidden: boolean;
 };
-export type ListenEngine = "" | "parakeet" | "nemotron" | "gigaam" | "whisper" | "openrouter" | "fal";
+export type ListenEngine = "" | "parakeet" | "nemotron" | "gigaam" | "whisper" | "tinyasr" | "openrouter" | "fal";
 export type VadConfig = { threshold: number; hysteresis: number; min_speech_ms: number; min_silence_ms: number; pad_ms: number };
 export type ListenTask = "asr" | "vad" | "align" | "diar";
 export type ListenSelection = {

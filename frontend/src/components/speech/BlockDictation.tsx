@@ -2,13 +2,14 @@ import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useStat
 import { useTranslation } from "react-i18next";
 import { Mic } from "lucide-react";
 import DictationPreview from "../DictationPreview";
-import { captureSelection, DictationTarget, matchesTarget, recordPhrase, replaceSelection, sameSelection, type DictationDraft, type Target } from "../../lib/blockDictation";
+import { captureSelection, DictationTarget, matchesTarget, recordPhrase, replaceSelection, sameSelection, tinyAsrPackFailure, type DictationDraft, type Target, type TinyAsrPackFailure } from "../../lib/blockDictation";
 import { byPerson, PERSON_ONLY } from "../../lib/person";
 import { useEscapeLayer } from "../../lib/escape";
 import { textareaText } from "../../lib/textareaSource";
 import type { Block, SpeechProject } from "../../lib/speech";
 import { errorText } from "../../lib/voices";
 import { ASR_LANGUAGES } from "../../lib/asrLanguageChoices";
+import DictationPackNotice from "../DictationPackNotice";
 
 export function DictateButton({ pid, block, area, panel }: {
   pid: string; block: Block; area: RefObject<HTMLTextAreaElement | null>; panel: Target["panel"];
@@ -70,6 +71,7 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
   const [phrase, setPhrase] = useState("");
   const [draft, setDraft] = useState<DictationDraft | null>(null);
   const [error, setError] = useState("");
+  const [packFailure, setPackFailure] = useState<TinyAsrPackFailure | null>(null);
   const [interrupted, setInterrupted] = useState(false);
   const [dialogActive, setDialogActive] = useState(true);
   const restoreFocus = useRef(true);
@@ -350,11 +352,14 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
     {phase === "recording" && draft && draft.text && <DictationPreview draft={draft} />}
     {manual && <p role="alert" className="text-[var(--color-warn)]">{t("idea15.changed")}</p>}
     {error && <p role="alert" className="wrap-anywhere text-[var(--color-warn)]">{error}</p>}
+    {packFailure && <DictationPackNotice failure={packFailure} />}
     <div className="flex flex-wrap gap-2">
       {phase === "setup" && <button type="button" {...PERSON_ONLY} className={button} disabled={!lang || manual}
         onClick={event => {
           if (!byPerson(event) || !lang || stop.current || manual || !matchesTarget(target, pid, block)) return;
           setPhase("starting");
+          setError("");
+          setPackFailure(null);
           stop.current = recordPhrase(lang, names.split(",").map(name => name.trim()).filter(Boolean), {
             recording: () => setPhase("recording"),
             finishing: () => setPhase("finishing"),
@@ -372,6 +377,14 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
             },
             failed: cause => {
               setDraft(null);
+              const pack = tinyAsrPackFailure(cause);
+              if (pack) {
+                setPackFailure(pack);
+                setError("");
+                setPhase("failed");
+                return;
+              }
+              setPackFailure(null);
               const code = errorText(cause);
               switch (code) {
                 case "invalid_dictation": case "dictation_asr": case "dictation_session":

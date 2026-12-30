@@ -219,6 +219,7 @@ pub(super) fn asr(p: &ListenPaths, profile: &ProfileSelection, lang: &str) -> Re
     let row = checked(profile, "asr")?;
     let spec = AsrChoice::for_profile(&p.repo_root, &p.models_root, profile, lang)?;
     let (tag, unit, member) = match &spec {
+        AsrChoice::TinyAsr(_) => return Err("slotted_profile_required".into()),
         AsrChoice::CrisperWhisper { .. } => ("whisper", "crisperwhisper-turbo",
             format!("models/{}/model.safetensors", acpp::CRISPERWHISPER_DIR)),
         AsrChoice::Server { model, .. } => {
@@ -263,8 +264,17 @@ pub(super) fn range_binding(p: &ListenPaths, settings: &super::project::Settings
     if !settings.engine.is_empty() {
         selection["asr_engine"] = json!(settings.engine);
     }
+    if crate::app::recognition::tinyasr_requested(&selection, &settings.engine) {
+        let choice = crate::app::recognition::choice_of(&p.repo_root, &p.models_root, &settings.lang, "Listening", "tinyasr")?;
+        let AsrChoice::TinyAsr(native) = choice else { return Err("selection_changed".into()) };
+        let current = crate::model_storage::sessions(&p.repo_root).pin().map_err(|e| e.to_string())?;
+        let active = current.acquire(native.unit()).map_err(|e| e.to_string())?;
+        if active.generation() != native.generation() { return Err("generation_changed".into()); }
+        return Ok(json!(["tinyasr", native.unit(), native.language(), native.generation()]));
+    }
     let choice = models::resolve_asr_choice(&p.repo_root, &p.models_root, &selection);
     let (unit, model_id) = match choice {
+        AsrChoice::TinyAsr(_) => return Err("selection_changed".into()),
         AsrChoice::Server { model, .. } => (model.component, model.id),
         AsrChoice::CrisperWhisper { .. } => ("crisperwhisper-turbo", acpp::CRISPERWHISPER),
     };

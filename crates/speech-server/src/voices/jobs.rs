@@ -43,8 +43,26 @@ fn work_dir(voices: &Path, name: &str, what: &str) -> Result<tempfile::TempDir, 
 }
 
 fn recognise_reference(p: &VoicePaths, audio: &Path, card_lang: &str, hint: &str, name: &str, progress: &dyn Fn(Value)) -> Result<crate::app::recognition::Heard, String> {
-    let lang = reference_language(p, audio, card_lang, hint, progress)?;
-    let engine = match crate::app::recognition::choice_of(&p.repo_root, &p.models_root, &lang, name, "")? {
+    let selection = || crate::engines::models::try_load_selection(&p.models_root).map_err(|e| e.to_string());
+    let selected = selection()?;
+    let tiny = crate::app::recognition::tinyasr_requested(&selected, "");
+    if !tiny {
+        // The native CPU recognizer needs neither the separator's CUDA stack
+        // nor a server chosen from the global ASR device setting.
+        crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, progress)?;
+    }
+    let lang = reference_language(p, audio, card_lang, hint, &selected, progress)?;
+    let choice = crate::app::recognition::choice_of(&p.repo_root, &p.models_root, &lang, name, "")?;
+    if tiny != matches!(choice, crate::engines::models::AsrChoice::TinyAsr(_)) {
+        return Err("route_changed".into());
+    }
+    let engine = match &choice {
+        crate::engines::models::AsrChoice::TinyAsr(_) => {
+            if selection()? != selected { return Err("route_changed".into()); }
+            let heard = crate::app::recognition::run(&choice, audio, &lang)?;
+            if selection()? != selected { return Err("route_changed".into()); }
+            return Ok(heard);
+        }
         crate::engines::models::AsrChoice::CrisperWhisper { .. } => "whisper",
         crate::engines::models::AsrChoice::Server { .. } => "",
     };
@@ -56,23 +74,35 @@ fn recognise_reference(p: &VoicePaths, audio: &Path, card_lang: &str, hint: &str
 /// hears in it, `hint` (the language of the project the voice speaks in) when the detector holds it likely too: a
 /// voice of another language cloned into the project is still recognised in its own. «auto» when it cannot be heard,
 /// or when the selected recogniser (CrisperWhisper) reads every language itself and needs no language id.
-fn reference_language(p: &VoicePaths, audio: &Path, card_lang: &str, hint: &str, progress: &dyn Fn(Value)) -> Result<String, String> {
+fn reference_language(p: &VoicePaths, audio: &Path, card_lang: &str, hint: &str, sel: &Value, progress: &dyn Fn(Value)) -> Result<String, String> {
     let lang = card_lang.trim();
     if !lang.is_empty() && lang != "auto" {
         return Ok(lang.to_string());
     }
-    Ok(heard_reference_language(p, audio, hint, progress)?.unwrap_or_else(|| "auto".into()))
+    match heard_reference_language(p, audio, hint, sel, progress)? {
+        Some(lang) => Ok(lang),
+        None if crate::app::recognition::tinyasr_requested(sel, "") => Err(t!("voice-reference-language-needed")),
+        None => Ok("auto".into()),
+    }
 }
 
-fn heard_reference_language(p: &VoicePaths, audio: &Path, hint: &str, progress: &dyn Fn(Value)) -> Result<Option<String>, String> {
-    let sel = crate::engines::models::try_load_selection(&p.models_root).map_err(|e| e.to_string())?;
+fn heard_reference_language(p: &VoicePaths, audio: &Path, hint: &str, sel: &Value, progress: &dyn Fn(Value)) -> Result<Option<String>, String> {
     // CrisperWhisper reads «auto» itself across its languages, so it needs no language id
     if sel["asr_engine"] == "whisper" {
         return Ok(None);
     }
-    let known: &[&str] = match crate::engines::models::resolve_asr_choice(&p.repo_root, &p.models_root, &sel) {
-        crate::engines::models::AsrChoice::Server { model, .. } => model.languages,
-        crate::engines::models::AsrChoice::CrisperWhisper { .. } => return Ok(None),
+    let languages;
+    let known: &[&str] = if crate::app::recognition::tinyasr_requested(sel, "") {
+        // Preserve the reference LID stage, but don't bias it toward Parakeet
+        // or the UI locale. choice_of resolves the actual pack after detection.
+        languages = crate::app::component_sessions::tinyasr::languages();
+        &languages
+    } else {
+        match crate::engines::models::resolve_asr_choice(&p.repo_root, &p.models_root, sel) {
+            crate::engines::models::AsrChoice::Server { model, .. } => model.languages,
+            crate::engines::models::AsrChoice::CrisperWhisper { .. } => return Ok(None),
+            crate::engines::models::AsrChoice::TinyAsr(_) => return Err("route_changed".into()),
+        }
     };
     let binding = || crate::engines::models::stage_binding(&p.models_root, "langid_backend").map_err(|e| e.to_string());
     let selected = binding()?;
@@ -116,7 +146,6 @@ pub(super) fn transcribe_expected(
         let shown = if source.card.display.is_empty() { name.to_string() } else { source.card.display.clone() };
         progress(json!({ "type": "progress", "stage": "voice_transcript", "msg": t!("voice-transcribing", name = shown) }));
         crate::engines::tts_host::make_room(&p.models_root);
-        crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|ev| progress(ev))?;
         recognise_reference(p, &source.audio, &source.card.lang, lang, name, progress)
     })
 }
@@ -197,7 +226,6 @@ pub fn ensure_words(p: &VoicePaths, name: &str, limit: f64) -> Result<(), String
         }
         // распознавание рядом с целой моделью озвучки не входит и в 24 ГБ
         crate::engines::tts_host::unload();
-        crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|_| {})?;
         recognise_reference(p, &source.audio, &source.card.lang, "", name, &|_| {}).map(Some)
     })? else { return Ok(()) };
     if heard.words.is_empty() {
@@ -586,7 +614,8 @@ mod tests {
         let p = VoicePaths { repo_root: dir.path().into(), models_root: dir.path().join("models"), voices_dir: dir.path().join("voices") };
         std::fs::create_dir(&p.models_root).unwrap();
         std::fs::write(p.models_root.join("active.json"), r#"{"asr_engine":"nemotron","langid_backend":"invalid"}"#).unwrap();
-        let error = reference_language(&p, &dir.path().join("ref.wav"), "auto", "", &|_| panic!("unexpected download")).unwrap_err();
+        let sel = crate::engines::models::try_load_selection(&p.models_root).unwrap();
+        let error = reference_language(&p, &dir.path().join("ref.wav"), "auto", "", &sel, &|_| panic!("unexpected download")).unwrap_err();
         assert_eq!(error, "invalid_backend");
         assert!(!p.voices_dir.exists());
     }
@@ -596,6 +625,23 @@ mod tests {
     fn a_voice_s_card_language_comes_first() {
         let dir = tempfile::tempdir().unwrap();
         let p = VoicePaths { repo_root: dir.path().into(), models_root: dir.path().join("models"), voices_dir: dir.path().join("voices") };
-        assert_eq!(reference_language(&p, &dir.path().join("ref.wav"), "en", "ru", &|_| {}).unwrap(), "en");
+        assert_eq!(reference_language(&p, &dir.path().join("ref.wav"), "en", "ru", &json!({}), &|_| {}).unwrap(), "en");
+    }
+
+    #[test]
+    fn tinyasr_reference_uses_lid_only_for_auto_and_never_prepares_a_gpu_for_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = VoicePaths { repo_root: dir.path().into(), models_root: dir.path().join("models"), voices_dir: dir.path().join("voices") };
+        std::fs::create_dir(&p.models_root).unwrap();
+        let sel = json!({"asr_engine":"tinyasr","langid_backend":"invalid","sep_backend":"gpu"});
+        let active = p.models_root.join("active.json");
+        std::fs::write(&active, sel.to_string()).unwrap();
+        let audio = dir.path().join("ref.wav");
+        let no_download = |_: Value| -> () { panic!("unexpected download") };
+        assert_eq!(reference_language(&p, &audio, "fr", "ru", &sel, &no_download).unwrap(), "fr");
+        assert_eq!(reference_language(&p, &audio, "auto", "ru", &sel, &no_download).unwrap_err(), "invalid_backend");
+        // No pack in this isolated repository: fail before opening the audio.
+        assert!(recognise_reference(&p, &audio, "fr", "ru", "A", &no_download).is_err());
+        assert_eq!(crate::engines::models::try_load_selection(&p.models_root).unwrap(), sel);
     }
 }

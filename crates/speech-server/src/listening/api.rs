@@ -95,11 +95,17 @@ pub async fn record_stop(State(st): State<AppState>) -> Response {
 /// Live recognition starts only with its recogniser and the speech detector on disk: what is missing is downloaded in
 /// the background (the setup download, with its progress), and the request is refused with `asr_downloading` and the
 /// components until it is done.
-async fn live_parts(st: &AppState, engine: &str) -> Result<(), Response> {
+async fn live_parts(st: &AppState, engine: &str, lang: &str) -> Result<(), Response> {
     let (root, models, engine) = (st.repo_root.clone(), st.models_root.clone(), engine.to_string());
+    let lang = lang.to_owned();
     let ids = joined(tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
-        let vad = crate::engines::vad::missing(&models)?;
-        let mut ids = crate::app::recognition::missing_parts(&root, &models, &engine);
+        let vad = crate::engines::vad::missing(&models).map_err(crate::engines::vad::resolution_error)?;
+        let selection = crate::engines::models::try_load_selection(&models).map_err(|e| e.to_string())?;
+        let mut ids = if crate::app::recognition::tinyasr_requested(&selection, &engine) {
+            // One of several language packs can match. Never enqueue them all.
+            crate::app::recognition::choice_of(&root, &models, &lang, "Live", "tinyasr")?;
+            Vec::new()
+        } else { crate::app::recognition::missing_parts(&root, &models, &engine) };
         for id in vad {
             if !ids.contains(&id) {
                 ids.push(id);
@@ -107,7 +113,7 @@ async fn live_parts(st: &AppState, engine: &str) -> Result<(), Response> {
         }
         Ok(ids)
     })
-    .await)?.map_err(|error| refuse(StatusCode::CONFLICT, "live_failed", crate::engines::vad::resolution_error(error)))?;
+    .await)?.map_err(|error| refuse(StatusCode::CONFLICT, "live_failed", error))?;
     if ids.is_empty() {
         return Ok(());
     }
@@ -130,11 +136,11 @@ pub async fn record_start(State(st): State<AppState>, headers: HeaderMap, body: 
     let live = body.get("live").and_then(Value::as_bool).unwrap_or(false);
     let lang = body.get("lang").and_then(Value::as_str).unwrap_or("auto").to_string();
     let engine = body.get("engine").and_then(Value::as_str).unwrap_or_default().to_string();
-    if !matches!(engine.as_str(), "" | "parakeet" | "nemotron" | "gigaam" | "whisper") {
+    if !matches!(engine.as_str(), "" | "parakeet" | "nemotron" | "gigaam" | "whisper" | "tinyasr") {
         return refuse(StatusCode::BAD_REQUEST, "bad_engine", t!("listen-live-engine", engine = engine));
     }
     if live {
-        if let Err(r) = live_parts(&st, &engine).await {
+        if let Err(r) = live_parts(&st, &engine, &lang).await {
             return r;
         }
     }

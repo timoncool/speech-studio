@@ -36,9 +36,37 @@ const FORBIDDEN: Failure = (StatusCode::FORBIDDEN, "mic_only_person");
 const STALE: Failure = (StatusCode::CONFLICT, "dictation_session");
 const BUSY: Failure = (StatusCode::CONFLICT, "record_busy");
 const CAPTURE: Failure = (StatusCode::INTERNAL_SERVER_ERROR, "record_failed");
+const PACK: Failure = (StatusCode::CONFLICT, "dictation_tinyasr_pack");
 const MODEL: Failure = (StatusCode::SERVICE_UNAVAILABLE, "dictation_asr");
 
-type Recognize = Arc<dyn Fn(&[f32], u32) -> Result<String, Failure> + Send + Sync>;
+mod stream;
+
+enum Recognize {
+    File(Arc<dyn Fn(&[f32], u32) -> Result<String, Failure> + Send + Sync>),
+    Stream(stream::Stream),
+}
+
+type Pending = Box<dyn FnOnce() -> Result<Value, Failure>>;
+
+impl Recognize {
+    // Queue the draft under the lease lock so a concurrent finish cannot
+    // overtake it. Neither inference nor waiting for an answer holds the lock.
+    fn submit(&self, snapshot: (Vec<f32>, u32), finish: bool) -> Result<Pending, Failure> {
+        match self {
+            Self::File(recognize) => {
+                let recognize = recognize.clone();
+                Ok(Box::new(move || {
+                    let text = recognize(&snapshot.0, snapshot.1)?;
+                    Ok(json!({"text":text, "final":finish}))
+                }))
+            }
+            Self::Stream(stream) => {
+                let result = stream.submit(snapshot, finish)?;
+                Ok(Box::new(move || result.recv().map_err(|_| MODEL)?))
+            }
+        }
+    }
+}
 
 struct Session {
     owner: String,
@@ -96,12 +124,14 @@ fn owner(headers: &HeaderMap) -> Result<String, Failure> {
 pub(in crate::app) async fn handle(
     State(state): State<AppState>, Extension(sessions): Extension<Sessions>, request: Request,
 ) -> Response {
+    let mut requested = None;
     let result = async {
         let actor = owner(request.headers())?;
         let bytes = axum::body::to_bytes(request.into_body(), 8192).await.map_err(|_| INVALID)?;
         let action: Action = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
         let workspace = state.workspace.clone();
-        let start = matches!(action, Action::Start { .. });
+        if let Action::Start { lang, .. } = &action { requested = Some(lang.clone()); }
+        let start = requested.is_some();
         let worker = sessions.clone();
         let value = tokio::task::spawn_blocking(move || worker.apply(&state, actor, action))
             .await.map_err(|_| CAPTURE)??;
@@ -112,6 +142,10 @@ pub(in crate::app) async fn handle(
     }.await;
     let response = match result {
         Ok(value) => Json(value).into_response(),
+        Err(PACK) => {
+            let (language, packages) = app::asr::tinyasr_options(requested.as_deref().unwrap_or("auto"));
+            (PACK.0, Json(json!({"error":PACK.1,"args":{"language":language,"packages":packages}}))).into_response()
+        }
         Err((status, code)) => (status, Json(json!({"error":code}))).into_response(),
     };
     ([(header::CACHE_CONTROL, "no-store")], response).into_response()
@@ -136,6 +170,7 @@ impl Sessions {
                     return Err(BUSY);
                 }
                 let (recording, recognize) = (self.open)(state, device.clone(), lang.clone(), engine, names.clone())?;
+                let streaming = matches!(recognize, Recognize::Stream(_));
                 let token = Uuid::new_v4().to_string();
                 let now = Instant::now();
                 *slot = Some(Session {
@@ -165,7 +200,7 @@ impl Sessions {
                         }
                     }
                 });
-                return Ok(json!({"session":token}));
+                return Ok(if streaming { json!({"session":token,"stream":true}) } else { json!({"session":token}) });
             }
             Action::Draft { session } | Action::Finish { session } | Action::Cancel { session } => session,
         };
@@ -186,10 +221,10 @@ impl Sessions {
             }
             current.drafting = true;
             current.last = Instant::now();
-            let snapshot = current.recording.draft().map_err(|_| CAPTURE);
-            let recognize = current.recognize.clone();
+            let pending = current.recording.draft().map_err(|_| CAPTURE)
+                .and_then(|snapshot| current.recognize.submit(snapshot, false));
             drop(slot);
-            let result = snapshot.and_then(|(samples, rate)| recognize(&samples, rate));
+            let result = pending.and_then(|wait| wait());
             let mut slot = self.active.lock().map_err(|_| CAPTURE)?;
             let current = slot.as_mut().filter(|s| s.token == *token).ok_or(STALE)?;
             if current.expired() || result.is_err() {
@@ -197,7 +232,7 @@ impl Sessions {
                 return Err(result.err().unwrap_or(STALE));
             }
             current.drafting = false;
-            return Ok(json!({"text":result?, "final":false}));
+            return result;
         }
         let mut current = slot.take().ok_or(STALE)?;
         let path = current.recording.stop().map_err(|_| CAPTURE)?;
@@ -207,8 +242,8 @@ impl Sessions {
         }
         let (samples, rate) = wavio::read_mono_f32(&path).map_err(|_| CAPTURE)?;
         drop(current.recording);
-        let text = (current.recognize)(&samples, rate)?;
-        Ok(json!({"text":text, "final":true}))
+        let wait = current.recognize.submit((samples, rate), true)?;
+        wait()
     }
 }
 
@@ -216,7 +251,17 @@ fn local(state: &AppState, lang: String, engine: &str, names: Vec<String>) -> Re
     let repo = &state.repo_root;
     let root = &state.models_root;
     let selection = models::try_load_selection(root).map_err(|_| MODEL)?;
-    let choice = app::asr::choice_of(repo, root, &lang, "", engine).map_err(|_| MODEL)?;
+    let choice = if app::asr::tinyasr_requested(&selection, engine) {
+        app::asr::choose_pack(repo, root, &selection, &lang).map_err(|_| MODEL)?.ok_or(PACK)?
+    } else {
+        app::asr::choice_of(repo, root, &lang, "", engine).map_err(|_| MODEL)?
+    };
+    if let models::AsrChoice::TinyAsr(choice) = choice {
+        // choice_of already resolved the explicit language and its pack.
+        let root = root.clone();
+        let selected = move || models::try_load_selection(&root).is_ok_and(|s| s == selection);
+        return stream::Stream::open(choice, selected, names).map(Recognize::Stream);
+    }
     let whisper = matches!(choice, models::AsrChoice::CrisperWhisper { .. });
     if whisper && matches!(engine, "parakeet" | "nemotron") {
         return Err(MODEL);
@@ -226,7 +271,7 @@ fn local(state: &AppState, lang: String, engine: &str, names: Vec<String>) -> Re
         return Err(MODEL);
     }
     let root = root.clone();
-    Ok(Arc::new(move |samples, rate| {
+    Ok(Recognize::File(Arc::new(move |samples, rate| {
         if samples.is_empty() {
             return Ok(String::new());
         }
@@ -240,27 +285,32 @@ fn local(state: &AppState, lang: String, engine: &str, names: Vec<String>) -> Re
         let mut asr = crate::engines::asr::build_engine(&choice, prompt).map_err(|_| MODEL)?;
         let segments = asr.transcribe(&wav, &lang).map_err(|_| MODEL)?;
         let text = dub_asr::join_text(segments.iter().map(|s| s.text.as_str()));
-        // Only Whisper accepts a prompt. Preserve the supplied spelling on complete word matches for every engine.
-        let mut out = String::new();
-        let mut rest = text.as_str();
-        while !rest.is_empty() {
-            let found = names.iter().filter_map(|name| {
-                let end = rest.char_indices().nth(name.chars().count()).map_or(rest.len(), |(i, _)| i);
-                (rest[..end].to_lowercase() == name.to_lowercase()
-                    && !rest[end..].starts_with(char::is_alphanumeric)
-                    && !out.ends_with(char::is_alphanumeric)).then_some((end, name))
-            }).max_by_key(|(end, _)| *end);
-            if let Some((end, name)) = found {
-                out.push_str(name);
-                rest = &rest[end..];
-            } else {
-                let c = rest.chars().next().unwrap();
-                out.push(c);
-                rest = &rest[c.len_utf8()..];
-            }
+        Ok(spell(&text, &names))
+    })))
+}
+
+fn spell(text: &str, names: &[String]) -> String {
+    if names.is_empty() { return text.to_owned(); }
+    // Only Whisper accepts a prompt. Preserve the supplied spelling on complete word matches for every engine.
+    let mut out = String::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let found = names.iter().filter_map(|name| {
+            let end = rest.char_indices().nth(name.chars().count()).map_or(rest.len(), |(i, _)| i);
+            (rest[..end].chars().count() == name.chars().count() && rest[..end].to_lowercase() == name.to_lowercase()
+                && !rest[end..].starts_with(char::is_alphanumeric)
+                && !out.ends_with(char::is_alphanumeric)).then_some((end, name))
+        }).max_by_key(|(end, _)| *end);
+        if let Some((end, name)) = found {
+            out.push_str(name);
+            rest = &rest[end..];
+        } else {
+            let c = rest.chars().next().unwrap();
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
         }
-        Ok(out)
-    }))
+    }
+    out
 }
 
 #[cfg(test)]
@@ -300,6 +350,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn missing_pack_returns_choices_only_to_the_requesting_window() {
+        let temp = tempfile::tempdir().unwrap();
+        let api = Router::new().route("/record/dictation", post(handle))
+            .layer(Extension(Sessions::default()))
+            .layer(from_fn(tools::track))
+            .layer(from_fn(app::guard::origin_guard))
+            .with_state(AppState::new(temp.path()));
+        let body = json!({"op":"start","lang":"ru","engine":"tinyasr"});
+        assert_eq!(post_json(&api, body.clone()).await, (PACK.0, json!({
+            "error":"dictation_tinyasr_pack", "args":{"language":"ru", "packages":["tinyasr-en-ru-uk"]}
+        })));
+        assert_eq!(send(&api, body, WINDOW, Some(ORIGIN), true).await,
+            (FORBIDDEN.0, json!({"error":FORBIDDEN.1})));
+        let (_, data) = post_json(&api, json!({"op":"start","lang":"en","engine":"tinyasr"})).await;
+        let options = data["args"]["packages"].as_array().unwrap();
+        assert!(options.len() > 1 && options.iter().all(|id| crate::app::component_sessions::tinyasr::languages_for(id.as_str().unwrap()).contains(&"en")));
+    }
+
+    #[tokio::test]
     async fn window_lease_is_private_and_finish_waits_for_the_last_syllable() {
         let temp = tempfile::tempdir().unwrap();
         let mut state = AppState::new(temp.path());
@@ -313,6 +382,13 @@ mod tests {
                 let opens = opens.clone();
                 let reads = reads.clone();
                 move |_, device, lang, engine, names| {
+                    if engine == "tinyasr" {
+                        let stream = stream::fixture(names)?;
+                        let recording = record::Dictation::synthetic(
+                            vec![0.5; 16000], vec![-0.5; 1600], Duration::ZERO,
+                        ).map_err(|_| BUSY)?;
+                        return Ok((recording, Recognize::Stream(stream)));
+                    }
                     assert_eq!(device.as_deref(), Some("Mic"));
                     assert_eq!(engine, "whisper");
                     assert_eq!(lang, "ru");
@@ -322,7 +398,7 @@ mod tests {
                     let recording = record::Dictation::synthetic(
                         vec![0.5, 0.0, 0.0, 0.25], vec![-0.5, -0.25], Duration::from_millis(230),
                     ).map_err(|_| BUSY)?;
-                    Ok((recording, Arc::new(move |pcm, rate| {
+                    Ok((recording, Recognize::File(Arc::new(move |pcm, rate| {
                         reads.fetch_add(1, Ordering::SeqCst);
                         if call == 2 {
                             return Err(MODEL);
@@ -337,7 +413,7 @@ mod tests {
                             assert!((sample - expected).abs() < 0.001);
                         }
                         Ok("Анна".into())
-                    })))
+                    }))))
                 }
             }),
         };
@@ -420,6 +496,26 @@ mod tests {
             }
         }).await.unwrap();
         assert!(sessions.active.lock().unwrap().is_none());
+        // Reuse this private recorder lease test rather than racing a second
+        // global synthetic microphone in the test runner.
+        let (code, reply) = post_json(&api, json!({
+            "op":"start","lang":"ru","engine":"tinyasr","names":["Анна Мария"]
+        })).await;
+        let id = &reply["session"];
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(reply, json!({"session":id,"stream":true}));
+        let draft = json!({"op":"draft","session":id});
+        assert_eq!(send(&api, draft.clone(), OTHER, Some(ORIGIN), false).await.0, FORBIDDEN.0);
+        assert_eq!(send(&api, draft.clone(), WINDOW, Some(ORIGIN), true).await.0, FORBIDDEN.0);
+        for _ in 0..2 {
+            assert_eq!(post_json(&api, draft.clone()).await, (StatusCode::OK, json!({
+                "text":"Это Анна Мария", "committed":"Это", "open":" Анна", "tail":" Мария", "final":false
+            })));
+        }
+        assert_eq!(post_json(&api, json!({"op":"finish","session":id})).await,
+            (StatusCode::OK, json!({"text":"Это Анна Мария!", "final":true})));
+        assert_eq!(post_json(&api, draft).await.0, STALE.0);
+        assert!(record::in_use().is_none());
         assert!(state.jobs.list(None).await.is_empty());
         assert_eq!(std::fs::read_dir(&state.workspace).unwrap().count(), 0);
         assert!(!state.voices_dir.exists());

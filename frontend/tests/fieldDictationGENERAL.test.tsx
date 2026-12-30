@@ -1,4 +1,4 @@
-import { act, useState } from "react";
+import { act, createRef, useState } from "react";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import AssistantPanel from "../src/components/AssistantPanel";
 import McpProfiles from "../src/components/McpProfiles";
@@ -8,12 +8,15 @@ import FormFields from "../src/components/cloud/FormFields";
 import ProblemReportDialog from "../src/components/settings/ProblemReportDialog";
 import * as chat from "../src/lib/chat";
 import { BASE } from "../src/lib/api";
+import FieldDictation from "../src/components/FieldDictation";
+import { OPEN_SETTINGS_EVENT } from "../src/lib/settingsNav";
 import { HARU } from "../src/lib/talkPrefs";
 import * as person from "../src/lib/person";
 import { mount } from "./support/mounted";
 
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key, language: "ru" } }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "ru" } }) }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string, args?: { language?: string }) =>
+  key === "dictationTinyAsr.choose" ? key + " " + args?.language : key, i18n: { language: "ru" } }) }));
 
 const reply = (body: unknown) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
 const reads = new Map<string, Response | Promise<Response>>();
@@ -136,6 +139,29 @@ it("discards a delayed finish when the assistant switches recipient with an empt
   expect(insert).not.toHaveBeenCalled();
   expect(container.querySelector<HTMLTextAreaElement>('form textarea[aria-label="chat.placeholder"]')!.value).toBe("");
   expect(dictation.mock.calls).toEqual([["start"], ["finish"], ["cancel"]]);
+});
+
+it("explains a missing TinyASR package and opens its settings without changing the field", async () => {
+  dictation.mockResolvedValueOnce(new Response(JSON.stringify({ error: "dictation_tinyasr_pack", args: { language: "ru",
+    packages: ["tinyasr-en-ru-uk", "unsafe / path"] } }), { status: 409 }));
+  const area = createRef<HTMLTextAreaElement>();
+  const onChange = vi.fn();
+  const { container } = await mount(<><textarea ref={area} defaultValue="keep this text" />
+    <FieldDictation area={area} value="keep this text" onChange={onChange} targetKey="tinyasr-error" /></>);
+  const mic = microphones(container)[0];
+  await click(mic);
+  const alert = container.querySelector('[role="alert"]')!;
+  expect(alert.textContent).toContain("dictationTinyAsr.choose");
+  expect(alert.textContent).toContain("ru");
+  expect(alert.textContent).toContain("tinyasr-en-ru-uk");
+  expect(alert.textContent).not.toContain("unsafe");
+  expect(container.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("keep this text");
+  expect(onChange).not.toHaveBeenCalled();
+  const opened = vi.fn();
+  window.addEventListener(OPEN_SETTINGS_EVENT, opened, { once: true });
+  await click(Array.from(alert.querySelectorAll<HTMLButtonElement>("button"))[0]);
+  expect((opened.mock.calls[0][0] as CustomEvent<string>).detail).toBe("models:tinyasr/ru");
+  expect(dictation).toHaveBeenCalledTimes(1);
 });
 
 it.each(["setter", "linked setter", "linked editor_open", "linked Back", "reopen", "linked reopen"])("checks delayed assistant dictation on project navigation: %s", async transition => {

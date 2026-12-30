@@ -189,6 +189,9 @@ profiles! {
     zonos_small => "zonos_small",
 }
 
+#[cfg(speech_profile = "tinyasr")]
+pub(crate) use tinyasr::choice_live;
+
 #[cfg(test)]
 mod tests;
 

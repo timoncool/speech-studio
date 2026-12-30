@@ -28,6 +28,8 @@ mod profile_tests;
 mod slot_tests;
 #[cfg(test)]
 mod word_tests;
+#[cfg(test)]
+mod tiny_choice_tests;
 
 use crate::engines::profiles::slots::{self, LiveFrame, LiveResult};
 use crate::engines::{models::AsrChoice, profiles::{LiveInput, LiveProfile}};
@@ -144,11 +146,12 @@ impl Binding {
         let (engine, model) = match choice {
             AsrChoice::Server { model, .. } => ("audio.cpp", acpp::live_id(model.id).unwrap_or(model.id)),
             AsrChoice::CrisperWhisper { .. } => ("audio.cpp", acpp::CRISPERWHISPER),
+            AsrChoice::TinyAsr(choice) => ("tinyasr", choice.unit()),
         };
         self.label = choice.label();
         self.model = model.into();
         self.engine = engine;
-        self.backend = backend.into();
+        self.backend = if engine == "tinyasr" { "cpu" } else { backend }.into();
         self.asr_route = None;
         self.recognizer = None;
     }
@@ -838,6 +841,7 @@ struct LiveDevices {
     vad: HelperPlan,
     file: Option<ServerPlan>,
     stream: Option<ServerPlan>,
+    tiny: Option<Arc<StageSession>>,
     turn: Option<ServerPlan>,
     mode: Turn,
     _physical: Option<PhysicalLease>,
@@ -848,6 +852,15 @@ impl LiveDevices {
         let probs = self.vad.live_probabilities(audio, Some(stop))?;
         Ok(crate::engines::vad::speech(&probs, audio.len(), &crate::engines::vad::VadConfig::default()))
     }
+}
+
+fn same_pack_generation(selected: &str, current: &str) -> Result<(), String> {
+    if selected != current { return Err("selection_changed".into()); }
+    Ok(())
+}
+
+fn legacy_asr_reservation(backend: &str, server_choice: bool, unified: bool, target: Option<&str>) -> bool {
+    backend != "cpu" && (server_choice || unified) && target.is_none()
 }
 
 impl Binding {
@@ -877,6 +890,7 @@ impl Binding {
         };
         let mut file = None;
         let mut stream = None;
+        let mut tiny = None;
         match &choice {
             None if self.unified_settings.is_some() => {
                 let backend = crate::engines::models::backend(&selection, "asr_backend");
@@ -897,6 +911,18 @@ impl Binding {
             Some(AsrChoice::CrisperWhisper { choice, .. }) => {
                 file = Some(open(acpp::CRISPERWHISPER, choice, old.and_then(|d| d.file.as_ref()), "asr")?);
             }
+            Some(AsrChoice::TinyAsr(selected)) => {
+                let current = snapshot.acquire(selected.unit()).map_err(|e| e.to_string())?;
+                same_pack_generation(selected.generation(), current.generation())?;
+                #[cfg(speech_profile = "tinyasr")]
+                {
+                    let cancelled = || stop.stopped.load(Ordering::Acquire) || stop.switched();
+                    let session = crate::engines::profiles::choice_live(selected.clone(), &cancelled)?;
+                    tiny = Some(Arc::new(StageSession { cancelled: Arc::new(AtomicBool::new(false)), session: Mutex::new(session) }));
+                }
+                #[cfg(not(speech_profile = "tinyasr"))]
+                { let _ = selected; return Err("unsupported_model".into()); }
+            }
             _ => {}
         }
         let turn = if mode == Turn::SmartTurn && (self.detector.is_none() || self.turn_plan.is_some())
@@ -905,10 +931,11 @@ impl Binding {
             Some(open(acpp::SMART_TURN, backend, old.and_then(|d| d.turn.as_ref()), "turn")?)
         } else { None };
         let backend = crate::engines::models::stage_backend(models, "asr_backend");
+        let server_choice = choice.as_ref().is_some_and(|c| !matches!(c, AsrChoice::TinyAsr(_)));
         let legacy = vad.uses_legacy_gpu()
-            || (auto && choice.is_some() && crate::engines::models::server_choice(models,"langid_backend") != "cpu")
-            || (backend != "cpu" && (choice.is_some() || self.unified_settings.is_some())
-                && stream.as_ref().or(file.as_ref()).and_then(ServerPlan::target).is_none());
+            || (auto && server_choice && crate::engines::models::server_choice(models,"langid_backend") != "cpu")
+            || legacy_asr_reservation(backend, server_choice, self.unified_settings.is_some(),
+                stream.as_ref().or(file.as_ref()).and_then(ServerPlan::target));
         let physical = legacy.then(PhysicalLease::live).transpose().map_err(|e| e.to_string())?;
         if stop.stopped.load(Ordering::Acquire) { return Err(crate::jobs::CANCELLED.into()); }
         if snapshot.live_devices().map_err(|e| e.to_string())? != key { return Err("selection_changed".into()); }
@@ -916,10 +943,10 @@ impl Binding {
             return Err("busy".into());
         }
         if let Some(choice) = &choice {
-            self.backend = backend.into();
+            self.backend = if matches!(choice, AsrChoice::TinyAsr(_)) { "cpu" } else { backend }.into();
             self.label = choice.label();
         }
-        self.devices = Some(Arc::new(LiveDevices { snapshot, key, choice, vad, file, stream, turn, mode, _physical: physical }));
+        self.devices = Some(Arc::new(LiveDevices { snapshot, key, choice, vad, file, stream, tiny, turn, mode, _physical: physical }));
         Ok(())
     }
 }
@@ -1507,6 +1534,12 @@ impl PhraseStream {
     }
 }
 
+fn tiny_stream(session: Option<&Arc<StageSession>>, language: &str, stop: &Arc<LiveStop>) -> Result<PhraseStream, String> {
+    let session = session.cloned().ok_or("missing_contract")?;
+    if language.is_empty() || language == "auto" { return Err("unsupported_language".into()); }
+    Ok(PhraseStream::TinyAsr(session, language.to_owned(), stop.clone()))
+}
+
 fn listen(
     devices: &Arc<LiveDevices>,
     repo_root: &Path,
@@ -1543,6 +1576,10 @@ fn listen(
     let mut first_words_ms = None;
     let mut finished = false;
     let mut stream = match &streaming {
+        _ if matches!(choice, Some(AsrChoice::TinyAsr(_))) => {
+            let Some(AsrChoice::TinyAsr(selected)) = choice else { return Err("missing_contract".into()) };
+            Some(tiny_stream(devices.tiny.as_ref(), selected.language(), stop)?)
+        }
         _ if choice.is_none() && devices.stream.as_ref().is_some_and(|p|
             p.id == crate::engines::profiles::analysis::UNIFIED_LIVE) => {
             let plan = devices.stream.clone().ok_or("missing_contract")?;
@@ -1564,7 +1601,7 @@ fn listen(
     // samples of `audio` the stream already has
     let mut streamed = 0usize;
     let mut server_start = None;
-    let mut asr = choice.filter(|_| !giga_profile && (devices.stream.is_none() || lang.is_empty())).map(|choice|
+    let mut asr = choice.filter(|c| !matches!(c, AsrChoice::TinyAsr(_)) && !giga_profile && (devices.stream.is_none() || lang.is_empty())).map(|choice|
         crate::engines::asr::build_engine_live(choice, stop.clone(), devices.snapshot.clone(),
             devices.file.clone(), lang.is_empty())).transpose()?;
     let Audio { from, pending, guarded, awaiting_cleanup, delay, intake, offset: position, drafted } = buffer;

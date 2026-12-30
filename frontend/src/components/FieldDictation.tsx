@@ -2,11 +2,12 @@ import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Mic, Square, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import DictationPreview from "./DictationPreview";
-import { recordPhrase, type DictationDraft } from "../lib/blockDictation";
+import { recordPhrase, tinyAsrPackFailure, type DictationDraft, type TinyAsrPackFailure } from "../lib/blockDictation";
 import { useEscapeLayer } from "../lib/escape";
 import { byPerson, PERSON_ONLY } from "../lib/person";
 import { textareaSourceRange, textareaText } from "../lib/textareaSource";
 import { errorText } from "../lib/voices";
+import DictationPackNotice from "./DictationPackNotice";
 
 type Props = {
   area: RefObject<HTMLTextAreaElement | null>;
@@ -66,6 +67,7 @@ export default function FieldDictation(props: Props) {
   const [phase, setPhase] = useState<Phase | null>(null);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState<DictationDraft | null>(null);
+  const [packFailure, setPackFailure] = useState<TinyAsrPackFailure | null>(null);
 
   function cancel() {
     const session = active.current;
@@ -155,6 +157,7 @@ export default function FieldDictation(props: Props) {
 
     setError("");
     setDraft(null);
+    setPackFailure(null);
     setPhase("starting");
     const session: Session = {
       input, key: targetKey, value, start, end, cancelled: false,
@@ -173,6 +176,13 @@ export default function FieldDictation(props: Props) {
           active.current = null;
           setDraft(null);
           setPhase(null);
+          const pack = tinyAsrPackFailure(cause);
+          if (pack) {
+            setPackFailure(pack);
+            setError("");
+            return;
+          }
+          setPackFailure(null);
           const code = errorText(cause);
           switch (code) {
             case "invalid_dictation": case "dictation_asr": case "dictation_session":
@@ -238,6 +248,7 @@ export default function FieldDictation(props: Props) {
         disabled={phase === "cancelling"} onClick={cancel}><X size={16} /></button>
     </>}
     {draft && draft.text && <DictationPreview draft={draft} anchor={controls} popup={preview} />}
+    {packFailure && <DictationPackNotice failure={packFailure} />}
     {error && <span role="alert" className="wrap-anywhere text-[var(--color-warn)]">{error}</span>}
   </span>;
 }

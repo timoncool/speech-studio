@@ -5,6 +5,7 @@ import Combobox from "../src/components/Combobox";
 import * as person from "../src/lib/person";
 import { block, project } from "./support/factories";
 import type { SpeechProject } from "../src/lib/speech";
+import { OPEN_SETTINGS_EVENT } from "../src/lib/settingsNav";
 import { mount } from "./support/mounted";
 
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
@@ -114,6 +115,25 @@ it("requires explicit language and rejects synthetic ui_click even with a select
   await ui.choose();
   await ui.click("start");
   expect(ui.network).not.toHaveBeenCalled();
+});
+
+it("shows TinyASR package choices and links to language settings without applying a draft", async () => {
+  const ui = await editor();
+  ui.network.mockResolvedValueOnce(new Response(JSON.stringify({ error: "dictation_tinyasr_pack", args: { language: "ru",
+    packages: ["tinyasr-en-ru-uk", "tinyasr-en-ru-uk"] } }), { status: 409 }));
+  await ui.begin();
+  const alert = ui.container.querySelector('[role="alert"]')!;
+  expect(alert.textContent).toContain("dictationTinyAsr.choose");
+  expect(alert.textContent).toContain("ru");
+  expect(alert.textContent).toContain("tinyasr-en-ru-uk");
+  expect(ui.input.value).toBe("Я\n\u{1f600} cat здесь");
+  expect(ui.edit).not.toHaveBeenCalled();
+  expect(ui.network).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(ui.network.mock.calls[0][1].body))).toEqual({ op: "start", lang: "ru", names: [] });
+  const opened = vi.fn();
+  window.addEventListener(OPEN_SETTINGS_EVENT, opened, { once: true });
+  await act(async () => ui.container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
+  expect((opened.mock.calls[0][0] as CustomEvent<string>).detail).toBe("models:tinyasr/ru");
 });
 
 it.each([[5, 8, "Я\r\n\u{1f600} мой codec здесь"], [5, 5, "Я\r\n\u{1f600} мой codeccat здесь"]] as const)(

@@ -1,4 +1,4 @@
-//! Распознавание одного файла выбранным в настройках ASR: Parakeet, а язык, которого он не знает, — Whisper.
+//! Распознавание файла выбранным ASR. Только прежний Parakeet может передать незнакомый язык Whisper.
 //! Общее для текста рефа голоса и проверки озвучки.
 
 use std::collections::{BTreeMap, HashMap};
@@ -19,6 +19,7 @@ pub struct Heard {
 }
 
 const REFERENCE_MODELS: &[(&str, &str, &str)] = &[
+    ("tinyasr", "tinyasr", ""),
     ("parakeet-v3", "parakeet", "int8"),
     ("parakeet-ultra", "parakeet", "ultra-int8"),
     ("nemotron", "nemotron", ""),
@@ -38,6 +39,7 @@ pub(crate) fn parse_reference_asr(raw: Option<&Value>) -> Result<Option<String>,
 
 fn reference_id(choice: &AsrChoice) -> &'static str {
     match choice {
+        AsrChoice::TinyAsr(_) => "tinyasr",
         AsrChoice::Server { model, .. } => model.id,
         AsrChoice::CrisperWhisper { .. } => "crisperwhisper-turbo",
     }
@@ -57,6 +59,7 @@ fn server_weights_ready(
     let installed = |id: &str| manifest.iter().find(|c| c.id == id)
         .is_some_and(|c| crate::setup::status_at(repo, root, c).installed);
     match spec {
+        AsrChoice::TinyAsr(tiny) => tiny.confirm().is_ok(),
         AsrChoice::Server { model, .. } => installed(model.component),
         AsrChoice::CrisperWhisper { .. } => {
             let id = reference_id(spec);
@@ -96,10 +99,17 @@ impl<'a> ReferenceCatalog<'a> {
 
     fn choices(&self, lang: &str, requested: Option<&str>) -> Vec<AsrChoice> {
         let mut selection = models::load_selection(self.root);
-        let preferred = reference_id(&(self.resolve)(self.repo, self.root, &selection));
+        let preferred = if tinyasr_requested(&selection, "") { "tinyasr" }
+            else { reference_id(&(self.resolve)(self.repo, self.root, &selection)) };
         let mut choices = Vec::new();
         for &(id, engine, variant) in REFERENCE_MODELS {
             if requested.is_some_and(|r| r != id) {
+                continue;
+            }
+            if id == "tinyasr" {
+                if let Ok(spec) = tiny_choice(self.repo, self.root, &selection, lang) {
+                    if self.available(&spec) { choices.push(spec); }
+                }
                 continue;
             }
             selection["asr_engine"] = json!(engine);
@@ -186,6 +196,10 @@ fn reference_with(
     if lang.is_empty() {
         lang = confident_language(&detect()?)?;
     }
+    let requested = requested.or_else(|| {
+        let selection = models::load_selection(catalog.root);
+        tinyasr_requested(&selection, "").then_some("tinyasr")
+    });
     let spec = catalog.choices(&lang, requested).into_iter().next()
         .filter(|c| catalog.available(c)).ok_or_else(|| match requested {
             Some(id) => t!("voice-reference-asr-override", engine = id.to_string(), lang = lang.clone()),
@@ -215,6 +229,9 @@ impl CheckModel {
     }
 
     fn from_selection(repo: &Path, root: &Path, selection: Value) -> Result<Self, String> {
+        if tinyasr_requested(&selection, "") {
+            return Ok(Self(tiny_choice(repo, root, &selection, "auto")?, selection["tinyasr_pack"].clone()));
+        }
         validate_backends(&selection)?;
         let slot = |key: &str| selection.get(key).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty());
         let engine = slot("asr_engine").unwrap_or("");
@@ -249,6 +266,8 @@ impl CheckModel {
     pub(crate) fn verify(&self, repo: &Path, root: &Path, installed: bool) -> Result<(), String> {
         let current = Self::selected(repo, root)?;
         let same = match (&self.0, &current.0) {
+            (AsrChoice::TinyAsr(a), AsrChoice::TinyAsr(b)) =>
+                a.generation() == b.generation() && a.language() == b.language(),
             (AsrChoice::Server { model, choice, langid_choice, .. },
              AsrChoice::Server { model: m, choice: c, langid_choice: l, .. }) =>
                 model.id == m.id && model.file == m.file && choice == c && langid_choice == l,
@@ -402,28 +421,55 @@ pub fn choice(repo_root: &Path, models_root: &Path, lang: &str, what: &str) -> R
     choice_of(repo_root, models_root, lang, what, "")
 }
 
-fn tinyasr_requested(selection: &Value, engine: &str) -> bool {
+pub(crate) fn tinyasr_requested(selection: &Value, engine: &str) -> bool {
     if !engine.is_empty() {
         return engine == "tinyasr";
     }
-    selection["asr_engine"].as_str().map(str::trim) == Some("tinyasr")
+    tinyasr_default(selection, super::component_sessions::tinyasr::supported_host())
 }
 
-fn tinyasr_options(lang: &str) -> (String, Vec<String>) {
+fn tinyasr_default(selection: &Value, supported: bool) -> bool {
+    match selection.get("asr_engine") {
+        Some(value) => value.as_str().is_some_and(|s| s.trim() == "tinyasr"),
+        // Older profiles used the quantization key by itself. It is a real
+        // pre-existing choice, not an invitation to switch engines.
+        None => supported && selection.get("asr").is_none() && selection["or_asr_on"] != "1",
+    }
+}
+
+fn tiny_choice(repo: &Path, root: &Path, selection: &Value, lang: &str) -> Result<AsrChoice, String> {
+    choose_pack(repo, root, selection, lang)?.ok_or_else(|| tinyasr_unavailable(lang))
+}
+
+pub(super) fn choose_pack(repo: &Path, root: &Path, selection: &Value, lang: &str)
+    -> Result<Option<AsrChoice>, String>
+{
+    use crate::engines::tinyasr;
+    let (language, units) = tinyasr_options(lang);
+    if units.is_empty() { return Ok(None); }
+    let preferred = selection.get("tinyasr_pack").map(|v| v.as_str()
+        .filter(|unit| models::is_selection_value("tinyasr_pack", unit)).ok_or("invalid_pack")).transpose()?;
+    let snapshot = tinyasr::snapshot(repo, root)?;
+    match tinyasr::Choice::resolve(&snapshot, language, &units, preferred) {
+        Ok(choice) => Ok(choice.map(AsrChoice::TinyAsr)),
+        Err(e) if e == "ambiguous_pack" => Ok(None),
+        Err(e) => Err(format!("TinyASR: {e}")),
+    }
+}
+
+pub(super) fn tinyasr_options(lang: &str) -> (String, Vec<String>) {
     let mut language = reference_language(lang);
     if (lang.is_empty() || lang == "auto") && crate::i18n::reported() {
         language = crate::i18n::language().language.to_string();
     }
     let units = super::component_sessions::tinyasr::PACKS.iter()
-        .filter(|(_, file, _)| file.strip_suffix(".tzf.gz")
-            .is_some_and(|group| group.split('-').any(|code| code == language)))
+        .filter(|(unit, _, _)| super::component_sessions::tinyasr::languages_for(unit).contains(&language.as_str()))
         .map(|(unit, _, _)| (*unit).to_owned())
         .collect();
     (language, units)
 }
 
-// No approved CPU release or AsrChoice adapter: never let the generic resolver
-// reinterpret a TinyASR request as a request for the default GGUF model.
+// Report the compatible choices; no fallback to a GGUF recognizer.
 fn tinyasr_unavailable(lang: &str) -> String {
     let (language, units) = tinyasr_options(lang);
     if language.is_empty() {
@@ -439,7 +485,7 @@ fn tinyasr_unavailable(lang: &str) -> String {
 pub fn choice_of(repo_root: &Path, models_root: &Path, lang: &str, what: &str, engine: &str) -> Result<crate::engines::models::AsrChoice, String> {
     let mut sel = models::try_load_selection(models_root).map_err(|e| format!("active.json: {e}"))?;
     if tinyasr_requested(&sel, engine) {
-        return Err(tinyasr_unavailable(lang));
+        return tiny_choice(repo_root, models_root, &sel, lang);
     }
     if !engine.is_empty() {
         if let Some(obj) = sel.as_object_mut() {
@@ -452,6 +498,7 @@ pub fn choice_of(repo_root: &Path, models_root: &Path, lang: &str, what: &str, e
     if !choice.knows(lang) {
         if !matches!(asked.as_str(), "" | "parakeet") {
             let name = match &choice {
+                AsrChoice::TinyAsr(_) => "TinyASR",
                 AsrChoice::Server { model, .. } => model.name,
                 crate::engines::models::AsrChoice::CrisperWhisper { .. } => "CrisperWhisper",
             };
@@ -480,24 +527,27 @@ fn check_installed(repo: &Path, root: &Path, spec: &AsrChoice, auto: bool) -> Re
         return Ok(());
     }
     Err(match spec {
+        AsrChoice::TinyAsr(tiny) => tinyasr_unavailable(tiny.language()),
         AsrChoice::CrisperWhisper { .. } => t!("listen-whisper-missing"),
         AsrChoice::Server { model, .. } => t!("listen-gguf-missing", engine = model.name),
     })
 }
 
 fn missing_for_choice(repo: &Path, root: &Path, spec: &AsrChoice, auto: bool) -> Result<Vec<String>, String> {
-    let plan = ServerPlan::for_choice(spec)?.ok_or("missing_contract")?;
     let (weights, backend, language, needs_language) = match spec {
+        AsrChoice::TinyAsr(tiny) => return tiny.confirm().map(|_| Vec::new()),
         AsrChoice::Server { model, choice, langid_choice, .. } =>
             (model.component, *choice, *langid_choice, dub_asr::recognition::told_the_language(model)),
         AsrChoice::CrisperWhisper { choice, langid_choice, .. } =>
             (reference_id(spec), *choice, *langid_choice, true),
     };
+    let plan = ServerPlan::for_choice(spec)?.ok_or("missing_contract")?;
     let manifest = crate::setup::manifest();
     let whisper = acpp::crisperwhisper_dir(root);
     let external = (whisper != root.join(acpp::CRISPERWHISPER_DIR)).then_some(whisper.as_path());
     let mut ids = Vec::new();
     let ready = match spec {
+        AsrChoice::TinyAsr(tiny) => tiny.confirm().is_ok(),
         AsrChoice::Server { .. } => plan.weights_present()?,
         AsrChoice::CrisperWhisper { .. } => server_weights_ready(repo, root, &manifest, spec, external),
     };
@@ -546,8 +596,11 @@ pub fn missing_parts(repo_root: &Path, models_root: &Path, engine: &str) -> Vec<
     let selection = models::try_load_selection(models_root).map_err(|e| format!("active.json: {e}"));
     // Missing packages are choices for the person, not permission for
     // ensure() to download every group containing the same language.
-    if selection.as_ref().is_ok_and(|sel| tinyasr_requested(sel, engine)) {
-        return tinyasr_options("auto").1;
+    if let Ok(sel) = &selection {
+        if tinyasr_requested(sel, engine) {
+            return if tiny_choice(repo_root, models_root, sel, "auto").is_ok() { Vec::new() }
+                else { tinyasr_options("auto").1 };
+        }
     }
     match selection.and_then(|sel| missing_for_selection(repo_root, models_root, engine, sel)) {
         Ok(ids) => ids,
@@ -560,7 +613,7 @@ pub fn missing_parts(repo_root: &Path, models_root: &Path, engine: &str) -> Vec<
 
 fn missing_for_selection(repo_root: &Path, models_root: &Path, engine: &str, mut sel: Value) -> Result<Vec<String>, String> {
     if tinyasr_requested(&sel, engine) {
-        return Err(tinyasr_unavailable("auto"));
+        return tiny_choice(repo_root, models_root, &sel, "auto").map(|_| Vec::new());
     }
     if !engine.is_empty() {
         sel["asr_engine"] = json!(engine);
@@ -675,7 +728,7 @@ fn recognisable_language(ranked: &[(String, f32)]) -> Option<String> {
         .map(|(code, _)| code.clone())
 }
 
-fn run(choice: &crate::engines::models::AsrChoice, audio: &Path, lang: &str) -> Result<Heard, String> {
+pub(crate) fn run(choice: &crate::engines::models::AsrChoice, audio: &Path, lang: &str) -> Result<Heard, String> {
     let plan = ServerPlan::for_choice(choice)?;
     let work = tempfile::Builder::new().prefix("asr-").tempdir().map_err(|e| e.to_string())?;
     let wav = work.path().join("in-16k.wav");

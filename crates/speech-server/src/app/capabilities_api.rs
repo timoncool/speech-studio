@@ -109,7 +109,11 @@ pub(super) async fn capabilities(State(st): State<AppState>) -> Json<Value> {
         "device": o.device,
         "tts_quant": o.tts_quant,
         "asr_model": o.asr_model,
-        "asr_label": models::resolve_asr_choice(&st.repo_root, &st.models_root, &models::load_selection(&st.models_root)).label(),
+        "asr_label": if super::asr::tinyasr_requested(&sel, "") {
+            "TinyASR (CPU)".to_string()
+        } else {
+            models::resolve_asr_choice(&st.repo_root, &st.models_root, &models::load_selection(&st.models_root)).label()
+        },
         "models": {
             "asr": o.asr_model,
             "llm": llm,
@@ -125,7 +129,9 @@ pub(super) async fn capabilities(State(st): State<AppState>) -> Json<Value> {
         "modes": ["speech","listening"],
         // ASR: parakeet | nemotron | gigaam | whisper (CrisperWhisper 2.0 turbo).
         "selection": sel,
-        "asr_engines": ["parakeet","nemotron","gigaam","whisper"],
+        "asr_engines": if super::component_sessions::tinyasr::supported_host() {
+            vec!["tinyasr","parakeet","nemotron","gigaam","whisper"]
+        } else { vec!["parakeet","nemotron","gigaam","whisper"] },
         // Видимые лимиты RAM (настройки, не авто-магия): против OOM на слабой памяти. "0" = авто (дефолт).
         "llama_ubatches": ["0","512","256","128"],      // prefill-батч Gemma (меньше = меньше RAM)
         "higgs_ref_secs_opts": ["12","8","6","4"],       // длина реф-клипа клона (сек; <12 спасает 32ГБ)
