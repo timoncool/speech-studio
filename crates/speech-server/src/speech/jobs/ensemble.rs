@@ -1,12 +1,12 @@
 use super::*;
 use crate::speech::review_montage::{digest, Inputs};
-use axum::{http::StatusCode, response::{IntoResponse, Response}, Json};
+use axum::{http::StatusCode, response::Response, Json};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+pub(crate) struct Request {
     snapshot: String,
     audition: Audition,
 }
@@ -282,25 +282,21 @@ fn assemble(
     Ok(plan.response)
 }
 
-fn parse(body: Value, by_agent: bool) -> Result<Request, &'static str> {
+fn validate(request: &Request, by_agent: bool) -> Result<(), &'static str> {
     if by_agent {
         return Err("manual_only");
     }
-    let request: Request = serde_json::from_value(body).map_err(|_| "invalid_audition")?;
     if (request.audition.stage == Stage::Render) != request.audition.plan_id.is_some() {
         return Err("invalid_plan_id");
     }
-    Ok(request)
+    Ok(())
 }
 
 pub(in crate::speech) async fn audition(
-    state: &crate::AppState, pid: String, headers: &axum::http::HeaderMap, body: Value,
-) -> Response {
+    state: &crate::AppState, pid: String, headers: &axum::http::HeaderMap, request: Request,
+) -> Result<Json<Value>, Response> {
     let invalid = |reason| crate::app::refuse(StatusCode::BAD_REQUEST, "invalid_audition", reason);
-    let request = match parse(body, crate::app::agent::by_agent(headers)) {
-        Ok(request) => request,
-        Err(reason) => return invalid(reason),
-    };
+    validate(&request, crate::app::agent::by_agent(headers)).map_err(invalid)?;
     let p = crate::speech::api::paths(state);
     let planning = tokio::task::spawn_blocking(move || {
         current(&p, &pid, &request).map(|plan| (p, pid, request, plan.response))
@@ -308,13 +304,13 @@ pub(in crate::speech) async fn audition(
     let (p, pid, request, response) = match planning {
         Ok(Ok(ready)) => ready,
         Ok(Err(reason @ ("snapshot_changed" | "plan_changed"))) => {
-            return crate::app::refuse(StatusCode::CONFLICT, reason, "plan again");
+            return Err(crate::app::refuse(StatusCode::CONFLICT, reason, "plan again"));
         }
-        Ok(Err(reason)) => return invalid(reason),
-        Err(_) => return crate::app::refuse(StatusCode::INTERNAL_SERVER_ERROR, "plan_failed", "audition"),
+        Ok(Err(reason)) => return Err(invalid(reason)),
+        Err(_) => return Err(crate::app::refuse(StatusCode::INTERNAL_SERVER_ERROR, "plan_failed", "audition")),
     };
     if request.audition.stage == Stage::Plan {
-        return Json(response).into_response();
+        return Ok(Json(response));
     }
     let meta = crate::jobs::JobMeta::new(crate::jobs::JobKind::Synth, Some(&pid));
     let job: crate::jobs::JobFn = Box::new(move |progress| {
@@ -334,10 +330,8 @@ pub(in crate::speech) async fn audition(
             Ok(())
         })
     });
-    match state.jobs.enqueue(meta, job).await {
-        Ok(job_id) => Json(json!({"job_id":job_id})).into_response(),
-        Err(e) => crate::app::enqueue_error(e),
-    }
+    let job_id = state.jobs.enqueue(meta, job).await.map_err(crate::app::enqueue_error)?;
+    Ok(Json(json!({"job_id":job_id})))
 }
 
 #[cfg(test)]
@@ -377,7 +371,7 @@ mod tests {
         let scenes: Vec<_> = book.chapters.iter().map(|c| Scene {
             chapter_id: c.id.clone(), block_ids: c.blocks.iter().map(|b| b.id.clone()).collect(),
         }).collect();
-        let request = parse(json!({"snapshot":"test","audition":{"stage":"plan","cast":{},"scenes":scenes}}), false).unwrap();
+        let request = serde_json::from_value(json!({"snapshot":"test","audition":{"stage":"plan","cast":{},"scenes":scenes}})).unwrap();
         (paths, pid, book, request)
     }
 
@@ -436,6 +430,76 @@ mod tests {
         assert_eq!(prepare(&dictionary, &request).response["missing"], 1);
         assert_eq!(fs::read(path).unwrap(), before);
         assert_eq!(fs::read(takes_dir(&p, &pid).join("kept.flac")).unwrap(), b"approved");
+    }
+
+    #[tokio::test]
+    async fn verify29_cast() {
+        use axum::body::{Body, to_bytes};
+        use tower::ServiceExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let p = crate::speech::api::paths(&state);
+        let app = crate::build_router(state);
+        let (_, pid, book, request) = fixture(root.path());
+        let takes = takes_dir(&p, &pid);
+        let kept = takes.join("kept.flac");
+        write_flac(&vec![0.1; SR as usize], &kept).unwrap();
+        crate::speech::save(&p.workspace, &pid, &book).unwrap();
+        let path = crate::speech::project_path(&p.workspace, &pid);
+        let before = fs::read(&path).unwrap();
+        let audio = fs::read(&kept).unwrap();
+        let post = |route: &str, body: Value, expected: u16| {
+            let app = app.clone();
+            let req = axum::http::Request::post(format!("/projects/{pid}/director/{route}"))
+                .header("host", "127.0.0.1:8797")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string())).unwrap();
+            async move {
+                let response = app.oneshot(req).await.unwrap();
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                assert_eq!(status, expected, "{}", String::from_utf8_lossy(&bytes));
+                if status == 422 { return Value::Null; }
+                serde_json::from_slice::<Value>(&bytes).unwrap()
+            }
+        };
+        let ids: Vec<_> = book.blocks().map(|b| &b.id).collect();
+        let review = post("review", json!({"ids":ids,"threshold_pct":10}), 200).await;
+        let snapshot = review["snapshot"].as_str().unwrap();
+        let voice = crate::engines::get(&book.settings.engine).unwrap().presets[1].id;
+        let mut body = json!({"snapshot":snapshot,"audition":{
+            "stage":"plan","scenes":request.audition.scenes,"cast":{"A":voice}
+        }});
+        let plan = post("candidates", body.clone(), 200).await;
+        assert_eq!(plan["paid"], false);
+        assert_eq!(plan["missing"], ids.len());
+        assert_eq!(plan["scenes"][0]["items"][1]["voice"], voice);
+        for (scene, expected) in plan["scenes"].as_array().unwrap().iter().zip(&request.audition.scenes) {
+            assert_eq!(scene["chapter_id"], expected.chapter_id);
+            for (item, id) in scene["items"].as_array().unwrap().iter().zip(&expected.block_ids) {
+                assert_eq!(item["block_id"], id.as_str());
+                assert_eq!(item["hit"], false);
+                assert_eq!(item["reason"], "model_unavailable");
+            }
+        }
+        let mut mixed = body.clone();
+        mixed["block_id"] = json!(ids[0]);
+        post("candidates", mixed, 422).await;
+        let single = post("candidates", json!({"snapshot":snapshot,"block_id":ids[1]}), 400).await;
+        assert_eq!(single["error"], "invalid_review");
+        body["audition"]["stage"] = json!("render");
+        body["audition"]["plan_id"] = plan["plan_id"].clone();
+        let refused = post("candidates", body.clone(), 400).await;
+        assert_eq!(refused["error"], "invalid_audition");
+        body["audition"]["plan_id"] = json!("stale");
+        assert_eq!(post("candidates", body.clone(), 409).await["error"], "plan_changed");
+        body["snapshot"] = json!("stale");
+        assert_eq!(post("candidates", body, 409).await["error"], "snapshot_changed");
+        assert_eq!(fs::read(path).unwrap(), before);
+        assert_eq!(fs::read(kept).unwrap(), audio);
+        assert_eq!(fs::read_dir(takes).unwrap().count(), 1);
+        assert!(!p.workspace.join(pid).join("tries").exists());
     }
 
     #[test]
@@ -510,10 +574,10 @@ mod tests {
         request.audition.scenes[0].chapter_id = book.chapters[1].id.clone();
         assert_eq!(selection(&mut book, &request.audition), Err("wrong_chapter"));
         let body = json!({"snapshot":"s","audition":{"stage":"plan","scenes":[],"cast":{}}});
-        assert_eq!(parse(body.clone(), true).err(), Some("manual_only"));
+        assert_eq!(validate(&serde_json::from_value(body.clone()).unwrap(), true), Err("manual_only"));
         let mut mixed = body;
         mixed["block_id"] = json!("single");
-        assert_eq!(parse(mixed, false).err(), Some("invalid_audition"));
+        assert!(serde_json::from_value::<Request>(mixed).is_err());
         assert!(!p.workspace.join(pid).join("tries").exists());
     }
 }

@@ -206,7 +206,21 @@ pub(crate) async fn pronunciation(State(state): State<AppState>, Path(pid): Path
     }).await)?
 }
 
-pub(crate) async fn candidate(State(state): State<AppState>, Path(pid): Path<String>, Json(body): Json<Candidate>) -> Reply {
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum CandidateRequest {
+    Single(Candidate),
+    Ensemble(jobs::ensemble::Request),
+}
+
+pub(crate) async fn candidate(
+    State(state): State<AppState>, Path(pid): Path<String>,
+    headers: axum::http::HeaderMap, Json(body): Json<CandidateRequest>,
+) -> Reply {
+    let body = match body {
+        CandidateRequest::Ensemble(request) => return jobs::ensemble::audition(&state, pid, &headers, request).await,
+        CandidateRequest::Single(candidate) => candidate,
+    };
     let p = paths(&state);
     let project = pid.clone();
     let job = joined(tokio::task::spawn_blocking(move || {
