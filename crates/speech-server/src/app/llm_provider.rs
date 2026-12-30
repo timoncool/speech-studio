@@ -5,7 +5,16 @@
 //! Инвариант: путь своей Gemma неизменен (тот же ServerOpts/ubatch/mmproj). Выбранный, но не настроенный
 //! провайдер (нет ключа, модели) — ошибка с причиной, а не тихий переход на другой.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use acpp_server::asset::Build;
+use dub_core::proc::target::{ChildTarget, Visibility};
+use crate::app::component_sessions::{devices::DeviceLease, JobSnapshot};
+use crate::components::capabilities::{gemma_route, targets::{target_device, target_id, visible_cards}};
+use crate::engines::{hw::{self, LocalDevice, LocalInventory}, models, profiles};
+use serde_json::Value;
+
+#[cfg(test)]
+mod device_tests;
 
 use dub_llm::openrouter::Capability;
 use dub_llm::{ChatClient, LlamaServer, ServerOpts};
@@ -34,6 +43,7 @@ pub enum LlmProvider {
     /// Своя Gemma: сервер держим живым, пока провайдер в скоупе (Drop останавливает процесс).
     Local {
         _server: LlamaServer,
+        _device: Option<DeviceLease>,
         _components: crate::app::component_sessions::JobSnapshot,
         client: ChatClient,
     },
@@ -70,24 +80,213 @@ pub struct LlmOpen<'a> {
     pub models_root: &'a Path,
 }
 
-/// Свой llama-server с Gemma; `with_mmproj` — с проектором для кадров (он обязан быть на диске).
-fn start_gemma(o: &LlmOpen, with_mmproj: bool) -> Result<LlmProvider, String> {
-    use crate::engines::models;
-    let binary = std::env::var_os("SPEECH_STUDIO_LLAMA_BIN")
-        .map(std::path::PathBuf::from).unwrap_or_else(|| o.llama_bin.to_owned());
-    if !binary.is_file() {
-        return Err(t!("llm-llama-server-missing", path = binary.display().to_string()));
+const CUDA_MIN_GLIBC: (u32, u32) = (2, 38);
+
+enum Placement {
+    Cpu,
+    Cuda { uuid: String, build: Build },
+    Vulkan(u32),
+}
+
+impl Placement {
+    fn resolve(inventory: &LocalInventory, target: &str) -> Result<Self, String> {
+        let key = target_device(inventory, target)?;
+        match inventory.resolve(&key).map_err(|_| "device_missing")? {
+            LocalDevice::Cpu => Ok(Self::Cpu),
+            LocalDevice::MetalAndCpu => Err("missing_contract".into()),
+            LocalDevice::Vulkan(card) => Ok(Self::Vulkan(card.physical_index)),
+            LocalDevice::Cuda(card) => {
+                let build = match card.cuda_build.ok_or("backend_unavailable")? {
+                    hw::CudaBuild::Cuda12 => Build::Cuda12,
+                    hw::CudaBuild::Cuda13 => Build::Cuda13,
+                };
+                let mask = hw::cards::child_mask(card.id.as_ref().ok_or("identity_unknown")?)
+                    .map_err(|_| "visibility_changed")?;
+                // ChildMask only exposes the validated selector through Command, never via Display.
+                let mut command = std::process::Command::new("llama-server");
+                mask.apply_to(&mut command).map_err(|_| "visibility_changed")?;
+                let uuid = command.get_envs().find(|(name, _)| *name == "CUDA_VISIBLE_DEVICES")
+                    .and_then(|(_, value)| value?.to_str()).ok_or("identity_unknown")?.to_owned();
+                Ok(Self::Cuda { uuid, build })
+            }
+        }
+    }
+
+    fn address(&self, glibc: Option<(u32, u32)>) -> Result<(Build, ChildTarget<'_>), String> {
+        match self {
+            Self::Cpu => Ok((Build::Cpu, ChildTarget::Cpu)),
+            Self::Vulkan(index) => Ok((Build::Vulkan, ChildTarget::Vulkan { physical_index: *index })),
+            Self::Cuda { uuid, build } => {
+                if !matches!(build, Build::Cuda12 | Build::Cuda13) || glibc.is_some_and(|v| v < CUDA_MIN_GLIBC) {
+                    return Err("backend_unavailable".into());
+                }
+                Ok((*build, ChildTarget::Cuda { uuid }))
+            }
+        }
+    }
+}
+
+fn local_placement(selection: &Value) -> Result<Placement, String> {
+    if selection.get("device_selection").is_some_and(|saved| !saved.is_object()) {
+        return Err("invalid_device_selection".into());
+    }
+    let choice = models::backend(selection, "local_backend");
+    if selection.get("local_backend").is_some_and(|v| !v.as_str().is_some_and(|s| models::is_selection_value("local_backend", s))) {
+        return Err("invalid_backend".into());
+    }
+    let saved = &selection["device_selection"]["local_backend"];
+    let index = selection.get("gpu_index").filter(|v| *v != "auto" && matches!(choice, "gpu" | "auto"));
+    if !saved.is_null() && saved["backend"] != choice {
+        return Err("selection_changed".into());
+    }
+    if choice == "cpu" {
+        if !saved.is_null() { models::check_target(saved, &[])?; }
+        return Ok(Placement::Cpu);
+    }
+    if let Some(index) = index {
+        let index = index.as_u64().or_else(|| index.as_str()?.parse().ok())
+            .filter(|index| *index < 64).ok_or("invalid_gpu_index")?;
+        if saved["indexed"] != true || selection["device_selection"]["index"] != index
+            || !saved["target"].is_string() || saved["target"] != selection["device_selection"]["cuda"]
+        {
+            return Err("identity_unknown".into());
+        }
+    } else if saved["indexed"] == true {
+        return Err("selection_changed".into());
+    }
+    let inventory = hw::refresh_local_inventory();
+    if !saved.is_null() && (choice != "auto" || saved["target"] != target_id("auto", ())) {
+        let target = saved["target"].as_str().ok_or("device_missing")?;
+        let placement = Placement::resolve(&inventory, target)?;
+        return match (&placement, choice) {
+            (Placement::Cuda { .. }, "gpu" | "auto") | (Placement::Vulkan(_), "vulkan") => Ok(placement),
+            _ => Err("backend_unavailable".into()),
+        };
+    }
+    let backend = if choice != "auto" {
+        choice
+    } else {
+        if inventory.host == hw::HostPackage::MetalAndCpu {
+            return Err("missing_contract".into());
+        }
+        let cuda = matches!(&inventory.cuda, hw::Availability::Available(list)
+            if list.complete && list.cards.iter().any(|card| card.ordinal == 0 && card.cuda_build.is_some()));
+        if cuda && crate::setup::glibc_version().is_none_or(|v| v >= CUDA_MIN_GLIBC) {
+            "gpu"
+        } else if cuda || matches!(&inventory.vulkan, hw::Availability::Available(cards)
+            if cards.iter().any(|card| card.visible_index == 0 && !card.nvidia))
+        {
+            "vulkan"
+        } else {
+            return Ok(Placement::Cpu);
+        }
+    };
+    let cards = visible_cards(&inventory);
+    let mut matching = cards.iter().filter(|card| card.backend == backend && card.slot == 0);
+    let card = matching.next().ok_or("device_missing")?;
+    if matching.next().is_some() || !card.supported {
+        return Err("backend_unavailable".into());
+    }
+    Placement::resolve(&inventory, &card.id)
+}
+
+fn external_binary(o: &LlmOpen) -> Option<PathBuf> {
+    std::env::var_os("SPEECH_STUDIO_LLAMA_BIN").or_else(|| std::env::var_os("DUB_STUDIO_LLAMA_BIN"))
+        .map(PathBuf::from).or_else(|| {
+            let setup_path = [Build::Cpu, Build::Cuda12, Build::Cuda13, Build::Vulkan].iter()
+                .any(|build| o.llama_bin == dub_llm::resolve_llama_bin(&crate::setup::llama_dir(o.repo_root, *build)));
+            (!setup_path).then(|| o.llama_bin.to_owned())
+        })
+}
+
+fn start_gemma(o: &LlmOpen, mode: LlmMode) -> Result<LlmProvider, String> {
+    let external = external_binary(o);
+    if let Some(path) = external.as_ref().filter(|path| !path.is_file()) {
+        return Err(t!("llm-llama-server-missing", path = path.display().to_string()));
     }
     let snapshot = match crate::jobs::current_components() {
         Some(snapshot) => snapshot,
         None => crate::model_storage::sessions(o.repo_root).pin().map_err(|e| e.to_string())?,
     };
-    let (weights, projector) = if let Some(model) = models::GEMMA.iter().find(|model| o.mt_model.ends_with(model.weights)) {
+    if !snapshot.belongs_to(o.repo_root, o.models_root) {
+        return Err("selection_changed".into());
+    }
+    let selection = models::try_load_selection(o.models_root).map_err(|e| e.to_string())?;
+    let model = models::GEMMA.iter().find(|model| o.mt_model.ends_with(model.weights));
+    if models::LAUNCH.get().is_some_and(|l| l.library == o.models_root && !l.unchanged()) {
+        return Err("visibility_changed".into());
+    }
+    let mut device = None;
+    let placement = if let Some(model) = model {
+        let route = profiles::route_id(&gemma_route(model, mode.stage(), true));
+        if let Some(plan) = snapshot.audio_assignment(&route).map_err(|e| e.to_string())? {
+            if external.is_none() {
+                return Err("missing_release".into());
+            }
+            if plan.request.unit != model.unit || plan.candidate.abi != model.abi {
+                return Err("incompatible_abi".into());
+            }
+            let (lease, inventory) = snapshot.start_llama_device(&route).map_err(|e| e.to_string())?;
+            device = Some(lease);
+            Placement::resolve(&inventory, &plan.candidate.target_id)?
+        } else {
+            local_placement(&selection)?
+        }
+    } else {
+        local_placement(&selection)?
+    };
+    let plan = GemmaLaunch { snapshot: &snapshot, device: device.as_ref(), model, selection: &selection,
+        placement, external, visibility: Visibility::inherited() };
+    let (server, client) = launch(o, mode, plan, |opts, target| {
+        let server = LlamaServer::start_on(opts, target).map_err(|e| e.code().to_string())?;
+        let client = ChatClient::new(server.base_url()).map_err(|e| t!("llm-chat-client", error = e.localize()))?;
+        Ok((server, client))
+    })?;
+    Ok(LlmProvider::Local { _server: server, _device: device, _components: snapshot, client })
+}
+
+struct GemmaLaunch<'a> {
+    snapshot: &'a JobSnapshot,
+    device: Option<&'a DeviceLease>,
+    model: Option<&'a models::Gemma>,
+    selection: &'a Value,
+    placement: Placement,
+    external: Option<PathBuf>,
+    visibility: Visibility,
+}
+
+fn launch<T>(
+    o: &LlmOpen, mode: LlmMode, plan: GemmaLaunch<'_>,
+    start: impl FnOnce(&ServerOpts, ChildTarget<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let GemmaLaunch { snapshot, device, model, selection, placement, external, visibility } = plan;
+    let (build, target) = placement.address(crate::setup::glibc_version())?;
+    target.validate(&visibility).map_err(|_| "visibility_changed")?;
+    let binary = external.unwrap_or_else(|| dub_llm::resolve_llama_bin(&crate::setup::llama_dir(o.repo_root, build)));
+    if !binary.is_file() {
+        return Err(t!("llm-llama-server-missing", path = binary.display().to_string()));
+    }
+    let with_mmproj = mode == LlmMode::Vision;
+    let (weights, projector) = if let Some(model) = model {
         if with_mmproj && !o.mmproj.ends_with(model.mmproj) {
             return Err("Gemma: incompatible mmproj".into());
         }
-        models::gemma_paths(o.models_root, &serde_json::json!({"mt": model.quant}), Some(&snapshot), with_mmproj)
-            .map_err(|error| format!("Gemma: {error:#}"))?
+        let pinned = if device.is_none() {
+            match snapshot.acquire(model.unit) {
+                Ok(lease) => Some(lease),
+                Err(e) if e.to_string() == "not_selected" => None,
+                Err(e) => return Err(format!("Gemma: {e:#}")),
+            }
+        } else {
+            None
+        };
+        if let Some(lease) = device.map(DeviceLease::component).or(pinned.as_deref()) {
+            let member = |path: &str| lease.lookup(&format!("models/{path}")).map_err(|e| format!("Gemma: {e:#}"));
+            (member(model.weights)?, if with_mmproj { member(model.mmproj)? } else { o.mmproj.to_owned() })
+        } else {
+            models::gemma_paths(o.models_root, &serde_json::json!({"mt": model.quant}), None, with_mmproj)
+                .map_err(|error| format!("Gemma: {error:#}"))?
+        }
     } else {
         if with_mmproj {
             return Err("Gemma: unknown projector ABI".into());
@@ -100,20 +299,22 @@ fn start_gemma(o: &LlmOpen, with_mmproj: bool) -> Result<LlmProvider, String> {
     if with_mmproj && !projector.is_file() {
         return Err(t!("llm-mmproj-missing", path = projector.display().to_string()));
     }
-    let mut opts = ServerOpts::new(&binary, &weights);
-    // the processor's build has no card to put layers on
-    if crate::setup::llama_build() == acpp_server::asset::Build::Cpu {
+    let mut opts = ServerOpts::new(binary, &weights);
+    if target == ChildTarget::Cpu {
         opts.n_gpu_layers = 0;
     }
     let mut opts = opts
-        .with_ubatch(crate::engines::models::sel_num(o.models_root, "llama_ubatch").map(|f| f as u32))
+        .with_ubatch(models::selection_number(selection, "llama_ubatch").map(|f| f as u32))
         .with_log_file(llama_log_path(o.repo_root));
     if with_mmproj {
         opts = opts.with_mmproj(&projector);
     }
-    let server = LlamaServer::start(&opts).map_err(|e| e.localize())?;
-    let client = ChatClient::new(server.base_url()).map_err(|e| t!("llm-chat-client", error = e.localize()))?;
-    Ok(LlmProvider::Local { _server: server, _components: snapshot, client })
+    let running = start(&opts, target)?;
+    if let Some(device) = device {
+        device.confirm(&device.assignment().candidate.target_id, device.component().generation())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(running)
 }
 
 /// Локальный OpenAI-совместимый сервер: адрес, модель стадии, ключ из хранилища секретов — если он сохранён для
@@ -179,7 +380,7 @@ fn open_agent(mode: LlmMode, connected: bool) -> Result<LlmProvider, String> {
 /// mmproj). Err — человекочитаемая причина.
 pub fn open(o: &LlmOpen, mode: LlmMode) -> Result<LlmProvider, String> {
     match crate::engines::models::llm_backend(o.models_root, mode.stage()) {
-        LlmBackend::Local => start_gemma(o, mode == LlmMode::Vision),
+        LlmBackend::Local => start_gemma(o, mode),
         LlmBackend::Server => open_server(o, mode),
         LlmBackend::OpenRouter => open_openrouter(o, mode),
         LlmBackend::Agent => open_agent(mode, crate::app::tools::agent_present()),

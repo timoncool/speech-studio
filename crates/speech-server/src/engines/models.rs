@@ -43,7 +43,7 @@ impl Launch {
     }
 }
 
-fn backend(sel: &Value, key: &str) -> &'static str {
+pub(crate) fn backend(sel: &Value, key: &str) -> &'static str {
     match pick(sel, key).or_else(|| pick(sel, "local_backend")) {
         Some("gpu" | "cuda") => "gpu",
         Some("vulkan") => "vulkan",
@@ -822,7 +822,10 @@ pub fn openrouter_tts_voice(mroot: &Path) -> String {
 /// Прочитать числовой слот выбора (llama_ubatch/higgs_ref_secs) из active.json. Значение может лежать
 /// строкой ("256") или числом — обе формы принимаем. None/пусто -> дефолт у вызывающего.
 pub fn sel_num(mroot: &Path, key: &str) -> Option<f64> {
-    let v = load_selection(mroot);
+    selection_number(&load_selection(mroot), key)
+}
+
+pub(crate) fn selection_number(v: &Value, key: &str) -> Option<f64> {
     match v.get(key) {
         Some(Value::Number(n)) => n.as_f64(),
         Some(Value::String(s)) => s.trim().parse::<f64>().ok(),

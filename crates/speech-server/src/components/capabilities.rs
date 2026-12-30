@@ -254,6 +254,19 @@ pub(crate) fn route(engine: &str, family: &str, model: &str, task: &str, mode: M
     })
 }
 
+pub(crate) fn gemma_route(model: &models::Gemma, task: &str, selected: bool) -> Value {
+    let mut row = route("llama.cpp", "gemma4-12b", model.unit, task, Mode::Offline, selected);
+    // Archive hashes alone do not certify the extracted executable and model ABI.
+    let reason = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "missing_contract"
+    } else {
+        "missing_release"
+    };
+    row["reason"] = reason.into();
+    targets::unverified(&mut row, reason);
+    row
+}
+
 fn response(mut routes: Vec<Value>) -> Value {
     engines::profiles::describe(&mut routes);
     json!({
@@ -345,6 +358,12 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
     };
     let local_asr = !models::openrouter_asr_on(library);
     let mut routes = Vec::new();
+    for task in ["llm", "vision"] {
+        let local = models::llm_backend(library, task) == models::LlmBackend::Local;
+        for model in models::GEMMA {
+            routes.push(gemma_route(model, task, local && selection["mt"] == model.quant));
+        }
+    }
     if let Some(model) = tcpp_asr::model("parakeet-ultra") {
         let mut row = route("transcribe.cpp", model.id, model.id, "asr", Mode::Offline, local_asr && selected == model.id);
         let build = models::tcpp_build(library);

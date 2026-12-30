@@ -10,8 +10,23 @@ use std::time::Instant;
 use uuid::Uuid;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     include!("devices/tests.rs");
+
+    pub(crate) fn llama_studio() -> (tempfile::TempDir, crate::AppState) {
+        studio()
+    }
+
+    pub(crate) fn llama_plan(sessions: &Sessions, target: &str, ram: u64) -> Result<Assignment> {
+        let revision = sessions.request_device(request("llama", target))?;
+        let mut next = candidate(sessions, target);
+        next.requirements.ram = ram;
+        sessions.prepare_device("llama", revision, next, probe)
+    }
+
+    pub(crate) fn llama_lease(snapshot: &JobSnapshot) -> Result<DeviceLease> {
+        snapshot.reserve_device("llama", probe)
+    }
 
     #[tokio::test]
     async fn changed_mode_release_revision_and_late_stage_edit_invalidate_a_profile_plan() {
@@ -165,6 +180,14 @@ impl Resources {
     }
 
     pub(crate) fn read(inventory: &LocalInventory, target: &str, ram: Option<u64>) -> Result<Self> {
+        Self::read_for(inventory, target, ram, false)
+    }
+
+    pub(crate) fn read_llama(inventory: &LocalInventory, target: &str, ram: Option<u64>) -> Result<Self> {
+        Self::read_for(inventory, target, ram, true)
+    }
+
+    fn read_for(inventory: &LocalInventory, target: &str, ram: Option<u64>, addressed_vulkan: bool) -> Result<Self> {
         let device = target_device(inventory, target).map_err(anyhow::Error::msg)?;
         match inventory.resolve(&device).map_err(|_| anyhow::anyhow!("device_missing"))? {
             LocalDevice::Cuda(card) => {
@@ -172,7 +195,7 @@ impl Resources {
                 crate::engines::hw::cards::child_mask(card.id.as_ref().context("identity_unknown")?)
                     .map_err(|_| anyhow::anyhow!("visibility_changed"))?;
             }
-            LocalDevice::Vulkan(card) => ensure!(card.visible_index == 0, "device_selection_unsupported"),
+            LocalDevice::Vulkan(card) if !addressed_vulkan => ensure!(card.visible_index == 0, "device_selection_unsupported"),
             _ => {}
         }
         let group = inventory.memory_group(&device).map_err(|_| anyhow::anyhow!("identity_unknown"))?;
@@ -497,6 +520,18 @@ impl JobSnapshot {
             ensure!(sample.device.as_ref() == Some(expected), "device_changed");
             Ok(sample)
         })
+    }
+
+    pub(crate) fn start_llama_device(&self, route: &str) -> Result<(DeviceLease, Arc<LocalInventory>)> {
+        let mut inventory = None;
+        let lease = self.reserve_device(route, |target| {
+            let current = crate::engines::hw::refresh_local_inventory();
+            let ram = crate::engines::hw::snapshot();
+            let sample = Resources::read_llama(&current, target, ram.total_ram.checked_sub(ram.used_ram))?;
+            inventory = Some(current);
+            Ok(sample)
+        })?;
+        Ok((lease, inventory.context("device_missing")?))
     }
 
     fn reserve_device(&self, route: &str, probe: impl FnOnce(&str) -> Result<Resources>) -> Result<DeviceLease> {

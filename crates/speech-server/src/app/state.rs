@@ -77,9 +77,8 @@ impl AppState {
             Err(e) => tracing::error!("secrets from active.json were not moved to the store: {e:#}"),
         }
         let sortformer_onnx = crate::engines::acpp::diar_onnx(&mroot);
-        // llama-server: env-override, иначе <repo>/tools/llama/llama-server(.exe) (негитуемый каталог,
-        // кладёт установщик/раунд 3). Существование проверяет сама стадия перевода (fail-safe).
-        let llama_bin = dub_llm::resolve_llama_bin(&crate::setup::llama_dir(&repo_root, crate::setup::llama_build()));
+        let llama_bin = std::env::var_os("SPEECH_STUDIO_LLAMA_BIN").map(PathBuf::from)
+            .unwrap_or_else(|| dub_llm::resolve_llama_bin(&setup::llama_dir(&repo_root, setup::llama_build())));
         let bsroformer_cli = std::env::var("SPEECH_STUDIO_BSROFORMER_DIR")
             .map(|d| PathBuf::from(d).join(dub_sep::ENGINE_CLI_FILE))
             .unwrap_or_else(|_| dub_sep::engine_dir(&repo_root).join(dub_sep::ENGINE_CLI_FILE));
