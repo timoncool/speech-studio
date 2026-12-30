@@ -16,8 +16,8 @@ export default function StyleEditor({ target, onClose }: Props) {
 function Dialog({ editor, target, onClose }: Props & { editor: ActingEditor | null }) {
   const { t } = useTranslation();
   const dialog = useRef<HTMLDivElement>(null);
-  const writing = useRef(false);
-  const close = () => { if (!writing.current) onClose(); };
+  const writingRef = useRef(false);
+  const close = () => { if (!writingRef.current) onClose(); };
   useEscapeLayer(close, true, true, dialog);
   useLayoutEffect(() => { dialog.current?.focus(); }, []);
   const [loaded, setLoaded] = useState<{ editor: ActingEditor; catalog: Catalog }>();
@@ -50,22 +50,22 @@ function Dialog({ editor, target, onClose }: Props & { editor: ActingEditor | nu
           <p>{destination === "default" ? t("manner.base") : "mood" in destination ? destination.mood.mood_id : destination.block.block_id}
             {" · "}{block && !block.styleRevision ? t("manner.inherited") : t("manner.direct")} · {binding ?? t("manner.none")}</p>
           {"scene_transitions" in catalog && catalog.scene_transitions === true &&
-            <button type="button" aria-pressed={scenes} onClick={() => { if (!writing.current) setScenes(!scenes); }}>
+            <button type="button" aria-pressed={scenes} onClick={() => { if (!writingRef.current) setScenes(!scenes); }}>
               {t("fk039.title")}
             </button>}
           <div hidden={scenes}>
             <Draft provider={editor.style} catalog={catalog} target={target} binding={binding}
-              onClose={onClose} writing={writing} />
+              onClose={onClose} writingRef={writingRef} />
           </div>
-          {scenes && <SceneTransitions editor={editor} role={role} writing={writing} onClose={onClose} />}
+          {scenes && <SceneTransitions editor={editor} role={role} writingRef={writingRef} onClose={onClose} />}
         </>}
       <button type="button" onClick={close}>{t("common.cancel")}</button>
     </div>
   </div>;
 }
 
-function Draft({ provider, catalog, target, binding, writing, onClose }: Props & {
-  provider: StyleProvider; catalog: Catalog; binding: string | null; writing: { current: boolean };
+function Draft({ provider, catalog, target, binding, writingRef, onClose }: Props & {
+  provider: StyleProvider; catalog: Catalog; binding: string | null; writingRef: { current: boolean };
 }) {
   const { t, i18n } = useTranslation();
   const styles = provider.styles.filter(style => style.purpose === "style" && catalog.styles.some(row =>
@@ -92,8 +92,13 @@ function Draft({ provider, catalog, target, binding, writing, onClose }: Props &
     reset();
     setProposal(next);
   }
+  function patched(next: { name: string; axes: Record<string, number> }): Proposal {
+    return proposal && proposal.change !== "bind" && "copy" in proposal.change
+      ? { ...proposal, change: { copy: next } }
+      : { ...proposal!, change: { edit: next } };
+  }
   async function preview() {
-    if (!proposal || writing.current) return;
+    if (!proposal || writingRef.current) return;
     const token = reset();
     try {
       const reply = await requestStyle(provider, catalog.rev, { preview: proposal }) as Preview;
@@ -107,8 +112,8 @@ function Draft({ provider, catalog, target, binding, writing, onClose }: Props &
   }
   const ready = plan?.plan_id && !plan.scope.constraints.length && confirmed && (!plan.losses.length || losses);
   async function apply() {
-    if (!ready || !plan?.plan_id || writing.current) return;
-    writing.current = true;
+    if (!ready || !plan?.plan_id || writingRef.current) return;
+    writingRef.current = true;
     setBusy(true);
     const token = reset();
     try {
@@ -117,7 +122,7 @@ function Draft({ provider, catalog, target, binding, writing, onClose }: Props &
       } });
       if (token === generation.current) onClose();
     } catch {
-      writing.current = false;
+      writingRef.current = false;
       setBusy(false);
       setFailed(true);
     }
@@ -137,12 +142,12 @@ function Draft({ provider, catalog, target, binding, writing, onClose }: Props &
     {proposal && draft && <>
       <label>{t("manner.name")}<input value={draft.name} onChange={event => {
         const next = { ...draft, name: event.target.value };
-        change({ ...proposal, change: proposal.change !== "bind" && "copy" in proposal.change ? { copy: next } : { edit: next } });
+        change(patched(next));
       }} /></label>
       {Object.entries(draft.axes).map(([axis, value]) => <label key={axis}>{axis}
         <input type="number" step="any" value={value} aria-valuetext={number.format(value)} onChange={event => {
           const next = { ...draft, axes: { ...draft.axes, [axis]: event.target.valueAsNumber } };
-          change({ ...proposal, change: proposal.change !== "bind" && "copy" in proposal.change ? { copy: next } : { edit: next } });
+          change(patched(next));
         }} />
       </label>)}
     </>}

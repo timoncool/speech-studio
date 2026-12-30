@@ -7,11 +7,11 @@ import { actions, availability, sceneRequest, type Action, type Listing, type Mo
 type Props = {
   editor: ActingEditor;
   role: Role;
-  writing: { current: boolean };
+  writingRef: { current: boolean };
   onClose: () => void;
 };
 
-export default function SceneTransitions({ editor, role, writing, onClose }: Props) {
+export default function SceneTransitions({ editor, role, writingRef, onClose }: Props) {
   const { t } = useTranslation();
   const [chapter, setChapter] = useState<string | null>(null);
   const [listing, setListing] = useState<Listing>();
@@ -33,14 +33,14 @@ export default function SceneTransitions({ editor, role, writing, onClose }: Pro
 
   async function publish(command: { apply: { target: Target; plan_id: string; confirmed: true } }
     | { undo: NonNullable<Listing["undo"]> & { confirmed: true } }) {
-    if (writing.current || failed) return;
-    writing.current = true;
+    if (writingRef.current || failed) return;
+    writingRef.current = true;
     setBusy(true);
     try {
       await sceneRequest(editor, command);
       if (live.current) onClose();
     } catch {
-      writing.current = false;
+      writingRef.current = false;
       setBusy(false);
       setFailed(true);
     }
