@@ -1,11 +1,14 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError, type EngineRoute, type VoiceEntry } from "../../lib/api";
-import { listenApi, recognitionGeneration, type ListenEngine, type ListenProject, type ListenTask, type PairScore, type Start, type VadPreview } from "../../lib/listen";
+import { listenApi, recognitionGeneration, type ListenEngine, type ListenProject, type ListenSelection, type ListenTask, type PairScore, type Start, type VadPreview } from "../../lib/listen";
 import { followJob } from "../../lib/followJob";
 import { errorText, libraryVoiceName } from "../../lib/voices";
 import { LANG_CHOICES } from "../speech/langs";
 import Hint from "../Hint";
+import ProfileSlot from "../ProfileSlot";
+import { useEscapeLayer } from "../../lib/escape";
+import { resolveProfile, validValue, type ModelRoute } from "../../lib/modelRoutes";
 import { tasks, unavailable, type useListeningRoutes } from "./engines";
 
 export type RecordingActions = {
@@ -20,18 +23,54 @@ type Props = {
 const field = "block w-full min-w-0 rounded-md bg-surface-2 text-text border border-border px-2 py-1.5 focus:border-accent";
 const button = "rounded-md border border-border px-2 py-1 text-text hover:border-accent disabled:opacity-50";
 
+function profileRow(row: EngineRoute): row is EngineRoute & ModelRoute {
+  return "profile_stage" in row && row.profile_stage === "asr" && "profile_slug" in row
+    && typeof row.profile_slug === "string" && "engine" in row && typeof row.engine === "string"
+    && Array.isArray(row.packages) && row.mode === "offline";
+}
+
+function reasonFor(row: EngineRoute, rows: EngineRoute[]) {
+  if (("schema" in row && row.schema !== 1) || (("profile_stage" in row || "profile_slug" in row) && !profileRow(row))
+    || rows.filter(r => r.route_id === row.route_id).length !== 1) return "unsupported";
+  return unavailable(row);
+}
+
 export default function ListeningProfile({ value, onChange, routes, disabled, project, actions }: Props) {
   const { t } = useTranslation();
   const { engine, lang, profiles } = value;
   const { rows, legacy, invalid, error } = routes;
-  const paired = rows.filter(row => row.task === "paired" && !unavailable(row));
+  const paired = rows.filter(row => row.task === "paired" && !reasonFor(row, rows));
+  const profileRows: ModelRoute[] = rows.filter(profileRow);
+  const stale = tasks.some(task => {
+    const chosen = profiles?.[task];
+    return chosen && !rows.some(r => r.task === task && r.route_id === chosen.route_id && !reasonFor(r, rows));
+  });
   const vad = profiles?.vad?.route_id;
   const timings = new Set(project?.lines.map(line => line.timing ?? (line.approx ? "approx" : "unknown")));
   const choose = (task: ListenTask, id: string) => {
     const row = rows.find(row => row.task === task && row.route_id === id);
+    if (row ? reasonFor(row, rows) : id && (task !== "asr" || !legacy.includes(id as ListenEngine))) return;
     const next = { ...profiles };
-    if (row) next[task] = { route_id: id, targetId: row.requestedTargetId || row.plannedTargetId || undefined };
-    else delete next[task];
+    if (row) {
+      const selected: ListenSelection = {
+        route_id: id, targetId: row.requestedTargetId || row.plannedTargetId || undefined,
+      };
+      if (profileRow(row)) {
+        const profile: ModelRoute = row;
+        const pkg = profile.packages.find(p => p.selected && p.installed);
+        const binding = pkg && resolveProfile(profileRows, profile, pkg, "asr");
+        if (pkg && binding) {
+          for (const scope of ["session", "request"] as const) {
+            const fields = pkg[scope];
+            if (!fields) continue;
+            if (Object.entries(fields).some(([key, value]) => !Object.hasOwn(binding.rules[scope], key)
+              || !validValue(binding.rules[scope][key], value))) return;
+            selected[scope] = { ...fields };
+          }
+        }
+      }
+      next[task] = selected;
+    } else delete next[task];
     onChange({ engine: task === "asr" ? row ? "" : id as ListenEngine : engine, lang,
       profiles: Object.values(next).some(Boolean) ? next : undefined });
   };
@@ -50,13 +89,13 @@ export default function ListeningProfile({ value, onChange, routes, disabled, pr
               : <option value="">{t("listen.engine_default")}</option>}
             {missing && <option disabled value={selected}>{selected}</option>}
             {options.map(row => {
-              const reason = unavailable(row);
+              const reason = reasonFor(row, rows);
               return <option key={row.route_id} value={row.route_id} disabled={!!reason}>
-                {[row.model, row.planned_backend, reason].filter(Boolean).join(" · ")}
+                {[row.model, "engine" in row && row.engine, row.planned_backend, reason].filter(Boolean).join(" · ")}
               </option>;
             })}
           </select>
-          {!options.some(row => !unavailable(row)) && !asr && <span>{t("modelAsr.absent")}</span>}
+          {!options.some(row => !reasonFor(row, rows)) && !asr && <span>{t("modelAsr.absent")}</span>}
         </label>;
       })}
       <label className="min-w-0 space-y-1">{t("speech.lang")} <Hint text={t("hint.listenLang")} />
@@ -66,13 +105,25 @@ export default function ListeningProfile({ value, onChange, routes, disabled, pr
         </select>
       </label>
     </div>
+    {tasks.map(task => {
+      const selected = profiles?.[task];
+      if (!selected) return null;
+      const row = profileRows.find(r => r.task === task && r.route_id === selected.route_id);
+      if (!row) return null;
+      const pkg = row.packages.find(p => p.selected && p.installed);
+      const binding = pkg && !stale ? resolveProfile(profileRows, row, pkg, "asr") : null;
+      return <ProfileSlot key={JSON.stringify([task, row.route_id, row.generation, row.revision])}
+        allowed={!disabled && !invalid && !stale} binding={binding}
+        values={{ ...selected, session: selected.session ?? {}, request: selected.request ?? {} }}
+        onChange={next => onChange({ engine, lang, profiles: { ...profiles, [task]: { ...selected, ...next } } })} />;
+    })}
     {project && !profiles?.asr && legacy.includes(engine) && <p>{t(`listen.engineHint_${engine || "default"}`)}</p>}
     {timings.size > 0 && <p>{t("modelAsr.timing")} {[...timings].map(kind => t(`modelAsr.${kind}`)).join(" · ")}</p>}
     {project?.settings.speakers === 1 && profiles?.diar && <p role="alert" className="text-warn">{t("modelAsr.single")}</p>}
-    {(error || invalid) && <p role="alert" className="text-warn break-words">{error || t("modelAsr.missing")}{" "}
+    {(error || invalid || stale) && <p role="alert" className="text-warn break-words">{error || t("modelAsr.missing")}{" "}
       <button className={button} onClick={routes.refresh}>{t("url.retry")}</button></p>}
-    {actions && project && !invalid && (vad || paired.length > 0) &&
-      <RecordingTools key={JSON.stringify([actions.pid, actions.rev, project.source, project.created, recognitionGeneration(project), value, paired.map(r => r.route_id)])}
+    {actions && project && !invalid && !stale && (vad || paired.length > 0) &&
+      <RecordingTools key={JSON.stringify([actions.pid, actions.rev, project.source, project.created, recognitionGeneration(project), value, project.speakers, paired, profileRows])}
         actions={actions} project={project} vad={vad} paired={paired} />}
   </fieldset>;
 }
@@ -95,6 +146,33 @@ function RecordingTools({ actions, project, vad, paired }: {
   const pending = useRef(false);
   const mounted = useRef(false);
   const playing = useRef(false);
+  const cancelled = useRef(false);
+  const activeJob = useRef<string | null>(null);
+  const previewButton = useRef<HTMLButtonElement>(null);
+  const pairButton = useRef<HTMLButtonElement>(null);
+  const restore = useRef<HTMLButtonElement | null>(null);
+  const stopPlayback = () => {
+    if (playing.current) actions.pause();
+    playing.current = false;
+  };
+  const cancel = async () => {
+    cancelled.current = true;
+    stopPlayback();
+    setPreview(undefined);
+    setScore(undefined);
+    setError(undefined);
+    if (!pending.current) restore.current?.focus();
+    if (!activeJob.current) return;
+    try {
+      await api.cancelJob(activeJob.current);
+    } catch (reason) {
+      if (mounted.current) setError(errorText(reason));
+    }
+  };
+  useEscapeLayer(() => void cancel(), busy || !!preview, false);
+  useLayoutEffect(() => {
+    if (!busy && cancelled.current) restore.current?.focus();
+  }, [busy]);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; if (playing.current) pause(); };
@@ -108,9 +186,12 @@ function RecordingTools({ actions, project, vad, paired }: {
     }).catch(reason => { if (active) setError(errorText(reason)); });
     return () => { active = false; };
   }, [canMatch]);
-  const current = () => mounted.current && actions.current();
+  const current = () => mounted.current && actions.current() && !cancelled.current;
   const run = async (operation: "vad_preview" | "transcribe_ranges" | "paired") => {
-    if (pending.current || rev === undefined || !current()) return;
+    if (pending.current || rev === undefined || !mounted.current || !actions.current()) return;
+    cancelled.current = false;
+    restore.current = operation === "paired" ? pairButton.current : previewButton.current;
+    stopPlayback();
     pending.current = true;
     setBusy(true);
     setError(undefined);
@@ -121,6 +202,8 @@ function RecordingTools({ actions, project, vad, paired }: {
       if (!current()) return;
       const base = { rev, recognition_generation: generation };
       if (operation === "paired") {
+        if (!paired.some(r => r.route_id === route) || !Object.hasOwn(project.speakers, speaker)
+          || !voices?.some(v => v.name === voice)) throw new ApiError("invalid_response", operation);
         const result = await listenApi.speakersMatch(pid, { ...base, speaker, reference_voice: voice, route_id: route });
         if (result.route_id !== route || result.speaker !== speaker || result.reference_voice !== voice || !Number.isFinite(result.score)
           || !Number.isFinite(result.threshold) || !result.calibration) throw new ApiError("invalid_response", operation);
@@ -133,7 +216,13 @@ function RecordingTools({ actions, project, vad, paired }: {
       const { job_id } = await listenApi.transcribe(pid, operation === "vad_preview" ? { ...request, operation } : {
         ...request, operation, source_version: preview!.source_version, rate: preview!.rate, frames: preview!.frames, segments: preview!.segments,
       });
+      if (cancelled.current) {
+        activeJob.current = job_id;
+        await cancel();
+        return;
+      }
       if (!current()) return;
+      activeJob.current = job_id;
       if (operation === "transcribe_ranges") track(job_id);
       const result = await followJob(job_id, "analyze", { pid, isCurrent: current });
       if (!current()) return;
@@ -157,34 +246,57 @@ function RecordingTools({ actions, project, vad, paired }: {
         if (reason instanceof ApiError && reason.code === "project_changed") actions.reload();
       }
     } finally {
+      activeJob.current = null;
       pending.current = false;
       if (mounted.current) setBusy(false);
     }
   };
   const format = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 3 });
   const ready = rev !== undefined && actions.current();
+  const valid = preview?.segments.every(({ start_sample: start, end_sample: end }, i, all) =>
+    Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= (i ? all[i - 1].end_sample : 0)
+      && end > start && end <= preview.frames);
   return <>
     {!ready && <p>{t("speech.changedElsewhere")}</p>}
     <fieldset className="space-y-2 min-w-0" disabled={busy || !ready}>
-      {vad && <button className={button} onClick={() => void run("vad_preview")}>{t("modelAsr.preview")}</button>}
+      {vad && <button ref={previewButton} className={button} onClick={() => void run("vad_preview")}>{t("modelAsr.preview")}</button>}
       {preview && (preview.segments.length ? <>
         <div className="flex flex-wrap gap-1 max-h-32 overflow-auto">
-          {preview.segments.map(segment => {
+          {preview.segments.map((segment, index) => {
             const start = segment.start_sample / preview.rate;
             const end = segment.end_sample / preview.rate;
-            return <button className={button} key={segment.start_sample} onClick={() => {
-              playing.current = true;
-              void actions.play(start, end).catch(reason => { if (current()) setError(errorText(reason)); });
-            }}>{t("listen.play")} {format.format(start)} – {format.format(end)}</button>;
+            return <div className="flex min-w-0 flex-wrap items-center gap-1" key={index}>
+              {(["start_sample", "end_sample"] as const).map(bound => {
+                const label = bound === "start_sample" ? t("voices.trimStart", { s: format.format(start) })
+                  : t("voices.trimEnd", { s: format.format(end) });
+                return <label key={bound} className="min-w-0 flex-1">{label}
+                  <input type="number" className={field} min={0} max={preview.frames} step={1}
+                    value={Number.isFinite(segment[bound]) ? segment[bound] : ""} aria-invalid={!valid}
+                    onChange={e => {
+                      stopPlayback();
+                      const sample = e.currentTarget.valueAsNumber;
+                      setPreview({ ...preview, segments: preview.segments.map((s, i) =>
+                        i === index ? { ...s, [bound]: sample } : s) });
+                    }} />
+                </label>;
+              })}
+              <button className={button} disabled={!valid} onClick={() => {
+                stopPlayback();
+                playing.current = true;
+                void actions.play(start, end).catch(reason => { if (current()) setError(errorText(reason)); });
+              }}>{t("listen.play")} {format.format(start)} – {format.format(end)}</button>
+            </div>;
           })}
         </div>
         {["fal", "openrouter"].includes(project.settings.engine)
           ? <p>{t("modelAsr.local")}</p>
-          : <button className={button} onClick={() => void run("transcribe_ranges")}>{t("modelAsr.apply")}</button>}
+          : <button disabled={!valid} className={button} onClick={() => void run("transcribe_ranges")}>{t("modelAsr.apply")}</button>}
       </> : <p>{t("modelAsr.empty")}</p>)}
       {canMatch && <>
         <select className={field} aria-label={t("modelAsr.pair")} value={route} onChange={e => { setRoute(e.target.value); setScore(undefined); }}>
-          {paired.map(row => <option key={row.route_id} value={row.route_id}>{row.model}</option>)}
+          {paired.map(row => <option key={row.route_id} value={row.route_id}>
+            {[row.model, "engine" in row && row.engine, row.planned_backend].filter(Boolean).join(" · ")}
+          </option>)}
         </select>
         <select className={field} aria-label={t("listen.speakerName")} value={speaker} onChange={e => { setSpeaker(e.target.value); setScore(undefined); }}>
           <option value="">{t("listen.speakerName")}</option>
@@ -195,10 +307,11 @@ function RecordingTools({ actions, project, vad, paired }: {
           {voices?.map(v => <option key={v.name} value={v.name}>{libraryVoiceName(v.name)}</option>)}
         </select>
         {voices?.length === 0 && <p>{t("modelAsr.absent")}</p>}
-        <button className={button} disabled={!speaker || !voice} onClick={() => void run("paired")}>{t("modelAsr.pair")}</button>
+        <button ref={pairButton} className={button} disabled={!speaker || !voice} onClick={() => void run("paired")}>{t("modelAsr.pair")}</button>
         {score && <p role="status">{t("modelAsr.score", { score: format.format(score.score), threshold: format.format(score.threshold) })} · {score.calibration}</p>}
       </>}
     </fieldset>
+    {(busy || preview) && <button className={button} onClick={() => void cancel()}>{t("jobs.cancel")}</button>}
     {error && <p role="alert" className="text-warn break-words">{error}</p>}
   </>;
 }

@@ -3,6 +3,10 @@ use crate::engines::{acpp, models::{self, AsrChoice}, profiles::{self, ProfileSe
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use crate::engines::{profiles::slots::{self, Interval, Score}, tcpp_asr};
+
+#[cfg(test)]
+mod slot_tests;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,13 +34,18 @@ impl Profiles {
 
 fn checked(selection: &ProfileSelection, task: &str) -> Result<&'static Value, String> {
     let row = selection.checked(None).map_err(|reason| format!("{task}: unsupported ({reason})"))?;
-    if row["task"] != task || row["mode"] != json!(acpp_server::Mode::Offline) {
+    if row["task"] != task || row["mode"] != json!(acpp_server::Mode::Offline)
+        || (!matches!(task, "asr" | "diar") && slots::listening(row).is_none())
+    {
         return Err(format!("{task}: unsupported"));
     }
     Ok(row)
 }
 
 fn package<'a>(caps: &'a Value, profile: &ProfileSelection) -> Result<&'a Value, String> {
+    if caps.get("schema").is_some_and(|schema| schema != 1) {
+        return Err("unknown_schema".into());
+    }
     let routes = caps["routes"].as_array().ok_or("routes_missing")?;
     let row = routes.iter().find(|r| r["route_id"] == profile.route_id).ok_or("route_missing")?;
     let mut packages = row["packages"].as_array().ok_or("packages_absent")?.iter()
@@ -47,6 +56,141 @@ fn package<'a>(caps: &'a Value, profile: &ProfileSelection) -> Result<&'a Value,
     }
     profiles::resolve(routes, profile, None)?;
     Ok(selected)
+}
+
+fn member(row: &Value) -> Result<(&'static str, String), String> {
+    if let Some((_, slots::Unit::Model { id, files, .. })) = slots::listening(row) {
+        let (_, path) = files.first().ok_or("invalid_layout")?;
+        return Ok((id, format!("models/{path}")));
+    }
+    match row["model"].as_str().ok_or("model_missing")? {
+        acpp::DIAR => Ok(("sortformer", format!("models/{}/{}", dub_asr::DIAR_MODEL_DIR, dub_asr::DIAR_MODEL_FILE))),
+        acpp::CRISPERWHISPER => Ok(("crisperwhisper-turbo", format!("models/{}/model.safetensors", acpp::CRISPERWHISPER_DIR))),
+        id => tcpp_asr::recognition_member(id),
+    }
+}
+
+pub(super) fn slotted(profile: &ProfileSelection, task: &str) -> Result<bool, String> {
+    Ok(slots::listening(checked(profile, task)?).is_some())
+}
+
+fn probe(p: &ListenPaths, profile: &mut ProfileSelection, task: &str,
+    snapshot: &crate::app::component_sessions::JobSnapshot) -> Result<Vec<Value>, String> {
+    crate::jobs::check_cancelled()?;
+    let row = checked(profile, task)?;
+    let (_, unit) = slots::listening(row).ok_or("unsupported_stage")?;
+    // recognition() probes the audio.cpp catalogue only, never a namesake on another engine.
+    if row["engine"] != "audio.cpp" { return Err("probe_required".into()); }
+    if unit == slots::Unit::Unpackaged { return Err("packages_absent".into()); }
+    let (id, member) = member(row)?;
+    if matches!(unit, slots::Unit::Builtin(expected) if expected != id) {
+        return Err("unsupported_unit".into());
+    }
+    let sessions = crate::model_storage::sessions(&p.repo_root);
+    let current = sessions.pin().map_err(|e| e.to_string())?;
+    let lease = snapshot.acquire(id).map_err(|e| e.to_string())?;
+    let path = lease.lookup(&member).map_err(|e| e.to_string())?;
+    let root = path.ancestors().nth(Path::new(&member).components().count() - 1).ok_or("invalid_layout")?;
+    let caps = crate::components::capabilities::recognition(&p.repo_root, &p.models_root,
+        row["model"].as_str().ok_or("model_missing")?, root)?;
+    let routes = caps["routes"].as_array().ok_or("routes_missing")?;
+    let actual = routes.iter().find(|r| r["route_id"] == profile.route_id).ok_or("route_missing")?;
+    if task == "paired" && profile.target_id.is_none() {
+        profile.target_id = actual["requestedTargetId"].as_str()
+            .or_else(|| actual["plannedTargetId"].as_str()).map(str::to_owned);
+    }
+    let pkg = package(&caps, profile)?;
+    if pkg["unitId"] != id || pkg["generation"] != lease.generation()
+        || current.acquire(id).map_err(|e| e.to_string())?.generation() != lease.generation()
+    {
+        return Err("generation_changed".into());
+    }
+    if matches!(unit, slots::Unit::Model { variant, .. } if pkg["variant"] != variant) {
+        return Err("unsupported_variant".into());
+    }
+    if actual["generation"] != pkg["generation"] || actual["release_id"] != pkg["release_id"]
+        || pkg["route_id"] != profile.route_id || pkg["targetId"] != actual["plannedTargetId"]
+        || pkg["revision"] != actual["revision"] || pkg["abi"] != actual["abi"] || pkg["protocol"] != actual["protocol"]
+    {
+        return Err("generation_changed".into());
+    }
+    Ok(routes.clone())
+}
+
+fn execute<T: slots::Task>(
+    p: &ListenPaths, selection: &ProfileSelection, input: T::Input,
+    run: impl FnOnce(slots::Bound<'static, T>, &[Value], T::Input) -> Result<T::Output, String>,
+) -> Result<T::Output, String> {
+    let task = T::NAME;
+    let (slug, _) = slots::listening(checked(selection, task)?).ok_or("unsupported_stage")?;
+    let components = match crate::jobs::current_components() {
+        Some(job) => job,
+        None if task == "paired" => crate::model_storage::sessions(&p.repo_root).pin().map_err(|e| e.to_string())?,
+        None => return Err("missing job snapshot".into()),
+    };
+    let mut selection = selection.clone();
+    let routes = probe(p, &mut selection, task, &components)?;
+    let bound = slots::resolve::<T>(slug, &routes, &selection, None)?.ok_or("unsupported_stage")?;
+    let snapshot = bound.snapshot().clone();
+    let fresh = probe(p, &mut selection, task, &components)?;
+    let result = run(bound, &fresh, input)?;
+    let after = probe(p, &mut selection, task, &components)?;
+    slots::resolve::<T>(slug, &after, &selection, Some(&snapshot))?.ok_or("unsupported_stage")?;
+    crate::jobs::check_cancelled()?;
+    Ok(result)
+}
+
+fn process<T: slots::Task>(p: &ListenPaths, selection: &ProfileSelection, input: T::Input)
+    -> Result<T::Output, String>
+{
+    execute::<T>(p, selection, input, |bound, rows, input| {
+        Ok(bound.run(rows, input, &crate::jobs::cancelled)?)
+    })
+}
+
+pub(super) fn recognise(p: &ListenPaths, selection: &ProfileSelection, wav: &Path, language: &str, prompt: Option<String>)
+    -> Result<slots::Transcript, String>
+{
+    let input = slots::Recognition { wav: wav.into(), language: language.into(), prompt };
+    execute::<slots::Asr>(p, selection, input, tcpp_asr::recognise)
+}
+
+pub(super) fn turns(p: &ListenPaths, selection: &ProfileSelection, wav: &Path, speakers: u8)
+    -> Result<Vec<dub_asr::Turn>, String>
+{
+    let turns = process::<slots::Diar>(p, selection, (wav.into(), speakers))?;
+    if turns.iter().any(|t| !(t.start >= 0.0 && t.start < t.end && t.end.is_finite())) {
+        return Err("invalid_interval".into());
+    }
+    Ok(turns)
+}
+
+pub(super) fn align(p: &ListenPaths, settings: &super::project::Settings, wav: &Path, lines: &mut [super::project::Line])
+    -> Result<(), String>
+{
+    let Some(selection) = settings.profiles.as_ref().and_then(|s| s.align.as_ref()) else { return Ok(()) };
+    let text = lines.iter().map(|l| l.text.clone()).collect();
+    let aligned = process::<slots::Align>(p, selection, (wav.into(), settings.lang.clone(), text))?;
+    let duration = crate::audio::media::duration(wav)?;
+    if aligned.len() != lines.len() { return Err("invalid_alignment".into()); }
+    for (line, words) in lines.iter_mut().zip(aligned) {
+        if words.is_empty() || words.iter().any(|w| w.word.trim().is_empty()
+            || !(0.0 <= w.start && w.start < w.end && w.end <= duration))
+            || words.windows(2).any(|w| w[0].end > w[1].start)
+            || !words.iter().flat_map(|w| w.word.chars()).filter(|c| !c.is_whitespace())
+                .eq(line.text.chars().filter(|c| !c.is_whitespace()))
+        {
+            return Err("invalid_alignment".into());
+        }
+        line.start = words[0].start;
+        line.end = words[words.len()-1].end;
+        line.words = words.into_iter().map(|w| super::project::Word {
+            text: w.word, start: w.start, end: w.end, cut: false,
+        }).collect();
+        line.approx = false;
+        line.timing = Some(Timing::Word);
+    }
+    Ok(())
 }
 
 fn bind(p: &ListenPaths, profile: &ProfileSelection, task: &str, unit: &str, member: &str) -> Result<PathBuf, String> {
@@ -110,16 +254,11 @@ pub(super) fn verify(workspace: &Path, pid: &str, rev: u64, generation: u64, sou
     crate::jobs::check_cancelled()
 }
 
-pub(super) fn verify_packages(p: &ListenPaths, project: &ListenProject) -> Result<(), String> {
+pub(super) fn verify_packages(p: &ListenPaths, project: &ListenProject, extra: Option<&ProfileSelection>) -> Result<(), String> {
     let Some(selections) = &project.settings.profiles else { return Ok(()) };
-    for selection in [&selections.asr, &selections.diar].into_iter().flatten() {
+    for selection in [selections.asr.as_ref(), selections.align.as_ref(), extra].into_iter().flatten() {
         let row = selection.checked(None)?;
-        let model = row["model"].as_str().ok_or("model_missing")?;
-        let unit = match model {
-            acpp::DIAR => "sortformer",
-            acpp::CRISPERWHISPER => "crisperwhisper-turbo",
-            id => dub_tcpp::model(id).ok_or("unsupported_model")?.component,
-        };
+        let (unit, _) = member(row)?;
         let snapshot = crate::jobs::current_components().ok_or("missing job snapshot")?;
         let pinned = snapshot.acquire(unit).map_err(|e| e.to_string())?;
         let current = crate::model_storage::sessions(&p.repo_root).pin().map_err(|e| e.to_string())?;
@@ -129,13 +268,6 @@ pub(super) fn verify_packages(p: &ListenPaths, project: &ListenProject) -> Resul
         }
     }
     Ok(())
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Interval {
-    start_sample: usize,
-    end_sample: usize,
 }
 
 #[derive(Deserialize)]
@@ -156,15 +288,12 @@ pub(super) struct Pair {
     recognition_generation: u64,
 }
 
-struct Score {
-    score: f64,
-    threshold: f64,
-    calibration: String,
-}
-
 #[derive(Clone, Default)]
 pub(super) struct Handlers {
+    profile: Option<ProfileSelection>,
+    #[cfg(test)]
     vad: Option<fn(&[f32], u32) -> Result<Vec<Interval>, String>>,
+    #[cfg(test)]
     pair: Option<fn(&ListenProject, &Path, &str, &Path) -> Result<Score, String>>,
     #[cfg(test)]
     pub(super) compare_all: Option<fn(&ListenProject) -> Result<Value, String>>,
@@ -184,8 +313,8 @@ pub(super) fn handlers(task: &str, route: &str) -> Result<Handlers, String> {
     }
     let profile = ProfileSelection { route_id: route.into(), request: Default::default(),
         session: Default::default(), resource: None, target_id: None };
-    checked(&profile, task)?;
-    Err(format!("{task}: unsupported"))
+    if !slotted(&profile, task)? { return Err(format!("{task}: unsupported_stage")); }
+    Ok(Handlers { profile: Some(profile), ..Default::default() })
 }
 
 fn confirmed(p: &ListenPaths, pid: &str, rev: u64, generation: u64) -> Result<(ListenProject, Source), String> {
@@ -206,9 +335,34 @@ impl Pair {
         {
             return Err("Invalid speaker or reference_voice".into());
         }
-        let compare = handlers("paired", &self.route_id)?.pair.ok_or("paired: unsupported")?;
+        let backend = handlers("paired", &self.route_id)?;
+        let reference = || -> Result<String, String> {
+            let generation = crate::voices::VoiceGeneration::read(voices, &self.reference_voice)?
+                .ok_or("Unknown reference_voice")?;
+            if !matches!(generation.card().consent.as_str(), "own" | "permitted" | "public") {
+                return Err("consent_required".into());
+            }
+            Ok(generation.signature())
+        };
+        let signature = backend.profile.as_ref().map(|_| reference()).transpose()?;
         let voice = crate::voices::lookup_audio(voices, &self.reference_voice)?.ok_or("Unknown reference_voice")?;
-        let score = compare(&project, &source.path, &self.speaker, &voice)?;
+        let score: Score = if let Some(selection) = backend.profile {
+            let input = super::speakers::comparison(&p.workspace, pid, &self.speaker, &self.reference_voice, &voice)?;
+            verify(&p.workspace, pid, self.rev, self.recognition_generation, &source)?;
+            process::<slots::Paired>(p, &selection, input)?
+        } else {
+            #[cfg(test)]
+            { backend.pair.ok_or("paired: unsupported")?(&project, &source.path, &self.speaker, &voice)? }
+            #[cfg(not(test))]
+            return Err("paired: unsupported".into());
+        };
+        drop(voice);
+        if let Some(before) = signature {
+            if reference()? != before { return Err("generation_changed".into()); }
+        }
+        if !score.score.is_finite() || !score.threshold.is_finite() || score.calibration.trim().is_empty() {
+            return Err("invalid_score".into());
+        }
         verify(&p.workspace, pid, self.rev, self.recognition_generation, &source)?;
         Ok(json!({"speaker":self.speaker, "reference_voice":self.reference_voice, "route_id":self.route_id,
             "score":score.score,"threshold":score.threshold,"calibration":score.calibration}))
@@ -236,6 +390,15 @@ pub(super) struct Prepared {
     generation: u64,
 }
 
+fn preview_version(source: &Source, pid: &str, rev: u64, generation: u64, profile: &ProfileSelection,
+    snapshot: &crate::app::component_sessions::JobSnapshot) -> Result<String, String>
+{
+    let (unit, _) = member(checked(profile, "vad")?)?;
+    let lease = snapshot.acquire(unit).map_err(|e| e.to_string())?;
+    let identity = json!([profile, unit, lease.generation()]);
+    source.version(pid, rev, generation, &identity.to_string())
+}
+
 impl Operation {
     pub(super) fn prepare(self, p: &ListenPaths, pid: &str) -> Result<Prepared, String> {
         let (rev, generation, route) = match &self {
@@ -243,7 +406,19 @@ impl Operation {
             | Self::TranscribeRanges { rev, recognition_generation, route_id, .. } => (*rev, *recognition_generation, route_id),
         };
         let (project, source) = confirmed(p, pid, rev, generation)?;
-        let version = source.version(pid, rev, generation, route)?;
+        let mut backend = handlers("vad", route)?;
+        let saved = project.settings.profiles.as_ref().and_then(|s| s.vad.as_ref());
+        if saved.is_some_and(|profile| &profile.route_id != route) {
+            return Err("route_changed".into());
+        }
+        let version = if backend.profile.is_some() {
+            let selection = saved.ok_or("route_missing")?;
+            backend.profile = Some(selection.clone());
+            let snapshot = crate::model_storage::sessions(&p.repo_root).pin().map_err(|e| e.to_string())?;
+            preview_version(&source, pid, rev, generation, selection, &snapshot)?
+        } else {
+            source.version(pid, rev, generation, route)?
+        };
         if let Self::TranscribeRanges { source_version, frames, rate, segments, .. } = &self {
             if source_version != &version {
                 return Err(format!("{}: stale source", crate::app::PROJECT_CHANGED));
@@ -253,8 +428,8 @@ impl Operation {
             }
             validate(segments, *frames)?;
         }
-        let backend = handlers("vad", route)?;
-        if backend.vad.is_none() {
+        #[cfg(test)]
+        if backend.profile.is_none() && backend.vad.is_none() {
             return Err("vad: unsupported".into());
         }
         Ok(Prepared { operation: self, project, source, backend, version, rev, generation })
@@ -265,11 +440,30 @@ impl Prepared {
     pub(super) fn run(mut self, p: &ListenPaths, pid: &str) -> Result<Value, String> {
         let verify_source = || verify(&p.workspace, pid, self.rev, self.generation, &self.source);
         verify_source()?;
+        if let Some(profile) = &self.backend.profile {
+            let snapshot = crate::jobs::current_components().ok_or("missing job snapshot")?;
+            if preview_version(&self.source, pid, self.rev, self.generation, profile, &snapshot)? != self.version {
+                return Err("generation_changed".into());
+            }
+            if matches!(&self.operation, Operation::TranscribeRanges { .. }) {
+                let mut selection = profile.clone();
+                let routes = probe(p, &mut selection, "vad", &snapshot)?;
+                let (slug, _) = slots::listening(checked(&selection, "vad")?).ok_or("unsupported_stage")?;
+                slots::resolve::<slots::Vad>(slug, &routes, &selection, None)?.ok_or("unsupported_stage")?;
+            }
+        }
         let (samples, rate) = crate::audio::wavio::read_mono_f32(&self.source.path)?;
         let frames = samples.len();
         match self.operation {
             Operation::VadPreview { route_id, .. } => {
-                let segments = self.backend.vad.ok_or("vad: unsupported")?(&samples, rate)?;
+                let segments = if let Some(profile) = self.backend.profile {
+                    process::<slots::Vad>(p, &profile, (samples, rate))?
+                } else {
+                    #[cfg(test)]
+                    { self.backend.vad.ok_or("vad: unsupported")?(&samples, rate)? }
+                    #[cfg(not(test))]
+                    return Err("vad: unsupported".into());
+                };
                 validate(&segments, frames)?;
                 verify_source()?;
                 Ok(json!({"project_id":pid,"rev":self.rev,"recognition_generation":self.generation,
@@ -287,6 +481,12 @@ impl Prepared {
                     let length = piece.len() as f64 / rate as f64;
                     let heard = self.backend.recognise(p, &self.project, piece, rate)?;
                     for mut line in heard {
+                        if !self.project.speakers.contains_key(&line.speaker) {
+                            if line.speaker != "0" || !self.project.speakers.is_empty() {
+                                return Err("unknown_speaker".into());
+                            }
+                            self.project.speakers.insert("0".into(), t!("listen-speaker-n", n = 1i64));
+                        }
                         let shift = |a: &mut f64, b: &mut f64| -> Result<(), String> {
                             if !(0.0 <= *a && *a <= *b && *b <= length + 1.0 / 16000.0) {
                                 return Err("ASR outside selected interval".into());
@@ -295,7 +495,9 @@ impl Prepared {
                             *b = (*b).min(length) + offset;
                             Ok(())
                         };
-                        shift(&mut line.start, &mut line.end)?;
+                        if line.timing != Some(Timing::None) || line.start != 0.0 || line.end != 0.0 {
+                            shift(&mut line.start, &mut line.end)?;
+                        }
                         for word in &mut line.words {
                             shift(&mut word.start, &mut word.end)?;
                         }
@@ -309,7 +511,7 @@ impl Prepared {
                     .and_then(|x| x.asr.as_ref()).map(|x| x.route_id.clone()).unwrap_or_else(|| self.project.settings.engine.clone()),
                     at: crate::platform::time::unix_seconds(), lang: self.project.settings.lang.clone(),
                     profiles: self.project.settings.profiles.clone(), ..Default::default() });
-                verify_packages(p, &self.project)?;
+                verify_packages(p, &self.project, self.backend.profile.as_ref())?;
                 verify_source()?;
                 storage::commit_recognition(&p.workspace, pid, self.rev, self.project)?;
                 Ok(json!({"pid":pid,"lines":n,"recognition_generation":self.generation+1}))
@@ -339,7 +541,7 @@ mod tests {
 
     const PID: &str = "recording1";
 
-    fn fixture() -> (tempfile::TempDir, crate::AppState, Router, PathBuf) {
+    pub(super) fn fixture() -> (tempfile::TempDir, crate::AppState, Router, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let state = crate::AppState::new(root.path());
         let mut project = ListenProject::new("Test", "source.wav", "local");
@@ -360,7 +562,7 @@ mod tests {
         (root, state, router, path)
     }
 
-    async fn rpc(router: &Router, name: &str, mut args: Value, error: bool) -> Value {
+    pub(super) async fn rpc(router: &Router, name: &str, mut args: Value, error: bool) -> Value {
         args["pid"] = PID.into();
         let message = json!({"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":name,"arguments":args}});
         let request = Request::post("/mcp").header("host","127.0.0.1").header("content-type","application/json")
@@ -376,7 +578,7 @@ mod tests {
         reply["result"]["structuredContent"].clone()
     }
 
-    async fn done(state: &crate::AppState, answer: Value) -> Value {
+    pub(super) async fn done(state: &crate::AppState, answer: Value) -> Value {
         let job = state.jobs.wait(answer["job_id"].as_str().expect("job id"), 10).await.unwrap();
         assert_eq!(job["status"], "done", "{job}");
         job["result"].clone()

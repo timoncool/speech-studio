@@ -9,6 +9,18 @@ pub(crate) struct SpeakersAudio {
     pub samples: Vec<(String, Vec<f32>)>,
 }
 
+pub(super) fn comparison(
+    workspace: &Path, pid: &str, speaker: &str, reference_voice: &str, reference: &Path,
+) -> Result<crate::engines::profiles::slots::Comparison, String> {
+    let audio = speakers_audio(workspace, pid, 2.0, 30.0)?;
+    let (_, samples) = audio.samples.into_iter().find(|(id, _)| id == speaker)
+        .ok_or("speaker_audio_missing")?;
+    Ok(crate::engines::profiles::slots::Comparison {
+        speaker: speaker.into(), reference_voice: reference_voice.into(), samples,
+        reference: reference.to_owned(),
+    })
+}
+
 /// Whole lines are appended until `max_secs` is reached; the last line is not cut. Hidden lines are excluded.
 pub(crate) fn speakers_audio(workspace: &Path, pid: &str, min_secs: f64, max_secs: f64) -> Result<SpeakersAudio, String> {
     let project = crate::listening::load(workspace, pid)?;

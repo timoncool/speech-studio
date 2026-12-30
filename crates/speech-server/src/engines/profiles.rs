@@ -285,6 +285,15 @@ impl ProfileSelection {
                     routes.insert(route_id(&row), row);
                 }
             }
+            for route in slots::listening_routes() {
+                for backend in [Backend::Cpu, Backend::Cuda, Backend::Metal, Backend::Vulkan] {
+                    let mut row = capabilities::route(route.engine, route.family, route.model, route.task,
+                        acpp_server::Mode::Offline, false);
+                    row["planned_backend"] = super::acpp::backend_key(backend).into();
+                    row["profile_params"] = parameter_rules(&row, |_, _| true);
+                    routes.insert(route_id(&row), row);
+                }
+            }
             routes
         });
         let row = ROUTES.get(&self.route_id).ok_or("route_missing")?;

@@ -12,7 +12,7 @@ export type Target = {
 };
 export type Package = Partial<ProfileSelection> & {
   unitId: string; release_id: string; variant: string; generation: string; installed: boolean; selected: boolean;
-  busy: boolean; targetId?: string | null; revision?: string | null; downloadBytes: number;
+  busy: boolean; targetId?: string | null; revision?: string | null; downloadBytes: number; restartRequired?: boolean;
   files: { fileId: string; bytes: number; missing: boolean }[];
   package: null | Pick<Release, "unitId" | "releaseId" | "variant" | "digest"> & { action: string; offline: boolean };
 };
@@ -110,9 +110,13 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || pkg.release_id !== "554dc10a5ddb4a3ae335687d659fb0b79fe6eca3"
     || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
     || (pkg.revision ?? null) !== (route.revision ?? null))) return null;
-  const expected = beat ? "ops" : task === "clon" ? "tts" : task === "diar" ? "asr"
+  const listening = mode === "offline" && ["asr", "vad", "align", "diar", "paired"].includes(task);
+  const expected = beat ? "ops" : task === "clon" ? "tts" : listening ? "asr"
     : task === "turn" || (task === "asr" && mode === "streaming") ? "live" : task;
   if (!slug || !stage || route.profile_stage !== stage || expected !== stage
+    || (stage === "asr" && (!listening || !pkg.selected || pkg.restartRequired || route.restartRequired
+      || !id(pkg.variant) || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
+      || (pkg.revision ?? null) !== (route.revision ?? null)))
     || (stage === "duplex" && mode !== "streaming")
     || (route.schema !== undefined && route.schema !== 1)
     || [route.profile_params?.session, route.profile_params?.request].some(
@@ -120,7 +124,8 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || !routes.includes(route) || !route.packages.includes(pkg) || pkg.route_id !== route.route_id
     || routes.filter(r => r.route_id === route.route_id).length !== 1
     || route.packages.filter(p => p.release_id === pkg.release_id).length !== 1
-    || routes.filter(r => r.profile_slug === slug && r.profile_stage === stage && (!beat || r.model === route.model)).length !== 1
+    || routes.filter(r => r.profile_slug === slug && r.profile_stage === stage
+      && (!listening || r.task === task) && (!beat || r.model === route.model)).length !== 1
     || route.selectable !== true || route.running !== true || route.usable !== true
     || !id(route.backend) || route.backend !== route.planned_backend || route.selection_reason
     || route.reason || route.packageReason || route.identity_reason || targetProblem(route)

@@ -205,13 +205,25 @@ impl Preview {
     pub(in crate::listening) fn run(self, p: &ListenPaths, pid: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
         check_cancelled()?;
         self.verify(&p.workspace, pid)?;
+        if let Some(selection) = self.settings.profiles.as_ref().and_then(|s| s.asr.as_ref()) {
+            if crate::listening::model_routes::slotted(selection, "asr")? {
+                return self.run_with(&p.workspace, pid, progress, |wav, _| {
+                    let heard = crate::listening::model_routes::recognise(p, selection, wav, &self.settings.lang, self.prompt.clone())?;
+                    let mut lines = super::local_lines(heard.segments, &[], &self.settings);
+                    crate::listening::model_routes::align(p, &self.settings, wav, &mut lines)?;
+                    crate::listening::model_routes::verify_packages(p, &self.base, None)?;
+                    Ok(lines)
+                });
+            }
+        }
         let resolve = || match self.settings.profiles.as_ref().and_then(|s| s.asr.as_ref()) {
             Some(profile) => crate::listening::model_routes::asr(p, profile, &self.settings.lang).map(|pair| pair.0),
             None => self.request.choice(p),
         };
         let choice = resolve()?;
         self.run_with(&p.workspace, pid, progress, |wav, work| {
-            let lines = recognise_local(p, &choice, wav, work, &self.settings, LocalPass::Preview, self.prompt.clone(), progress)?;
+            let mut lines = recognise_local(p, &choice, wav, work, &self.settings, LocalPass::Preview, self.prompt.clone(), progress)?;
+            crate::listening::model_routes::align(p, &self.settings, wav, &mut lines)?;
             check_cancelled()?;
             let route = |choice: &AsrChoice| match choice {
                 AsrChoice::Ggml { build, model, .. } => (std::mem::discriminant(build), None, Some(model.file)),
@@ -221,7 +233,7 @@ impl Preview {
             if route(&resolve()?) != route(&choice) {
                 return Err(format!("{PROJECT_CHANGED}: {}", t!("listen-recognition-changed")));
             }
-            crate::listening::model_routes::verify_packages(p, &self.base)?;
+            crate::listening::model_routes::verify_packages(p, &self.base, None)?;
             Ok(lines)
         })
     }

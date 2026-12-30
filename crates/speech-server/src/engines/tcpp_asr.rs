@@ -8,6 +8,22 @@ pub use dub_asr::tcpp::{chosen, installed, knows, model, Build, Model};
 #[cfg(test)]
 pub use dub_asr::tcpp::MODELS;
 
+pub(crate) fn recognition_member(id: &str) -> Result<(&'static str, String), String> {
+    let model = model(id).ok_or("unsupported_model")?;
+    Ok((model.component, format!("models/{}/{}", model.dir, model.file)))
+}
+
+pub(crate) fn recognise(
+    bound: super::profiles::slots::Bound<'_, super::profiles::slots::Asr>,
+    routes: &[serde_json::Value], input: super::profiles::slots::Recognition,
+) -> Result<super::profiles::slots::Transcript, String> {
+    let result = bound.run(routes, input, &crate::jobs::cancelled)?;
+    if result.detected_language.as_ref().is_some_and(|lang| lang.trim().is_empty() || lang == "auto") {
+        return Err("invalid_language".into());
+    }
+    Ok(result)
+}
+
 pub(crate) fn inputs(snapshot: &JobSnapshot, root: &Path, build: Build, model: Option<&Model>)
     -> Result<(PathBuf, PathBuf), String>
 {

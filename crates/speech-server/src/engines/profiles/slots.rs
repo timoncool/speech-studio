@@ -22,6 +22,7 @@ pub(crate) type Plan<T> = fn(&ProfileSnapshot, Cancel<'_>) -> Check<Box<dyn Sess
 mod sealed { pub trait Stage {} }
 
 pub(crate) trait Task: sealed::Stage + Sized {
+    const NAME: &'static str;
     type Input;
     type Output;
     fn plan(handler: &Handler) -> Option<Plan<Self>>;
@@ -37,12 +38,20 @@ macro_rules! tasks {
             fn stage(&self) -> &'static str {
                 match self { $(Self::$stage(_) => $name),+ }
             }
+
+            fn window(&self) -> &'static str {
+                match self {
+                    Self::Vad(_) | Self::Align(_) | Self::Diar(_) | Self::Paired(_) => "asr",
+                    _ => self.stage(),
+                }
+            }
         }
 
         $(
             pub(crate) struct $stage;
             impl sealed::Stage for $stage {}
             impl Task for $stage {
+                const NAME: &'static str = $name;
                 type Input = $input;
                 type Output = $output;
                 fn plan(handler: &Handler) -> Option<Plan<Self>> {
@@ -53,9 +62,44 @@ macro_rules! tasks {
     };
 }
 
+pub(crate) struct Recognition {
+    pub wav: std::path::PathBuf,
+    pub language: String,
+    pub prompt: Option<String>,
+}
+
+pub(crate) struct Transcript {
+    pub segments: Vec<dub_asr::Segment>,
+    pub detected_language: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Interval {
+    pub start_sample: usize,
+    pub end_sample: usize,
+}
+
+pub(crate) struct Comparison {
+    pub speaker: String,
+    pub reference_voice: String,
+    pub samples: Vec<f32>,
+    pub reference: std::path::PathBuf,
+}
+
+pub(crate) struct Score {
+    pub score: f64,
+    pub threshold: f64,
+    pub calibration: String,
+}
+
 tasks! {
     Tts: "tts", (acpp_server::SpeechRequest, super::Fields) => acpp_server::SpeechRequest;
-    Asr: "asr", Vec<f32> => String;
+    Asr: "asr", Recognition => Transcript;
+    Vad: "vad", (Vec<f32>, u32) => Vec<Interval>;
+    Align: "align", (std::path::PathBuf, String, Vec<String>) => Vec<Vec<dub_asr::Word>>;
+    Diar: "diar", (std::path::PathBuf, u8) => Vec<dub_asr::Turn>;
+    Paired: "paired", Comparison => Score;
     Ops: "ops", Vec<f32> => Vec<f32>;
     Beats: "ops", std::path::PathBuf => Vec<super::Marker>;
     Live: "live", LiveFrame => LiveResult;
@@ -136,12 +180,22 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 ("midi", Mode::Offline) => slug == "beat" && route.family == "beat_this"
                     && matches!(registration.handler, Handler::Beats(_)),
                 ("clon", _) => stage == "tts",
-                ("diar", _) => stage == "asr",
                 ("turn", _) | ("asr" | "live", Mode::Streaming) => stage == "live",
                 ("live", _) => false,
+                ("asr" | "vad" | "align" | "diar" | "paired", Mode::Offline) => {
+                    let role = match slug {
+                        "giga_vad" => "vad",
+                        "delta_nemo_diar" | "tcpp_diar" => "diar",
+                        "spk" => "paired",
+                        _ => stage,
+                    };
+                    route.task == role && role == stage
+                }
+                ("vad" | "align" | "diar" | "paired", _) => false,
                 _ => route.task == stage,
             };
-            if !compatible || !stages.contains(stage) || registration.protocol.is_empty()
+            let window = registration.handler.window();
+            if !compatible || !stages.contains(window) || registration.protocol.is_empty()
                 || registration.abi.is_empty() || route.model.is_empty() || route.engine.is_empty()
                 || route.family.is_empty()
             {
@@ -192,6 +246,20 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
     Ok(slots)
 }
 
+pub(crate) fn listening(row: &Value) -> Option<(&'static str, Unit)> {
+    SLOTS.iter().find_map(|slot| {
+        let r = &slot.registration;
+        (r.handler.window() == "asr" && matches(r, row)).then_some((slot.slug, r.unit))
+    })
+}
+
+pub(super) fn listening_routes() -> impl Iterator<Item = &'static Route> {
+    SLOTS.iter().filter_map(|slot| {
+        let r = &slot.registration;
+        (r.handler.window() == "asr").then_some(&r.route)
+    })
+}
+
 pub(crate) fn models(family: &str) -> impl Iterator<Item = (&'static str, speech_setup::package_catalogue::Adapter)> + '_ {
     adapters(&SLOTS, family)
 }
@@ -239,7 +307,8 @@ pub(super) fn resolve_extension<'a>(routes: &'a [Value], selection: &ProfileSele
 {
     if SLOTS.is_empty() { return None; }
     let row = routes.iter().find(|row| row["route_id"] == selection.route_id)?;
-    let slot = SLOTS.iter().find(|slot| !matches!(slot.registration.unit, Unit::Builtin(_))
+    let slot = SLOTS.iter().find(|slot| (!matches!(slot.registration.unit, Unit::Builtin(_))
+        || slot.registration.handler.window() == "asr")
         && matches(&slot.registration, row))?;
     Some(check(slot, routes, selection, previous))
 }
@@ -253,6 +322,12 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
     if row["running"] != true || row["usable"] != true { return Err("probe_required"); }
     if row["protocol"] != r.protocol { return Err("unsupported_protocol"); }
     if row["abi"] != r.abi { return Err("unsupported_abi"); }
+    if r.handler.window() == "asr" {
+        if r.unit == Unit::Unpackaged { return Err("packages_absent"); }
+        if let Unit::Model { variant, .. } = r.unit {
+            if row.get("variant").is_some_and(|v| v != variant) { return Err("unsupported_variant"); }
+        }
+    }
     if row["generation"].as_str().is_none_or(str::is_empty)
         || row["release_id"].as_str().is_none_or(str::is_empty)
         || row["files"].as_array().is_none_or(Vec::is_empty)
@@ -280,9 +355,17 @@ fn annotate(slots: &[Slot], routes: &mut [Value]) {
             resource: None, target_id: row["requestedTargetId"].as_str()
                 .or_else(|| row["plannedTargetId"].as_str()).map(str::to_owned),
         };
-        if check(slot, routes, &selection, None).is_ok() {
-            routes[index]["profile_slug"] = slot.slug.into();
-            routes[index]["profile_stage"] = slot.registration.handler.stage().into();
+        let window = slot.registration.handler.window();
+        match check(slot, routes, &selection, None).map_err(str::to_owned) {
+            Ok(_) => {
+                routes[index]["profile_slug"] = slot.slug.into();
+                routes[index]["profile_stage"] = window.into();
+            }
+            Err(reason) if window == "asr" => {
+                routes[index]["selectable"] = false.into();
+                routes[index]["selection_reason"] = reason.into();
+            }
+            Err(_) => {}
         }
     }
 }
@@ -349,6 +432,22 @@ impl<T: Task> Bound<'_, T> {
         let output = session.process(input, cancelled)?;
         if cancelled() { return Err("cancelled"); }
         Ok(output)
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct TestRegistry(Vec<Slot>);
+
+#[cfg(test)]
+impl TestRegistry {
+    pub(crate) fn new(slug: &'static str, registrations: Vec<Registration>) -> Check<Self> {
+        collect(vec![(slug, registrations)]).map(Self)
+    }
+
+    pub(crate) fn bind<'a, T: Task>(&self, routes: &'a [Value], selection: &ProfileSelection)
+        -> Result<Option<Bound<'_, T>>, &'a str>
+    {
+        bind(&self.0, self.0.first().ok_or("route_missing")?.slug, routes, selection, None)
     }
 }
 

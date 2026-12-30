@@ -33,6 +33,7 @@ pub struct ListenPaths {
 const VOICE_MIN_COVER: f64 = 0.3;
 
 enum Engine {
+    Profile(crate::engines::profiles::ProfileSelection),
     Local(crate::engines::models::AsrChoice, &'static str),
     Cloud(String),
     Fal(String),
@@ -55,6 +56,9 @@ fn picked_engine(p: &ListenPaths, project: &ListenProject, lang: &str) -> (Strin
 /// `engine_for` after the local recogniser it picks is downloaded, if it was not.
 fn ready_engine(p: &ListenPaths, project: &ListenProject, lang: &str, progress: &dyn Fn(Value)) -> Result<Engine, String> {
     if let Some(profile) = project.settings.profiles.as_ref().and_then(|s| s.asr.as_ref()) {
+        if model_routes::slotted(profile, "asr")? {
+            return Ok(Engine::Profile(profile.clone()));
+        }
         let (choice, tag) = model_routes::asr(p, profile, lang)?;
         return Ok(Engine::Local(choice, tag));
     }
@@ -327,18 +331,26 @@ enum LocalPass<'a> {
 
 pub(super) fn recognise_interval(p: &ListenPaths, project: &ListenProject, samples: &[f32], rate: u32) -> Result<Vec<Line>, String> {
     let s = &project.settings;
-    let choice = match s.profiles.as_ref().and_then(|profiles| profiles.asr.as_ref()) {
-        Some(profile) => model_routes::asr(p, profile, &s.lang)?.0,
-        None => match engine_for(p, project, &s.lang)? {
-            Engine::Local(choice, _) => choice,
-            _ => return Err("Cloud ranges unsupported".into()),
-        },
+    let engine = if s.profiles.as_ref().is_some_and(|profiles| profiles.asr.is_some()) {
+        ready_engine(p, project, &s.lang, &|_| {})?
+    } else {
+        engine_for(p, project, &s.lang)?
     };
     let work = tempfile::tempdir().map_err(|e| e.to_string())?;
     let wav = work.path().join("interval.wav");
     let pcm = crate::audio::wavio::to_16k(samples, rate);
     crate::audio::wavio::write_mono_f32(&wav, &pcm, 16000)?;
-    recognise_local(p, &choice, &wav, work.path(), s, LocalPass::Interval, lp::whisper_prompt(project), &|_| {})
+    let prompt = lp::whisper_prompt(project);
+    let mut lines = match engine {
+        Engine::Profile(selection) => {
+            let heard = model_routes::recognise(p, &selection, &wav, &s.lang, prompt)?;
+            local_lines(heard.segments, &[], s)
+        }
+        Engine::Local(choice, _) => recognise_local(p, &choice, &wav, work.path(), s, LocalPass::Interval, prompt, &|_| {})?,
+        _ => return Err("Cloud ranges unsupported".into()),
+    };
+    model_routes::align(p, s, &wav, &mut lines)?;
+    Ok(lines)
 }
 
 /// Распознать по кускам, на которые запись режут паузы (Silero VAD): тишина не идёт в распознаватель, а длинная
@@ -407,10 +419,14 @@ fn recognise_local(
         LocalPass::Full(turns) => turns,
         LocalPass::Preview | LocalPass::Interval => &[],
     };
+    Ok(local_lines(segments, turns, s))
+}
+
+fn local_lines(segments: Vec<dub_asr::Segment>, turns: &[dub_asr::Turn], s: &lp::Settings) -> Vec<Line> {
     let profile = s.profiles.as_ref().and_then(|profiles| profiles.asr.as_ref());
     let suppress = profile.is_some_and(|profile| matches!(profile.request.get("return_timestamps"),
         Some(crate::engines::profiles::Parameter::Flag(false))));
-    Ok(dub_asr::split_at_speaker_turns(segments, turns)
+    dub_asr::split_at_speaker_turns(segments, turns)
         .into_iter()
         .map(|(s, spk)| {
             let words: Vec<Word> = s.words.iter().map(|w| Word { text: w.word.trim().to_string(), start: w.start, end: w.end, cut: false }).filter(|w| !w.text.is_empty()).collect();
@@ -423,13 +439,19 @@ fn recognise_local(
             } else { words };
             Line { start: s.start, end: s.end, speaker: spk.max(0).to_string(), text, words, approx, timing: Some(timing), ..Default::default() }
         })
-        .collect())
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn recognise(p: &ListenPaths, engine: &Engine, wav: &Path, work: &Path, s: &lp::Settings, turns: &[dub_asr::Turn], prompt: Option<String>, progress: &dyn Fn(Value)) -> Result<Vec<Line>, String> {
+fn recognise(p: &ListenPaths, engine: &Engine, wav: &Path, work: &Path, s: &lp::Settings, turns: &[dub_asr::Turn],
+    prompt: Option<String>, progress: &dyn Fn(Value), detected_lang: &mut Option<String>) -> Result<Vec<Line>, String> {
     let lang = if s.lang.is_empty() { "auto" } else { s.lang.as_str() };
     let mut lines = match engine {
+        Engine::Profile(selection) => {
+            let heard = model_routes::recognise(p, selection, wav, &s.lang, prompt)?;
+            *detected_lang = heard.detected_language;
+            local_lines(heard.segments, turns, s)
+        }
         Engine::Local(choice, _) => recognise_local(p, choice, wav, work, s, LocalPass::Full(turns), prompt, progress)?,
         Engine::Fal(model) => {
             let packed = work.join("upload.mp3");
@@ -491,11 +513,12 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
     if diar_profile.is_some() && s.speakers == 1 {
         return Err("diar: disabled by speakers=1".into());
     }
-    let pinned = diar_profile.map(|profile| model_routes::diar(p, profile)).transpose()?;
+    let custom_diar = diar_profile.map(|profile| model_routes::slotted(profile, "diar")).transpose()?.unwrap_or(false);
+    let pinned = diar_profile.filter(|_| !custom_diar).map(|profile| model_routes::diar(p, profile)).transpose()?;
     let mut engine = ready_engine(p, &project, &s.lang, progress)?;
     crate::engines::tts_host::make_room(&p.models_root);
     let diar = s.speakers != 1;
-    crate::app::ensure_job_components(&p.repo_root, &p.models_root, s.speakers > 1, diar && pinned.is_none(), &|ev| progress(ev))?;
+    crate::app::ensure_job_components(&p.repo_root, &p.models_root, s.speakers > 1 && !custom_diar, diar && diar_profile.is_none(), &|ev| progress(ev))?;
     let mut extra = Vec::new();
     if let Engine::Local(crate::engines::models::AsrChoice::Ggml { build, .. }, _) = &engine {
         extra.extend([build.dir(), "silero-vad"]);
@@ -504,7 +527,7 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
         extra.push("dpdfnet");
     }
     crate::app::ensure_components(&p.repo_root, &extra, &|ev| progress(ev))?;
-    if diar && !pinned.as_ref().unwrap_or(p).sortformer_onnx.is_file() {
+    if diar && !custom_diar && !pinned.as_ref().unwrap_or(p).sortformer_onnx.is_file() {
         return Err(t!("listen-diar-missing"));
     }
     let work = crate::listening::project_dir(&p.workspace, pid).join("work");
@@ -550,6 +573,7 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
     let turns = if diar {
         step(progress, t!("listen-step-diarize"), 30);
         match &pinned {
+            None if custom_diar => model_routes::turns(p, diar_profile.ok_or("route_missing")?, &wav, s.speakers)?,
             Some(paths) => diarize_from(p, &paths.models_root, &wav, s.speakers)?,
             None => diarize(p, &wav, s.speakers)?,
         }
@@ -557,7 +581,9 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
         Vec::new()
     };
     step(progress, t!("listen-step-asr"), 45);
-    let mut lines = recognise(p, &engine, &wav, &work, &s, &turns, lp::whisper_prompt(&project), progress)?;
+    let prompt = lp::whisper_prompt(&project);
+    let mut lines = recognise(p, &engine, &wav, &work, &s, &turns, prompt, progress, &mut detected_lang)?;
+    model_routes::align(p, &s, &wav, &mut lines)?;
     let mut hidden = 0;
     if s.filter {
         step(progress, t!("listen-step-filter"), 85);
@@ -587,6 +613,7 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
         }
     }
     let by = match &engine {
+        Engine::Profile(selection) => selection.route_id.clone(),
         Engine::Local(crate::engines::models::AsrChoice::CrisperWhisper { .. }, _) => "whisper:crisperwhisper-2.0-turbo".to_string(),
         Engine::Local(_, tag) => tag.to_string(),
         Engine::Cloud(model) => format!("openrouter:{model}"),
@@ -607,7 +634,7 @@ pub(super) fn publish(p: &ListenPaths, pid: &str, mut project: ListenProject, re
     let count = lines.len();
     project.lines = lines;
     let speaker_count = project.speakers.len();
-    model_routes::verify_packages(p, &project)?;
+    model_routes::verify_packages(p, &project, project.settings.profiles.as_ref().and_then(|s| s.diar.as_ref()))?;
     model_routes::verify(&p.workspace, pid, revision, project.recognition_generation, source)?;
     super::storage::commit_recognition(&p.workspace, pid, revision, project)?;
     step(progress, t!("listen-step-done", lines = count as i64), 100);

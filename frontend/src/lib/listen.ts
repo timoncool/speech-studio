@@ -13,7 +13,10 @@ export type ListenLine = {
 export type ListenEngine = "" | "parakeet" | "nemotron" | "gigaam" | "whisper" | "openrouter" | "fal";
 export type VadConfig = { threshold: number; hysteresis: number; min_speech_ms: number; min_silence_ms: number; pad_ms: number };
 export type ListenTask = "asr" | "vad" | "align" | "diar";
-export type ListenProfiles = Partial<Record<ListenTask, { route_id: string; targetId?: string } | null>>;
+export type ListenSelection = {
+  route_id: string; targetId?: string; session?: import("./modelRoutes").Fields; request?: import("./modelRoutes").Fields;
+};
+export type ListenProfiles = Partial<Record<ListenTask, ListenSelection | null>>;
 export type SampleRanges = {
   source_version: string; rate: number; frames: number;
   segments: { start_sample: number; end_sample: number }[];
