@@ -57,7 +57,7 @@ pub(super) fn check_slots(dir: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Part { Audio, Text, Words, Card }
 
 fn files(dir: &Path, name: &str) -> Result<Vec<(Part, PathBuf)>, String> {
@@ -84,9 +84,13 @@ fn files(dir: &Path, name: &str) -> Result<Vec<(Part, PathBuf)>, String> {
 }
 
 pub(super) fn revisions(dir: &Path, name: &str) -> Result<(String, String), String> {
+    revisions_of(files(dir, name)?)
+}
+
+fn revisions_of(entries: Vec<(Part, PathBuf)>) -> Result<(String, String), String> {
     let mut hash = blake3::Hasher::new();
     let mut audio = None;
-    for (part, path) in files(dir, name)? {
+    for (part, path) in entries {
         let digest = audio_revision(&path)?;
         let file = path.file_name().expect("voice file").as_encoded_bytes();
         hash.update(&(file.len() as u64).to_le_bytes());
@@ -155,6 +159,11 @@ pub(in crate::voices) struct Snapshot {
 }
 
 impl Snapshot {
+    pub(in crate::voices) fn for_edit(dir: &Path, name: &str, expected: Option<&str>) -> Result<Self, String> {
+        let _read = super::read_lock(dir, name)?;
+        Self::capture(dir, name, expected)
+    }
+
     pub(in crate::voices) fn capture(dir: &Path, name: &str, expected: Option<&str>) -> Result<Self, String> {
         let revision = voice_revision(dir, name)?;
         if expected.is_some_and(|e| e != revision) {
@@ -166,6 +175,52 @@ impl Snapshot {
         let audio = audio_path(&source, name).ok_or(CHANGED)?;
         let card = read_card(&source, name)?;
         Ok(Self { tx, audio, card, revision })
+    }
+
+    pub(in crate::voices) fn process<T>(&self, work: impl FnOnce(&Self) -> Result<T, String>) -> Result<T, String> {
+        let input = crate::voices::RenderInput::open(&self.audio)?;
+        if revisions(&self.tx.source(), &self.tx.name)?.0 != self.revision {
+            return Err(CHANGED.into());
+        }
+        #[cfg(windows)]
+        let (recording, _route) = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+            };
+            // MoveFileW needs write sharing on the destination directory. Keep the
+            // route pinned against renames, but allow independent live edits during ASR.
+            let mut route = Vec::new();
+            let mut shared = Vec::new();
+            for dir in [self.tx.dir.clone(), self.tx.dir.join(WORK)] {
+                let handle = File::options().read(true).access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                shared.push(super::file_key(&handle)?);
+                route.push(handle);
+            }
+            for handle in input.route_handles() {
+                if !shared.contains(&super::file_key(handle)?) {
+                    route.push(handle.try_clone().map_err(|e| e.to_string())?);
+                }
+            }
+            let recording = input.file().try_clone().map_err(|e| e.to_string())?;
+            drop(input);
+            (recording, route)
+        };
+        let value = work(self)?;
+        #[cfg(windows)]
+        let input = {
+            let current = crate::voices::RenderInput::open(&self.audio)?;
+            if super::file_key(current.file())? != super::file_key(&recording)? {
+                return Err(CHANGED.into());
+            }
+            current
+        };
+        input.verify(&self.audio)?;
+        Ok(value)
     }
 }
 
@@ -195,7 +250,7 @@ impl Transaction {
     }
 
     pub(super) fn commit(self, change: Change) -> Result<Value, String> {
-        self.commit_with(change, |from, to| fs::rename(from, to))
+        self.commit_with(change, super::move_install)
     }
 
     pub(super) fn commit_with(self, change: Change, move_file: impl FnMut(&Path, &Path) -> std::io::Result<()>) -> Result<Value, String> {
@@ -217,13 +272,13 @@ impl Transaction {
         let previous = stage.path().join("previous");
         fs::create_dir(&previous).map_err(|e| format!("{}: {e}", previous.display()))?;
         let originals = dir.join(ORIGINALS);
+        check_slots(&next, &name)?;
+        let staged = files(&next, &name)?;
         let _guard = lock(&dir, &name)?;
         check()?;
-        if change != Change::Import && voice_revision(&dir, &name)? != expected {
-            return Err(CHANGED.into());
-        }
         check_slots(&dir, &name)?;
         let live = files(&dir, &name)?;
+        let mut planned = staged.clone();
         let mut save = Vec::new();
         let mut install = Vec::new();
         if change == Change::Import {
@@ -239,7 +294,6 @@ impl Transaction {
                     install.push((next.join(&file), dir.join(file)));
                 }
             }
-            check_slots(&next, &name)?;
         }
         for (part, path) in live {
             let replace = match change {
@@ -252,26 +306,29 @@ impl Transaction {
             if replace {
                 let backup = previous.join(path.file_name().expect("voice file"));
                 save.push((path, backup));
+            } else {
+                planned.push((part, path));
             }
         }
+        // The unchanged parts stay in place. Preserve the pack transcript order within Part::Text.
+        planned.sort_by_key(|(part, _)| *part);
+        let planned_revision = revisions_of(planned)?.0;
+        let mut saving_original = false;
         if matches!(change, Change::Audio | Change::Trim) {
             check_slots(&originals, &name)?;
             if audio_path(&originals, &name).is_none() {
                 if !files(&originals, &name)?.is_empty() {
                     return Err(format!("{name}: incomplete original"));
                 }
-                fs::create_dir_all(&originals).map_err(|e| format!("{}: {e}", originals.display()))?;
-                for (_, path) in files(&stage.path().join("source"), &name)? {
+                saving_original = true;
+                for (_, path) in files(&stage.path().join("source"), &name)?.into_iter().rev() {
                     let target = originals.join(path.file_name().expect("voice file"));
                     install.push((path, target));
                 }
             }
         }
-        if let Change::Restore(original) = change {
+        if matches!(change, Change::Restore(_)) {
             check_slots(&originals, &name)?;
-            if voice_revision(&originals, &name)? != original {
-                return Err(CHANGED.into());
-            }
             let kept = previous.join(ORIGINALS);
             fs::create_dir(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
             for (_, path) in files(&originals, &name)? {
@@ -280,12 +337,35 @@ impl Transaction {
             }
         }
         // Hide audio first, publish it last.
-        for (_, path) in files(&next, &name)?.into_iter().rev() {
+        for (_, path) in staged.into_iter().rev() {
             let target = dir.join(path.file_name().expect("voice file"));
             install.push((path, target));
         }
-        publish(stage, save.into_iter().chain(install), move_file, || {
+        let source = stage.path().join("source");
+        super::publish_owned(stage, save.into_iter().chain(install), move_file, || {
+            if change != Change::Import && voice_revision(&dir, &name)? != expected {
+                return Err(CHANGED.into());
+            }
+            if let Change::Restore(original) = &change {
+                if voice_revision(&originals, &name)? != *original {
+                    return Err(CHANGED.into());
+                }
+            }
+            if saving_original {
+                if revisions(&source, &name)?.0 != expected {
+                    return Err(CHANGED.into());
+                }
+                fs::create_dir_all(&originals).map_err(|e| format!("{}: {e}", originals.display()))?;
+            }
+            Ok(())
+        }, || {
+            if saving_original && revisions(&originals, &name)?.0 != expected {
+                return Err(CHANGED.into());
+            }
             let result = versioned(&dir, &name)?;
+            if result["revision"] != planned_revision {
+                return Err(CHANGED.into());
+            }
             verify()?;
             Ok(result)
         })

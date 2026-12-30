@@ -115,11 +115,13 @@ pub(super) fn transcribe_card(
     p: &VoicePaths, name: &str, expected: &str, requested: Option<&str>,
     progress: &dyn Fn(Value), recognize: ReferenceAsr,
 ) -> Result<Value, String> {
-    let source = lib::Snapshot::capture(&p.voices_dir, name, Some(expected))?;
+    let source = lib::Snapshot::for_edit(&p.voices_dir, name, Some(expected))?;
     crate::jobs::check_cancelled()?;
     progress(json!({"type":"progress","stage":"voice_transcript","msg":t!("voice-transcribing", name = name.to_string())}));
     let lang = crate::app::recognition::reference_language(&source.card.lang);
-    let (heard, receipt) = recognize(&p.repo_root, &p.models_root, &source.audio, &lang, name, requested)?;
+    let (heard, receipt) = source.process(|source| {
+        recognize(&p.repo_root, &p.models_root, &source.audio, &lang, name, requested)
+    })?;
     crate::jobs::check_cancelled()?;
     let text = heard.text.trim();
     if text.is_empty() {
@@ -134,8 +136,8 @@ pub(super) fn transcribe_with(
     dir: &Path, name: &str, expected: Option<&str>,
     recognise: impl FnOnce(&lib::Snapshot) -> Result<crate::app::recognition::Heard, String>,
 ) -> Result<Value, String> {
-    let source = lib::Snapshot::capture(dir, name, expected)?;
-    let heard = recognise(&source)?;
+    let source = lib::Snapshot::for_edit(dir, name, expected)?;
+    let heard = source.process(recognise)?;
     let text = heard.text.trim();
     if text.is_empty() {
         return Err(t!("voice-no-speech", name = name.to_string()));
@@ -168,22 +170,28 @@ fn publish_transcript(
 /// Тайминги слов рефа длиннее `limit`, если их нет: по ним из длинного рефа берётся кусок с его текстом, без них —
 /// первые `limit` секунд без текста, а Drama 3 без текста не клонирует. Расшифровку голоса не трогает.
 pub fn ensure_words(p: &VoicePaths, name: &str, limit: f64) -> Result<(), String> {
-    let revision = lib::voice_revision(&p.voices_dir, name)?;
-    if lib::read_words(&p.voices_dir, name).is_some() {
-        return Ok(());
-    }
-    let source = lib::Snapshot::capture(&p.voices_dir, name, Some(&revision))?;
-    if crate::audio::media::duration(&source.audio)? <= limit + 0.5 {
-        return Ok(());
-    }
-    // распознавание рядом с целой моделью озвучки не входит и в 24 ГБ
-    crate::engines::tts_host::unload();
-    crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|_| {})?;
-    let heard = recognise_reference(p, &source.audio, &source.card.lang, "", name, &|_| {})?;
+    let source = {
+        let _read = lib::read_lock(&p.voices_dir, name)?;
+        let revision = lib::voice_revision(&p.voices_dir, name)?;
+        if super::snapshot::words(&p.voices_dir, name)?.is_some() {
+            return Ok(());
+        }
+        lib::Snapshot::capture(&p.voices_dir, name, Some(&revision))?
+    };
+    let Some(heard) = source.process(|source| {
+        if crate::audio::media::duration(&source.audio)? <= limit + 0.5 {
+            return Ok(None);
+        }
+        // распознавание рядом с целой моделью озвучки не входит и в 24 ГБ
+        crate::engines::tts_host::unload();
+        crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|_| {})?;
+        recognise_reference(p, &source.audio, &source.card.lang, "", name, &|_| {}).map(Some)
+    })? else { return Ok(()) };
     if heard.words.is_empty() {
         return Err(t!("voice-no-speech", name = name.to_string()));
     }
-    lib::commit_words(&p.voices_dir, name, &revision, &heard.words)
+    crate::jobs::check_cancelled()?;
+    lib::commit_words(&p.voices_dir, name, &source.revision, &heard.words)
 }
 
 /// Голос без музыки и шума: Roformer отделяет вокал, он заменяет звук голоса, исходник остаётся в `.originals`.
@@ -194,13 +202,13 @@ pub fn clean(p: &VoicePaths, name: &str, progress: &dyn Fn(Value)) -> Result<Val
 pub(super) fn clean_expected(
     p: &VoicePaths, name: &str, expected: Option<&str>, progress: &dyn Fn(Value),
 ) -> Result<(Value, String), String> {
-    let source = lib::Snapshot::capture(&p.voices_dir, name, expected)?;
+    let source = lib::Snapshot::for_edit(&p.voices_dir, name, expected)?;
     let plan = Separation::capture(&p.repo_root, &p.models_root)?;
     let work = work_dir(&p.voices_dir, name, "clean")?;
     let wav = work.path().join("mix.wav");
     progress(json!({ "type": "progress", "stage": "voice_clean", "msg": t!("voice-cleaning", name = name.to_string()) }));
     // the separator takes 44.1 kHz only and refuses a voice recorded at 48 or 24 kHz
-    crate::audio::media::extract_audio(&source.audio, &wav, 44_100, 2)?;
+    source.process(|source| crate::audio::media::extract_audio(&source.audio, &wav, 44_100, 2))?;
     let clean = work.path().join("vocals.wav");
     plan.run(&p.repo_root, &p.models_root, &wav, progress, |res| {
         std::fs::rename(res.vocals, &clean).map_err(|e| e.to_string())
@@ -221,12 +229,15 @@ pub fn denoise(p: &VoicePaths, name: &str, limit_db: Option<f32>, progress: &dyn
 pub(super) fn denoise_expected(
     p: &VoicePaths, name: &str, limit_db: Option<f32>, expected: Option<&str>, progress: &dyn Fn(Value),
 ) -> Result<Value, String> {
-    let source = lib::Snapshot::capture(&p.voices_dir, name, expected)?;
+    let source = lib::Snapshot::for_edit(&p.voices_dir, name, expected)?;
     crate::app::ensure_components(&p.repo_root, &["dpdfnet"], &|ev| progress(ev))?;
     let work = work_dir(&p.voices_dir, name, "denoise")?;
     let out = work.path().join("denoised.wav");
     let msg = t!("voice-denoising", name = name.to_string());
-    crate::engines::denoise::denoise_file(&p.models_root, &source.audio, &out, limit_db, &|f| progress(json!({ "type": "progress", "stage": "voice_clean", "msg": msg, "pct": (f * 100.0) as i64 })))?;
+    source.process(|source| {
+        crate::engines::denoise::denoise_file(&p.models_root, &source.audio, &out, limit_db, &|f| progress(json!({ "type": "progress", "stage": "voice_clean", "msg": msg, "pct": (f * 100.0) as i64 })))
+    })?;
+    crate::jobs::check_cancelled()?;
     source.replace_audio(name, &out, true, lib::normalize_reference, lib::loudness)?;
     Ok(json!({ "name": name, "denoised": true }))
 }
@@ -412,6 +423,46 @@ mod tests {
         assert_eq!(lib::audio_revision(&dir.join("A.wav")).unwrap(), original);
         assert_eq!(lib::read_words(dir, "A").unwrap(), heard().words);
         assert!(!dir.join(".originals").exists());
+    }
+
+    #[test]
+    fn recognition_cannot_publish_text_for_a_rewritten_private_wav() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        crate::audio::wavio::write_mono_f32(&dir.join("A.wav"), &[0.1; 1600], 16000).unwrap();
+        let before = lib::voice_revision(dir, "A").unwrap();
+        let mut replaced = false;
+        let result = transcribe_with(dir, "A", Some(&before), |source| {
+            let mut bytes = std::fs::read(&source.audio).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            match std::fs::write(&source.audio, bytes) {
+                Ok(()) => replaced = true,
+                #[cfg(windows)]
+                Err(e) => assert!(matches!(e.raw_os_error(), Some(5 | 32)), "{e}"),
+                #[cfg(not(windows))]
+                Err(e) => panic!("{e}"),
+            }
+            Ok(heard())
+        });
+        if replaced {
+            assert_eq!(result.unwrap_err(), lib::CHANGED);
+            assert_eq!(lib::voice_revision(dir, "A").unwrap(), before);
+        } else {
+            assert_eq!(result.unwrap()["transcript"], "heard");
+        }
+    }
+
+    #[test]
+    fn ensure_words_rejects_a_half_published_or_unreadable_alignment_before_asr() {
+        let (tmp, p) = super::super::ref_selection::tests::fixture();
+        let dir = tmp.path();
+        let guard = lib::lock(dir, "A").unwrap();
+        assert_eq!(ensure_words(&p, "A", 0.1).unwrap_err(), lib::CHANGED);
+        drop(guard);
+        std::fs::write(dir.join("A.words.json"), b"[").unwrap();
+        let before = lib::voice_revision(dir, "A").unwrap();
+        assert!(ensure_words(&p, "A", 0.1).unwrap_err().contains("A.words.json"));
+        assert_eq!(lib::voice_revision(dir, "A").unwrap(), before);
     }
 
     #[test]

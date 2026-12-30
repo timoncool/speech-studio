@@ -922,6 +922,20 @@ fn edit_voice(dir: &Path, body: &Value, edit: Edit, publish: impl FnOnce(Value) 
         Some(Value::String(s)) if s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()) => Some(s.to_ascii_lowercase()),
         _ => return bad("expected_revision must be a 64-digit hexadecimal string"),
     };
+    let transcript = match edit {
+        Edit::Card => None,
+        Edit::Transcript => {
+            let Some(text) = body.get("text").and_then(Value::as_str) else { return bad("text must be a string") };
+            if !text.is_empty() && text.trim().is_empty() {
+                return bad("use an empty string to remove the transcript");
+            }
+            Some(text)
+        }
+    };
+    let read = match read_lock(dir, &name) {
+        Ok(read) => read,
+        Err(e) => return bad(e),
+    };
     if let Err(error) = lib::published(dir, &name) {
         return bad(error);
     }
@@ -935,15 +949,10 @@ fn edit_voice(dir: &Path, body: &Value, edit: Edit, publish: impl FnOnce(Value) 
     if expected.is_some_and(|v| v != current) {
         return bad(lib::CHANGED);
     }
-    let result = match edit {
-        Edit::Card => lib::patch_card(dir, &name, &current, &body["card"]),
-        Edit::Transcript => {
-            let Some(text) = body.get("text").and_then(Value::as_str) else { return bad("text must be a string") };
-            if !text.is_empty() && text.trim().is_empty() {
-                return bad("use an empty string to remove the transcript");
-            }
-            lib::save_transcript(dir, &name, &current, text, None, false)
-        }
+    drop(read);
+    let result = match transcript {
+        Some(text) => lib::save_transcript(dir, &name, &current, text, None, false),
+        None => lib::patch_card(dir, &name, &current, &body["card"]),
     };
     match result {
         Ok(voice) => {
@@ -977,17 +986,19 @@ struct CardRequest {
     recognize: voice_jobs::ReferenceAsr,
 }
 
+async fn queued_revision(dir: PathBuf, name: String) -> Result<String, Response> {
+    joined(tokio::task::spawn_blocking(move || {
+        let _read = read_lock(&dir, &name).map_err(bad)?;
+        require_audio(&dir, &name)?;
+        lib::voice_revision(&dir, &name).map_err(bad)
+    }).await)?
+}
+
 async fn enqueue_voice(
     p: VoicePaths, queue: &jobs::JobQueue, kind: jobs::JobKind, name: String, then_transcribe: bool, card: Option<CardRequest>,
 ) -> Response {
-    if let Err(response) = require_audio(&p.voices_dir, &name) {
-        return response;
-    }
-    let dir = p.voices_dir.clone();
-    let n = name.clone();
-    let expected = match joined(tokio::task::spawn_blocking(move || lib::voice_revision(&dir, &n)).await) {
-        Ok(Ok(rev)) => rev,
-        Ok(Err(e)) => return bad(e),
+    let expected = match queued_revision(p.voices_dir.clone(), name.clone()).await {
+        Ok(rev) => rev,
         Err(r) => return r,
     };
     enqueue_expected(p, queue, kind, name, then_transcribe, expected, card).await
@@ -1141,11 +1152,11 @@ pub async fn clean(State(st): State<AppState>, Json(body): Json<Value>) -> Respo
 pub async fn denoise(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let p = paths(&st);
     let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
-    if let Err(response) = require_audio(&p.voices_dir, &name) {
-        return response;
-    }
+    let expected = match queued_revision(p.voices_dir.clone(), name.clone()).await {
+        Ok(rev) => rev,
+        Err(r) => return r,
+    };
     let limit = body.get("db").and_then(Value::as_f64).filter(|d| *d > 0.0).map(|d| d.min(100.0) as f32);
-    let expected = match lib::voice_revision(&p.voices_dir, &name) { Ok(v) => v, Err(e) => return bad(e) };
     let key = format!("voice:{name}");
     let job: jobs::JobFn = Box::new(move |progress: jobs::ProgressFn| {
         let cb = |ev: Value| progress(ev);
@@ -2907,6 +2918,44 @@ mod tests {
         for ext in ["wav", "words.json", "json"] {
             assert!(!dir.join(format!("B.{ext}")).exists());
         }
+    }
+
+    #[tokio::test]
+    async fn queue_and_manual_edits_never_pin_a_partly_removed_bundle() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        let state = test_state(&p);
+        let before = lib::voice_revision(dir, "A").unwrap();
+        let guard = lib::lock(dir, "A").unwrap();
+        std::fs::rename(dir.join("A.wav"), dir.join("previous.wav")).unwrap();
+        let body = json!({"name":"A","text":"manual","card":{"favorite":true}});
+        for edit in [Edit::Transcript, Edit::Card] {
+            assert_changed(edit_voice(dir, &body, edit, |_| panic!("uncommitted change"))).await;
+        }
+        assert_changed(submit_transcription(&state, &body, recognize_test).await).await;
+        std::fs::rename(dir.join("previous.wav"), dir.join("A.wav")).unwrap();
+        drop(guard);
+        assert_eq!(lib::voice_revision(dir, "A").unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn manual_edit_response_precedes_an_edit_triggered_by_its_event() {
+        let (tmp, _) = fixture();
+        let dir = tmp.path();
+        let body = json!({"name":"A","text":"manual"});
+        let mut committed = None;
+        let response = edit_voice(dir, &body, Edit::Transcript, |event| {
+            assert_eq!(event, json!({"changed":"voices"}));
+            let saved = lib::listed_version(dir, "A").unwrap();
+            lib::commit_transcript(dir, "A", saved["revision"].as_str().unwrap(), "another edit", None, false).unwrap();
+            committed = Some(saved);
+            true
+        });
+        assert_eq!(response.status(), StatusCode::OK);
+        let result = response_json(response).await;
+        assert_eq!(result["voice"], committed.unwrap());
+        assert_eq!(result["voice"]["transcript"], "manual");
+        assert_eq!(lib::read_transcript(dir, "A").as_deref(), Some("another edit"));
     }
 
     #[tokio::test]

@@ -118,7 +118,7 @@ impl Transaction {
         let _writers = namespace::writers(&dir, std::iter::once(name).chain(parent))?;
         let _namespace = creating.then(|| shared_namespace(work)).transpose()?;
         let _moves = edit_access(&dir)?;
-        self.commit_checked(change, |from, to| std::fs::rename(from, to), || {
+        self.commit_checked(change, move_install, || {
             check_pending(&dir, name)?;
             if let Some(card) = &card {
                 check_variant(&dir, name, card)?;
@@ -807,9 +807,19 @@ pub(super) fn move_install(from: &Path, to: &Path) -> std::io::Result<()> {
 fn publish_install(
     stage: tempfile::TempDir,
     moves: impl IntoIterator<Item = (PathBuf, PathBuf)>,
-    mut move_file: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+    move_file: impl FnMut(&Path, &Path) -> std::io::Result<()>,
     verify: impl Fn(bool) -> Result<(), String>,
 ) -> Result<(), String> {
+    publish_owned(stage, moves, move_file, || verify(false), || verify(true))
+}
+
+fn publish_owned<T>(
+    stage: tempfile::TempDir,
+    moves: impl IntoIterator<Item = (PathBuf, PathBuf)>,
+    mut move_file: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+    before: impl FnOnce() -> Result<(), String>,
+    finish: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     let moves: Vec<_> = moves.into_iter().collect();
     let mut owners = std::collections::BTreeMap::new();
     for (from, _) in &moves {
@@ -817,7 +827,7 @@ fn publish_install(
             return Err(CHANGED.into());
         }
     }
-    verify(false)?;
+    before()?;
     // The same callback runs in reverse on rollback. A path is not proof of ownership.
     let owners = std::rc::Rc::new(std::cell::RefCell::new(owners));
     let final_owners = owners.clone();
@@ -838,7 +848,7 @@ fn publish_install(
         for (path, owner) in final_owners.borrow().iter() {
             owner.verify(path)?;
         }
-        verify(true)
+        finish()
     })
 }
 
@@ -1051,11 +1061,19 @@ pub(super) fn commit_transcript(
     save_transcript(dir, name, expected, text, words, automatic).map(|_| ())
 }
 
+fn card_for_edit(dir: &Path, name: &str, expected: &str) -> Result<VoiceCard, String> {
+    let _read = read_lock(dir, name)?;
+    if voice_revision(dir, name)? != expected {
+        return Err(CHANGED.into());
+    }
+    read_card(dir, name)
+}
+
 pub(super) fn save_transcript(
     dir: &Path, name: &str, expected: &str, text: &str, words: Option<&[Word]>, automatic: bool,
 ) -> Result<Value, String> {
     let tx = Transaction::new(dir, name, expected)?;
-    let mut card = read_card(dir, name)?;
+    let mut card = card_for_edit(dir, name, expected)?;
     let text = text.trim();
     card.transcript_auto = automatic && !text.is_empty();
     write_card(&tx.next, name, &card)?;
@@ -1078,13 +1096,13 @@ pub(super) fn patch_card(dir: &Path, name: &str, expected: &str, patch: &Value) 
     let _moves = edit_access(dir)?;
     let _visible = check_pending(dir, name)?;
     let tx = Transaction::new(dir, name, expected)?;
-    let mut card = read_card(dir, name)?;
+    let mut card = card_for_edit(dir, name, expected)?;
     apply_patch(&mut card, patch)?;
     let _writers = namespace::writers(dir, [name, &card.variant_of].into_iter().filter(|n| !n.is_empty()))?;
     let _parent = (!card.variant_of.is_empty() && card.variant_of != name)
         .then(|| read_lock(dir, &card.variant_of)).transpose()?;
     write_card(&tx.next, name, &card)?;
-    tx.commit_checked(Change::Card, |from, to| std::fs::rename(from, to), || {
+    tx.commit_checked(Change::Card, move_install, || {
         namespace::ownership(dir, name)?;
         check_variant(dir, name, &card)
     })
@@ -1813,7 +1831,7 @@ pub(super) fn save_transfer(
     let parent = source.parent.as_ref().map(|p| p.name.as_str());
     let _writers = namespace::writers(dir, [name, &source.name].into_iter().chain(parent))?;
     let _moves = edit_access(dir)?;
-    tx.commit_verified(Change::Import, |from, to| std::fs::rename(from, to), || {
+    tx.commit_verified(Change::Import, move_install, || {
         check_pending(dir, name)?;
         namespace::vacant(dir, name)?;
         check_variant(dir, name, card)?;
@@ -1833,7 +1851,7 @@ pub(super) fn normalize_reference(src: &Path, dst: &Path) -> Result<(), String> 
 /// Заменить звук голоса очищенным, сохранив исходник в `.originals` (только первый: повторная очистка не
 /// затирает настоящий исходник уже очищенным звуком).
 pub fn replace_with_cleaned(dir: &Path, name: &str, cleaned: &Path) -> Result<(), String> {
-    let snapshot = Snapshot::capture(dir, name, None)?;
+    let snapshot = Snapshot::for_edit(dir, name, None)?;
     snapshot.replace_audio(name, cleaned, true, normalize_reference, loudness).map(|_| ())
 }
 
@@ -1869,16 +1887,16 @@ pub fn level_voice(dir: &Path, name: &str) -> Result<f64, String> {
 }
 
 pub(super) fn level_expected(dir: &Path, name: &str, expected: Option<&str>) -> Result<Value, String> {
-    let snapshot = Snapshot::capture(dir, name, expected)?;
-    loudness(&snapshot.audio)?;
+    let snapshot = Snapshot::for_edit(dir, name, expected)?;
+    snapshot.process(|source| loudness(&source.audio))?;
     let source = snapshot.audio.clone();
     snapshot.replace_audio(name, &source, false, normalize_reference, loudness)
 }
 
 /// The voice's loudness (LUFS of its reference), measured and kept on its card.
 pub fn measure_level(dir: &Path, name: &str) -> Result<f64, String> {
-    let mut snapshot = Snapshot::capture(dir, name, None)?;
-    let lufs = loudness(&snapshot.audio)?;
+    let mut snapshot = Snapshot::for_edit(dir, name, None)?;
+    let lufs = snapshot.process(|source| loudness(&source.audio))?;
     snapshot.card.lufs = Some(lufs);
     write_card(&snapshot.tx.next, name, &snapshot.card)?;
     snapshot.tx.commit_edit(name, Change::Card)?;
@@ -1901,7 +1919,7 @@ impl Snapshot {
         measure: impl FnOnce(&Path) -> Result<f64, String>,
     ) -> Result<Value, String> {
         let target = self.tx.next.join(format!("{name}.wav"));
-        normalize(src, &target)?;
+        self.process(|_| normalize(src, &target))?;
         self.card.cleaned |= cleaned;
         self.card.lufs = if cleaned { None } else { Some(measure(&target)?) };
         write_card(&self.tx.next, name, &self.card)?;
@@ -2019,10 +2037,9 @@ impl Reference {
         let _writers = namespace::writers(dir, [name, target])?;
         let _namespace = variant.is_some().then(|| namespace_access(dir)).transpose()?;
         let _moves = edit_access(dir)?;
-        let rename = |from: &Path, to: &Path| std::fs::rename(from, to);
         if let Some(tx) = variant {
             let _source = lock(dir, name)?;
-            tx.commit_checked(Change::Import, rename, || {
+            tx.commit_checked(Change::Import, move_install, || {
                 check_pending(dir, target)?;
                 namespace::vacant(dir, target)?;
                 namespace::ownership(dir, name)?;
@@ -2030,7 +2047,7 @@ impl Reference {
                 check_variant(dir, target, &card).map_err(|_| t!("voice-ref-invalid"))
             })
         } else {
-            self.tx.commit_checked(Change::Trim, rename, || {
+            self.tx.commit_checked(Change::Trim, move_install, || {
                 check_pending(dir, name)?;
                 namespace::ownership(dir, name)?;
                 if let Some(original) = &self.original {
@@ -2057,12 +2074,13 @@ pub(super) fn trim(
     if !(end.is_finite() && end > start && start >= 0.0) {
         return Err(format!("bad window {start}..{end}"));
     }
-    let Snapshot { tx, audio, mut card, .. } = Snapshot::capture(dir, name, None)?;
-    let words = read_words(audio.parent().expect("source folder"), name)
+    let snapshot = Snapshot::for_edit(dir, name, None)?;
+    let words = super::snapshot::words(&snapshot.tx.source(), name)?
         .ok_or_else(|| format!("{name} has no word timings: recognise its text first"))?;
     let inside = crate::voices::ref_pick::words_within(&words, start, end);
     let text = inside.iter().map(|w| w.word.trim()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
-    cut(&audio, &tx.next.join(format!("{name}.wav")), start, end)?;
+    snapshot.process(|source| cut(&source.audio, &source.tx.next.join(format!("{name}.wav")), start, end))?;
+    let Snapshot { tx, mut card, .. } = snapshot;
     if !text.is_empty() {
         write_words(&tx.next, name, &inside)?;
         write_transcript(&tx.next, name, &text)?;
@@ -2080,6 +2098,7 @@ pub fn restore_original(dir: &Path, name: &str) -> Result<(), String> {
 }
 
 pub(super) fn restore(dir: &Path, name: &str) -> Result<Value, String> {
+    let read = read_lock(dir, name)?;
     let tx = Transaction::new(dir, name, &voice_revision(dir, name)?)?;
     let originals = dir.join(ORIGINALS);
     original_path(dir, name).ok_or_else(|| format!("{name} has no original kept"))?;
@@ -2087,9 +2106,10 @@ pub(super) fn restore(dir: &Path, name: &str) -> Result<Value, String> {
     tx.copy_bundle(&originals, &tx.next, &original)?;
     let old = read_card(&tx.next, name)?;
     let mut card = read_card(dir, name)?;
-    card.cleaned = false;
+    drop(read);
+    card.cleaned = old.cleaned;
     card.lufs = None;
-    card.transcript_auto = old.transcript_auto && read_transcript(&tx.next, name).is_some();
+    card.transcript_auto = old.transcript_auto && super::snapshot::transcript(&tx.next, name)?.is_some();
     card.duration_s = old.duration_s;
     write_card(&tx.next, name, &card)?;
     tx.commit_edit(name, Change::Restore(original))
@@ -2436,6 +2456,70 @@ mod tests {
                 assert_eq!(std::fs::read(path).unwrap(), bytes, "{error}");
             }
         }
+    }
+
+    #[test]
+    fn rollback_never_moves_a_replacement_sidecar_back_to_staging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        timed_voice(dir);
+        write_transcript(dir, "A", "mine").unwrap();
+        let before = voice_revision(dir, "A").unwrap();
+        let tx = Transaction::new(dir, "A", &before).unwrap();
+        let recovery = tx.next.parent().unwrap().to_owned();
+        write_card(&tx.next, "A", &read_card(dir, "A").unwrap()).unwrap();
+        write_transcript(&tx.next, "A", "next").unwrap();
+        let text = dir.join("A.txt");
+        let error = tx.commit_with(Change::Transcript, |from, to| {
+            move_install(from, to)?;
+            if to == text {
+                std::fs::rename(&text, dir.join("displaced"))?;
+                std::fs::write(&text, b"next")?;
+            }
+            Ok(())
+        }).unwrap_err();
+        assert!(error.contains("rollback") && error.contains(&recovery.display().to_string()), "{error}");
+        assert_eq!(std::fs::read(&text).unwrap(), b"next");
+        assert_eq!(std::fs::read(recovery.join("previous/A.txt")).unwrap(), b"mine");
+        assert_eq!(read_words(dir, "A").unwrap().len(), 2);
+        assert_eq!(std::fs::read(dir.join("A.lab")).unwrap(), b"backup");
+    }
+
+    #[test]
+    fn trim_cannot_archive_a_different_transcript_with_the_original_audio() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        timed_voice(dir);
+        let before = voice_revision(dir, "A").unwrap();
+        let error = trim(dir, "A", 0.5, 1.0, |src, dst, _, _| {
+            std::fs::write(src.with_extension("lab"), "edited").unwrap();
+            crate::audio::wavio::write_mono_f32(dst, &[0.25; 4000], 8000)
+        }).unwrap_err();
+        assert_eq!(error, CHANGED);
+        assert_eq!(voice_revision(dir, "A").unwrap(), before);
+        assert!(!dir.join(ORIGINALS).exists());
+    }
+
+    #[test]
+    fn restore_keeps_the_recordings_own_processing_state_and_the_latest_attribution() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        timed_voice(dir);
+        let mut original = read_card(dir, "A").unwrap();
+        original.cleaned = true;
+        original.lufs = Some(-21.0);
+        original.transcript_auto = true;
+        write_card(dir, "A", &original).unwrap();
+        let cut = trim(dir, "A", 0.5, 1.0, |_, path, _, _| {
+            crate::audio::wavio::write_mono_f32(path, &[0.25; 4000], 8000)
+        }).unwrap();
+        patch_card(dir, "A", cut["revision"].as_str().unwrap(), &json!({"favorite":true,"consent":"permitted"})).unwrap();
+        let saved = restore(dir, "A").unwrap();
+        assert_eq!(saved, listed_version(dir, "A").unwrap());
+        assert_eq!(saved["original"], false);
+        assert_eq!(read_card(dir, "A").unwrap(), VoiceCard {
+            favorite: true, consent: "permitted".into(), lufs: None, ..original
+        });
     }
 
     #[test]
