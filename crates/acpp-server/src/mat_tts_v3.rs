@@ -9,7 +9,8 @@ pub(crate) fn revision(entry: &ModelEntry) -> Result<&str, AcppError> {
     let git = entry.session_options.get(MAT_REVISION).and_then(Value::as_str)
         .ok_or_else(|| AcppError::Protocol("missing Mat-TTS server revision".into()))?;
     if !(7..=40).contains(&git.len()) || !git.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        || ["b257ecbf", "6d6cb6a5"].iter().any(|old| git.starts_with(old) || old.starts_with(git))
+        || ["b257ecbf", "6d6cb6a5", "9ffd5b13", "31cb1a4a"].iter()
+            .any(|old| git.starts_with(old) || old.starts_with(git))
         || entry.id.trim().is_empty() || entry.path.as_os_str().is_empty()
         || entry.task != "tts" || entry.mode != Mode::Streaming || entry.output_rate != Some(24_000)
         || !entry.load_options.is_empty() || entry.session_options.len() != 1

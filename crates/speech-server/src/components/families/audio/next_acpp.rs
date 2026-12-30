@@ -44,6 +44,51 @@ fn document() -> Value {
 }
 
 #[test]
+fn eng_asset_no_mat_grant_from_local_git_health_or_legacy_archive() {
+    use acpp_server::{asset, Mode, ModelEntry};
+    use std::path::Path;
+    let entry = |git| ModelEntry::mat_tts_v3("mat", Path::new("package"), git);
+    for git in ["9ffd5b1", "9ffd5b13", "9ffd5b1323ebfbccccf2d6382edb49c4cc5e1f5a", "31cb1a4a"] {
+        assert!(entry(git).is_err());
+    }
+    let old = asset::legacy::SERVER_WIN_CPU;
+    let model = entry("e0165cab").unwrap();
+    let observed = asset::MatServer {
+        url: old.url, archive: (old.size, old.sha256),
+        os: "windows", arch: "x86_64", build: Build::Cpu, abi: "v1",
+        program: (0, ""), ort: &[], version: "dev", git: "e0165cab",
+        family: "mat_tts_v3", task: "tts", mode: Mode::Streaming,
+        request_params: &["seed", "gender", "emotion", "style", "prev_text", "ref_mode"],
+    };
+    let health = json!({"status":"ok","git":"e0165cab","version":"dev"});
+    assert!(observed.verify_speech(&model, &health).is_err());
+    assert!(!crate::components::capabilities::audio_specs().iter().any(|spec| spec.1 == model.family));
+}
+
+#[test]
+fn eng_asset_truncated_zip_does_not_match_catalogue() {
+    let mut doc = document();
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    writer.start_file("audiocpp_server.exe", zip::write::SimpleFileOptions::default()).unwrap();
+    writer.write_all(b"legacy").unwrap();
+    let mut archive = writer.finish().unwrap().into_inner();
+    doc["files"][0]["sha256"] = json!(digest(&archive));
+    let file: pkg::FileEntry = serde_json::from_value(doc["files"][0].clone()).unwrap();
+    assert_eq!(archive.len() as u64, file.bytes);
+    archive.truncate(archive.len() / 2);
+    let mut measured = file.clone();
+    measured.bytes = archive.len() as u64;
+    measured.sha256 = digest(&archive);
+    assert!(!file.same_execution(&measured));
+}
+
+#[test]
+fn eng_asset_legacy_platform_abi_and_dependency_fallback() {
+    legacy_server_rejects_unverified_platform_member_and_abi();
+    unavailable_server_dependency_does_not_add_a_transfer_to_audio8();
+}
+
+#[test]
 fn isolated_generation_cannot_borrow_the_legacy_adapter() {
     let doc = document();
     let catalogue = pkg::parse(&serde_json::to_vec(&doc).unwrap()).unwrap();

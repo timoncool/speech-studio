@@ -246,6 +246,50 @@ pub mod legacy {
     };
 }
 
+/// Observations from one installation, not a grant supplied by the catalogue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatServer<'a> {
+    pub url: &'a str,
+    pub archive: (u64, &'a str),
+    pub os: &'a str,
+    pub arch: &'a str,
+    pub build: Build,
+    pub abi: &'a str,
+    pub program: (u64, &'a str),
+    pub ort: &'a [(&'a str, u64, &'a str)],
+    pub version: &'a str,
+    pub git: &'a str,
+    pub family: &'a str,
+    pub task: &'a str,
+    pub mode: crate::Mode,
+    pub request_params: &'a [&'a str],
+}
+
+// Only independently reviewed publications belong here, never local builds or /health claims.
+const SPEECH_MAT_SERVERS: &[MatServer<'static>] = &[];
+
+impl MatServer<'_> {
+    /// Validate against the exact published target before granting Speech the Mat route.
+    pub fn verify_speech(&self, model: &crate::ModelEntry, health: &serde_json::Value) -> Result<(), crate::AcppError> {
+        let pin = SPEECH_MAT_SERVERS.iter().find(|pin| {
+            pin.os == std::env::consts::OS && pin.arch == std::env::consts::ARCH
+                && pin.build == self.build && pin.url == self.url
+        }).ok_or_else(|| crate::AcppError::Protocol("no verified Speech Mat-TTS archive for target".into()))?;
+        self.verify_pin(pin, model, health)
+    }
+
+    fn verify_pin(&self, pin: &MatServer<'_>, model: &crate::ModelEntry, health: &serde_json::Value) -> Result<(), crate::AcppError> {
+        if self != pin || self.ort.is_empty() || self.version.trim().is_empty()
+            || self.family != crate::mat_tts_v3::FAMILY || model.family != self.family
+            || model.task != self.task || model.mode != self.mode
+            || crate::mat_tts_v3::revision(model)? != self.git || health["version"] != self.version
+        {
+            return Err(crate::AcppError::Protocol("Speech Mat-TTS build or registration mismatch".into()));
+        }
+        crate::mat_tts_v3::check_build(std::slice::from_ref(model), health)
+    }
+}
+
 /// The CUDA 12.9 libraries of the CUDA 12 build (PyPI wheels; their `.dll` files unpack flat): cudart 12.9.79,
 /// cuBLAS 12.9.2.10 (with cuBLASLt), cuFFT 11.4.1.4. The CUDA 13 build takes the studio's own CUDA 13 runtime.
 pub const CUDA12_RUNTIME: &[Asset] = &[
@@ -322,6 +366,45 @@ mod tests {
             assert_eq!(archive.file, file);
             assert_eq!(archive.url, format!("https://github.com/timoncool/audio.cpp/releases/download/{tag}/{file}"));
             assert_eq!((archive.size, archive.sha256), pins[index], "{file}");
+        }
+    }
+
+    #[test]
+    fn speech_mat_checks_the_whole_build_and_live_registration() {
+        use serde_json::json;
+        let model = crate::ModelEntry::mat_tts_v3("mat", Path::new("package"), "1234abcd").unwrap();
+        let health = json!({"status":"ok","version":"test","git":"1234abcd"});
+        let pin = MatServer {
+            url: "https://example.invalid/test.zip",
+            archive: (100, "archive digest"),
+            os: "windows", arch: "x86_64", build: Build::Cpu, abi: "test",
+            program: (120, "program digest"), ort: &[("onnxruntime.dll", 150, "runtime digest")],
+            version: "test", git: "1234abcd", family: "mat_tts_v3", task: "tts",
+            mode: crate::Mode::Streaming,
+            request_params: &["seed", "gender", "emotion", "style", "prev_text", "ref_mode"],
+        };
+        pin.verify_pin(&pin, &model, &health).unwrap();
+        assert!(pin.verify_speech(&model, &health).is_err());
+        for changed in [
+            MatServer { archive: (99, pin.archive.1), ..pin.clone() },
+            MatServer { archive: (100, "wrong"), ..pin.clone() },
+            MatServer { program: (120, "wrong"), ..pin.clone() },
+            MatServer { ort: &[], ..pin.clone() },
+            MatServer { abi: "other", ..pin.clone() },
+            MatServer { arch: "aarch64", ..pin.clone() },
+            MatServer { build: Build::Vulkan, ..pin.clone() },
+            MatServer { version: "other", ..pin.clone() },
+            MatServer { family: "audio8_tts", ..pin.clone() },
+            MatServer { task: "clon", ..pin.clone() },
+            MatServer { mode: crate::Mode::Offline, ..pin.clone() },
+            MatServer { request_params: &["seed"], ..pin.clone() },
+        ] {
+            assert!(changed.verify_pin(&pin, &model, &health).is_err(), "{changed:?}");
+        }
+        for key in ["status", "git", "version"] {
+            let mut forged = health.clone();
+            forged[key] = json!("other");
+            assert!(pin.verify_pin(&pin, &model, &forged).is_err());
         }
     }
 

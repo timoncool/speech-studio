@@ -2,7 +2,7 @@ use super::*;
 use acpp_server::asset::{self, Asset};
 
 pub(super) fn descriptor(host: &Host, build: Build) -> Option<Asset> {
-    use asset::*;
+    use asset::legacy::*;
     match (host.os.as_str(), host.arch.as_str(), host.backend.as_str(), build) {
         ("windows", "x86_64", "cpu", Build::Cpu) => Some(SERVER_WIN_CPU),
         ("windows", "x86_64", "cuda12", Build::Cuda12) => Some(SERVER_WIN_CUDA12),
