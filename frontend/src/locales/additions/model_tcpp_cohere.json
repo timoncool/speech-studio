@@ -1,0 +1,44 @@
+{
+  "en": {
+    "tcppCohere": {
+      "full": "Cohere Transcribe 2.0 · Q8_0 · 2.1B parameters · 2.35 GB",
+      "nano": "Cohere Transcribe 2.0 Nano · Q8_0 · 456M parameters · 528 MB",
+      "offline": "Offline recordings with word timestamps. Russian is not supported. Auto leaves the language unspecified; it does not detect it."
+    }
+  },
+  "ru": {
+    "tcppCohere": {
+      "full": "Cohere Transcribe 2.0 · Q8_0 · 2,1 млрд параметров · 2,35 ГБ",
+      "nano": "Cohere Transcribe 2.0 Nano · Q8_0 · 456 млн параметров · 528 МБ",
+      "offline": "Записи обрабатываются офлайн с отметками времени слов. Русский язык не поддерживается. В режиме «Авто» язык не задаётся и не определяется."
+    }
+  },
+  "fr": {
+    "tcppCohere": {
+      "full": "Cohere Transcribe 2.0 · Q8_0 · 2,1 milliards de paramètres · 2,35 Go",
+      "nano": "Cohere Transcribe 2.0 Nano · Q8_0 · 456 millions de paramètres · 528 Mo",
+      "offline": "Traitement hors ligne avec horodatage des mots. Le russe n’est pas pris en charge. En mode Auto, la langue n’est ni indiquée ni détectée."
+    }
+  },
+  "es": {
+    "tcppCohere": {
+      "full": "Cohere Transcribe 2.0 · Q8_0 · 2100 millones de parámetros · 2,35 GB",
+      "nano": "Cohere Transcribe 2.0 Nano · Q8_0 · 456 millones de parámetros · 528 MB",
+      "offline": "Grabaciones sin conexión con marcas de tiempo por palabra. No se admite el ruso. En modo automático no se indica ni se detecta el idioma."
+    }
+  },
+  "pt": {
+    "tcppCohere": {
+      "full": "Cohere Transcribe 2.0 · Q8_0 · 2,1 bilhões de parâmetros · 2,35 GB",
+      "nano": "Cohere Transcribe 2.0 Nano · Q8_0 · 456 milhões de parâmetros · 528 MB",
+      "offline": "Gravações offline com marcação de tempo por palavra. Não há suporte para russo. No modo automático, o idioma não é especificado nem detectado."
+    }
+  },
+  "zh": {
+    "tcppCohere": {
+      "full": "Cohere Transcribe 2.0 · Q8_0 · 21 亿参数 · 2.35 GB",
+      "nano": "Cohere Transcribe 2.0 Nano · Q8_0 · 4.56 亿参数 · 528 MB",
+      "offline": "离线处理录音，提供逐词时间戳。不支持俄语。“自动”模式不指定语言，也不检测语言。"
+    }
+  }
+}
