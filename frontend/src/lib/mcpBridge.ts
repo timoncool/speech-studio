@@ -20,6 +20,7 @@ type Handler = (args: BridgeArgs) => unknown;
 const handlers = new Map<string, Handler>();
 let streamWindow: number | undefined;
 export const bridgeWindow = () => streamWindow;
+export const PERFORMANCE_REVIEW = "performance_review";
 const streamListeners = new Set<() => void>();
 export function subscribeWindow(listener: () => void) {
   streamListeners.add(listener);
@@ -724,9 +725,11 @@ export function startBridge(): void {
   document.addEventListener("visibilitychange", reportFocus);
   const connect = (reconnecting: boolean) => {
     const events = new EventSource(`${BASE}/mcp/window`);
+    let closed = false;
     // the service names this window first; a command for another window is not ours
     let ours: number | null = null;
     events.onmessage = async (message) => {
+      if (closed) return;
       let data: ChangeNotice & { window?: number; id?: string; command?: string; args?: BridgeArgs };
       try {
         data = JSON.parse(message.data);
@@ -739,7 +742,7 @@ export function startBridge(): void {
         return;
       }
       if (data.id === undefined) {
-        if (typeof data.window !== "number" || !Number.isSafeInteger(data.window)) return;
+        if (typeof data.window !== "number" || !Number.isSafeInteger(data.window) || data.window < 0) return;
         const first = ours === null;
         ours = data.window;
         current = ours;
@@ -753,10 +756,10 @@ export function startBridge(): void {
         }
         return;
       }
-      if (data.window !== ours || !data.command) return;
+      if (ours === null || data.window !== ours || !data.command) return;
       const { id, command } = data;
       const handler = handlers.get(command) ?? (Object.hasOwn(builtIn, command) ? builtIn[command] : undefined);
-      if (command === "performance_review") {
+      if (command === PERFORMANCE_REVIEW) {
         // Delivery and decisions go only over the native editor lease, never window/result.
         if (streamWindow === ours && handler && data.args) await handler(data.args);
         return;
@@ -780,6 +783,9 @@ export function startBridge(): void {
     };
     // the service restarting closes the stream; the page subscribes again
     events.onerror = () => {
+      if (closed) return;
+      closed = true;
+      current = null;
       events.close();
       streamWindow = undefined;
       for (const listener of streamListeners) listener();

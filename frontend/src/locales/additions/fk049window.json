@@ -1,0 +1,38 @@
+{
+  "en": {
+    "fk049window": {
+      "open": "Open for review",
+      "reject": "Decline"
+    }
+  },
+  "ru": {
+    "fk049window": {
+      "open": "Открыть для рассмотрения",
+      "reject": "Отклонить"
+    }
+  },
+  "zh": {
+    "fk049window": {
+      "open": "打开以供审核",
+      "reject": "拒绝"
+    }
+  },
+  "es": {
+    "fk049window": {
+      "open": "Abrir para revisar",
+      "reject": "Rechazar"
+    }
+  },
+  "fr": {
+    "fk049window": {
+      "open": "Ouvrir pour examen",
+      "reject": "Refuser"
+    }
+  },
+  "pt": {
+    "fk049window": {
+      "open": "Abrir para análise",
+      "reject": "Recusar"
+    }
+  }
+}

@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **Agent proposals.** Review or decline suggestions in the current speech editor. Opening a suggestion does not start recording, render audio or approve a take.
+
 - **Prosody review.** In the acting editor, inspect pitch and pauses at speech boundaries and compare a shorter pause by ear without editing the take.
 
 - **Line review.** Author windows with private line access can compare the reading with timed words, listen to a selected fragment and recheck emphasis, pauses or transcript formatting without changing the take.
