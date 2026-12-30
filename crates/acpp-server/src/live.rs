@@ -3,7 +3,8 @@
 //! The request ends with the terminating chunk; then the model gives `transcript.text.done` with the whole text.
 
 use crate::sse::{next_event, Event};
-use crate::{AcppError, Server};
+use crate::asr::{parse_transcript, parse_words, NativeVad};
+use crate::{AcppError, Server, Transcript, TranscriptWord};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::sync::{Arc, Mutex};
@@ -15,8 +16,11 @@ use tokio_stream::StreamExt;
 /// What the stream has heard so far.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LiveHeard {
-    /// The text so far: closed segments and the deltas after them.
+    /// The current hypothesis, or committed text when there is no hypothesis.
     pub text: String,
+    pub words: Vec<TranscriptWord>,
+    /// Only the latest window; finish_details returns the entire track.
+    pub native_vad: Option<NativeVad>,
     /// Speech the model's VAD closed, as (start, end) seconds from the start of the request.
     pub segments: Vec<(f64, f64)>,
 }
@@ -24,8 +28,71 @@ pub struct LiveHeard {
 #[derive(Default)]
 struct Shared {
     heard: LiveHeard,
-    done: Option<String>,
+    committed: String,
+    samples: u64,
+    done: Option<Transcript>,
     error: Option<String>,
+}
+
+impl Shared {
+    fn event(&mut self, v: &Value, ultra: bool) -> Result<(), AcppError> {
+        let string = |key: &str| v.get(key).and_then(Value::as_str)
+            .ok_or_else(|| AcppError::Protocol(format!("invalid live event field {key}")));
+        match string("type")? {
+            "transcript.text.partial" => {
+                let partial = string("text")?.trim();
+                self.heard.text = if partial.is_empty() { self.committed.trim() } else { partial }.to_owned();
+            }
+            "transcript.text.delta" => {
+                self.committed.push_str(string("delta")?);
+                self.heard.text = self.committed.trim().to_owned();
+            }
+            "transcript.text.segment" => {
+                let sec = |key: &str| v.get(key).and_then(Value::as_f64)
+                    .filter(|x| x.is_finite() && *x >= 0.0)
+                    .ok_or_else(|| AcppError::Protocol(format!("invalid segment {key}")));
+                let (start, end) = (sec("start")?, sec("end")?);
+                if end < start || end > self.samples as f64 / 16_000.0 {
+                    return Err(AcppError::Protocol("invalid live segment range".into()));
+                }
+                self.heard.segments.push((start, end));
+            }
+            "transcript.words.delta" => {
+                let index = v.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok())
+                    .filter(|i| *i <= self.heard.words.len())
+                    .ok_or_else(|| AcppError::Protocol("invalid live word index".into()))?;
+                let words = parse_words(v)?;
+                if words.iter().any(|w| w.text.is_empty() || w.end > self.samples as f64 / 16_000.0) {
+                    return Err(AcppError::Protocol("invalid live word or sample range".into()));
+                }
+                self.heard.words.truncate(index);
+                self.heard.words.extend(words);
+            }
+            "transcript.vad.delta" => {
+                let start = self.heard.native_vad.as_ref().map_or(0, |vad| vad.start_sample + vad.valid_samples);
+                let vad = NativeVad::parse(&v["native_vad"], start)?;
+                if vad.valid_samples == 0 || start + vad.valid_samples > self.samples {
+                    return Err(AcppError::Protocol("invalid native_vad window length".into()));
+                }
+                self.heard.native_vad = Some(vad);
+            }
+            "transcript.text.done" => {
+                let mut transcript = parse_transcript(v)?;
+                transcript.validate_audio(ultra || self.heard.native_vad.is_some(), self.samples)?;
+                if self.heard.native_vad.as_ref().is_some_and(|vad| vad.start_sample + vad.valid_samples != self.samples) {
+                    return Err(AcppError::Protocol("incomplete native_vad stream".into()));
+                }
+                transcript.text = transcript.text.trim().to_owned();
+                self.heard.text.clone_from(&transcript.text);
+                self.heard.words.clone_from(&transcript.words);
+                self.heard.segments = transcript.segments.iter().map(|s| (s.start, s.end)).collect();
+                self.done = Some(transcript);
+            }
+            "error" => return Err(crate::asr::recognition_error(200, v)),
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 /// The response body read as a byte stream while the request body still goes out: each read drives the runtime
@@ -72,12 +139,13 @@ impl Server {
         if entry.task != "asr" || entry.mode != crate::Mode::Streaming {
             return Err(AcppError::Protocol("unsupported_mode".into()));
         }
+        let ultra = entry.requires_ultra();
         let mut url = reqwest::Url::parse(&format!("{}/v1/audio/transcriptions/live/details", self.base))
             .map_err(|e| AcppError::Io(e.to_string()))?;
         {
             let mut q = url.query_pairs_mut();
             q.append_pair("model", model).append_pair("sample_rate", "16000");
-            if !language.is_empty() {
+            if !language.is_empty() && !(entry.family == "parakeet_tdt" && language == "auto") {
                 q.append_pair("language", language);
             }
             if let Some(ms) = silence_ms {
@@ -105,14 +173,9 @@ impl Server {
             };
             let status = resp.status();
             if !status.is_success() {
-                let text = match rt.block_on(resp.text()) {
-                    Ok(text) => text,
-                    Err(e) => return fail(format!("audiocpp_server live recognition: {status}: {e}")),
-                };
-                return fail(crate::speech::server_error(status.as_u16(), &text).to_string());
+                return fail(format!("audiocpp_server live recognition: {status}"));
             }
             let mut reader = std::io::BufReader::new(Chunks { rt: &rt, resp, piece: Vec::new(), at: 0 });
-            let mut said = String::new();
             loop {
                 let ev = match next_event(&mut reader) {
                     Ok(Some(Event::Data(d))) => d,
@@ -122,32 +185,15 @@ impl Server {
                 };
                 let v: Value = match serde_json::from_str(&ev) {
                     Ok(v) => v,
-                    Err(e) => return fail(format!("audiocpp_server live recognition: not JSON ({e}): {ev}")),
+                    Err(e) => return fail(format!("audiocpp_server live recognition: not JSON ({e})")),
                 };
                 let mut g = s.lock().unwrap_or_else(|p| p.into_inner());
-                match v.get("type").and_then(Value::as_str).unwrap_or("") {
-                    "transcript.text.delta" => {
-                        said.push_str(v.get("delta").and_then(Value::as_str).unwrap_or(""));
-                        g.heard.text = said.trim().to_string();
-                    }
-                    "transcript.text.segment" => {
-                        let sec = |k: &str| v.get(k).and_then(Value::as_f64).unwrap_or(0.0);
-                        g.heard.segments.push((sec("start"), sec("end")));
-                    }
-                    "transcript.text.done" => {
-                        match v.get("text").and_then(Value::as_str) {
-                            Some(text) => g.done = Some(text.trim().to_string()),
-                            None => g.error = Some("transcript.text.done without text".into()),
-                        }
-                        return;
-                    }
-                    "error" => {
-                        let e = v.get("error").unwrap_or(&v);
-                        let msg = e.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| e.to_string());
-                        g.error = Some(format!("audiocpp_server live recognition: {msg}"));
-                        return;
-                    }
-                    _ => {}
+                if let Err(error) = g.event(&v, ultra) {
+                    g.error = Some(error.to_string());
+                    return;
+                }
+                if g.done.is_some() {
+                    return;
                 }
             }
         });
@@ -158,35 +204,123 @@ impl Server {
 impl LiveAsr {
     /// Sends 16 kHz mono samples; answers the text heard so far.
     pub fn feed(&mut self, samples: &[f32]) -> Result<LiveHeard, AcppError> {
-        self.check()?;
+        let mut state = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(error) = &state.error {
+            return Err(AcppError::Protocol(error.clone()));
+        }
         if !samples.is_empty() {
+            let total = state.samples.checked_add(samples.len() as u64)
+                .ok_or_else(|| AcppError::Protocol("live sample count overflow".into()))?;
             let pcm: Vec<u8> = samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes()).collect();
             let sent = self.to.as_ref().map(|t| t.send(pcm).is_ok()).unwrap_or(false);
-            if !sent {
-                self.check()?;
+            if !sent || state.done.is_some() {
                 return Err(AcppError::Protocol("the live request ended before its speech did".into()));
             }
+            state.samples = total;
         }
-        Ok(self.shared.lock().unwrap_or_else(|p| p.into_inner()).heard.clone())
+        Ok(state.heard.clone())
     }
 
     /// Ends the speech and waits for the model's whole text.
-    pub fn finish(mut self) -> Result<String, AcppError> {
+    pub fn finish(self) -> Result<String, AcppError> {
+        Ok(self.finish_details()?.text)
+    }
+
+    pub fn finish_details(mut self) -> Result<Transcript, AcppError> {
         self.to = None;
         if let Some(w) = self.worker.take() {
             w.join().map_err(|_| AcppError::Protocol("live recognition worker panicked".into()))?;
         }
-        let g = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        let mut g = self.shared.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(e) = &g.error {
             return Err(AcppError::Protocol(e.clone()));
         }
-        g.done.clone().ok_or_else(|| AcppError::Protocol("the live request ended without transcript.text.done".into()))
+        g.done.take().ok_or_else(|| AcppError::Protocol("the live request ended without transcript.text.done".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn live(state: Shared) -> LiveAsr {
+        LiveAsr { to: None, shared: Arc::new(Mutex::new(state)), worker: None }
     }
 
-    fn check(&self) -> Result<(), AcppError> {
-        match &self.shared.lock().unwrap_or_else(|p| p.into_inner()).error {
-            Some(e) => Err(AcppError::Protocol(e.clone())),
-            None => Ok(()),
+    #[test]
+    fn snapshots_and_suffix_revisions_give_way_to_the_canonical_result() {
+        let mut state = Shared { samples: 1440, ..Shared::default() };
+        for text in ["on", "one"] {
+            state.event(&json!({"type":"transcript.text.partial","text":text}), true).unwrap();
+            assert_eq!(state.heard.text, text);
         }
+        state.event(&json!({"type":"transcript.text.delta","delta":"one "}), true).unwrap();
+        state.event(&json!({"type":"transcript.text.partial","text":"one too"}), true).unwrap();
+        assert_eq!(state.heard.text, "one too");
+        state.event(&json!({"type":"transcript.text.partial","text":""}), true).unwrap();
+        assert_eq!(state.heard.text, "one");
+        state.event(&json!({"type":"transcript.text.delta","delta":"two"}), true).unwrap();
+        assert_eq!(state.heard.text, "one two");
+        state.event(&json!({"type":"transcript.text.segment","start":0,"end":0.09}), true).unwrap();
+        assert_eq!(state.heard.segments, [(0.0, 0.09)]);
+        state.event(&json!({"type":"transcript.words.delta","index":0,"sample_rate":16000,"words":[
+            {"word":"one","start_sample":0,"end_sample":320,"confidence":0.9},
+            {"word":"too","start_sample":320,"end_sample":640},
+            {"word":"many","start_sample":640,"end_sample":960}
+        ]}), true).unwrap();
+        state.event(&json!({"type":"transcript.words.delta","index":1,"sample_rate":16000,"words":[
+            {"word":"two","start_sample":320,"end_sample":1280,"confidence":0.8}
+        ]}), true).unwrap();
+        assert_eq!(state.heard.words.len(), 2);
+        assert_eq!(state.heard.words[0].text, "one");
+        assert_eq!(state.heard.words[1], TranscriptWord { text:"two".into(), start:0.02, end:0.08, confidence:0.8 });
+        for (start, length, p) in [(0, 1280, 0.25), (1280, 160, 0.75)] {
+            state.event(&json!({"type":"transcript.vad.delta","native_vad":{
+                "sample_rate":16000,"hop_samples":1280,"start_sample":start,"valid_samples":length,"probabilities":[p]
+            }}), true).unwrap();
+            assert_eq!(state.heard.native_vad.as_ref().unwrap().probabilities, [p as f32]);
+        }
+        state.event(&json!({"type":"transcript.text.done","text":" One. ","language":"en","sample_rate":16000,
+            "words":[{"word":"One.","start_sample":0,"end_sample":1440,"confidence":1}],
+            "segments":[{"text":"One.","start_sample":0,"end_sample":1440}],
+            "native_vad":{"sample_rate":16000,"hop_samples":1280,"start_sample":0,
+                "valid_samples":1440,"probabilities":[0.125,0.875]}
+        }), true).unwrap();
+        let result = live(state).finish_details().unwrap();
+        assert_eq!(result.text, "One.");
+        assert_eq!(result.language.as_deref(), Some("en"));
+        assert_eq!(result.words.len(), 1);
+        assert_eq!(result.words[0].end, 0.09);
+        assert_eq!(result.segments[0].text, "One.");
+        assert_eq!(result.native_vad.unwrap().probabilities, [0.125, 0.875]);
+    }
+
+    #[test]
+    fn incomplete_or_invalid_live_events_fail_without_returning_user_text() {
+        let mut state = Shared { samples: 2560, ..Shared::default() };
+        for event in [
+            json!({"type":"transcript.text.partial"}),
+            json!({"type":"transcript.text.delta"}),
+            json!({"type":"transcript.text.segment","start":1,"end":0}),
+            json!({"type":"transcript.words.delta","index":1,"sample_rate":16000,"words":[]}),
+            json!({"type":"transcript.words.delta","index":0,"sample_rate":8000,"words":[]}),
+            json!({"type":"transcript.words.delta","index":0,"sample_rate":16000,
+                "words":[{"word":"private","start_sample":160,"end_sample":0}]}),
+            json!({"type":"transcript.vad.delta","native_vad":{"start_sample":1280,"sample_rate":16000,
+                "hop_samples":1280,"valid_samples":1280,"probabilities":[0.2]}}),
+            json!({"type":"transcript.text.done","text":"private"}),
+            json!({"type":"error","error":{"message":"private"}}),
+        ] {
+            assert!(!state.event(&event, true).unwrap_err().to_string().contains("private"));
+        }
+        assert!(live(state).finish_details().is_err());
+    }
+
+    #[test]
+    fn text_only_models_still_finish_without_vad() {
+        let mut state = Shared::default();
+        state.event(&json!({"type":"transcript.text.delta","delta":"draft"}), false).unwrap();
+        state.event(&json!({"type":"transcript.text.done","text":" final "}), false).unwrap();
+        assert_eq!(live(state).finish().unwrap(), "final");
     }
 }

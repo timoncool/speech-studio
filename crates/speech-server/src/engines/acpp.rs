@@ -343,9 +343,9 @@ pub(super) fn recognition_target(repo: &Path, build: Build, model: &str, snapsho
     // Placement plans before the catalogue is loaded. Use the same route identity
     // that destination() will derive from the configured entry at launch.
     let (family, mode) = if model == ULTRA {
-        ("parakeet_ultra", acpp_server::Mode::Offline)
+        ("parakeet_tdt", acpp_server::Mode::Offline)
     } else if live_id(ULTRA) == Some(model) {
-        ("parakeet_ultra", acpp_server::Mode::Streaming)
+        ("parakeet_tdt", acpp_server::Mode::Streaming)
     } else if live_id(NEMOTRON) == Some(model) {
         ("nemotron_asr", acpp_server::Mode::Streaming)
     } else {

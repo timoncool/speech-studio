@@ -356,11 +356,24 @@ impl ModelEntry {
     }
 
     pub fn parakeet_ultra(id: &str, gguf: &Path, mode: Mode) -> ModelEntry {
-        let mut entry = ModelEntry::new(id, "parakeet_ultra", gguf, "asr", mode);
-        if mode == Mode::Offline {
-            entry.default_request_options = options(json!({ "return_timestamps": true }));
-        }
+        let mut entry = match mode {
+            Mode::Offline => Self::parakeet_tdt(id, gguf),
+            Mode::Streaming => ModelEntry {
+                session_options: options(json!({
+                    "parakeet_tdt.audio_chunk_duration_sec": "1.6",
+                    "parakeet_tdt.left_context_sec": "3.2",
+                    "parakeet_tdt.right_context_sec": "0.8"
+                })),
+                ..Self::new(id, "parakeet_tdt", gguf, "asr", mode)
+            },
+        };
+        entry.session_options.insert("parakeet_tdt.require_ultra".into(), json!("true"));
         entry
+    }
+
+    pub(crate) fn requires_ultra(&self) -> bool {
+        self.family == "parakeet_tdt" && self.session_options.get("parakeet_tdt.require_ultra")
+            .is_some_and(|value| value == "true" || value == true)
     }
 
     /// GigaAM v4 or Multilingual v2 recognition of a whole file through the e2e head (punctuation and capitals), with
@@ -481,6 +494,28 @@ impl ServerConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ultra_requires_the_native_head_only_on_its_own_entries() {
+        let path = Path::new("ultra.gguf");
+        for mode in [Mode::Offline, Mode::Streaming] {
+            let entry = ModelEntry::parakeet_ultra("ultra", path, mode);
+            assert!(entry.requires_ultra());
+            let v = json!(entry);
+            assert_eq!(v["family"], "parakeet_tdt");
+            assert!(v.get("default_request_options").is_none());
+            let session = &v["session_options"];
+            assert_eq!(session["parakeet_tdt.require_ultra"], "true");
+            if mode == Mode::Offline {
+                assert_eq!(session["parakeet_tdt.offline_mode"], "auto");
+            } else {
+                assert_eq!(session["parakeet_tdt.audio_chunk_duration_sec"], "1.6");
+                assert_eq!(session["parakeet_tdt.left_context_sec"], "3.2");
+                assert_eq!(session["parakeet_tdt.right_context_sec"], "0.8");
+            }
+        }
+        assert!(!ModelEntry::parakeet_tdt("v3", path).requires_ultra());
+    }
 
     #[test]
     fn the_config_names_every_model_as_the_server_guide_asks() {
