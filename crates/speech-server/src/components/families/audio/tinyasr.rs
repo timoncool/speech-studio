@@ -107,6 +107,17 @@ pub(crate) fn unpack(name: &str, bytes: &[u8], packed: Pin, raw: Pin) -> Result<
 
 pub(crate) const ENGINE: &str = "tinyasr-engine";
 pub(crate) const SILERO: &str = "tinyasr-silero";
+pub(crate) const FILE_MODEL: &str = "tinyasr-en-ru-uk";
+
+pub(crate) fn file_reason() -> &'static str {
+    if approvals().iter().any(|a| a.unit == FILE_MODEL && a.os == std::env::consts::OS
+        && a.arch == std::env::consts::ARCH)
+    {
+        "missing_contract"
+    } else {
+        "missing_release"
+    }
+}
 
 #[cfg(test)]
 pub(crate) fn drain_fixture(sessions: &super::Sessions) -> Result<()> {
@@ -173,6 +184,24 @@ pub(super) fn read_member(path: &std::path::Path, member: &super::Member) -> Res
 
 pub(super) fn verify(receipt: &super::Receipt, root: &std::path::Path) -> Result<()> {
     let Some(approved) = approval(receipt)? else { return Ok(()) };
+    load(receipt, root, approved).map(drop)
+}
+
+pub(crate) fn file_approval(lease: &super::Lease, release: &str, generation: &str) -> Result<&'static Approval> {
+    let receipt = &lease.receipt;
+    ensure!(receipt.unit == FILE_MODEL && receipt.release == release && receipt.key == generation,
+        "generation_changed");
+    approval(receipt)?.context("missing_release")
+}
+
+pub(crate) fn open_file_model(lease: &super::Lease, release: &str) -> Result<crate::engines::tinyasr::Runtime> {
+    let approved = file_approval(lease, release, lease.generation())?;
+    load(&lease.receipt, &lease.owner.root, approved)?.context("missing_contract")
+}
+
+fn load(receipt: &super::Receipt, root: &std::path::Path, approved: &Approval)
+    -> Result<Option<crate::engines::tinyasr::Runtime>>
+{
     let &(_, file, packed) = PACKS.iter().find(|p| p.0 == receipt.unit).context("invalid pack")?;
     let (packed, vad_pin) = approved.compressed(packed);
     let member_path = |name: &str| {
@@ -191,12 +220,12 @@ pub(super) fn verify(receipt: &super::Receipt, root: &std::path::Path) -> Result
     super::verify_file(&library_path, library_member)?;
     #[cfg(test)]
     if let Some((_, _, abi)) = approved.fixture {
-        return crate::engines::tinyasr::tests::probe(&receipt.key, &asr, &vad, abi).map_err(anyhow::Error::msg);
+        crate::engines::tinyasr::tests::probe(&receipt.key, &asr, &vad, abi).map_err(anyhow::Error::msg)?;
+        return Ok(None);
     }
-    // Sessions holds the generation writer permit throughout verification.
+    // A writer permit or a job lease pins this generation while the library is open.
     unsafe {
         crate::engines::tinyasr::open_cpu(&receipt.key, Some(&receipt.key), true, &asr, &vad,
             || libloading::Library::new(library_path).map_err(|error| error.to_string()))
-    }.map_err(anyhow::Error::msg)?;
-    Ok(())
+    }.map(Some).map_err(anyhow::Error::msg)
 }

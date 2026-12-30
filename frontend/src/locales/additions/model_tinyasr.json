@@ -1,0 +1,32 @@
+{
+  "en": {
+    "modelTinyAsr": {
+      "file": "TinyASR INT4 runs on the CPU. Choose English, Russian or Ukrainian for the whole file. Automatic detection is unavailable. The final pass uses the full context."
+    }
+  },
+  "ru": {
+    "modelTinyAsr": {
+      "file": "TinyASR INT4 работает на процессоре. Выберите один язык для всего файла: английский, русский или украинский. Автоопределения нет. Финальный проход учитывает весь контекст."
+    }
+  },
+  "zh": {
+    "modelTinyAsr": {
+      "file": "TinyASR INT4 在 CPU 上运行。请为整个文件选择英语、俄语或乌克兰语，不支持自动检测。最后一次识别会参考完整上下文。"
+    }
+  },
+  "fr": {
+    "modelTinyAsr": {
+      "file": "TinyASR INT4 utilise le processeur. Choisissez une seule langue pour tout le fichier : anglais, russe ou ukrainien. La détection automatique est indisponible. La passe finale tient compte de tout le contexte."
+    }
+  },
+  "es": {
+    "modelTinyAsr": {
+      "file": "TinyASR INT4 usa la CPU. Elige un solo idioma para todo el archivo: inglés, ruso o ucraniano. No hay detección automática. La pasada final tiene en cuenta todo el contexto."
+    }
+  },
+  "pt": {
+    "modelTinyAsr": {
+      "file": "O TinyASR INT4 usa a CPU. Escolha um único idioma para todo o arquivo: inglês, russo ou ucraniano. Não há detecção automática. A etapa final considera todo o contexto."
+    }
+  }
+}

@@ -450,6 +450,8 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
         routes.push(row);
     }
     let external = std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some();
+    #[cfg(speech_profile = "tinyasr")]
+    routes.push(tinyasr_candidate());
     for row in routes.iter_mut().filter(|row| row["engine"] == "audio.cpp") {
         // Device revisions include the address; selection also needs the published targets.
         row["route_id"] = engines::profiles::route_id(row).into();
@@ -464,6 +466,16 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
         return stale;
     }
     response(routes)
+}
+
+#[cfg(speech_profile = "tinyasr")]
+pub(crate) fn tinyasr_candidate() -> Value {
+    use crate::app::component_sessions::tinyasr;
+    let mut row = route("tinyasr", "tinyasr", tinyasr::FILE_MODEL, "asr", Mode::Offline, false);
+    row["languages"] = json!(engines::tinyasr::FILE_LANGUAGES);
+    row["planned_backend"] = "cpu".into();
+    row["reason"] = tinyasr::file_reason().into();
+    row
 }
 
 pub(crate) async fn snapshot(state: &crate::AppState, selection: Value) -> Value {

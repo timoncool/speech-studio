@@ -20,11 +20,102 @@ struct Api10 {
 }
 
 // The streaming fixture is not evidence of the full pinned header's ABI.
-const VERIFIED_RESOLVER: Option<unsafe fn(&Library) -> Result<Api10, String>> = None;
+const VERIFIED_RESOLVER: Option<unsafe fn(&Library) -> Result<(Api10, OpenFile), String>> = None;
+
+// Rust side of the resolver: no assumptions about C event layout or pointer ownership.
+type OpenFile = for<'a> fn(&'a mut Runtime, &str) -> Result<Box<dyn File10 + 'a>, &'static str>;
+
+pub(crate) enum FileEvent {
+    Progress(usize),
+    FullContext(dub_asr::Segment),
+}
+
+pub(crate) trait File10 {
+    fn file_push(&mut self, samples: &[f32]) -> Result<(), &'static str>;
+    fn file_next(&mut self) -> Result<Option<FileEvent>, &'static str>;
+    fn file_finish(&mut self) -> Result<(), &'static str>;
+}
+
+impl dyn File10 + '_ {
+    // Listening supplies a mono 16 kHz WAV, including for Quick and watched files.
+    pub(crate) fn transcribe(&mut self, path: &std::path::Path, cancelled: &dyn Fn() -> bool)
+        -> Result<Vec<dub_asr::Segment>, &'static str>
+    {
+        let mut wav = hound::WavReader::open(path).map_err(|_| "invalid_audio")?;
+        let spec = wav.spec();
+        if spec.channels != 1 || spec.sample_rate != 16_000 { return Err("invalid_audio"); }
+        let total = wav.duration() as usize;
+        let mut samples: Box<dyn Iterator<Item = Result<f32, hound::Error>> + '_> =
+            match (spec.sample_format, spec.bits_per_sample) {
+                (hound::SampleFormat::Int, 16) => Box::new(wav.samples::<i16>()
+                    .map(|sample| sample.map(|value| f32::from(value) / 32768.0))),
+                (hound::SampleFormat::Float, 32) => Box::new(wav.samples::<f32>()),
+                _ => return Err("invalid_audio"),
+            };
+        let mut segments = Vec::new();
+        let mut progress = 0;
+        let mut position = 0;
+        let mut chunk = Vec::with_capacity(16_000);
+        loop {
+            if cancelled() { return Err("cancelled"); }
+            let finishing = position == total;
+            if finishing {
+                self.file_finish()?;
+            } else {
+                chunk.clear();
+                for sample in samples.by_ref().take(16_000) {
+                    let value = sample.map_err(|_| "invalid_audio")?;
+                    if !(-1.0..=1.0).contains(&value) { return Err("invalid_audio"); }
+                    chunk.push(value);
+                }
+                if chunk.is_empty() || chunk.len() > total - position { return Err("invalid_audio"); }
+                if cancelled() { return Err("cancelled"); }
+                self.file_push(&chunk)?;
+                position += chunk.len();
+            }
+            loop {
+                if cancelled() { return Err("cancelled"); }
+                match self.file_next()? {
+                    None => break,
+                    Some(FileEvent::Progress(sample)) => {
+                        if sample < progress || sample > position { return Err("invalid_progress"); }
+                        progress = sample;
+                    }
+                    Some(FileEvent::FullContext(segment)) => {
+                        if !segment.start.is_finite() || !segment.end.is_finite()
+                            || segment.start < 0.0 || segment.end <= segment.start
+                            || segment.end > position as f64 / 16_000.0 || segment.text.trim().is_empty()
+                        {
+                            return Err("invalid_segment");
+                        }
+                        segments.push(segment);
+                    }
+                }
+            }
+            if finishing {
+                if cancelled() { return Err("cancelled"); }
+                return Ok(segments);
+            }
+        }
+    }
+}
+
+pub(crate) const FILE_LANGUAGES: [&str; 3] = ["en", "ru", "uk"];
+
+impl Runtime {
+    pub(crate) fn file(&mut self, language: &str) -> Result<Box<dyn File10 + '_>, &'static str> {
+        if !FILE_LANGUAGES.contains(&language) {
+            return Err("invalid_language");
+        }
+        let open = self.open_file.ok_or("missing_contract")?;
+        open(self, language)
+    }
+}
 
 pub(crate) struct Runtime<L = Library> {
     models: NonNull<Models>,
     api: Api10,
+    open_file: Option<OpenFile>,
     _library: L,
 }
 
@@ -54,12 +145,16 @@ pub(crate) unsafe fn open_cpu(
     expected: &str, installed: Option<&str>, verified: bool, asr: &[u8], vad: &[u8],
     load: impl FnOnce() -> Result<Library, String>,
 ) -> Result<Runtime, String> {
-    open_cpu_with(expected, installed, verified, asr, vad, || {
+    let mut opener = None;
+    let mut runtime = open_cpu_with(expected, installed, verified, asr, vad, || {
         let resolve = VERIFIED_RESOLVER.ok_or("tinyasr_header_unverified")?;
         let library = load()?;
-        let api = unsafe { resolve(&library)? };
+        let (api, file) = unsafe { resolve(&library)? };
+        opener = Some(file);
         Ok((library, api))
-    })
+    })?;
+    runtime.open_file = opener;
+    Ok(runtime)
 }
 
 fn open_cpu_with<L>(
@@ -87,7 +182,7 @@ impl<L> Runtime<L> {
             (api.load)(asr.as_ptr(), asr.len(), vad.as_ptr(), vad.len(), error.as_mut_ptr().cast(), error.len())
         };
         let models = NonNull::new(models).ok_or_else(|| native_error("tinyasr_load", &error))?;
-        Ok(Self { models, api, _library: library })
+        Ok(Self { models, api, open_file: None, _library: library })
     }
 
     pub(crate) fn session(&mut self, language: &str) -> Result<Recognition<'_>, String> {
