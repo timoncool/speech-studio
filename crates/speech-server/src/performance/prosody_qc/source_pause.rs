@@ -1,4 +1,79 @@
 use super::super::{features::{admit_native_pcm, Missing}, types::AudioSlice};
+use super::super::types::{LineLexicalUnit, LineReviewContext, LineReviewEvidence};
+use std::collections::BTreeSet;
+
+const UNVERIFIED: &str = "source_pause_unverified";
+
+#[derive(serde::Serialize)]
+pub(crate) struct SourcePause {
+    pub(crate) after: u32,
+    pub(crate) core: [u32; 2],
+    pub(crate) rate: u32,
+    pub(crate) neighbors: [[u32; 2]; 2],
+    #[serde(skip)]
+    class: &'static str,
+}
+
+pub(crate) fn neighbors_at(units: &[LineLexicalUnit], after: u32) -> Result<&[LineLexicalUnit], String> {
+    units.windows(2).find(|pair| pair[0].source[1] == after && pair[1].source[0] >= after
+        && pair[0].frames[1] < pair[1].frames[0]).ok_or_else(|| UNVERIFIED.into())
+}
+
+impl SourcePause {
+    pub(crate) fn verified(
+        evidence: &LineReviewEvidence, context: &LineReviewContext, after: u32,
+        text: &str, permitted: &BTreeSet<u32>,
+    ) -> Result<Self, String> {
+        let receipt = evidence.revalidate(context).map_err(|_| "request_conflict")?;
+        let index = receipt.anchors.iter().position(|a| a.after == after).ok_or(UNVERIFIED)?;
+        let core = evidence.source_pause(index).ok_or(UNVERIFIED)?;
+        let rate = context.audio.sample_rate;
+        let frame = receipt.anchors[index].frame;
+        let margin = rate.div_ceil(100);
+        if super::super::types::digest(text) != context.selected.digest
+            || rate == 0 || frame.saturating_sub(core[0]) < margin || core[1].saturating_sub(frame) < margin
+            || !super::reading_boundary(text, after, permitted)
+        {
+            return Err(UNVERIFIED.into());
+        }
+        let pair = neighbors_at(&receipt.units, after)?;
+        let duration = |unit: &LineLexicalUnit| u64::from(unit.frames[1] - unit.frames[0]);
+        let sum = duration(&pair[0]) + duration(&pair[1]);
+        let gap = u64::from(core[1] - core[0]);
+        let class = if gap * 4 < sum { "short" } else if gap * 2 < sum { "medium" } else { "long" };
+        Ok(Self { after, core, rate, neighbors: [pair[0].source, pair[1].source], class })
+    }
+
+    pub(crate) fn propose(
+        &self, alignment: &super::super::alignment::Alignment<'_>, after: u32, allowed: &BTreeSet<u32>,
+    ) -> Result<&'static str, String> {
+        if !alignment.reading.approved || !super::reading_boundary(alignment.source, after, allowed) {
+            return Err("line_mismatch".into());
+        }
+        let chars: Vec<_> = alignment.source.chars().collect();
+        let at = after as usize;
+        let left = chars[..at].iter().rposition(|c| !c.is_alphanumeric()).map_or(0, |i| i + 1);
+        let right = at + chars[at..].iter().position(|c| c.is_alphanumeric()).ok_or("line_mismatch")?;
+        let end = right + chars[right..].iter().take_while(|c| c.is_alphanumeric()).count();
+        let project = |from: usize, to: usize| {
+            let span = super::super::types::Focus {
+                from: from as u32, to: to as u32, expected: chars[from..to].iter().collect(),
+            };
+            alignment.project(&span, &|i| allowed.contains(&i), None).map_err(|_| "line_mismatch")
+        };
+        let a = project(left, at)?[1];
+        let b = project(right, end)?[0];
+        if a > b || super::super::alignment_line::inside_compound(alignment.engine, a) {
+            return Err("line_mismatch".into());
+        }
+        Ok(self.class)
+    }
+
+    pub(crate) fn frames(&self, rate: u32) -> Result<u32, String> {
+        let count = u64::from(self.core[1] - self.core[0]) * u64::from(rate);
+        ((count + u64::from(self.rate / 2)) / u64::from(self.rate)).try_into().map_err(|_| UNVERIFIED.into())
+    }
+}
 
 pub(crate) struct QuietMasks<'a> {
     pcm: &'a [f32],

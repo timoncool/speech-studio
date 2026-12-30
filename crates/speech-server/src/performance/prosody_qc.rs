@@ -1,6 +1,23 @@
 mod source_pause;
 
-pub(super) use source_pause::QuietMasks;
+pub(crate) use source_pause::{neighbors_at, QuietMasks, SourcePause};
+
+pub(crate) fn reading_boundary(text: &str, after: u32, permitted: &std::collections::BTreeSet<u32>) -> bool {
+    let at = after as usize;
+    let chars: Vec<_> = text.chars().collect();
+    if at == 0 || at >= chars.len() || !permitted.contains(&after)
+        || super::alignment_line::inside_compound(text, after)
+        || !chars[at - 1].is_alphanumeric()
+    {
+        return false;
+    }
+    let next = chars[at..].iter().position(|c| c.is_alphanumeric());
+    next.is_some_and(|gap| {
+        permitted.contains(&((at + gap) as u32))
+            && (gap > 0 || [chars[at-1], chars[at]].into_iter().all(crate::audio::flags::is_cjk))
+            && chars[at..at + gap].iter().all(|c| c.is_whitespace() || ".,;:!?…。！？，；：".contains(*c))
+    })
+}
 
 use super::{features::{Analysis, Missing, PaceRule, Tone, Unit, VERSION}, types::AudioSlice};
 use serde_json::{json, Value};
@@ -65,6 +82,58 @@ pub(crate) fn timing(
 mod tests {
     use super::*;
     use crate::performance::{features, types::digest};
+
+    #[test]
+    fn relative_pause_never_maps_repeated_words_between_readings() {
+        use crate::performance::{
+            alignment::{Alignment, tests::{fixture, review_context}},
+            alignment_line::{Observation, RecognizedLine}, types::{LineAnchor, Transcript},
+        };
+        let source = "да да";
+        let (reading, plan, map) = fixture(source);
+        let alignment = Alignment {
+            reading: &reading, plan: &plan, map: &map, source, normalized: source, stressed: source, engine: source,
+        };
+        let context = review_context(&alignment, source);
+        let transcript = Transcript { text: source.into(), rev: 2, confirmed: true };
+        let words = [[320, 3520], [6720, 9920]].map(|frames| Observation { text: "да", frames, language: "ru" });
+        let mut pcm = vec![0.25; 19680];
+        pcm[3520..5440].fill(0.0);
+        let allowed = (0..=30).collect();
+        let review = |frame| {
+            let line = RecognizedLine {
+                context: &context, original: source, transcript: &transcript, words: &words,
+                pronunciation_confirmed: true, anchors: &[LineAnchor { after: 2, frame }], pcm: &pcm,
+            };
+            let evidence = alignment.review_line(&line, &context, &|_| true).unwrap();
+            SourcePause::verified(&evidence, &context, 2, source, &allowed)
+        };
+        assert!(review(3840).is_err());
+        assert!(review(5759).is_err());
+        let pause = review(4800).unwrap();
+        assert_eq!(pause.core, [3840, 5760]);
+        assert_eq!(pause.frames(24000).unwrap(), 2880);
+        let target = "нет нет потом";
+        let (reading, plan, map) = fixture(target);
+        let next = Alignment {
+            reading: &reading, plan: &plan, map: &map, source: target, normalized: target,
+            stressed: target, engine: target,
+        };
+        assert_eq!(pause.propose(&next, 7, &allowed).unwrap(), "medium");
+        assert!(pause.propose(&next, 2, &allowed).is_err());
+        let protected = (0..=30).filter(|&i| i != 7).collect();
+        assert!(pause.propose(&next, 7, &protected).is_err());
+    }
+
+    #[test]
+    fn repeated_words_only_offer_the_selected_allowed_junction() {
+        let allowed = (0..=30).filter(|&i| i != 5).collect();
+        assert!(reading_boundary("да да потом", 2, &allowed));
+        assert!(!reading_boundary("да да потом", 5, &allowed));
+        for after in [0, 1, 4, 5, 7, 8] {
+            assert!(!reading_boundary("куда-то", after, &allowed));
+        }
+    }
 
     #[test]
     fn single_recognition_separates_quiet_from_timestamp_gaps() {

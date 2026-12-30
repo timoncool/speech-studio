@@ -13,8 +13,31 @@ mod replay_dictionary;
 pub(in crate::speech) mod pair {
     include!("acting/pair.rs");
     include!("acting/private.rs");
+
+    impl Attempt {
+        pub(super) fn render_line(&self, book: &SpeechProject, block: &Block) -> Result<(Vec<f32>, Take), String> {
+            let input = &self.inputs;
+            let scope = Scope {
+                ids: Some(vec![block.id.clone()]), force: true, seed: Some(input.seed),
+                selection: Some(input.selection.clone()), ..Default::default()
+            };
+            with_dispatch(&input.paths, &input.snapshot.project_id, Some(&scope), || self.render(book, block))
+        }
+
+        pub(super) fn checked_line(
+            &self, book: &SpeechProject, block: &Block, take: &mut Take, samples: &[f32],
+        ) -> Result<TemporaryFlac, String> {
+            let audio = self.check(book, block, take, samples)?;
+            let qc = take.qc.as_ref().ok_or("line_mismatch")?;
+            if !qc.passed || qc.wer != 0.0 || qc.words != qc.timed.len() || take.cut.is_some() {
+                return Err("line_mismatch".into());
+            }
+            Ok(audio)
+        }
+    }
 }
 pub(in crate::speech) mod line;
+pub(in crate::speech) mod target_rhythm;
 mod attestation;
 #[cfg(test)]
 mod tests;
@@ -153,8 +176,12 @@ impl Attempt {
         }
         let sample = self.plan.sample.as_ref().map(|reference| {
             doc.samples.iter().flatten().find(|s| s.id == reference.id && s.purpose == reference.purpose
-                && s.consent && context.style == Some(&format!("{}@{}", s.id, s.rev)))
-                .ok_or("missing style sample")
+                && s.consent && match self.plan.route {
+                    pt::Route::TtsLine => s.storage == pt::Storage::Project && s.purpose == pt::Purpose::Line
+                        && context.binding.sample.as_ref() == Some(reference),
+                    _ => context.style == Some(&format!("{}@{}", s.id, s.rev)),
+                })
+                .ok_or("missing performance sample")
         }).transpose()?;
         self.plan.check(sample).map_err(|e| format!("{e:?}"))?;
         if let Some(sample) = sample.filter(|s| s.storage == pt::Storage::Project) {

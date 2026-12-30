@@ -3,6 +3,7 @@ use crate::performance::types::Storage;
 use serde::Deserialize;
 
 mod style_measure;
+mod rhythm_proposals;
 mod private;
 #[path = "../acting/line_storage.rs"]
 mod line_storage;
@@ -106,6 +107,7 @@ enum Action {
     Retain(Retain),
     Listen(Listen),
     Recheck(Recheck),
+    Rhythm(rhythm_proposals::RequestBody),
     Preview(Preview),
     Audition(private::Command),
 }
@@ -153,6 +155,7 @@ pub(crate) async fn handle(
         Some("retain") => Action::Retain(serde_json::from_slice(&bytes).map_err(|_| bad())?),
         Some("listen") => Action::Listen(serde_json::from_slice(&bytes).map_err(|_| bad())?),
         Some("recheck") => Action::Recheck(serde_json::from_slice(&bytes).map_err(|_| bad())?),
+        Some("rhythm") => Action::Rhythm(serde_json::from_slice(&bytes).map_err(|_| bad())?),
         Some("preview") => Action::Preview(serde_json::from_slice(&bytes).map_err(|_| bad())?),
         _ => return Err(bad()),
     };
@@ -161,6 +164,7 @@ pub(crate) async fn handle(
         Action::Retain(a) => &a.request_id,
         Action::Listen(a) => &a.request_id,
         Action::Recheck(a) => &a.request_id,
+        Action::Rhythm(a) => &a.request_id,
         Action::Preview(a) => &a.candidate.request_id,
         Action::Audition(_) => return Err(bad()),
     };
@@ -183,6 +187,9 @@ pub(crate) async fn handle(
         })).await)?.map_err(|e| line_error(&e));
     }
     let ticket = ticket.ok_or_else(|| line_error("request_conflict"))?;
+    if matches!(&action, Action::Rhythm(a) if a.renders()) {
+        return rhythm_proposals::enqueue(state, headers, owner, nonce, block, revision, ticket, action).await;
+    }
     let work = state.clone();
     // The public queue and SSE only see null. The private channel never carries a lease.
     let (send, receive) = tokio::sync::oneshot::channel();
@@ -293,6 +300,7 @@ fn execute(
         Action::Retain(a) => Some(&a.review_id),
         Action::Listen(a) => Some(&a.review_id),
         Action::Recheck(a) => Some(&a.review_id),
+        Action::Rhythm(a) => Some(&a.review_id),
         Action::Preview(a) => Some(&a.review_id),
         Action::Audition(a) => Some(&a.review_id),
     };
@@ -378,6 +386,7 @@ fn execute(
     let mut candidate = None;
     let mut retain = None;
     let mut audition = None;
+    let mut rhythm = None;
     match action {
         Action::Analyze(_) | Action::Reopen(_) => (),
         Action::Retain(a) => {
@@ -386,6 +395,7 @@ fn execute(
         }
         Action::Listen(a) => listen = Some(a.frames),
         Action::Recheck(a) => review.update(a, editable)?,
+        Action::Rhythm(a) => rhythm = Some(a),
         Action::Audition(a) => {
             if sample.storage != Storage::Session { return Err("line_mismatch".into()); }
             a.confirm(line.approved_take.is_some() || line.pinned.is_some() || line.review == "approved")?;
@@ -404,6 +414,8 @@ fn execute(
     let checked = target.review(&review.context, &review.transcript, &review.words, &pcm, &review.anchors,
         review.focus.as_ref().map(|c| (&c.focus, c.frame)));
     let mut pause_failed = false;
+    let mut pending = None;
+    let proposal = rhythm.as_ref().is_some_and(|command| !command.renders());
     let response = match checked {
         Err(error) if error == "source_pause_unverified" => {
             pause_failed = true;
@@ -422,13 +434,24 @@ fn execute(
                 return private::process(state, headers, &access, key, ticket, command, &review,
                     &sample, &pcm, target, &book, &evidence);
             }
-            if let Some(frames) = listen {
+            if let Some(command) = rhythm {
+                let (response, render) = command.process(state, headers, &access, &book, &review,
+                    &sample, &evidence, target)?;
+                pending = render;
+                response
+            } else if let Some(frames) = listen {
                 clip(&review.units, &sample.audio, &pcm, frames)?
             } else if let Some(candidate) = candidate {
+                let rhythm_after = review.anchors.iter().map(|anchor| {
+                    crate::performance::prosody_qc::SourcePause::verified(&evidence, &review.context,
+                        anchor.after, &target.preview.mapped.source, &target.permitted)
+                        .map(|_| anchor.after)
+                }).collect::<Result<Vec<_>, _>>()?;
                 let (plan, _, _) = target.plan(&paths, &book, &candidate, &review.voice, &sample, &review.context,
                     &evidence, review.focus.as_ref().map(|c| &c.focus))?;
                 let reply = json!({"review_id":review.id.to_string(),"plan_id":plan.id,"route":plan.route,
-                    "variant":"line","budget":1,"candidate":null,"reason_code":"missing_contract",
+                    "variant":"line","budget":1,"candidate":null,"rhythm_after":rhythm_after,
+                    "reason_code":if rhythm_after.is_empty() { "source_pause_unverified" } else { "confirmation_required" },
                     "constraints":plan.constraints,"losses":plan.losses,"saved":false});
                 review.plan = Some((candidate.request_id, plan));
                 review.audition = None;
@@ -467,13 +490,19 @@ fn execute(
                     active.audition = None;
                     return Ok(());
                 }
+                if let Some(render) = pending {
+                    if active.plan != review.plan { return Err("request_conflict".into()); }
+                    reply = Json(render.publish(locked, disconnected)?).into_response();
+                    entries.remove(&key);
+                    return Ok(());
+                }
                 if let Some(request) = retain {
                     reply = line_storage::publish(state, locked, &review, current, signal, nonce, request, disconnected)?;
                     entries.remove(&key);
                     return Ok(());
                 }
             }
-            if listen.is_none() { entries.insert(key, review); }
+            if listen.is_none() && !proposal { entries.insert(key, review); }
             Ok(())
         })?;
         Ok(reply)
@@ -737,6 +766,20 @@ mod tests {
             "request_id":Uuid::new_v4().to_string(),"review_id":review["review_id"],"frames":frames
         }));
         let frames = [700, 2200];
+        let rhythm = || request("rhythm", json!({
+            "request_id":Uuid::new_v4().to_string(),"review_id":review["review_id"],"source_after":4,
+            "operation":{"kind":"propose","block_id":block.id,"reading":selected,"target_after":4}
+        }));
+        for header in [NONCE, "x-speech-agent", "x-speech-window"] {
+            let mut req = rhythm();
+            if header == NONCE {
+                req.headers_mut().remove(NONCE);
+            } else {
+                req.headers_mut().insert(header, "1".parse().unwrap());
+            }
+            assert_eq!(router.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+        }
+        assert_eq!(router.clone().oneshot(rhythm()).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
         for header in [NONCE, "x-speech-agent", "x-speech-window", "x-acting-editor"] {
             let mut req = listen(frames);
             if header == NONCE {

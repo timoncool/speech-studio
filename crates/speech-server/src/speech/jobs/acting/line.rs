@@ -101,18 +101,26 @@ impl Target {
         &self, current: &LineReviewContext, transcript: &Transcript, words: &[Word],
         pcm: &[f32], anchors: &[LineAnchor], focus: Option<(&Focus, u32)>,
     ) -> Result<LineReviewEvidence, String> {
-        let mapped = &self.preview.mapped;
+        Self::review_audio(&self.preview.reading, &self.language, &self.preview.mapped, &self.original,
+            &self.permitted, current, transcript, words, pcm, anchors, focus)
+    }
+
+    pub(super) fn review_audio(
+        reading: &Reading, language: &LanguagePlan, mapped: &super::MappedReading, original: &str,
+        permitted: &BTreeSet<u32>, current: &LineReviewContext, transcript: &Transcript, words: &[Word],
+        pcm: &[f32], anchors: &[LineAnchor], focus: Option<(&Focus, u32)>,
+    ) -> Result<LineReviewEvidence, String> {
         let alignment = Alignment {
-            reading: &self.preview.reading, plan: &self.language, map: &mapped.map,
+            reading, plan: language, map: &mapped.map,
             source: &mapped.source, normalized: &mapped.normalized, stressed: &mapped.stressed,
             engine: &mapped.engine_text,
         };
         let observations: Vec<_> = words.iter().map(|w| Observation {
-            text: &w.text, frames: w.frames, language: &self.language.speech_lang.effective,
+            text: &w.text, frames: w.frames, language: &language.speech_lang.effective,
         }).collect();
-        let allowed = |i| self.permitted.contains(&i);
+        let allowed = |i| permitted.contains(&i);
         let line = RecognizedLine {
-            context: current, original: &self.original, transcript, words: &observations,
+            context: current, original, transcript, words: &observations,
             pronunciation_confirmed: transcript.confirmed, anchors, pcm,
         };
         let evidence = alignment.review_line(&line, current, &allowed).map_err(|_| {
