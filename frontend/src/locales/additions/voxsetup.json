@@ -1,4 +1,19 @@
 {
+  "tr": {
+    "voxsetup": {
+      "title": "Ses eğitimi bileşenleri",
+      "absent": "Doğrulanmış paket yok",
+      "version": "Sürüm veya sağlama toplamı eşleşmiyor",
+      "busy": "Eğitim hizmeti meşgul",
+      "unverified": "Eğitime hazır olduğu doğrulanmadı",
+      "device": "Uyumlu cihaz yok",
+      "ready": "Eğitime hazır",
+      "compare": "Önizleme mevcut",
+      "noCompare": "Önizleme kullanılamıyor",
+      "open": "Yönet: {{name}}",
+      "error": "Ses eğitimi bileşenleri doğrulanamadı. Tekrar denemek için yenileyin."
+    }
+  },
   "en": {
     "voxsetup": {
       "title": "Voice training components",

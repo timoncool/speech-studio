@@ -1,4 +1,22 @@
 {
+  "tr": {
+    "fk048": {
+      "open": "Ses perdesi ve duraklamalar",
+      "limit": "Ses perdesi, sesin bir özelliğidir. Yorumun duygusunu veya kalitesini göstermez.",
+      "measured": "Ses perdesi aralığı ölçüldü",
+      "insufficient": "Ses perdesi aralığını belirlemek için yeterli veri yok",
+      "noTiming": "Sözcük zamanlaması mevcut değil",
+      "details": "Ölçümleri göster veya gizle",
+      "join": "Konuşma arasındaki boşluk: {{from}} → {{to}} · {{time}}",
+      "pause": "Replikteki duraklama {{index}}: {{interval}}",
+      "compound": "Sözcük veya birleşik sözcük içinde olası kesinti",
+      "unsafe": "Güvenli biçimde kısaltılamıyor",
+      "confirmed": "Sözcükler arasındaki sessizlik doğrulandı",
+      "compare": "{{index}} numaralı duraklamayı bağlam içinde karşılaştır",
+      "result": "Özgün süre: {{original}}. {{time}} kısaltıldıktan sonra: {{shorter}}.",
+      "preference": "Tercihiniz: {{side}}"
+    }
+  },
   "en": {
     "fk048": {
       "open": "Pitch and pauses",

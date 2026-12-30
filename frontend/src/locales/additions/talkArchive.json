@@ -1,4 +1,29 @@
 {
+  "tr": {
+    "talkArchive": {
+      "current": "Geçerli konuşma",
+      "archive": "Canlı oturum arşivi",
+      "policy": "Saklama süresi yalnızca yeni oturumlar için geçerlidir",
+      "note": "Süre oturum sona erdiğinde başlar. Kaydetmeseniz bile sentez, okuma ve oynatma tamamlanana kadar geçici depolama alanı gerekir.",
+      "keep": "Süresiz sakla",
+      "none": "Kaydetme",
+      "day": "24 saat",
+      "week": "168 saat",
+      "month": "Bir takvim ayı (UTC)",
+      "save": "Kaydet",
+      "reload": "Yeniden yükle",
+      "conflict": "Başka bir yerde değiştirildi. Yeniden yükleyip tekrar seçin. {{detail}}",
+      "empty": "Arşivlenmiş oturum yok",
+      "blocks": "Blok sayısı: {{n}}",
+      "expires": "Son geçerlilik tarihi: {{date}}",
+      "busy": "Kullanımda",
+      "promote": "Normal projelere taşı",
+      "delete": "Çöp kutusuna taşı",
+      "deleted": "Kaldırıldı: {{name}}",
+      "finder": "{{detail}} macOS’te Finder’ın Çöp Sepeti’nde {{pid}} için Geri Koy komutunu kullanın, ardından tekrar Geri Al’a basın.",
+      "audioError": "Bu çekim oynatılamadı"
+    }
+  },
   "en": {
     "talkArchive": {
       "current": "Current conversation",

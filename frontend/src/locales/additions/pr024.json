@@ -1,4 +1,11 @@
 {
+  "tr": {
+    "speech": {
+      "textReplaceName": "Proje adı (isteğe bağlı)",
+      "textReplaceFiles": "Metin dosyalarını seç",
+      "timedSplitSkipped": "Zamanlaması bozulmadan korunan bloklar: {{n}}"
+    }
+  },
   "en": {
     "speech": {
       "textReplaceName": "Project name (optional)",

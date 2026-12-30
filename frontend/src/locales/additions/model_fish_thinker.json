@@ -1,4 +1,9 @@
 {
+  "tr": {
+    "fishThinker": {
+      "unavailable": "Fish Realtime Thinker, sözlü sorulara yazılı yanıt verir. Uyumlu bir sürüm ve dağıtım hakları doğrulanana kadar kullanılamaz."
+    }
+  },
   "en": {
     "fishThinker": {
       "unavailable": "Fish Realtime Thinker answers spoken questions in text. It is unavailable until a compatible release and distribution rights are confirmed."

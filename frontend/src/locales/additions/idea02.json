@@ -1,4 +1,16 @@
 {
+  "tr": {
+    "idea02": {
+      "title": "İncelenecek fazladan konuşma",
+      "jump": "{{block}} numaralı bloğun {{take}} numaralı çekimine git",
+      "possible": "Fazladan konuşma referans kaydından gelmiş olabilir. Dinleyerek karşılaştırın.",
+      "listen": "Bu bölümü dinleyin. Kaynağı belirsiz.",
+      "take": "Çekimden bir bölüm oynat",
+      "reference": "Referans kaydından bir bölüm oynat",
+      "stop": "Durdur",
+      "unavailable": "Karşılaştırma yapılamıyor. Kontrolü yeniden çalıştırın."
+    }
+  },
   "en": {
     "idea02": {
       "title": "Extra speech to review",

@@ -1,4 +1,26 @@
 {
+  "tr": {
+    "voiceviews": {
+      "any": "Tüm döküm durumları",
+      "with": "Dökümü olanlar",
+      "without": "Dökümü olmayanlar",
+      "global": "Kütüphanedeki eksik dökümleri oluştur ({{n}})",
+      "create": "Filtreleri görünüm olarak kaydet",
+      "name": "Görünüm adı",
+      "list": "Kayıtlı görünümler",
+      "empty": "Henüz kayıtlı görünüm yok",
+      "apply": "Görünümü uygula",
+      "rename": "Görünümü yeniden adlandır",
+      "remove": "Yalnızca kuralı sil",
+      "read": "Yerel görünümler okunamıyor.",
+      "write": "Görünümler yerel olarak kaydedilemiyor.",
+      "invalid": "Kayıtlı görünüm verileri bozuk.",
+      "version": "Görünüm biçiminin bu sürümü desteklenmiyor.",
+      "duplicate": "Bu adda bir görünüm zaten var.",
+      "required": "Bir görünüm adı girin.",
+      "changed": "Bu görünüm artık mevcut değil."
+    }
+  },
   "en": {
     "voiceviews": {
       "any": "Any transcript status",

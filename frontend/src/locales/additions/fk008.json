@@ -1,4 +1,21 @@
 {
+  "tr": {
+    "speech": {
+      "corpusSet": "Cümle grubu",
+      "corpusSets": {
+        "ru_hard": "Zor Rusça cümleler",
+        "ru_acting": "Rusçada duygu ve tonlama (24 cümle)",
+        "zh_acting": "Mandarin Çincesi",
+        "ru_prosody": "Rusçada duraklamalar ve cümle vurgusu (5 cümle)"
+      },
+      "corpusCheckHint": "Metin sekmesinde uygun bir ses ve motor seçin. Yalnızca sözcükleri kontrol etmek yeterli değildir. Dinlerken tona, aksana ve duraklamalara dikkat edin.",
+      "corpusProsodyHint": "Dinlerken kısa çizgiyle yazılan sözcüklerin nasıl okunduğuna, sesin nerelerde durakladığına ve karşıtlığı belirtmek için hangi sözcükleri vurguladığına dikkat edin.",
+      "corpusMandarinHint": "Alıştırma grubunda 32 cümle var. Tonları dinleyerek değerlendirin.",
+      "corpusMandarinHoldout": "Mandarin sınama grubu (4 cümle)",
+      "corpusMandarinHoldoutHint": "Yalnızca 4 sınama cümlesini içeren ayrı bir proje oluşturulur. Önce ayarlarınızı kesinleştirin. Ayarları yapmak için bu cümleleri kullanmayın.",
+      "corpusMandarinAsrHint": "{{settings}} → {{models}} → {{asr}} bölümünde, yüklü modeller arasından CrisperWhisper gibi Mandarin Çincesini destekleyen bir konuşma tanıma modelini elle seçin."
+    }
+  },
   "en": {
     "speech": {
       "corpusSet": "Phrase set",

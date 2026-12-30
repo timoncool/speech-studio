@@ -1,4 +1,16 @@
 {
+  "tr": {
+    "gigaProfile": {
+      "chunk": "Sesi parçalara ayırma",
+      "duration": "En uzun parça süresi (sn)",
+      "silence": "Sessizlikten sonra bitir (ms, 0 ile devre dışı bırakılır)",
+      "delay": "İleriye dönük analiz süresi kısaldıkça canlı moddaki gecikme azalır.",
+      "explain": "Otomatik bölmede ses algılama kullanılmaz.",
+      "auto": "Otomatik",
+      "vad": "Konuşmadaki duraklamalar (Silero)",
+      "unavailable": "Ses algılama için doğrulanmış bir Silero modeli ve motor desteği gerekir."
+    }
+  },
   "en": {
     "gigaProfile": {
       "chunk": "Audio splitting",

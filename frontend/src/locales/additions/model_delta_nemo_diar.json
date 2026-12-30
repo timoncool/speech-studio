@@ -1,4 +1,9 @@
 {
+  "tr": {
+    "nemoDiar": {
+      "missingContract": "Nemotron 3 Diar GGUF: Bu sürümde blok boyutu, çalışma belleği, gecikme veya konuşmacı etkinliği eşiği değiştirilemez. ONNX ayarları değişmeden kalır."
+    }
+  },
   "en": {
     "nemoDiar": {
       "missingContract": "Nemotron 3 Diar GGUF: this version cannot change the block size, working memory, latency or speaker activity threshold. The ONNX settings remain unchanged."

@@ -1,4 +1,13 @@
 {
+  "tr": {
+    "fk038": {
+      "role": "Rolün anlatım tarzı",
+      "block": "Bloğun anlatım tarzı",
+      "noRole": "Bu rolün benzersiz bir karakter kimliği yok. Rol dağılımını kontrol edin.",
+      "stale": "Proje değişti. Düzenleyiciyi yeniden açın.",
+      "off": "Bu blokta anlatım tarzı devre dışı."
+    }
+  },
   "en": {
     "fk038": {
       "role": "Role style",

@@ -1,4 +1,37 @@
 {
+  "tr": {
+    "directorCompareUi": {
+      "pronunciation": "Telaffuz",
+      "audibleInterval": "Duyulabilir aralık: {{start}} – {{end}}",
+      "checkedWords": "Zamanlaması olan sözcükler: {{checked}} / {{total}}",
+      "audioOnly": "Yalnızca ses. Kayıtlı metin kontrolü yok.",
+      "partialCheck": "Kısmi kontrol. Döküm ve farklılıklar duyulabilir aralığın dışına taşabilir.",
+      "differences": "Farklılıklar",
+      "candidate": "Aday",
+      "speakingRate": "Konuşma hızı",
+      "checkCandidate": "Adayı yerel olarak kontrol et",
+      "generateCandidate": "Aday oluştur",
+      "cancelGeneration": "Oluşturmayı iptal et",
+      "generating": "Aday oluşturuluyor…",
+      "comparisonSource": "Karşılaştırılacak kayıt",
+      "currentTake": "Geçerli çekim",
+      "approvedTake": "Onaylı çekim",
+      "savedSnapshot": "Kaydedilmiş anlık görüntü",
+      "unavailableSource": "Kaynağa erişilemiyor",
+      "blindComparison": "Kör karşılaştırma",
+      "playSide": "Oynat: {{side}}",
+      "switchSide": "Şuna geç: {{side}}",
+      "sharedPosition": "Ortak konum",
+      "acceptSide": "Kabul et: {{side}}",
+      "declinePair": "İkisini de reddet",
+      "pairExpired": "Karşılaştırmanın süresi doldu.",
+      "refreshPair": "Karşılaştırmayı yenile",
+      "loadFailed": "Önizleme verileri yüklenemedi.",
+      "playbackFailed": "Oynatma başarısız oldu.",
+      "generationFailed": "Aday oluşturulamadı.",
+      "decisionFailed": "Seçim kaydedilemedi."
+    }
+  },
   "en": {
     "directorCompareUi": {
       "pronunciation": "Pronunciation",

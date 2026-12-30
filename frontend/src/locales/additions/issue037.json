@@ -1,4 +1,12 @@
 {
+  "tr": {
+    "speech": {
+      "recheckBook": "Seslendirilmiş blokları yeniden kontrol et ({{n}})",
+      "recheckBookHint": "Tamamlanan kontroller, kitap genelindeki etkin çekimlerin önceki sonuçlarının yerini alır. Eksik ve güncelliğini yitirmiş kayıtlar atlanır. Ses üretilmez ve onaylar korunur.",
+      "recheckBookDone": "Kontrol edilen: {{checked}}. Başarısız: {{failed}}.",
+      "recheckBookPrevious": "Önceki rapor gösteriliyor."
+    }
+  },
   "en": {
     "speech": {
       "recheckBook": "Recheck voiced blocks ({{n}})",

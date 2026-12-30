@@ -1,4 +1,22 @@
 {
+  "tr": {
+    "ru2": {
+      "title": "Rusçada vurgu · RUAccent",
+      "version": "Model seçimi",
+      "legacy": "Eski sürüm (tiny2 / big_poetry)",
+      "small": "Küçük",
+      "medium": "Orta",
+      "large": "Büyük",
+      "bytes": "Toplam: {{size}} bayt",
+      "unavailable": "Bu motor desteklemiyor",
+      "install": "Küçük modeli kullanmak için aşağıdaki small, stress-small ve patch bileşenlerini yükleyin.",
+      "dictionary": "İsteğe bağlı sözlüğü kullan",
+      "prepositions": "Vurguyu edatlara kaydır",
+      "invalid": "Geçersiz RUAccent ayarı. Geçerli bir değer seçin.",
+      "review": "Vurguyu kontrol edin:",
+      "uncertain": "Düşük güven düzeyi"
+    }
+  },
   "en": {
     "ru2": {
       "title": "Russian stress · RUAccent",

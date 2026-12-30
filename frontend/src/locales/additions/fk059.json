@@ -1,4 +1,31 @@
 {
+  "tr": {
+    "fk059": {
+      "title": "Yapay zekâ aracısının isteği",
+      "ipa": "IPA ile sesletim öner",
+      "stress": "Vurgu denemesi",
+      "mandarin": "Pinyin denemesi",
+      "ttl": "Oluşturulduğu andan itibaren 90 saniye geçerli",
+      "take": "Ses: {{voice}}, çekim: {{take}}",
+      "vowel": "Ünlü {{index}}",
+      "hints": "Yerel vurgu ipuçlarını yalnızca bu isteğe ekle",
+      "inspect": "Önizlemeyi kontrol et",
+      "allow": "Bir kez izin ver",
+      "reject": "İsteği reddet",
+      "revoke": "İzni geri al",
+      "pending": "Kararınız bekleniyor",
+      "allowed": "İzin verildi, işlem başlamadı",
+      "running": "Devam ediyor",
+      "ready": "Sonuç hazır",
+      "expired": "İsteğin süresi doldu",
+      "stale": "Önizleme artık eşleşmiyor",
+      "rejected": "İstek reddedildi",
+      "revoked": "İzin geri alındı",
+      "failed": "İşlem başarısız oldu",
+      "unknown": "Karar doğrulanmadı",
+      "denied": "Yazar erişimi yok"
+    }
+  },
   "en": {
     "fk059": {
       "title": "Agent request",

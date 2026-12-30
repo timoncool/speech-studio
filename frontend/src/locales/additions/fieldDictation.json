@@ -1,4 +1,13 @@
 {
+  "tr": {
+    "fieldDictation": {
+      "start": "Bu alana sesle yaz",
+      "finish": "Durdur ve metni ekle",
+      "empty": "Konuşma algılanmadı.",
+      "limit": "Dikte edilen metin alanın karakter sınırını aşıyor.",
+      "changed": "Metin eklenemedi. Seçimi kontrol edin."
+    }
+  },
   "en": {
     "fieldDictation": {
       "start": "Dictate into this field",

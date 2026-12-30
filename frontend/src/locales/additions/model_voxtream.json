@@ -1,4 +1,11 @@
 {
+  "tr": {
+    "voxtream": {
+      "blocked": "VoXtream3 kullanılamıyor. Ticari olmayan kullanım, sözcük sözcük giriş ve PCM çıkışı için doğrulanmış bir sürüm yok.",
+      "reference": "1–30 saniyelik bir WAV örneği gerekir. Bir kişinin sesini yalnızca izniyle kullanın.",
+      "language": "Model 12 dilde metin kabul eder. Rusça için doğrulanmış bir IPA dönüştürücüsü gerekir."
+    }
+  },
   "en": {
     "voxtream": {
       "blocked": "VoXtream3 is unavailable. No release has been verified for noncommercial use and word-by-word input with PCM output.",

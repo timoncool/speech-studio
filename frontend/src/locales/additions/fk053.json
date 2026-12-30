@@ -1,4 +1,24 @@
 {
+  "tr": {
+    "ipaSuggest": {
+      "open": "Seçim için IPA gösterimi öner",
+      "choose": "Önizleme için tek bir okunuş seçin. Kaydettikten sonra kalan sözcükler için yeni taslaklar isteyin.",
+      "protected": "Yazarın belirlediği okunuş korunuyor",
+      "conflict": "Okunuşlar çelişiyor: seçiminizi belirtin",
+      "stress": "Vurguyu belirtin",
+      "manual": "Öneri yok",
+      "vowel": "{{word}} sözcüğündeki vurgulu ünlü",
+      "unset": "Belirtilmedi",
+      "draft": "Taslak",
+      "author": "Yazarın seçimi",
+      "lexical": "Sözlük",
+      "context": "Bağlam",
+      "acute": "Sağa eğik vurgu işareti",
+      "yo": "ё harfi",
+      "parsed_plus": "Artı işareti",
+      "drama3": "Drama 3 önizlemesi"
+    }
+  },
   "en": {
     "ipaSuggest": {
       "open": "Suggest IPA for selection",

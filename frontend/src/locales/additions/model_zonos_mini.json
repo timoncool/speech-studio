@@ -1,4 +1,12 @@
 {
+  "tr": {
+    "zonosMini": {
+      "embedding": "Mini · Konuşmacı vektörü: {{size}} bayt.",
+      "reference": "Tam referans: {{size}} bayt (ZAC ve SSL için {{extra}} bayt ek alan). Kaydı yalnızca sahibinin izniyle kullanın.",
+      "estimate": "Boyutlar tahminidir. Kurulumu onaylamadan önce gerçek indirme boyutunu ve lisansı kontrol edin.",
+      "language": "Rusça metni Speech hazırlar. Mini bu metne İngilizce normalleştirme kurallarını uygulamaz."
+    }
+  },
   "en": {
     "zonosMini": {
       "embedding": "Mini · Speaker embedding: {{size}} bytes.",

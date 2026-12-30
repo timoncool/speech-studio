@@ -1,4 +1,9 @@
 {
+  "tr": {
+    "modelCrisper": {
+      "missingRelease": "CrisperWhisper 2 Turbo ile metne dönüştürme veya Nyra Forced Aligner ile sözcük hizalama için onaylanmış bir GGUF sürümü yok. Mevcut sözcük zaman damgalarınız değişmeden kalır."
+    }
+  },
   "en": {
     "modelCrisper": {
       "missingRelease": "No GGUF release has been approved for CrisperWhisper 2 Turbo transcription or Nyra Forced Aligner word alignment. Your current word timestamps remain unchanged."
