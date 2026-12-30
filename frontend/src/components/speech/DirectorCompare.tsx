@@ -4,25 +4,160 @@ import { previousContext, TimelineDecisionReload, type Trial } from "../../lib/d
 import { linkInputs } from "../../lib/blockEdits";
 import DirectorMatchPrevious, { type MatchError } from "./DirectorMatchPrevious";
 import { useTranslation } from "react-i18next";
-import { api, ApiError, apiFetch, JobCancelledError } from "../../lib/api";
+import { api, ApiError, apiFetch, JobCancelledError, snapshotRev } from "../../lib/api";
 import { named } from "../../lib/a11y";
 import { listBaselines, type Catalog } from "../../lib/directorBaseline";
 import { candidate, compare, decide, expired, type Against, type BlindPair } from "../../lib/directorReview";
 import { isCloudEngine } from "../../lib/engines";
 import { followJob } from "../../lib/followJob";
 import { engineOf, speechApi, type Block, type EngineCaps, type SpeechProject } from "../../lib/speech";
+import { ActingContext } from "../../lib/performance/editor";
+import { pairChannel } from "../../lib/performance/transport";
+import { pairedClip, pairOrder, verifiedEvidence, type ActingChannel, type Evidence } from "../../lib/directorReview";
+import TakeEvidence from "../performance/TakeEvidence";
 
 const control = "rounded border border-[var(--color-border)] px-2 py-1 disabled:opacity-50";
 const sides = ["a", "b"] as const;
 type Side = typeof sides[number];
+
+function ActingPair({ channel, role, block, language, text, protectedTake, onClose }: {
+  channel: ActingChannel; role: string; block: Block; language: string; text: string; protectedTake: boolean; onClose: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const [request_id] = useState(() => crypto.randomUUID());
+  const rate = 1.1;
+  const [losses, setLosses] = useState<string[]>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [ready, setReady] = useState<{ pair: BlindPair; ids: [string, string] }>();
+  const [clear, setClear] = useState(false);
+  const [evidence, setEvidence] = useState<Evidence>();
+  const [lifetime] = useState(() => ({ closed: false, running: false, timer: 0, urls: new Set<string>() }));
+  const fail = useCallback(() => {
+    setFailed(true);
+    setBusy(false);
+    setReady(undefined);
+  }, []);
+  useLayoutEffect(() => {
+    lifetime.closed = false;
+    return () => {
+      lifetime.closed = true;
+      window.clearTimeout(lifetime.timer);
+      for (const url of lifetime.urls) URL.revokeObjectURL(url);
+      if (lifetime.running && channel.current()) {
+        void channel.send("cancel", { request_id }).catch(() => console.error("acting_cancel_failed"));
+      }
+    };
+  }, [channel, lifetime, request_id]);
+
+  async function perform(action: () => Promise<void>) {
+    setBusy(true);
+    try {
+      await action();
+    } catch {
+      if (!lifetime.closed) fail();
+    }
+  }
+
+  async function plan() {
+    const candidate = {
+      request_id, expected_revision: channel.revision, check: true, rate,
+      performance: { plan_id: request_id, route: "tts_style", variant: "pair", budget: 2 },
+    };
+    const reply = await channel.send("plan", {
+      candidate, block_id: block.id, role_id: role, confirmed: { language: true, reading: true, protected: protectedTake },
+    }) as { ready: boolean; request_id: string; budget: number; losses: string[]; constraints: string[] };
+    if (reply?.ready !== true || reply.request_id !== request_id || reply.budget !== 2
+      || ![reply.losses, reply.constraints].every(list => Array.isArray(list)
+        && list.every(item => typeof item === "string" && item.trim()))) throw Error("acting_response");
+    setLosses(reply.losses);
+    setBusy(false);
+  }
+
+  async function inspect() {
+    const status = await channel.send("status", { request_id }) as { status: string; rev: number; sides?: unknown };
+    if (lifetime.closed) return;
+    if (status?.rev !== channel.revision || "take" in status) throw Error("acting_response");
+    if (["queued", "running", "cancelling"].includes(status.status)) {
+      lifetime.timer = window.setTimeout(() => void perform(inspect), 800);
+      return;
+    }
+    lifetime.running = false;
+    if (status.status !== "done") throw Error("acting_response");
+    const ids = pairOrder(request_id, status.sides);
+    const clips = await Promise.all(ids.map(async side => pairedClip(await channel.send("audio", { request_id, side }))));
+    if (lifetime.closed) return;
+    const [a, b] = clips.map(({ blob, ...clip }) => {
+      const url = URL.createObjectURL(blob);
+      lifetime.urls.add(url);
+      return { ...clip, url };
+    });
+    setReady({ ids, pair: { comparison_token: request_id, a, b, sample_rate: 24000, lead_in: 0,
+      interval: [0, Math.min(a.length, b.length)] } });
+    setBusy(false);
+  }
+
+  async function start() {
+    const reply = await channel.send("request", { request_id, accepted_budget: 2, accepted_losses: losses }) as {
+      submitted: boolean; request_id: string;
+    };
+    if (reply?.submitted !== true || reply.request_id !== request_id) throw Error("acting_response");
+    if (lifetime.closed) {
+      await channel.send("cancel", { request_id });
+      return;
+    }
+    lifetime.running = true;
+    await inspect();
+  }
+
+  async function reveal(choice: Side | "tie") {
+    if (!ready) throw Error("acting_response");
+    const preference = choice === "tie" ? null : ready.ids[sides.indexOf(choice)];
+    const reply = await channel.send("recheck", { request_id, reveal: { preference, both_clear: clear } });
+    if (lifetime.closed) return;
+    setEvidence(verifiedEvidence(reply, ready.ids, preference, clear));
+    setBusy(false);
+  }
+
+  const number = new Intl.NumberFormat(i18n.language).format;
+  const close = <button className={control} onClick={onClose}>{t("common.cancel")}</button>;
+  if (failed) return <section><p role="alert">{t("fk040.unavailable")}</p>{close}</section>;
+  if (busy) return <section><p role="status">{t("status.working")}</p>{close}</section>;
+  if (ready && evidence) return <>
+    <TakeEvidence evidence={evidence} first={ready.ids[0]} rate={rate} />
+    <button className={control} onClick={onClose}>{t("a11y.close")}</button>
+  </>;
+  if (ready) return <section className="space-y-2">
+    <p>{t("fk041.notice")}</p>
+    <label><input type="checkbox" checked={clear} onChange={event => setClear(event.target.checked)} />
+      {t("fk041.clear")}</label>
+    <BlindPlayer pair={ready.pair} preference onError={fail} onClose={onClose}
+      onPick={choice => void perform(() => reveal(choice))} />
+  </section>;
+  return <section className="grid gap-2">
+    <p>{t("fk040.saved", { language })}</p>
+    <p>{text}</p>
+    {protectedTake && <p>{t("fk040.protected")}</p>}
+    <p>{t("fk041.notice")}</p>
+    {losses ? <>
+      <p>{t("manner.losses")} {losses.join(", ") || t("manner.none")}</p>
+      <button className={control} onClick={() => void perform(start)}>{t("fk041.start", { n: number(2) })}</button>
+    </> : <button className={control} onClick={() => void perform(plan)}>{t("fk040.plan")}</button>}
+    {close}
+  </section>;
+}
+
 type Issue = "loadFailed" | "playbackFailed" | "generationFailed" | "decisionFailed" | "pairExpired" | "unavailableSource";
 
-function BlindPlayer({ pair, onError, onPick, onClose }: {
+function BlindPlayer({ pair, onError, onPick, onClose, preference = false }: {
+  preference?: boolean;
   pair: BlindPair; onError: (issue: Issue, url?: string) => void; onPick: (choice: Side | "tie") => void; onClose: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const [position, setPosition] = useState(0);
   const [playing, setPlaying] = useState<Side | null>(null);
+  const [heard, setHeard] = useState(new Set<Side>());
+  const lastSide = useRef<Side>("a");
   const player = useRef<{
     seek: (value: number, side: Side | null) => void;
     position: () => number;
@@ -72,7 +207,10 @@ function BlindPlayer({ pair, onError, onPick, onClose }: {
         if (!pending) return;
         running = pending;
         const ticket = version;
-        void audio[running].play().catch(() => {
+        const side = running;
+        void audio[side].play().then(() => {
+          if (preference && ticket === version) setHeard(previous => new Set(previous).add(side));
+        }).catch(() => {
           if (ticket === version) fail("playbackFailed");
         });
         tick();
@@ -82,6 +220,7 @@ function BlindPlayer({ pair, onError, onPick, onClose }: {
       pause();
       time = value >= end ? 0 : Math.max(0, value);
       pending = value >= end ? null : side;
+      if (pending) lastSide.current = pending;
       setPlaying(pending);
       setPosition(time);
       align();
@@ -108,30 +247,36 @@ function BlindPlayer({ pair, onError, onPick, onClose }: {
         element.load();
       }
     };
-  }, [pair, limit, onError]);
+  }, [pair, limit, onError, preference]);
 
   return <section className="space-y-3">
     <strong>{t("directorCompareUi.blindComparison")}</strong>
     <input type="range" className="block w-full" min={0} max={duration} step="any" value={position}
       aria-label={t("directorCompareUi.sharedPosition")}
+      aria-keyshortcuts={preference ? "Space" : undefined}
+      onKeyDown={event => {
+        if (!preference || event.key !== " ") return;
+        event.preventDefault();
+        if (!event.repeat) player.current?.seek(player.current.position(), playing ? null : lastSide.current);
+      }}
       aria-valuetext={new Intl.NumberFormat(i18n.language, { style: "unit", unit: "second" }).format(position)}
       onChange={event => player.current?.seek(event.target.valueAsNumber, playing)} />
     {sides.map(side => {
       const params = { side: side.toUpperCase() };
       const play = t("directorCompareUi.playSide", params);
       const switchTo = t("directorCompareUi.switchSide", params);
-      const accept = t("directorCompareUi.acceptSide", params);
+      const accept = t(preference ? "fk041.prefer" : "directorCompareUi.acceptSide", params);
       return <div key={side} className="flex flex-wrap gap-2">
-        <button className={control} {...named(play)} onClick={() => player.current?.seek(0, side)}>{play}</button>
-        <button className={control} {...named(switchTo)} disabled={playing === side}
+        <button className={control} {...named(play)} title={preference ? undefined : play} onClick={() => player.current?.seek(0, side)}>{play}</button>
+        <button className={control} {...named(switchTo)} title={preference ? undefined : switchTo} disabled={playing === side}
           onClick={() => player.current?.seek(player.current.position(), side)}>{switchTo}</button>
-        <button className={control} {...named(accept)} onClick={() => onPick(side)}>{accept}</button>
+        <button className={control} {...named(accept)} title={preference ? undefined : accept} disabled={preference && heard.size !== 2} onClick={() => onPick(side)}>{accept}</button>
       </div>;
     })}
     <div className="flex gap-2 flex-wrap">
       <button className={control} disabled={!playing} onClick={() => player.current?.seek(player.current.position(), null)}>{t("common.pause")}</button>
       <button className={control} onClick={() => player.current?.seek(0, null)}>{t("transport.stop")}</button>
-      <button className={control} onClick={() => onPick("tie")}>{t("ab.tie")}</button>
+      <button className={control} disabled={preference && heard.size !== 2} onClick={() => onPick("tie")}>{t("ab.tie")}</button>
       <button className={control} onClick={onClose}>{t("directorCompareUi.declinePair")}</button>
     </div>
   </section>;
@@ -170,15 +315,33 @@ export function PreviousDialog({ flush, ...props }: Omit<Props, "snapshot" | "on
 }
 
 export default function DirectorCompare(props: Props) {
-  const { pid, project, block, chapter, snapshot } = props;
+  const { pid, block, chapter, snapshot } = props;
+  const key = JSON.stringify([pid, chapter, block.id, snapshot]);
+  return <Comparison key={key} {...props} />;
+}
+
+function Comparison(props: Props) {
+  const { pid, project, block, chapter } = props;
+  const editor = useContext(ActingContext);
+  const scope = editor?.scopes.get(block.id);
+  const driver = scope?.audition;
+  const revision = driver && snapshotRev(project);
+  const channel = !props.previousOnly && editor?.pid === pid && (revision === undefined || revision === editor.revision)
+    && scope?.role && scope.source !== "off" && driver
+    ? pairChannel(pid, editor.revision, driver) : undefined;
+  const [selected, select] = useState<ActingChannel>();
   const context = engineOf(project, block) === "drama3" && previousContext(project, chapter, block);
   const identity = context && context.at !== undefined && context.at >= 0
     ? linkInputs(project, project.chapters[context.index], context.at) : null;
-  const key = JSON.stringify([pid, chapter, block.id, snapshot]);
-  return <Attempt key={key} {...props} identity={identity} />;
+  if (channel && driver && scope?.role && selected === channel)
+    return <ActingPair channel={channel} role={scope.role} block={block} language={driver.language}
+      text={driver.text} protectedTake={driver.protectedTake} onClose={() => select(undefined)} />;
+  return <Attempt {...props} identity={identity} openPair={channel && (() => select(channel))} />;
 }
 
-function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged, previousOnly, identity }: Props & { identity: string | null }) {
+function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged, previousOnly, identity, openPair }: Props & {
+  identity: string | null; openPair?: () => void;
+}) {
   const reloadTimeline = useContext(TimelineDecisionReload);
   const { t } = useTranslation();
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -385,6 +548,7 @@ function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged, p
   const validRate = !rate || (speed && Number(rate) >= speed.min && Number(rate) <= speed.max);
   const missing = t("directorCompareUi.unavailableSource");
   return <section className="space-y-2">
+    {openPair && !busy && take === null && <button className={control} onClick={openPair}>{t("fk041.open")}</button>}
     {issue && !(trial && issue === "pairExpired") && <p role="alert">{t(`directorCompareUi.${issue}`)}</p>}
     {engineId === "drama3" && take === null && !busy && <DirectorMatchPrevious key={identity} pid={pid} project={project} block={block}
       chapter={chapter} snapshot={snapshot} run={run}

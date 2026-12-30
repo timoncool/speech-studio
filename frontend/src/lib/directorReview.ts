@@ -1,6 +1,103 @@
 import { ApiError, BASE, postCoded } from "./api";
 import type { WordOp } from "./speech";
 
+export type ActingChannel = NonNullable<ReturnType<typeof import("./performance/transport").pairChannel>>;
+export const metrics = ["active_per_s", "inner_fraction", "span_st", "final_st_per_s", "contrast_db", "focus_db"] as const;
+const mismatches = ["cancelled", "same_take", "role", "reading", "state", "engine", "parameters", "seed",
+  "context", "voice", "reference", "cohort", "budget", "segments", "control_slice", "attempt_slice"] as const;
+type Both<T> = { control: T; attempt: T };
+type Metric = { Ok: Both<number> } | { Err: Both<string | null> };
+type Check = {
+  qc: "passed" | "pending" | "failed" | "unavailable";
+  listener: [] | null;
+  segments: ["unknown_language" | { wer: number } | { cer: number } | { unavailable: string }];
+};
+export type Evidence = Both<string> & {
+  preference: string | null;
+  report: {
+    authorizes_adoption: false;
+    outcome: "excluded" | "listen" | "comparable";
+    mismatches: typeof mismatches[number][];
+    checks: Both<Check> | null;
+    measurements: (Record<typeof metrics[number], Metric | null> & { cosine: { Ok: number } | { Err: string } }) | null;
+  };
+};
+
+const invalidPair = () => new ApiError("invalid_response", "acting_pair");
+const uuid = (id: unknown): id is string => typeof id === "string"
+  && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id);
+
+export function pairedClip(wav: unknown) {
+  if (!(wav instanceof ArrayBuffer) || wav.byteLength <= 44 || wav.byteLength % 2) throw invalidPair();
+  const header = new DataView(wav);
+  if (header.getUint32(0) !== 0x52494646 || header.getUint32(4, true) !== wav.byteLength - 8
+    || header.getUint32(8) !== 0x57415645 || header.getUint32(12) !== 0x666d7420
+    || header.getUint32(16, true) !== 16 || header.getUint16(20, true) !== 1 || header.getUint16(22, true) !== 1
+    || header.getUint32(24, true) !== 24000 || header.getUint32(28, true) !== 48000
+    || header.getUint16(32, true) !== 2 || header.getUint16(34, true) !== 16
+    || header.getUint32(36) !== 0x64617461 || header.getUint32(40, true) !== wav.byteLength - 44) throw invalidPair();
+  const length = (wav.byteLength - 44) / 2;
+  return { length, start: 0, end: length, anchor: 0, blob: new Blob([wav], { type: "audio/wav" }) };
+}
+
+export function pairOrder(request: string, sides: unknown): [string, string] {
+  if (!uuid(request) || !Array.isArray(sides) || sides.length !== 2 || !sides.every(uuid) || sides[0] === sides[1])
+    throw invalidPair();
+  const [first, second] = [...sides].sort();
+  return parseInt(request.slice(-1), 16) % 2 ? [second, first] : [first, second];
+}
+
+export function verifiedEvidence(value: unknown, ids: string[], preference: string | null, clear: boolean) {
+  const data = value as Evidence;
+  if (!data || Object.keys(data).length !== 4 || data.preference !== preference || data.control === data.attempt
+    || !ids.includes(data.control) || !ids.includes(data.attempt)) throw invalidPair();
+  const report = data.report;
+  if (!report || report.authorizes_adoption !== false || "winner" in report
+    || !["excluded", "listen", "comparable"].includes(report.outcome)
+    || !Array.isArray(report.mismatches) || !report.mismatches.every(key => mismatches.includes(key))) throw invalidPair();
+  const { outcome, measurements, checks } = report;
+  if (report.mismatches.length) {
+    if (outcome !== "excluded" || checks !== null || measurements !== null) throw invalidPair();
+    return data;
+  }
+  if (!checks || !measurements) throw invalidPair();
+  const missing = (reason: unknown) => typeof reason === "string" && ["invalid_input", "cancelled", "too_long",
+    "silence", "clipped", "boundary", "aperiodic", "insufficient", "unverified", "incompatible", "lexical_tone", "excluded"].includes(reason);
+  for (const check of [checks.control, checks.attempt]) {
+    if (!check || !["passed", "failed", "pending", "unavailable"].includes(check.qc)
+      || (clear ? !Array.isArray(check.listener) || check.listener.length !== 0 : check.listener !== null)
+      || !Array.isArray(check.segments) || check.segments.length !== 1) throw invalidPair();
+    const segment = check.segments[0];
+    let exact = false;
+    if (segment !== "unknown_language") {
+      if (!segment || typeof segment !== "object" || Object.keys(segment).length !== 1) throw invalidPair();
+      if ("unavailable" in segment) {
+        if (!missing(segment.unavailable)) throw invalidPair();
+      } else {
+        const rate = "wer" in segment ? segment.wer : segment.cer;
+        if (!Number.isFinite(rate) || rate < 0) throw invalidPair();
+        exact = rate === 0;
+      }
+    }
+    if ((outcome === "comparable" && (!exact || !clear || check.qc !== "passed"))
+      || (check.qc === "failed" && outcome !== "excluded")) throw invalidPair();
+  }
+  for (const key of metrics) {
+    const metric = measurements[key];
+    if (key === "focus_db" && metric === null) continue;
+    if (!metric || Object.keys(metric).length !== 1) throw invalidPair();
+    if ("Ok" in metric) {
+      if (!Number.isFinite(metric.Ok?.control) || !Number.isFinite(metric.Ok?.attempt)) throw invalidPair();
+    } else if (!metric.Err || (outcome === "comparable" && key !== "final_st_per_s")
+      || ![metric.Err.control, metric.Err.attempt].every(reason => reason === null || missing(reason))
+      || (!metric.Err.control && !metric.Err.attempt)) throw invalidPair();
+  }
+  const cosine = measurements.cosine;
+  if (!cosine || Object.keys(cosine).length !== 1 || ("Ok" in cosine ? !Number.isFinite(cosine.Ok) : !missing(cosine.Err)))
+    throw invalidPair();
+  return data;
+}
+
 type Comparison = { id: string | null; delta_pct: number | null; reason: string | null };
 type ReviewBlock = {
   id: string; status: string; start: number | null; end: number | null;

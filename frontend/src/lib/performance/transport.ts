@@ -2,7 +2,7 @@ import type { SpeechProject, UnlinkBody, UnlinkTransport } from "../speech";
 import type { AuthorIpaRequest } from "../ipaAnnotations";
 import type { StyleProvider, StyleRequest } from "./roleStyles";
 import type { SceneRequest } from "./sceneTransitions";
-import type { AuditionOperation, PendingTrial } from "./managedTake";
+import type { Audition, AuditionOperation, PendingTrial } from "./managedTake";
 import { checkReply, readingTargets, type Commit, type Draft, type ReadingSession, type ReadingTarget } from "./readingEditor";
 import type { LanguagePlan, PerformanceSample, Purpose, Reading, Storage, TextRevision } from "./types";
 
@@ -68,6 +68,23 @@ export function subscribe(listener: () => void) {
 
 export const currentWindow = () => active;
 
+type PairChannel = {
+  pid: string;
+  revision: number;
+  current: () => boolean;
+  send: (operation: Exclude<AuditionOperation, "accept">, body: unknown) => Promise<unknown>;
+};
+
+// The session passes the same validity closure to owner.audition and createAudition.
+// A project ID or revision alone cannot identify the editor holding the lease.
+const pairChannels = new WeakMap<Audition["current"], PairChannel>();
+
+export function pairChannel(pid: string, revision: number, audition: Audition) {
+  const channel = pairChannels.get(audition.current);
+  if (!audition.pending && audition.pid === pid && channel?.pid === pid && channel.revision === revision
+    && Number.isSafeInteger(revision) && revision >= 0 && channel.current()) return channel;
+}
+
 export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   const editor = crypto.randomUUID();
   let closed = false;
@@ -121,12 +138,19 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
       const serial = discovery;
       const live = () => current() && opened && serial === discovery && revisionAtOpen === revision && Date.now() < expires && valid();
       if (!send || !live()) return;
-      return async (operation: AuditionOperation, body: unknown) => {
+      const dispatch = async (operation: AuditionOperation, body: unknown, expected: number) => {
         if (!live()) throw Error("stale_source");
-        const published = operation === "audio" || operation === "recheck" || operation === "accept";
-        const result = await send(pid, editor, base + Number(published), operation, body);
+        const result = await send(pid, editor, expected, operation, body);
         if (!live()) throw Error("stale_source");
         return result;
+      };
+      // Paired probes stay private and never publish a new project revision.
+      if (base === revision && !pairChannels.has(valid)) pairChannels.set(valid, {
+        pid, revision, current: live, send: (operation, body) => dispatch(operation, body, revision),
+      });
+      return (operation: AuditionOperation, body: unknown) => {
+        const published = operation === "audio" || operation === "recheck" || operation === "accept";
+        return dispatch(operation, body, base + Number(published));
       };
     },
     style(revision: number, styles: StyleProvider["styles"], valid: () => boolean, refresh: StyleProvider["refresh"]): StyleProvider | undefined {
