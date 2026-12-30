@@ -12,5 +12,8 @@ export default defineConfig({
     setupFiles: ["./tests/setup.ts"],
     // Динамический импорт половины приложения в beforeAll не укладывается в дефолтные 10 c при 20+ воркерах.
     hookTimeout: 30000,
+    // On large shared build hosts, a fork per CPU starves DOM timers during cold imports.
+    // CLI --maxWorkers remains available for dedicated hosts.
+    maxWorkers: "25%",
   },
 });
