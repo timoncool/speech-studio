@@ -69,12 +69,13 @@ async function enterDraft() {
   await edit(host.querySelector("textarea")!, draft.text);
 }
 
-it("focuses the existing draft from More and uses one project for playback, WAV save and editing", async () => {
+it("focuses the existing draft on the text tab and uses one project for playback, WAV save and editing", async () => {
   vi.spyOn(speechApi, "saveExportAs").mockResolvedValue({ path: "saved.wav" });
   await enterDraft();
   await click("narrator");
   await click("speech.way_more");
-  await click("quick.title");
+  expect(button("quick.title")).toBeUndefined();
+  await click("speech.way_text");
   expect(host.querySelector('[role="dialog"]')).toBeNull();
   expect(host.querySelectorAll("textarea")).toHaveLength(1);
   expect(document.activeElement).toBe(host.querySelector("textarea"));
@@ -87,15 +88,15 @@ it("focuses the existing draft from More and uses one project for playback, WAV 
   expect(speechApi.export).toHaveBeenCalledWith("same", "wav");
   expect(vi.mocked(followJob).mock.calls).toEqual([["synth", "synth"], ["export", "export"]]);
   expect(speechApi.exportUrl).toHaveBeenCalledWith("same", "voice.wav");
-  await click("files.saveAs");
+  await click("uxhome.save");
   expect(speechApi.saveExportAs).toHaveBeenCalledWith("same", "voice.wav");
-  await click("quick.openProject");
+  await click("uxhome.editor");
   expect(open).toHaveBeenCalledWith("same");
   expect(speechApi.create).toHaveBeenCalledTimes(1);
   await edit(host.querySelector("textarea")!, "Changed");
   expect(host.querySelector("audio")).toBeNull();
-  expect(button("files.saveAs")).toBeUndefined();
-  expect(button("quick.openProject")).toBeUndefined();
+  expect(button("uxhome.save")).toBeUndefined();
+  expect(button("uxhome.editor").textContent).toContain("speech.create");
 });
 
 it("creates a dialogue without synthesis or changing the chosen language and voice", async () => {
@@ -126,7 +127,7 @@ it("locks a queued request against double clicks and discards a late WAV after a
   await click("narrator");
   await act(async () => finish({ file: "old.wav" }));
   expect(host.querySelector("audio")).toBeNull();
-  expect(button("quick.openProject")).toBeUndefined();
+  expect(button("uxhome.editor").textContent).toContain("speech.create");
   expect(speechApi.exportUrl).not.toHaveBeenCalled();
   await click("quick.speak");
   await vi.waitFor(() => expect(host.querySelector("audio")).not.toBeNull());
