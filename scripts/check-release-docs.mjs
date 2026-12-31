@@ -88,6 +88,7 @@ for (const item of history) {
 
 const files = {
   windows: `Speech.Studio_${version}_x64-setup.exe`,
+  portable: `Speech-Studio-${version}-portable-windows-x64.zip`,
   macos: `Speech-Studio-${version}-macos-arm64.dmg`,
   appimage: `Speech-Studio-${version}-linux-x86_64-experimental.AppImage`,
   deb: `Speech-Studio-${version}-linux-amd64-experimental.deb`,
@@ -99,13 +100,20 @@ assert.match(readme, /^- \*\*OS:\*\* Windows 10 \/ 11 \(x64\); macOS 13 or newer
 assert.ok(readme.includes('](docs/USER-GUIDE.md#availability)'));
 const download = readme.split('\n').find(line => line.startsWith('1. **Download**'));
 assert.ok(download?.includes(`[latest release](${repo}/releases/latest)`), 'README: release link');
-for (const name of [...Object.values(files), `Speech-Studio-${version}-portable-windows-x64.zip`]) {
+for (const name of Object.values(files)) {
   const template = name.replace(version, '<version>');
   assert.ok(download.includes('`' + template + '`'), `README: missing package ${template}`);
 }
 const pageUrl = lang => STUDIO.site + (lang === 'en' ? '' : lang + '.html');
 const pages = localPages();
 const sitemap = pages.get('sitemap.xml');
+const published = STUDIO.published;
+assert.match(published.version, /^\d+\.\d+\.\d+$/);
+assert.ok(Number.isSafeInteger(published.installerBytes) && published.installerBytes > 0);
+assert.ok(published.files.windows);
+for (const [id, name] of Object.entries(published.files)) {
+  assert.equal(name, files[id].replace(version, published.version));
+}
 for (const lang of ORDER) {
   const { availability, platforms } = STRINGS[lang];
   parity(STRINGS[lang].langNames);
@@ -126,17 +134,26 @@ for (const lang of ORDER) {
     const link = `hreflang="${code}" href="${pageUrl(code === 'x-default' ? 'en' : code)}"`;
     assert.ok(html.includes(link) && sitemap.includes(link), link);
   }
-  for (const [id, file] of Object.entries(files)) {
-    assert.ok(platforms[id]?.trim());
-    assert.ok(html.includes(`href="${repo}/releases/latest/download/${file}" data-package="${id}"`), file);
-  }
+  for (const id of Object.keys(files)) assert.ok(platforms[id]?.trim());
+  const downloads = Object.entries(published.files).map(([id, file]) =>
+    [`${repo}/releases/download/v${published.version}/${file}`, id]);
+  assert.deepEqual(Array.from(html.matchAll(/href="([^"]+)" data-package="([^"]+)"/g),
+    match => match.slice(1)), downloads);
+  const catalog = ['en', 'tr'].includes(lang) ? 'MODELS.md' : `MODELS.${lang}.md`;
+  assert.ok(statSync(new URL(catalog, root)).isFile(), catalog);
+  const link = `<a href="${repo}/blob/main/${catalog}">${STRINGS[lang].modelCatalog}</a>`;
+  assert.ok(STRINGS[lang].modelCatalog.trim());
+  assert.ok(html.match(/<section id="faq">([\s\S]*?)<\/section>/)[1].includes(link), lang);
+  assert.ok(html.match(/<footer>([\s\S]*?)<\/footer>/)[1].includes(link), lang);
   for (const [, target] of html.matchAll(/(?:href|src)="([^"]+)"/g)) {
-    if (target.includes('/releases/')) assert.ok(target.startsWith(repo + '/releases/'), target);
+    if (target.includes('/releases/')) {
+      assert.ok(target === repo + '/releases/latest' || downloads.some(([url]) => url === target), target);
+    }
     if (target.startsWith('https://')) continue;
     const url = new URL(target, new URL('docs/', root));
     assert.ok(url.href.startsWith(new URL('docs/', root).href), target);
     assert.ok(statSync(url).isFile(), target);
-    if (target.startsWith('screenshots/')) assert.ok(target.startsWith(`screenshots/${lang}-`), target);
+    if (target.startsWith('screenshots/')) assert.ok(target.startsWith(`screenshots/${lang === 'tr' ? 'en' : lang}-`), target);
   }
 }
 for (const [name, expected] of pages) {

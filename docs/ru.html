@@ -12,6 +12,7 @@
 <link rel="alternate" hreflang="fr" href="https://timoncool.github.io/speech-studio/fr.html" />
 <link rel="alternate" hreflang="pt" href="https://timoncool.github.io/speech-studio/pt.html" />
 <link rel="alternate" hreflang="zh" href="https://timoncool.github.io/speech-studio/zh.html" />
+<link rel="alternate" hreflang="tr" href="https://timoncool.github.io/speech-studio/tr.html" />
 <link rel="alternate" hreflang="x-default" href="https://timoncool.github.io/speech-studio/" />
 <link rel="icon" type="image/svg+xml" href="favicon.svg" />
 <meta property="og:type" content="website" />
@@ -27,7 +28,7 @@
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:image" content="https://timoncool.github.io/speech-studio/og-ru.jpg" />
 <link rel="preload" as="image" href="screenshots/ru-01-speech.webp" fetchpriority="high" />
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"SoftwareApplication","@id":"https://timoncool.github.io/speech-studio/#app","name":"Speech Studio","url":"https://timoncool.github.io/speech-studio/ru.html","inLanguage":"ru","description":"Бесплатная студия с открытым кодом для Windows, macOS и Linux: озвучивает любой текст клонированными и встроенными голосами, делает аудиокниги и подкасты и превращает записи в текст с тем, кто что сказал. Русский как надо: числа, ударения, «ё» и омографы. Работает офлайн, сделана под видеокарты NVIDIA.","applicationCategory":"MultimediaApplication","applicationSubCategory":"Text to speech and speech recognition","operatingSystem":"Windows 10, Windows 11, macOS 13, Linux","softwareVersion":"0.6.0","fileSize":"21.37 MB","downloadUrl":"https://github.com/timoncool/speech-studio/releases/latest","isAccessibleForFree":true,"license":"https://opensource.org/licenses/MIT","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"image":"https://timoncool.github.io/speech-studio/og-ru.jpg","screenshot":"https://timoncool.github.io/speech-studio/screenshots/ru-01-speech.webp","codeRepository":"https://github.com/timoncool/speech-studio","sameAs":["https://github.com/timoncool/speech-studio"],"author":{"@id":"https://github.com/timoncool#person"},"dateModified":"2026-11-10"},{"@type":"Person","@id":"https://github.com/timoncool#person","name":"Nerual Dreming","url":"https://github.com/timoncool","sameAs":["https://github.com/timoncool","https://t.me/nerual_dreming","https://x.com/nerualdreming","https://artgeneration.me"]},{"@type":"FAQPage","inLanguage":"ru","mainEntity":[{"@type":"Question","name":"Какая нужна видеокарта?","acceptedAnswer":{"@type":"Answer","text":"NVIDIA с 8 ГБ видеопамяти или больше. От Turing (GTX 16, RTX 20) с драйвером 580 движки идут на CUDA 13; GTX 900, GTX 10, Volta и драйверы 525–579 получают сборки CUDA 12. Drama 3 нужна CUDA 13, целиком она помещается в 24 ГБ; с 6 ГБ её эксперты живут в оперативной памяти, и тогда её нужно 32 ГБ. Карты AMD и Intel идут на сборках Vulkan, Mac — на Metal; это автор не проверял. На диске — около 9 ГБ под модели и движки по умолчанию."}},{"@type":"Question","name":"Это бесплатно?","acceptedAnswer":{"@type":"Answer","text":"Да. Студия бесплатная и с открытым кодом, модели скачиваются бесплатно прямо из неё."}},{"@type":"Question","name":"Работает ли без интернета? Уходят ли куда-то мои тексты?","acceptedAnswer":{"@type":"Answer","text":"Ваши тексты и записи — ваши, и они остаются на вашем диске. Без аккаунта: регистрироваться негде и незачем. Локально по умолчанию: озвучка, распознавание, ударения и режиссёр работают на вашем компьютере. Облако — только если захотите: голоса OpenRouter, Google Gemini, fal.ai и Runware выключены, пока вы не добавите ключ, и каждый спрашивает перед первым вызовом."}},{"@type":"Question","name":"Как она ставит русские ударения?","acceptedAnswer":{"@type":"Answer","text":"Числа в нужном падеже и роде, даты, время, деньги и единицы пишутся словами до того, как движок их прочтёт. Ударения, «ё» и омографы расставляет RUAccent по предложению, сомнительные подсвечены, ваши знаки остаются. Supertonic 3 и Qwen3-TTS ставят русские ударения наугад. Студия расставляет их до того, как текст попадёт в движок: RUAccent по предложению выбирает замо́к или за́мок, му́ки или муки́, а числа, даты и единицы пишет словами в нужном падеже."}},{"@type":"Question","name":"Можно ли использовать озвученное?","acceptedAnswer":{"@type":"Answer","text":"Студия — MIT. Модели — нет: у каждой своя лицензия, они перечислены в README. Прочтите их, прежде чем публиковать или продавать озвученное."}},{"@type":"Question","name":"Может ли ею управлять ИИ-агент?","acceptedAnswer":{"@type":"Answer","text":"Пока студия открыта, агент вроде Claude Code или Cursor делает через MCP всё, что умеет окно: озвучивает текст в файл, правит проекты, раздаёт голоса, распознаёт и проверяет записи. Программы, написанные под голосовой API OpenAI, работают через его совместимый API."}},{"@type":"Question","name":"Как она устроена?","acceptedAnswer":{"@type":"Answer","text":"Сервис вкомпилирован в десктопную программу и запускает Drama 3, Qwen3-TTS и transcribe.cpp в том же процессе через их C ABI; Higgs, Audio8, Supertonic, Parakeet, Nemotron, CrisperWhisper и разделение говорящих работают в сервере audio.cpp рядом с ним. На CUDA, Vulkan или Metal. Ни одного процесса Python во время работы."}}]}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"SoftwareApplication","@id":"https://timoncool.github.io/speech-studio/#app","name":"Speech Studio","url":"https://timoncool.github.io/speech-studio/ru.html","inLanguage":"ru","description":"Бесплатная студия с открытым кодом для Windows, macOS и Linux: озвучивает любой текст клонированными и встроенными голосами, делает аудиокниги и подкасты и превращает записи в текст с тем, кто что сказал. Русский как надо: числа, ударения, «ё» и омографы. Работает офлайн, сделана под видеокарты NVIDIA.","applicationCategory":"MultimediaApplication","applicationSubCategory":"Text to speech and speech recognition","operatingSystem":"Windows 10, Windows 11, macOS 13, Linux","softwareVersion":"0.6.0","fileSize":"23111916 bytes","downloadUrl":"https://github.com/timoncool/speech-studio/releases/latest","isAccessibleForFree":true,"license":"https://opensource.org/licenses/MIT","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"image":"https://timoncool.github.io/speech-studio/og-ru.jpg","screenshot":"https://timoncool.github.io/speech-studio/screenshots/ru-01-speech.webp","codeRepository":"https://github.com/timoncool/speech-studio","sameAs":["https://github.com/timoncool/speech-studio"],"author":{"@id":"https://github.com/timoncool#person"},"dateModified":"2026-12-31"},{"@type":"Person","@id":"https://github.com/timoncool#person","name":"Nerual Dreming","url":"https://github.com/timoncool","sameAs":["https://github.com/timoncool","https://t.me/nerual_dreming","https://x.com/nerualdreming","https://artgeneration.me"]},{"@type":"FAQPage","inLanguage":"ru","mainEntity":[{"@type":"Question","name":"Какая нужна видеокарта?","acceptedAnswer":{"@type":"Answer","text":"NVIDIA с 8 ГБ видеопамяти или больше. От Turing (GTX 16, RTX 20) с драйвером 580 движки идут на CUDA 13; GTX 900, GTX 10, Volta и драйверы 525–579 получают сборки CUDA 12. Drama 3 нужна CUDA 13, целиком она помещается в 24 ГБ; с 6 ГБ её эксперты живут в оперативной памяти, и тогда её нужно 32 ГБ. Карты AMD и Intel идут на сборках Vulkan, Mac — на Metal; это автор не проверял. На диске — около 9 ГБ под модели и движки по умолчанию."}},{"@type":"Question","name":"Это бесплатно?","acceptedAnswer":{"@type":"Answer","text":"Да. Студия бесплатная и с открытым кодом, модели скачиваются бесплатно прямо из неё."}},{"@type":"Question","name":"Работает ли без интернета? Уходят ли куда-то мои тексты?","acceptedAnswer":{"@type":"Answer","text":"Ваши тексты и записи — ваши, и они остаются на вашем диске. Без аккаунта: регистрироваться негде и незачем. Локально по умолчанию: озвучка, распознавание, ударения и режиссёр работают на вашем компьютере. Облако — только если захотите: голоса OpenRouter, Google Gemini, fal.ai и Runware выключены, пока вы не добавите ключ, и каждый спрашивает перед первым вызовом."}},{"@type":"Question","name":"Как она ставит русские ударения?","acceptedAnswer":{"@type":"Answer","text":"Числа в нужном падеже и роде, даты, время, деньги и единицы пишутся словами до того, как движок их прочтёт. Ударения, «ё» и омографы расставляет RUAccent по предложению, сомнительные подсвечены, ваши знаки остаются. Supertonic 3 и Qwen3-TTS ставят русские ударения наугад. Студия расставляет их до того, как текст попадёт в движок: RUAccent по предложению выбирает замо́к или за́мок, му́ки или муки́, а числа, даты и единицы пишет словами в нужном падеже."}},{"@type":"Question","name":"Можно ли использовать озвученное?","acceptedAnswer":{"@type":"Answer","text":"Speech Studio распространяется по лицензии MIT. У каждой модели свои условия. Изучите их, прежде чем публиковать или продавать озвучку. Каталог моделей и лицензии"}},{"@type":"Question","name":"Может ли ею управлять ИИ-агент?","acceptedAnswer":{"@type":"Answer","text":"Пока студия открыта, агент вроде Claude Code или Cursor делает через MCP всё, что умеет окно: озвучивает текст в файл, правит проекты, раздаёт голоса, распознаёт и проверяет записи. Программы, написанные под голосовой API OpenAI, работают через его совместимый API."}},{"@type":"Question","name":"Как она устроена?","acceptedAnswer":{"@type":"Answer","text":"В приложении на Tauri работает локальный сервис на Rust. Для таких моделей, как Higgs Audio, он использует audio.cpp, а для расстановки русских ударений с помощью RUAccent — ONNX Runtime. Требования к оборудованию зависят от выбранной модели."}}]}]}</script>
 <style>
 :root {
   --bg: #0b0b0e;
@@ -212,19 +213,20 @@ footer p { margin: 0 0 8px; }
 <body>
 <header>
   <div class="utility"><div class="wrap utility-bar">
-    <nav class="family" aria-label="Studios">
+    <nav class="family" aria-label="Студии">
     <a href="https://timoncool.github.io/art-studio/ru.html">Art Studio</a>
     <a href="https://timoncool.github.io/speech-studio/ru.html" aria-current="page">Speech Studio</a>
     <a href="https://timoncool.github.io/dub-studio/?lang=ru">Dub Studio</a>
     <a href="https://timoncool.github.io/YuE2-Studio/ru.html">Ultimate Music Studio</a>
     </nav>
-    <nav class="langs" aria-label="Language">
+    <nav class="langs" aria-label="Язык">
       <a href="index.html" hreflang="en">English</a>
       <a href="ru.html" hreflang="ru" aria-current="page">Русский</a>
       <a href="es.html" hreflang="es">Español</a>
       <a href="fr.html" hreflang="fr">Français</a>
       <a href="pt.html" hreflang="pt">Português</a>
       <a href="zh.html" hreflang="zh">中文</a>
+      <a href="tr.html" hreflang="tr">Türkçe</a>
     </nav>
   </div></div>
   <div class="wrap bar">
@@ -240,10 +242,10 @@ footer p { margin: 0 0 8px; }
     <h1>Озвучит любой текст. Услышит, что сказано.</h1>
     <p class="lead">Десктопная студия: озвучивает текст шестью локальными движками и превращает записи обратно в текст с говорящими.</p>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/timoncool/speech-studio/releases/latest">Скачать для Windows<small data-release>v0.6.0 · 21.37 MB</small></a>
+      <a class="btn primary" href="https://github.com/timoncool/speech-studio/releases/latest">Скачать для Windows<small data-release>v0.6.0 · 23,11 MB</small></a>
       <a class="btn" href="https://github.com/timoncool/speech-studio">Поставить звезду<img class="stars" src="https://img.shields.io/github/stars/timoncool/speech-studio?style=flat&amp;label=%E2%98%85&amp;color=3f3f46" alt="Звёзды на GitHub" height="20" /></a>
     </div>
-    <p class="platforms"><a href="https://github.com/timoncool/speech-studio/releases/latest/download/Speech.Studio_0.6.0_x64-setup.exe" data-package="windows">Windows</a> · <a href="https://github.com/timoncool/speech-studio/releases/latest/download/Speech-Studio-0.6.0-macos-arm64.dmg" data-package="macos">macOS (Apple silicon)</a> · <a href="https://github.com/timoncool/speech-studio/releases/latest/download/Speech-Studio-0.6.0-linux-x86_64-experimental.AppImage" data-package="appimage">Linux AppImage</a> · <a href="https://github.com/timoncool/speech-studio/releases/latest/download/Speech-Studio-0.6.0-linux-amd64-experimental.deb" data-package="deb">Linux .deb</a></p>
+    <p class="platforms"><a href="https://github.com/timoncool/speech-studio/releases/download/v0.6.0/Speech.Studio_0.6.0_x64-setup.exe" data-package="windows">Windows</a> · <a href="https://github.com/timoncool/speech-studio/releases/download/v0.6.0/Speech-Studio-0.6.0-portable-windows-x64.zip" data-package="portable">Windows без установки (ZIP)</a> · <a href="https://github.com/timoncool/speech-studio/releases/download/v0.6.0/Speech-Studio-0.6.0-linux-x86_64-experimental.AppImage" data-package="appimage">Linux AppImage</a> · <a href="https://github.com/timoncool/speech-studio/releases/download/v0.6.0/Speech-Studio-0.6.0-linux-amd64-experimental.deb" data-package="deb">Linux .deb</a></p>
     <p class="note">Windows 10/11 x64 и видеокарта NVIDIA с 8 ГБ видеопамяти; macOS 13 на Apple silicon и Linux x86-64 — экспериментальные сборки. Модели и движки скачиваются из самой студии, когда вы решите.</p>
     <figure class="hero-shot"><img src="screenshots/ru-01-speech.webp" alt="Озвученный диалог: блоки с говорящими, дубли и плеер." width="2160" height="1350" fetchpriority="high" /></figure>
   </section>
@@ -391,24 +393,22 @@ footer p { margin: 0 0 8px; }
       <li><b><span class="num">3</span>Вставить текст</b><span>Или открыть книгу, субтитры или сценарий подкаста.</span></li>
       <li><b><span class="num">4</span>Озвучить</b><span>Каждый блок озвучивается и проверяется; выгружайте, когда звучит как надо.</span></li>
     </ol>
-    <div class="cta"><a class="btn primary" href="https://github.com/timoncool/speech-studio/releases/latest">Скачать для Windows<small data-release>v0.6.0 · 21.37 MB</small></a></div>
+    <div class="cta"><a class="btn primary" href="https://github.com/timoncool/speech-studio/releases/latest">Скачать для Windows<small data-release>v0.6.0 · 23,11 MB</small></a></div>
   </section>
 
   <section id="faq">
-    <h2>FAQ</h2>
+    <h2>Частые вопросы</h2>
     <details><summary>Какая нужна видеокарта?</summary><div class="answer"><p>NVIDIA с 8 ГБ видеопамяти или больше. От Turing (GTX 16, RTX 20) с драйвером 580 движки идут на CUDA 13; GTX 900, GTX 10, Volta и драйверы 525–579 получают сборки CUDA 12. Drama 3 нужна CUDA 13, целиком она помещается в 24 ГБ; с 6 ГБ её эксперты живут в оперативной памяти, и тогда её нужно 32 ГБ. Карты AMD и Intel идут на сборках Vulkan, Mac — на Metal; это автор не проверял. На диске — около 9 ГБ под модели и движки по умолчанию.</p></div></details>
     <details><summary>Это бесплатно?</summary><div class="answer"><p>Да. Студия бесплатная и с открытым кодом, модели скачиваются бесплатно прямо из неё.</p></div></details>
     <details><summary>Работает ли без интернета? Уходят ли куда-то мои тексты?</summary><div class="answer"><p>Ваши тексты и записи — ваши, и они остаются на вашем диске.</p><ul><li><b>Без аккаунта</b> — регистрироваться негде и незачем.</li><li><b>Локально по умолчанию</b> — озвучка, распознавание, ударения и режиссёр работают на вашем компьютере.</li><li><b>Облако — только если захотите</b> — голоса OpenRouter, Google Gemini, fal.ai и Runware выключены, пока вы не добавите ключ, и каждый спрашивает перед первым вызовом.</li></ul></div></details>
     <details><summary>Как она ставит русские ударения?</summary><div class="answer"><p>Числа в нужном падеже и роде, даты, время, деньги и единицы пишутся словами до того, как движок их прочтёт. Ударения, «ё» и омографы расставляет RUAccent по предложению, сомнительные подсвечены, ваши знаки остаются.</p><p>Supertonic 3 и Qwen3-TTS ставят русские ударения наугад. Студия расставляет их до того, как текст попадёт в движок: RUAccent по предложению выбирает замо́к или за́мок, му́ки или муки́, а числа, даты и единицы пишет словами в нужном падеже.</p></div></details>
-    <details><summary>Можно ли использовать озвученное?</summary><div class="answer"><p>Студия — MIT. Модели — нет: у каждой своя лицензия, они перечислены в README. Прочтите их, прежде чем публиковать или продавать озвученное. <a href="https://github.com/timoncool/speech-studio#license">README</a></p></div></details>
+    <details><summary>Можно ли использовать озвученное?</summary><div class="answer"><p>Speech Studio распространяется по лицензии MIT. У каждой модели свои условия. Изучите их, прежде чем публиковать или продавать озвучку. <a href="https://github.com/timoncool/speech-studio/blob/main/MODELS.ru.md">Каталог моделей и лицензии</a></p></div></details>
     <details><summary>Может ли ею управлять ИИ-агент?</summary><div class="answer"><p>Пока студия открыта, агент вроде Claude Code или Cursor делает через MCP всё, что умеет окно: озвучивает текст в файл, правит проекты, раздаёт голоса, распознаёт и проверяет записи. Программы, написанные под голосовой API OpenAI, работают через его совместимый API.</p><pre>claude mcp add --transport http speech-studio http://127.0.0.1:8797/mcp</pre></div></details>
-    <details><summary>Как она устроена?</summary><div class="answer"><p>Сервис вкомпилирован в десктопную программу и запускает Drama 3, Qwen3-TTS и transcribe.cpp в том же процессе через их C ABI; Higgs, Audio8, Supertonic, Parakeet, Nemotron, CrisperWhisper и разделение говорящих работают в сервере audio.cpp рядом с ним. На CUDA, Vulkan или Metal. Ни одного процесса Python во время работы.</p><pre>React UI ─┐
-          ├─ Speech Studio.exe   (Tauri window + Rust/axum speech-server)
-Rust axum ┘        │
-                   ├─ Drama 3, Qwen3-TTS   (C++/CUDA, GGUF)
-                   ├─ Parakeet Ultra, Silero VAD   (transcribe.cpp, GGUF)
-                   ├─ RUAccent, DPDFNet   (ONNX Runtime)
-                   └─ audiocpp_server   (Higgs, Audio8, Supertonic, Parakeet, Nemotron, CrisperWhisper, diarization)</pre></div></details>
+    <details><summary>Как она устроена?</summary><div class="answer"><p>В приложении на Tauri работает локальный сервис на Rust. Для таких моделей, как Higgs Audio, он использует audio.cpp, а для расстановки русских ударений с помощью RUAccent — ONNX Runtime. Требования к оборудованию зависят от выбранной модели.</p><pre>Speech Studio (Tauri + React)
+└─ speech-server (Rust / axum)
+   ├─ Drama 3, Qwen3-TTS
+   ├─ ONNX Runtime (RUAccent, DPDFNet)
+   └─ audio.cpp (Higgs, Audio8, Supertonic)</pre></div></details>
   </section>
 
   <section id="author">
@@ -425,13 +425,13 @@ Rust axum ┘        │
   </section>
 
   <footer>
-    <p>Студия — MIT. Модели — нет: у каждой своя лицензия, они перечислены в README. Прочтите их, прежде чем публиковать или продавать озвученное.</p>
-    <p><a href="https://github.com/timoncool/speech-studio/blob/main/CHANGELOG.md">Что изменилось</a> · <a href="https://github.com/timoncool/speech-studio/issues">Сообщить о проблеме</a> · Обновлено <time datetime="2026-11-10">2026-11-10</time></p>
+    <p>Speech Studio распространяется по лицензии MIT. У каждой модели свои условия. Изучите их, прежде чем публиковать или продавать озвучку. <a href="https://github.com/timoncool/speech-studio/blob/main/MODELS.ru.md">Каталог моделей и лицензии</a></p>
+    <p><a href="https://github.com/timoncool/speech-studio/blob/main/CHANGELOG.md">Что изменилось</a> · <a href="https://github.com/timoncool/speech-studio/issues">Сообщить о проблеме</a> · Обновлено <time datetime="2026-12-31">2026-12-31</time></p>
   </footer>
 </main>
 
 <div class="viewer" id="viewer" aria-hidden="true">
-  <button type="button" aria-label="Close">×</button>
+  <button type="button" aria-label="Закрыть">×</button>
   <img id="viewer-image" alt="" />
 </div>
 <script>
@@ -458,14 +458,51 @@ document.addEventListener('play', (event) => {
 fetch('https://api.github.com/repos/timoncool/speech-studio/releases/latest')
   .then((response) => (response.ok ? response.json() : Promise.reject(new Error('GitHub answered ' + response.status))))
   .then((release) => {
-    const installer = release.assets.find((asset) => asset.name.endsWith('-setup.exe'));
-    if (!installer) throw new Error('the latest release has no installer');
-    const label = release.tag_name + ' · ' + Math.round(installer.size / 1048576) + ' MB';
-    document.querySelectorAll('[data-release]').forEach((element) => { element.textContent = label; });
-    const ends = {"windows":"-setup.exe","macos":"-macos-arm64.dmg","appimage":".AppImage","deb":".deb"};
-    document.querySelectorAll('[data-package]').forEach((link) => {
-      const asset = release.assets.find((item) => item.name.endsWith(ends[link.dataset.package]));
-      link.href = asset ? asset.browser_download_url : release.html_url;
+    function packagesFor(version) {
+  return [
+    { id: 'windows', file: `Speech.Studio_${version}_x64-setup.exe` },
+    { id: 'portable', file: `Speech-Studio-${version}-portable-windows-x64.zip` },
+    { id: 'macos', file: `Speech-Studio-${version}-macos-arm64.dmg` },
+    { id: 'appimage', file: `Speech-Studio-${version}-linux-x86_64-experimental.AppImage` },
+    { id: 'deb', file: `Speech-Studio-${version}-linux-amd64-experimental.deb` },
+  ];
+}
+    function releaseDownloads(release, repo) {
+  const { tag_name: tag, assets } = release;
+  if (release.draft || release.prerelease || typeof tag !== 'string' ||
+      !/^v\d+\.\d+\.\d+$/.test(tag) || release.html_url !== `${repo}/releases/tag/${tag}` ||
+      !Array.isArray(assets)) throw new Error('Invalid public release');
+  const downloads = [];
+  for (const { id, file } of packagesFor(tag.slice(1))) {
+    const href = `${repo}/releases/download/${tag}/${file}`;
+    const asset = assets.find(item => item?.name === file && item.browser_download_url === href &&
+      (item.state === undefined || item.state === 'uploaded') && Number.isSafeInteger(item.size) && item.size > 0);
+    if (asset) downloads.push({ id, href, size: asset.size });
+  }
+  return downloads;
+}
+    function releaseLabel(tag, bytes, lang) {
+  if (!bytes) return tag;
+  const size = (bytes / 1_000_000).toLocaleString(lang, { maximumFractionDigits: 2 });
+  return `${tag} · ${size} MB`;
+}
+    const downloads = releaseDownloads(release, 'https://github.com/timoncool/speech-studio');
+    const names = {"windows":"Windows","portable":"Windows без установки (ZIP)","macos":"macOS (Apple silicon)","appimage":"Linux AppImage","deb":"Linux .deb"};
+    const links = [];
+    for (const { id, href } of downloads) {
+      const link = document.createElement('a');
+      link.dataset.package = id;
+      link.href = href;
+      link.textContent = names[id];
+      if (links.length) links.push(' · ');
+      links.push(link);
+    }
+    document.querySelector('.platforms').replaceChildren(...links);
+    const installer = downloads.find(item => item.id === 'windows');
+    const label = releaseLabel(release.tag_name, installer?.size, 'ru');
+    document.querySelectorAll('[data-release]').forEach(element => {
+      if (!installer) element.parentElement.firstChild.textContent = "Скачать";
+      element.textContent = label;
     });
   })
   .catch((error) => console.warn('Latest release not read; the page shows the one it was built with:', error));

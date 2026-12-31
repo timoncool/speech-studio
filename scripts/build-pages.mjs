@@ -11,17 +11,43 @@ import { STUDIO } from '../docs/site/studio.mjs';
 import { ASR_BENCH, ENGINE_BENCH, LIVE_BENCH } from '../docs/site/engines.mjs';
 // the studio's version, from the one place it is written
 const VERSION = JSON.parse(readFileSync(new URL('../desktop/src-tauri/tauri.conf.json', import.meta.url), 'utf8')).version;
-// the release's packages by system, named as the release scripts name them; `ends` finds each in the latest release
-export const PACKAGES = [
-  { id: 'windows', file: `Speech.Studio_${VERSION}_x64-setup.exe`, ends: '-setup.exe' },
-  { id: 'macos', file: `Speech-Studio-${VERSION}-macos-arm64.dmg`, ends: '-macos-arm64.dmg' },
-  { id: 'appimage', file: `Speech-Studio-${VERSION}-linux-x86_64-experimental.AppImage`, ends: '.AppImage' },
-  { id: 'deb', file: `Speech-Studio-${VERSION}-linux-amd64-experimental.deb`, ends: '.deb' },
-];
+function packagesFor(version) {
+  return [
+    { id: 'windows', file: `Speech.Studio_${version}_x64-setup.exe` },
+    { id: 'portable', file: `Speech-Studio-${version}-portable-windows-x64.zip` },
+    { id: 'macos', file: `Speech-Studio-${version}-macos-arm64.dmg` },
+    { id: 'appimage', file: `Speech-Studio-${version}-linux-x86_64-experimental.AppImage` },
+    { id: 'deb', file: `Speech-Studio-${version}-linux-amd64-experimental.deb` },
+  ];
+}
+export const PACKAGES = packagesFor(VERSION);
+
+function releaseDownloads(release, repo) {
+  const { tag_name: tag, assets } = release;
+  if (release.draft || release.prerelease || typeof tag !== 'string' ||
+      !/^v\d+\.\d+\.\d+$/.test(tag) || release.html_url !== `${repo}/releases/tag/${tag}` ||
+      !Array.isArray(assets)) throw new Error('Invalid public release');
+  const downloads = [];
+  for (const { id, file } of packagesFor(tag.slice(1))) {
+    const href = `${repo}/releases/download/${tag}/${file}`;
+    const asset = assets.find(item => item?.name === file && item.browser_download_url === href &&
+      (item.state === undefined || item.state === 'uploaded') && Number.isSafeInteger(item.size) && item.size > 0);
+    if (asset) downloads.push({ id, href, size: asset.size });
+  }
+  return downloads;
+}
+
+function releaseLabel(tag, bytes, lang) {
+  if (!bytes) return tag;
+  const size = (bytes / 1_000_000).toLocaleString(lang, { maximumFractionDigits: 2 });
+  return `${tag} · ${size} MB`;
+}
 
 const docs = join(dirname(fileURLToPath(import.meta.url)), '..', 'docs');
 const css = readFileSync(join(docs, 'site', 'page.css'), 'utf8');
 const { name: NAME, repo: REPO, site: SITE } = STUDIO;
+const published = STUDIO.published;
+const publicTag = `v${published.version}`;
 
 // The author's voice studios as tabs over the page: the same language on each site.
 const FAMILY = [
@@ -42,10 +68,10 @@ const escape = (text) => String(text)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const file = (lang) => (lang === 'en' ? 'index.html' : `${lang}.html`);
 const pageUrl = (lang) => `${SITE}${lang === 'en' ? '' : file(lang)}`;
-const shot = (lang, name) => `screenshots/${lang}-${name}.webp`;
+const shot = (lang, name) => `screenshots/${published.imageLanguages[lang]}-${name}.webp`;
 /** A screenshot's width and height, from its WebP header (lossy VP8, lossless VP8L or extended VP8X). */
 function pictureSize(lang, name) {
-  const handle = openSync(join(docs, 'screenshots', `${lang}-${name}.webp`), 'r');
+  const handle = openSync(join(docs, shot(lang, name)), 'r');
   const head = Buffer.alloc(30);
   readSync(handle, head, 0, 30, 0);
   closeSync(handle);
@@ -56,7 +82,7 @@ function pictureSize(lang, name) {
     return [(bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1];
   }
   if (chunk === 'VP8 ') return [head.readUInt16LE(26) & 0x3fff, head.readUInt16LE(28) & 0x3fff];
-  throw new Error(`[ERROR] ${lang}-${name}.webp is not a WebP picture`);
+  throw new Error(`[ERROR] ${shot(lang, name)} is not a WebP picture`);
 }
 const starsBadge = (alt) => `<img class="stars" src="https://img.shields.io/github/stars/${REPO.replace('https://github.com/', '')}?style=flat&amp;label=%E2%98%85&amp;color=3f3f46" alt="${alt}" height="20" />`;
 
@@ -69,6 +95,8 @@ function firstSentence(text) {
 }
 
 function page(lang) {
+  const preview = `og-${published.imageLanguages[lang]}.jpg`;
+  if (!existsSync(join(docs, preview))) throw new Error(`Missing preview: ${preview}`);
   const ENGINES = lang === 'tr' ? { ...engineNames, 'qwen3-tts-ru': 'Qwen3-TTS + Rusça vurgu LoRA’sı' } : engineNames;
   const { windows, experimental, models } = STRINGS[lang].availability;
   const ctaNote = lang === 'zh' ? `${windows}；${experimental}${models}`
@@ -94,8 +122,9 @@ function page(lang) {
     .map((code) => `      <a href="${file(code)}" hreflang="${code}"${code === lang ? ' aria-current="page"' : ''}>${escape(STRINGS[code].label)}</a>`)
     .join('\n');
 
-  const download = `<a class="btn primary" href="${REPO}/releases/latest">${escape(s.ctaDownload)}<small data-release>v${VERSION} · ${STUDIO.installerMB} MB</small></a>`;
-  const platforms = `<p class="platforms">${PACKAGES.map(({ id, file: name }) => `<a href="${REPO}/releases/latest/download/${name}" data-package="${id}">${escape(s.platforms[id])}</a>`).join(' · ')}</p>`;
+  const download = `<a class="btn primary" href="${REPO}/releases/latest">${escape(s.ctaDownload)}<small data-release>${releaseLabel(publicTag, published.installerBytes, lang)}</small></a>`;
+  const platforms = `<p class="platforms">${Object.entries(published.files).map(([id, name]) =>
+    `<a href="${REPO}/releases/download/${publicTag}/${name}" data-package="${id}">${escape(s.platforms[id])}</a>`).join(' · ')}</p>`;
 
   const tiles = STUDIO.bento.map(({ feature, shot: name }) => {
     const [title, body] = s.features[feature];
@@ -183,12 +212,14 @@ ${LIVE_BENCH.map((row) => `        <tr><td>${escape(s.liveSteps[row.step])}</td>
     .join('\n');
 
   // Questions and answers: shown as they are, and handed to search engines and AI answers as FAQPage.
+  const catalog = lang === 'en' || lang === 'tr' ? 'MODELS.md' : `MODELS.${lang}.md`;
+  const license = `<p>${escape(s.footerLicense)} <a href="${REPO}/blob/main/${catalog}">${escape(s.modelCatalog)}</a></p>`;
   const faq = [
     { q: s.qGpu, text: [s.gpuAnswer], html: `<p>${escape(s.gpuAnswer)}</p>` },
     { q: s.qFree, text: [s.aFree], html: `<p>${escape(s.aFree)}</p>` },
     { q: s.qOffline, text: [s.privacySub, ...s.privacy.map(([t, b]) => `${t}: ${b}`)], html: `<p>${escape(s.privacySub)}</p><ul>${s.privacy.map(([t, b]) => `<li><b>${escape(t)}</b> — ${escape(b)}</li>`).join('')}</ul>` },
     { q: s.qStress, text: [s.features[STUDIO.faq.stress][1], s.stressSub], html: `<p>${escape(s.features[STUDIO.faq.stress][1])}</p><p>${escape(s.stressSub)}</p>` },
-    { q: s.qLicense, text: [s.footerLicense], html: `<p>${escape(s.footerLicense)} <a href="${REPO}#license">README</a></p>` },
+    { q: s.qLicense, text: [s.footerLicense, s.modelCatalog], html: license },
     { q: s.qAgent, text: [s.features[STUDIO.faq.mcp][1]], html: `<p>${escape(s.features[STUDIO.faq.mcp][1])}</p><pre>claude mcp add --transport http speech-studio http://127.0.0.1:8797/mcp</pre>` },
     { q: s.qBuilt, text: [s.archSub], html: `<p>${escape(s.archSub)}</p><pre>${escape(STUDIO.arch)}</pre>` },
   ];
@@ -201,10 +232,10 @@ ${LIVE_BENCH.map((row) => `        <tr><td>${escape(s.liveSteps[row.step])}</td>
       {
         '@type': 'SoftwareApplication', '@id': `${SITE}#app`, name: NAME, url: pageUrl(lang), inLanguage: lang,
         description: s.description, applicationCategory: 'MultimediaApplication', applicationSubCategory: 'Text to speech and speech recognition',
-        operatingSystem: 'Windows 10, Windows 11, macOS 13, Linux', softwareVersion: VERSION, fileSize: `${STUDIO.installerMB} MB`,
+        operatingSystem: 'Windows 10, Windows 11, macOS 13, Linux', softwareVersion: published.version, fileSize: `${published.installerBytes} bytes`,
         downloadUrl: `${REPO}/releases/latest`, isAccessibleForFree: true, license: 'https://opensource.org/licenses/MIT',
         offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
-        image: `${SITE}og-${lang}.jpg`, screenshot: `${SITE}${shot(lang, STUDIO.hero)}`,
+        image: `${SITE}${preview}`, screenshot: `${SITE}${shot(lang, STUDIO.hero)}`,
         codeRepository: REPO, sameAs: [REPO], author: { '@id': author['@id'] }, dateModified: STUDIO.updated,
       },
       author,
@@ -228,12 +259,12 @@ ${alternates}
 <meta property="og:description" content="${escape(s.description)}" />
 <meta property="og:url" content="${pageUrl(lang)}" />
 <meta property="og:locale" content="${lang}" />
-<meta property="og:image" content="${SITE}og-${lang}.jpg" />
+<meta property="og:image" content="${SITE}${preview}" />
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />
 <meta property="og:image:alt" content="${escape(s.heroTitle)}" />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:image" content="${SITE}og-${lang}.jpg" />
+<meta name="twitter:image" content="${SITE}${preview}" />
 <link rel="preload" as="image" href="${shot(lang, STUDIO.hero)}" fetchpriority="high" />
 <script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>
 <style>
@@ -268,7 +299,7 @@ ${nav}
     </div>
     ${platforms}
     <p class="note">${escape(ctaNote)}</p>
-    <figure class="hero-shot"><img src="${shot(lang, STUDIO.hero)}" alt="${escape(shotAlt(STUDIO.hero))}" width="${pictureSize(lang, STUDIO.hero)[0]}" height="${pictureSize(lang, STUDIO.hero)[1]}" fetchpriority="high" /></figure>
+    <figure class="hero-shot"><img src="${shot(lang, STUDIO.hero)}" alt="${escape(shotAlt(STUDIO.hero))}" width="${pictureSize(lang, STUDIO.hero)[0]}" height="${pictureSize(lang, STUDIO.hero)[1]}" fetchpriority="high" />${lang === 'tr' ? `<figcaption>${escape(s.heroCaption)}</figcaption>` : ''}</figure>
   </section>
 
 ${listen}${engines}  <section id="features">
@@ -316,7 +347,7 @@ ${faq.map(({ q, html }) => `    <details><summary>${escape(q)}</summary><div cla
   </section>
 
   <footer>
-    <p>${escape(s.footerLicense)}</p>
+    ${license}
     <p><a href="${REPO}/blob/main/CHANGELOG.md">${escape(s.footerChanges)}</a> · <a href="${REPO}/issues">${escape(s.footerIssues)}</a> · ${escape(s.updated)} <time datetime="${STUDIO.updated}">${STUDIO.updated}</time></p>
   </footer>
 </main>
@@ -349,14 +380,26 @@ document.addEventListener('play', (event) => {
 fetch('https://api.github.com/repos/${REPO.replace('https://github.com/', '')}/releases/latest')
   .then((response) => (response.ok ? response.json() : Promise.reject(new Error('GitHub answered ' + response.status))))
   .then((release) => {
-    const installer = release.assets.find((asset) => asset.name.endsWith('-setup.exe'));
-    if (!installer) throw new Error('the latest release has no installer');
-    const label = release.tag_name + ' · ' + Math.round(installer.size / 1048576) + ' MB';
-    document.querySelectorAll('[data-release]').forEach((element) => { element.textContent = label; });
-    const ends = ${JSON.stringify(Object.fromEntries(PACKAGES.map(({ id, ends }) => [id, ends])))};
-    document.querySelectorAll('[data-package]').forEach((link) => {
-      const asset = release.assets.find((item) => item.name.endsWith(ends[link.dataset.package]));
-      link.href = asset ? asset.browser_download_url : release.html_url;
+    ${packagesFor}
+    ${releaseDownloads}
+    ${releaseLabel}
+    const downloads = releaseDownloads(release, '${REPO}');
+    const names = ${JSON.stringify(s.platforms)};
+    const links = [];
+    for (const { id, href } of downloads) {
+      const link = document.createElement('a');
+      link.dataset.package = id;
+      link.href = href;
+      link.textContent = names[id];
+      if (links.length) links.push(' · ');
+      links.push(link);
+    }
+    document.querySelector('.platforms').replaceChildren(...links);
+    const installer = downloads.find(item => item.id === 'windows');
+    const label = releaseLabel(release.tag_name, installer?.size, '${lang}');
+    document.querySelectorAll('[data-release]').forEach(element => {
+      if (!installer) element.parentElement.firstChild.textContent = ${JSON.stringify(s.download)};
+      element.textContent = label;
     });
   })
   .catch((error) => console.warn('Latest release not read; the page shows the one it was built with:', error));
