@@ -4311,12 +4311,12 @@
       "kind": "model",
       "family": "tts",
       "label": {
-        "en": "Mat-TTS v3 RU INT8 · Code: Apache-2.0. Weights: OpenRAIL. No voice impersonation without consent, fraud, disinformation, harassment or illegal use.",
-        "ru": "Mat-TTS v3 RU INT8 · Код: Apache-2.0. Веса: OpenRAIL. Запрещены имитация голоса без согласия, мошенничество, дезинформация, травля и незаконное использование.",
-        "zh": "Mat-TTS v3 RU INT8 · 代码：Apache-2.0。权重：OpenRAIL。禁止未经同意模仿他人声音、欺诈、传播虚假信息、骚扰或非法使用。",
-        "es": "Mat-TTS v3 RU INT8 · Código: Apache-2.0. Pesos: OpenRAIL. Se prohíben la imitación de voz sin consentimiento, el fraude, la desinformación, el acoso y el uso ilegal.",
-        "pt": "Mat-TTS v3 RU INT8 · Código: Apache-2.0. Pesos: OpenRAIL. É proibido imitar vozes sem consentimento, cometer fraude, desinformar, assediar ou usar ilegalmente.",
-        "fr": "Mat-TTS v3 RU INT8 · Code : Apache-2.0. Poids : OpenRAIL. Imitation de voix sans consentement, fraude, désinformation, harcèlement et usage illégal interdits."
+        "en": "Mat-TTS v3 RU INT8 · Russian speech synthesis",
+        "ru": "Mat-TTS v3 RU INT8 · Синтез русской речи",
+        "zh": "Mat-TTS v3 RU INT8 · 俄语语音合成",
+        "es": "Mat-TTS v3 RU INT8 · Síntesis de voz en ruso",
+        "pt": "Mat-TTS v3 RU INT8 · Síntese de fala em russo",
+        "fr": "Mat-TTS v3 RU INT8 · Synthèse vocale en russe"
       },
       "releases": [
         {
@@ -4359,12 +4359,12 @@
       "kind": "model",
       "family": "tts",
       "label": {
-        "en": "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0) · Voice cloning",
-        "ru": "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0) · Клонирование голоса",
-        "zh": "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0) · 声音克隆",
-        "es": "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0) · Clonación de voz",
-        "pt": "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0) · Clonagem de voz",
-        "fr": "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0) · Clonage vocal"
+        "en": "Mat-TTS v3 RU · WeSpeaker CAM++ LM · Voice cloning",
+        "ru": "Mat-TTS v3 RU · WeSpeaker CAM++ LM · Клонирование голоса",
+        "zh": "Mat-TTS v3 RU · WeSpeaker CAM++ LM · 声音克隆",
+        "es": "Mat-TTS v3 RU · WeSpeaker CAM++ LM · Clonación de voz",
+        "pt": "Mat-TTS v3 RU · WeSpeaker CAM++ LM · Clonagem de voz",
+        "fr": "Mat-TTS v3 RU · WeSpeaker CAM++ LM · Clonage vocal"
       },
       "releases": [
         {

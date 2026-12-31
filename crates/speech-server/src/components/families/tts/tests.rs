@@ -23,9 +23,19 @@ fn mat3_pack_only_ru_int8_and_separate_clone() {
         assert_eq!(component.requirement, speech_setup::Requirement::Optional);
         assert_eq!(component.size, selection.bytes());
         assert_eq!(component.files.len(), selection.files().len());
-        if choice.unit_id == "mat-tts-v3" {
-            assert!(component.purpose.contains("Code: Apache-2.0. Weights: OpenRAIL."));
-            assert!(component.purpose.contains("without consent"));
+        let (name, purpose, descriptions) = if choice.unit_id == "mat-tts-v3" {
+            ("Mat-TTS v3 RU INT8", "Russian speech synthesis", ["Russian speech synthesis", "Синтез русской речи", "俄语语音合成", "Síntesis de voz en ruso", "Síntese de fala em russo", "Synthèse vocale en russe"])
+        } else {
+            ("Mat-TTS v3 RU · WeSpeaker CAM++ LM", "Optional voice cloning for Mat-TTS v3", ["Voice cloning", "Клонирование голоса", "声音克隆", "Clonación de voz", "Clonagem de voz", "Clonage vocal"])
+        };
+        assert_eq!(component.name, name);
+        assert_eq!(component.purpose, purpose);
+        let unit = doc["units"].as_array().unwrap().iter()
+            .find(|unit| unit["unit_id"] == choice.unit_id).unwrap();
+        let labels = unit["label"].as_object().unwrap();
+        assert_eq!(labels.len(), 6);
+        for (language, description) in ["en", "ru", "zh", "es", "pt", "fr"].into_iter().zip(descriptions) {
+            assert_eq!(labels[language].as_str().unwrap(), format!("{name} · {description}"));
         }
         for file in selection.files() {
             let pin = component.files.iter().find(|p| p.dest_rel == format!("models/{}", file.path)).unwrap();

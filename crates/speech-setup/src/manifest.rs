@@ -62,8 +62,8 @@ pub fn manifest() -> Vec<Component> {
         },
         Component {
             id: "mat-tts-v3",
-            name: "Mat-TTS v3 RU INT8 (OpenRAIL)".into(),
-            purpose: "Code: Apache-2.0. Weights: OpenRAIL. No voice impersonation without consent, fraud, disinformation, harassment or illegal use.".into(),
+            name: "Mat-TTS v3 RU INT8".into(),
+            purpose: "Russian speech synthesis".into(),
             requirement: Requirement::Optional,
             delivery: Delivery::Download,
             size: 481_522_800,
@@ -83,8 +83,8 @@ pub fn manifest() -> Vec<Component> {
         },
         Component {
             id: "mat-tts-v3-campplus",
-            name: "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0)".into(),
-            purpose: "Optional voice cloning for Mat-TTS v3 (Apache-2.0).".into(),
+            name: "Mat-TTS v3 RU · WeSpeaker CAM++ LM".into(),
+            purpose: "Optional voice cloning for Mat-TTS v3".into(),
             requirement: Requirement::Optional,
             delivery: Delivery::Download,
             size: 29_292_449,
