@@ -93,20 +93,33 @@ html.talk-widget body::after { display: none; }
   border: solid transparent;
 }
 
-/* Keep the stop symbol, hit area and focus outline stationary, even at full volume. */
+/* Keep the 32px hit area stationary. Only the halo responds to the microphone. */
+.dictation-live::before,
 .dictation-signal {
   position: absolute;
-  inset: 0;
+  inset: 4px;
   border-radius: inherit;
   pointer-events: none;
-  box-shadow: inset 0 0 0 2px currentColor;
-  opacity: 0.32;
+}
+.dictation-live::before {
+  content: "";
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+.dictation-live:enabled:is(:hover, :focus-visible)::before {
+  border-color: color-mix(in srgb, currentColor 55%, transparent);
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+.dictation-signal {
+  opacity: 0;
 }
 @media (prefers-reduced-motion: no-preference) {
+  .dictation-live::before { transition: background-color 120ms ease-out, border-color 120ms ease-out; }
   .dictation-signal {
-    opacity: calc(0.18 + var(--mic-level, 0) * 0.8);
-    transform: scale(calc(0.76 + var(--mic-level, 0) * 0.24));
-    transition: transform 100ms ease-out, opacity 100ms ease-out;
+    box-shadow: inset 0 0 0 2.4px currentColor;
+    opacity: calc(var(--mic-level, 0) * 0.2);
+    transform: scale(calc(1 + var(--mic-level, 0) * 0.25));
+    transition: transform 120ms ease-out, opacity 120ms ease-out;
   }
 }
 

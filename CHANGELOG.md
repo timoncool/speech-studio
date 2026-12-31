@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Give dictation a lighter sound-responsive stop button without shrinking the hit target. Label the required report field in all seven languages, validate it at review time, and keep unfinished dictation out of previews.
+
 - Give voice input a single stop button with a sound-reactive rim, private to its recording session. Preview the evolving phrase at the caret without moving the button or modifying the field before completion. Escape cancels input.
 
 - Put the dictation control inside each problem-report field, align it with the first line, and keep a clear start/stop target at high zoom and beside scrollbars.

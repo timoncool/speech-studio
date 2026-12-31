@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Bug, CheckCircle2, ExternalLink, HelpCircle, Lightbulb, Loader2, X } from "lucide-react";
 import { apiFetch, BASE, type GpuReport } from "../../lib/api";
@@ -40,6 +40,14 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
   const stepsArea = useRef<HTMLTextAreaElement>(null);
   const expectedArea = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
+  const [invalid, setInvalid] = useState(false);
+  const [dictating, setDictating] = useState<string | null>(null);
+  const trackDictation = useCallback((target: string, active: boolean) => {
+    setDictating(previous => active ? target : previous === target ? null : previous);
+  }, []);
+  useLayoutEffect(() => {
+    if (invalid) whatArea.current?.focus();
+  }, [invalid]);
   const [includeLog, setIncludeLog] = useState(false);
   const [prefill, setPrefill] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -71,6 +79,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
     setPreview(null);
   }
   if (!open) {
+    if (invalid) setInvalid(false);
     if (preview) setPreview(null);
     if (includeLog) setIncludeLog(false);
     if (prefill) setPrefill(false);
@@ -84,13 +93,12 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
   }
 
   const version = appVersion();
-  const trimmedWhat = what.trim();
-  const submitReady = Array.from(trimmedWhat).length >= MIN_CHARS;
   const draft = { kind, what, steps, expected };
   const github = reportTemplate(draft, prefill, version, gpu);
 
   const switchKind = (next: Kind) => {
     if (next === kind) return;
+    setInvalid(false);
     setKind(next);
     revision.current++;
     setIncludeLog(false);
@@ -99,7 +107,12 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
   };
 
   const submit = async () => {
-    if (submitting.current || !submitReady) return;
+    if (submitting.current || dictating) return;
+    if (!preview && Array.from(what.trim()).length < MIN_CHARS) {
+      if (invalid) whatArea.current?.focus();
+      else setInvalid(true);
+      return;
+    }
     const action = preview ? "confirm" : "preview";
     const started = revision.current;
     const opened = session.current;
@@ -152,20 +165,29 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
     const value = drafts[kind][key];
     const change = (text: string) => {
       revision.current++;
+      if (invalid && key === "what" && Array.from(text.trim()).length >= MIN_CHARS) setInvalid(false);
       setDrafts(current => ({ ...current, [kind]: { ...current[kind], [key]: text } }));
       setError(null);
       setPrefill(false);
     };
     const id = `${reportId}-${key}`;
+    const required = key === "what";
+    const hasError = required && invalid;
+    const target = kind + ":" + key;
     return <div className="space-y-1 text-[12px]">
-      <label htmlFor={id} className="block text-[var(--color-muted)]">{label}{key === "what" && <span className="text-[var(--color-warn)]"> *</span>}</label>
+      <label htmlFor={id} className="block text-[var(--color-muted)]">{label}{required && <span aria-hidden="true"> {t("report.requiredNote")}</span>}</label>
       <div className="dictation-field">
-        <textarea id={id} ref={area} aria-required={key === "what"} value={value} rows={rows} disabled={busy} placeholder={placeholder}
+        <textarea id={id} ref={area} required={required} aria-invalid={hasError || undefined}
+          aria-describedby={hasError ? id + "-error" : undefined}
+          style={hasError ? { borderColor: "var(--color-bad)" } : undefined}
+          value={value} rows={rows} disabled={busy} placeholder={placeholder}
           onChange={e => change(e.target.value)} className={box} />
         <span {...PERSON_ONLY} className="contents" onClickCapture={event => { if (!byPerson(event)) event.stopPropagation(); }}>
-          <FieldDictation inset area={area} value={value} onChange={change} targetKey={kind + ":" + key} disabled={busy} />
+          <FieldDictation inset area={area} value={value} onChange={change} targetKey={target} onActivity={trackDictation}
+            disabled={busy || (dictating !== null && dictating !== target)} />
         </span>
       </div>
+      {hasError && <p id={id + "-error"} className="text-[var(--color-bad)]">{t("report.tooShort", { min: MIN_CHARS })}</p>}
     </div>;
   };
 
@@ -189,7 +211,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
           </div>
         </div>
       ) : (
-        <form role="dialog" aria-modal="true" aria-label={t("report.title")} className="w-[94%] max-w-[560px] max-h-[94%] overflow-y-auto overscroll-contain rounded-xl glass-panel anim-pop p-3 sm:p-5 space-y-3 [&_:focus-visible]:outline-2 [&_:focus-visible]:outline-[var(--color-accent)]" onClick={(e) => e.stopPropagation()}
+        <form noValidate role="dialog" aria-modal="true" aria-label={t("report.title")} className="w-[94%] max-w-[560px] max-h-[94%] overflow-y-auto overscroll-contain rounded-xl glass-panel anim-pop p-3 sm:p-5 space-y-3 [&_:focus-visible]:outline-2 [&_:focus-visible]:outline-[var(--color-accent)]" onClick={(e) => e.stopPropagation()}
           onSubmit={(e) => { e.preventDefault(); e.stopPropagation(); if (!preview) void submit(); }}>
           <div className="flex items-center gap-2">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
@@ -266,9 +288,6 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
           {kind === "bug" && field("expected", t("report.expectedLabel"), 2, t("report.expectedPlaceholder"))}
           {kind === "idea" && field("steps", t("report.howLabel"), 2, t("report.howPlaceholder"))}
           {kind === "idea" && field("expected", t("report.examplesLabel"), 2, t("report.examplesPlaceholder"))}
-          {!submitReady && trimmedWhat.length > 0 && (
-            <p className="text-[11px] text-[var(--color-warn)]">{t("report.tooShort", { min: MIN_CHARS })}</p>
-          )}
           <label className="flex items-start gap-2 text-[12px]">
             <input type="checkbox" checked={includeLog} disabled={busy} onChange={event => setIncludeLog(event.target.checked)} />
             {t("report.includeLog")}
@@ -286,7 +305,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
             </a>
             <div className="flex flex-wrap gap-2">
               <button type="button" onClick={onClose} disabled={busy} className="px-3.5 py-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[13px] text-[var(--color-text)] hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors">{t("common.cancel")}</button>
-              <button key={preview ? "confirm" : "preview"} type={preview ? "button" : "submit"} disabled={busy || !submitReady}
+              <button key={preview ? "confirm" : "preview"} type={preview ? "button" : "submit"} disabled={busy || dictating !== null}
                 onClick={preview ? (event) => { if (event.detail <= 1) void submit(); } : undefined}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold hover:brightness-105 disabled:opacity-50 transition">
                 {busy && <Loader2 size={13} className="animate-spin" />}{preview ? t("report.submit") : t("report.review")}

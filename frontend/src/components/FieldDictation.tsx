@@ -19,6 +19,8 @@ type Props = {
   clipFilename?: string;
   lang?: string;
   disabled?: boolean;
+  /** Don't advance a form with text that is still being dictated. */
+  onActivity?: (target: string, active: boolean) => void;
   /** Share grid cell 1/1 with a textarea. Extra status, controls and errors use the next row. */
   inset?: boolean;
 };
@@ -77,6 +79,13 @@ export default function FieldDictation(props: Props) {
   const [draft, setDraft] = useState<DictationDraft | null>(null);
   const [range, setRange] = useState({ start: 0, end: 0 });
   const [packFailure, setPackFailure] = useState<TinyAsrPackFailure | null>(null);
+  const { onActivity } = props;
+  const dictating = phase !== null;
+  useLayoutEffect(() => {
+    if (!dictating || !onActivity) return;
+    onActivity(targetKey, true);
+    return () => onActivity(targetKey, false);
+  }, [dictating, onActivity, targetKey]);
 
   // Only reserve a gutter when a non-overlay scrollbar is actually taking up space.
   // Content-box changes cover text overflow, zoom and manual resizing without polling.
@@ -275,7 +284,7 @@ export default function FieldDictation(props: Props) {
   const label = waiting ? t(`idea15.${phase}`) : phase ? t("fieldDictation.finish") : t("fieldDictation.start");
   const button = "inline-flex size-8 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] disabled:opacity-40 motion-safe:transition-[background-color,color,opacity] motion-safe:duration-[110ms] motion-safe:ease-out";
   const idle = " text-[var(--color-muted)] opacity-80 enabled:hover:opacity-100 enabled:hover:bg-[var(--color-text)]/10 enabled:hover:text-[var(--color-text)] focus-visible:opacity-100 focus-visible:text-[var(--color-text)]";
-  const activeTone = " text-[var(--color-bad)] bg-[var(--color-bad)]/15 enabled:hover:bg-[var(--color-bad)]/25";
+  const activeTone = " dictation-live text-[var(--color-bad)]";
   const glyph = "col-start-1 row-start-1 motion-safe:transition-[opacity,scale] motion-safe:duration-[110ms] motion-safe:ease-out";
   // Same inset on both sides. The 32px start/stop target is centred on the first line.
   const placement = props.inset ? " col-start-1 row-start-1 self-start justify-self-end mt-[3px] mr-[calc(3px+var(--dictation-gutter,0px))]" : "";
@@ -288,9 +297,9 @@ export default function FieldDictation(props: Props) {
       disabled={disabled || waiting}
       onClick={event => { if (byPerson(event)) toggle(); }}>
       {phase === "recording" && <span aria-hidden="true" className="dictation-signal" />}
-      <span aria-hidden="true" className="grid place-items-center">
+      <span aria-hidden="true" className="relative grid place-items-center">
         <Mic size={17} strokeWidth={1.8} className={glyph + (phase ? " opacity-0 motion-safe:scale-90" : "")} />
-        <span className={glyph + " size-3 rounded-[3px] bg-current" + (phase && !waiting ? "" : " opacity-0 motion-safe:scale-75")} />
+        <span className={glyph + " size-[10px] rounded-[2.5px] bg-current" + (phase && !waiting ? "" : " opacity-0 motion-safe:scale-75")} />
         {waiting && <LoaderCircle size={17} className="col-start-1 row-start-1 motion-safe:animate-spin" />}
       </span>
     </button>

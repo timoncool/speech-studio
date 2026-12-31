@@ -163,6 +163,50 @@ it.each([[375, 812, 150], [1440, 900, 100], [1440, 900, 150]])("contains review 
   }
 });
 
+it.each(["bug", "idea", "question"] as const)("validates only the main %s field on review and returns focus there", async kind => {
+  await render(true);
+  act(() => button("report.kind." + kind).click());
+  const areas = Array.from(container.querySelectorAll("textarea"));
+  const main = areas[0];
+  expect(areas.filter(area => area.required)).toEqual([main]);
+  expect(container.querySelector(`label[for="${main.id}"]`)?.textContent).toContain("report.requiredNote");
+  expect(main.hasAttribute("aria-invalid")).toBe(false);
+  const type = (text: string) => fill(text, ...areas.slice(1).map(() => ""));
+  type("a");
+  expect(container.textContent).not.toContain("report.tooShort");
+  for (const text of ["", "   ", "  12345678🙂  "]) {
+    type(text);
+    button("report.review").focus();
+    await act(async () => button("report.review").click());
+    expect(apiFetch).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(main);
+    expect(main.getAttribute("aria-invalid")).toBe("true");
+    const message = document.getElementById(main.getAttribute("aria-describedby")!);
+    expect(message?.textContent).toBe("report.tooShort");
+    expect(main.parentElement?.nextElementSibling).toBe(message);
+  }
+  type("  123456789🙂  ");
+  expect(main.hasAttribute("aria-invalid")).toBe(false);
+  expect(main.hasAttribute("aria-describedby")).toBe(false);
+  apiFetch.mockResolvedValueOnce(preview(kind));
+  await act(async () => button("report.review").click());
+  expect(requests()).toMatchObject([{ action: "preview", what: "123456789🙂" }]);
+});
+
+it("does not carry validation errors between drafts or across closing the dialog", async () => {
+  await render(true);
+  act(() => submit());
+  expect(container.textContent).toContain("report.tooShort");
+  act(() => button("report.kind.idea").click());
+  expect(container.textContent).not.toContain("report.tooShort");
+  act(() => submit());
+  expect(container.textContent).toContain("report.tooShort");
+  await render(false);
+  await render(true);
+  expect(container.textContent).not.toContain("report.tooShort");
+  expect(apiFetch).not.toHaveBeenCalled();
+});
+
 it("leaves Escape to the parent only while hidden", async () => {
   expect(coveringLayerOpen()).toBe(false);
   escape();
