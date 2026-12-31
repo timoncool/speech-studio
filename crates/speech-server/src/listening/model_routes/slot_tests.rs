@@ -5,6 +5,58 @@ use slots::{Cancel, Check, Handler, Registration, Route, Session, Unit};
 
 const PID: &str = "recording1";
 
+thread_local! {
+    static CAPTURED_RECOGNITION: std::cell::RefCell<Option<slots::Recognition>> = std::cell::RefCell::new(None);
+}
+
+fn capture_dispatch(_: &ListenPaths, _: &ProfileSelection, input: slots::Recognition) -> Result<slots::Transcript, String> {
+    CAPTURED_RECOGNITION.with(|captured| *captured.borrow_mut() = Some(input));
+    Ok(slots::Transcript { segments: vec![], detected_language: None })
+}
+
+fn capture_recognition(selection: &ProfileSelection, language: &str, prompt: Option<String>) -> Result<slots::Recognition, String> {
+    let p = ListenPaths { repo_root: PathBuf::new(), workspace: PathBuf::new(),
+        models_root: PathBuf::new(), sortformer_onnx: PathBuf::new() };
+    CAPTURED_RECOGNITION.with(|captured| *captured.borrow_mut() = None);
+    TEST_RECOGNITION_DISPATCH.with(|dispatch| dispatch.set(Some(capture_dispatch)));
+    let result = recognise(&p, selection, Path::new("voice.wav"), language, prompt);
+    TEST_RECOGNITION_DISPATCH.with(|dispatch| dispatch.set(None));
+    result?;
+    CAPTURED_RECOGNITION.with(|captured| captured.borrow_mut().take().ok_or_else(|| "dispatch not called".into()))
+}
+
+#[cfg(speech_profile = "tinyasr")]
+#[test]
+fn recognition_input_only_removes_tinyasr_prompt() {
+    let mut tiny = [crate::components::capabilities::tinyasr_candidate()];
+    profiles::describe(&mut tiny);
+    let selection: ProfileSelection = serde_json::from_value(json!({"route_id":tiny[0]["route_id"]})).unwrap();
+    assert!(matches!(slots::listening(checked(&selection, "asr").unwrap()), Some((_, Unit::TinyAsrPack))));
+    for prompt in [None, Some("dictionary and whisper hint".to_owned())] {
+        let input = capture_recognition(&selection, "uk", prompt).unwrap();
+        assert_eq!(input.wav, Path::new("voice.wav"));
+        assert_eq!(input.language, "uk");
+        assert_eq!(input.prompt, None);
+    }
+
+    let invalid: ProfileSelection = serde_json::from_value(json!({"route_id":"invalid"})).unwrap();
+    assert!(capture_recognition(&invalid, "en", Some("hint".into())).is_err());
+}
+
+#[cfg(speech_profile = "tcpp_vocab")]
+#[test]
+fn recognition_input_preserves_prompt_for_another_listening_slot() {
+    let mut row = crate::components::capabilities::route("audio.cpp", "parakeet_tdt", "parakeet-v3",
+        "asr", acpp_server::Mode::Offline, false);
+    row["planned_backend"] = acpp::backend_key(acpp_server::Backend::Cpu).into();
+    let selection: ProfileSelection = serde_json::from_value(json!({"route_id":profiles::route_id(&row)})).unwrap();
+    assert!(matches!(slots::listening(checked(&selection, "asr").unwrap()), Some(("tcpp_vocab", Unit::Builtin("parakeet")))));
+    let input = capture_recognition(&selection, "en", Some("hint".into())).unwrap();
+    assert_eq!(input.wav, Path::new("voice.wav"));
+    assert_eq!(input.language, "en");
+    assert_eq!(input.prompt.as_deref(), Some("hint"));
+}
+
 struct Detector;
 
 impl Session<slots::Vad> for Detector {

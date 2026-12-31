@@ -165,8 +165,35 @@ fn process<T: slots::Task>(p: &ListenPaths, selection: &ProfileSelection, input:
 pub(super) fn recognise(p: &ListenPaths, selection: &ProfileSelection, wav: &Path, language: &str, prompt: Option<String>)
     -> Result<slots::Transcript, String>
 {
-    let input = slots::Recognition { wav: wav.into(), language: language.into(), prompt };
+    let input = recognition_input(selection, wav, language, prompt)?;
+    #[cfg(test)]
+    let dispatch = TEST_RECOGNITION_DISPATCH.with(|dispatch| dispatch.get()).unwrap_or(execute_recognition);
+    #[cfg(not(test))]
+    let dispatch = execute_recognition;
+    dispatch(p, selection, input)
+}
+
+fn execute_recognition(p: &ListenPaths, selection: &ProfileSelection, input: slots::Recognition)
+    -> Result<slots::Transcript, String>
+{
     execute::<slots::Asr>(p, selection, input, recognition::recognise)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_RECOGNITION_DISPATCH: std::cell::Cell<Option<fn(&ListenPaths, &ProfileSelection, slots::Recognition) -> Result<slots::Transcript, String>>> =
+        std::cell::Cell::new(None);
+}
+
+fn recognition_input(selection: &ProfileSelection, wav: &Path, language: &str, prompt: Option<String>)
+    -> Result<slots::Recognition, String>
+{
+    let row = checked(selection, "asr")?;
+    #[cfg(speech_profile = "tinyasr")]
+    let prompt = if matches!(slots::listening(row), Some((_, slots::Unit::TinyAsrPack))) { None } else { prompt };
+    #[cfg(not(speech_profile = "tinyasr"))]
+    let _ = row;
+    Ok(slots::Recognition { wav: wav.into(), language: language.into(), prompt })
 }
 
 pub(super) fn turns(p: &ListenPaths, selection: &ProfileSelection, wav: &Path, speakers: u8)
