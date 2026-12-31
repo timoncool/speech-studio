@@ -126,6 +126,7 @@ it("persists role and block overrides, resets to inheritance and clears model fi
   expect(seed("#role").value).toBe("17");
   await click(seed("li").closest("fieldset")!.parentElement!.parentElement!.querySelector("input[type=checkbox]")!);
   expect(seed("li").value).toBe("17");
+  expect(roleInput().value).toBe("B");
   await change(roleInput(), "A");
   expect(roleInput().value).toBe("A");
   expect(seed("li").value).toBe("34");
