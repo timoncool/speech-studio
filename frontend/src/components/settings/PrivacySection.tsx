@@ -1,13 +1,10 @@
 import { useEffect, useState } from "react";
-import { Info } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { hubChanged, initializeHubDefaults, refreshHub, resetInstall, savePrivacy, useHubState } from "../../lib/studioHub";
 import HubTelemetryPreview from "../HubTelemetryPreview";
 import PrivacyRoutes from "./PrivacyRoutes";
 
-export function HubPrivacyChoices({ busy = false, networkOnly = false, onPreview }: {
-  busy?: boolean; networkOnly?: boolean; onPreview?: () => void;
-}) {
+export function HubPrivacyChoices({ busy = false, networkOnly = false }: { busy?: boolean; networkOnly?: boolean }) {
   const { t, i18n } = useTranslation();
   const hub = useHubState(i18n.language);
   const initial = !!hub && hub.privacyError === null && !hub.failedChoice && !hub.telemetry.acknowledged;
@@ -19,7 +16,7 @@ export function HubPrivacyChoices({ busy = false, networkOnly = false, onPreview
   }, [initial, hub]);
   const disabled = busy || !hub || hub.saving || hub.privacyError !== null;
   return (
-    <div className={onPreview ? "divide-y divide-[var(--color-border)]" : "space-y-2"}>
+    <div className="space-y-2">
       {networkOnly ? (
         <label className="flex items-center gap-2.5 cursor-pointer" title={t("fk071.explanation")}>
           <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={localOnly}
@@ -27,21 +24,15 @@ export function HubPrivacyChoices({ busy = false, networkOnly = false, onPreview
           <span>{t("fk071.localOnly")}</span>
         </label>
       ) : <>
-        <div className="flex flex-wrap items-center gap-x-4">
-          <label className={`flex flex-1 items-center gap-2.5 cursor-pointer ${onPreview ? "min-w-[min(100%,18rem)] py-2.5" : ""}`}>
-            <input type="checkbox" className="h-4 w-4 shrink-0 accent-[var(--color-accent)]" checked={telemetry}
-              disabled={disabled || hub?.telemetry.disabledByEnv}
-              onChange={(e) => savePrivacy({ telemetry: e.target.checked, news, local_only: localOnly })} />
-            <span>{t("hub.checkbox")}</span>
-          </label>
-          {onPreview && <button type="button" onClick={onPreview}
-            className="inline-flex items-center gap-1.5 rounded-md py-1.5 text-xs text-[var(--color-accent)] hover:underline underline-offset-4">
-            <Info size={14} aria-hidden="true" />{t("hub.what")}
-          </button>}
-        </div>
+        <label className="flex items-center gap-2.5 cursor-pointer">
+          <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={telemetry}
+            disabled={disabled || hub?.telemetry.disabledByEnv}
+            onChange={(e) => savePrivacy({ telemetry: e.target.checked, news, local_only: localOnly })} />
+          <span>{t("hub.checkbox")}</span>
+        </label>
         {hub?.telemetry.disabledByEnv && <p className="text-[var(--color-warn)]">{t("hub.byEnv")}</p>}
-        <label className={`flex items-center gap-2.5 cursor-pointer ${onPreview ? "py-2.5" : ""}`}>
-          <input type="checkbox" className="h-4 w-4 shrink-0 accent-[var(--color-accent)]" checked={news} disabled={disabled}
+        <label className="flex items-center gap-2.5 cursor-pointer">
+          <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={news} disabled={disabled}
             onChange={(e) => savePrivacy({ telemetry, news: e.target.checked, local_only: localOnly })} />
           <span>{t("hub.newsCheckbox")}</span>
         </label>
