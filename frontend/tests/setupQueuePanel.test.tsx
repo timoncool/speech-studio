@@ -99,6 +99,13 @@ afterEach(() => {
   else localStorage.setItem("speech-studio:uiScale", scale);
 });
 
+async function selectModelsTab(container: HTMLElement, label: string) {
+  const target = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+    .find(button => button.textContent === label)!;
+  await act(async () => target.click());
+  expect(target.getAttribute("aria-selected")).toBe("true");
+}
+
 it("keeps Qwen selection and focus through zoom, resize, Escape and confirmation", async () => {
   catalogueReads(2, 1);
   const { container, rerender } = await mount(<ModelsSection />);
@@ -108,7 +115,6 @@ it("keeps Qwen selection and focus through zoom, resize, Escape and confirmation
   const select = container.querySelector<HTMLSelectElement>('[data-model="qwen3-tts"] select')!;
   expect(select.disabled).toBe(false);
   expect(select.getAttribute("aria-label")).toContain("Qwen");
-  expect(container.querySelector<HTMLOptionElement>('option[value="gemma-q5_0"]')!.disabled).toBe(true);
   const choose = async (id: string) => act(async () => {
     select.value = id;
     select.dispatchEvent(new Event("change", { bubbles: true }));
@@ -116,7 +122,8 @@ it("keeps Qwen selection and focus through zoom, resize, Escape and confirmation
   expect(select.previousElementSibling!.textContent).toContain(fmtBytes(9000));
   select.focus();
   await choose(q8);
-  for (const [width, height, percent] of [[1440,900,100],[375,812,100],[375,812,150],[1440,900,150],[1440,900,100]]) {
+  const sizes = [[1440,900,100],[375,812,100],[375,812,150],[1440,900,150],[1440,900,100]];
+  for (const [width, height, percent] of sizes) {
     if (innerWidth !== width) {
       vi.stubGlobal("innerWidth", width);
       vi.stubGlobal("innerHeight", height);
@@ -128,7 +135,6 @@ it("keeps Qwen selection and focus through zoom, resize, Escape and confirmation
     expect(document.activeElement).toBe(select);
     expect(select.value).toBe(q8);
     expect(select.previousElementSibling!.textContent).toContain(fmtBytes(16000));
-    expect(container.querySelector<HTMLSelectElement>('[data-model="gemma"] select')!.value).toBe("gemma");
   }
   expect(api.selectModel).not.toHaveBeenCalled();
   expect(api.setupQueueAction).not.toHaveBeenCalled();
@@ -149,11 +155,22 @@ it("keeps Qwen selection and focus through zoom, resize, Escape and confirmation
   expect(vi.mocked(api.selectModel).mock.calls).toEqual([["qwen3-tts"]]);
   expect(mat.isConnected).toBe(true);
   expect(mat.querySelector('[role="status"]')).toBeNull();
+  await selectModelsTab(container, i18n.t("settings.roleMt"));
+  expect(container.querySelector<HTMLOptionElement>('option[value="gemma-q5_0"]')!.disabled).toBe(true);
+  for (const [width, height, percent] of sizes) {
+    vi.stubGlobal("innerWidth", width);
+    vi.stubGlobal("innerHeight", height);
+    window.dispatchEvent(new Event("resize"));
+    setUiScale(percent);
+    await rerender(<ModelsSection />);
+    expect(container.querySelector<HTMLSelectElement>('[data-model="gemma"] select')!.value).toBe("gemma");
+  }
 });
 
 it("blocks confirmation when free space drops and restores focus on cancel", async () => {
   catalogueReads(1, 1);
   const { container, rerender } = await mount(<ModelsSection />);
+  await selectModelsTab(container, i18n.t("settings.roleText"));
   const open = action(container, i18n.t("queue84.add"), "ruaccent");
   await act(async () => open.click());
   status = { ...status, freeBytes: 1 };
@@ -224,7 +241,7 @@ it("protects other windows and only offers cancellation in the queue", async () 
 });
 
 it("orders A/B/C, removes only B and restores C without replay", async () => {
-  catalogueReads(2, 3);
+  catalogueReads(3, 3);
   status.queue!.items = [a, b, c];
   const { container, rerender, unmount } = await mount(<ModelsSection />);
   const panel = container.querySelector("section[tabindex]")!;
@@ -233,6 +250,7 @@ it("orders A/B/C, removes only B and restores C without replay", async () => {
   [a,b,c].forEach((job, index) => expect(rows[index].textContent).toContain(job.ids[0]));
   expect(rows[2].textContent).toContain(i18n.t("queue84.position", { n: "2" }));
   expect(panel.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("20");
+  await selectModelsTab(container, i18n.t("settings.roleText"));
   expect(action(container, i18n.t("queue84.add"), "ruaccent").disabled).toBe(true);
   const remove = action(container, i18n.t("queue84.remove"), q8);
   await act(async () => { remove.click(); remove.click(); });
@@ -240,6 +258,7 @@ it("orders A/B/C, removes only B and restores C without replay", async () => {
   status.queue!.items = [a, { ...b, status: "cancelled", position: null }, { ...c, position: 1 }];
   await rerender(<ModelsSection />);
   expect(document.activeElement).toBe(panel);
+  await selectModelsTab(container, i18n.t("settings.roleTts"));
   await unmount();
   const reopened = await mount(<ModelsSection />);
   expect(reopened.container.querySelectorAll("section[tabindex] li")).toHaveLength(2);
@@ -248,7 +267,7 @@ it("orders A/B/C, removes only B and restores C without replay", async () => {
 });
 
 it("queues independent downloads from settings while A runs and keeps C after cancelling B", async () => {
-  catalogueReads(1, 4);
+  catalogueReads(2, 4);
   status.queue!.items = [a];
   const { container, rerender, unmount } = await mount(<ModelsSection />);
 
@@ -268,8 +287,9 @@ it("queues independent downloads from settings while A runs and keeps C after ca
   await act(async () => confirmB.click());
 
   const queuedB = action(container, i18n.t("queue84.add"), q8);
-  const installC = action(container, i18n.t("queue84.add"), "ruaccent");
   expect(queuedB.disabled).toBe(true);
+  await selectModelsTab(container, i18n.t("settings.roleText"));
+  const installC = action(container, i18n.t("queue84.add"), "ruaccent");
   expect(installC.disabled).toBe(false);
   await act(async () => installC.click());
   const confirmC = container.querySelector<HTMLButtonElement>('[role="alertdialog"] button:last-child')!;
@@ -280,6 +300,7 @@ it("queues independent downloads from settings while A runs and keeps C after ca
   await act(async () => confirmC.click());
   expect(vi.mocked(api.setupDownload).mock.calls).toEqual([[[q8]], [["ruaccent"]]]);
   expect(status.queue?.items.map(job => job.id)).toEqual(["A", "B", "C"]);
+  await selectModelsTab(container, i18n.t("settings.roleTts"));
 
   await act(async () => action(container, i18n.t("queue84.remove"), q8).click());
   expect(api.setupQueueAction).toHaveBeenCalledWith(b, "cancel");
