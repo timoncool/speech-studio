@@ -26,7 +26,7 @@ import SourceNotes from "../SourceNotes";
 import { RATES } from "../speech/rates";
 import ListenSettings from "./ListenSettings";
 import ListenExport from "./ListenExport";
-import ListenStats from "./ListenStats";
+import ListenStats, { SpeakerName } from "./ListenStats";
 import ReferenceCheck from "./ReferenceCheck";
 import SubtitleBounds from "./SubtitleBounds";
 import CompareAsr from "./CompareAsr";
@@ -462,6 +462,8 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const rev = snapshotRev(project);
   const selCut = selection ? tokens.slice(Math.min(selection.anchor, selection.focus), Math.max(selection.anchor, selection.focus) + 1).every((x) => x.cut) : false;
   const speakerLines = (k: string) => lines.filter((l) => l.speaker === k && !l.hidden).length;
+  const renameSpeaker = (speaker: string, name: string) =>
+    edit(p => ({ ...p, speakers: { ...p.speakers, [speaker]: name } }));
 
   return (
     <main className="flex-1 min-h-0 flex flex-col" data-mcp-page={`Listening: ${project.name}`}>
@@ -552,8 +554,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
           {Object.entries(project.speakers).map(([k, name]) => (
             <span key={k} className={`inline-flex items-center gap-1.5 pl-2 pr-1 py-0.5 rounded-full border text-[12px] ${hiddenSpeakers.has(k) ? "opacity-50 border-dashed border-[var(--color-border)]" : "border-[var(--color-border)]"}`}>
               <span className="w-2 h-2 rounded-full" style={{ background: speakerColor(k) }} />
-              <input value={name} onChange={(e) => edit((p) => ({ ...p, speakers: { ...p.speakers, [k]: e.target.value } }))} aria-label={t("listen.speakerName")} size={Math.max(6, name.length)}
-                className="bg-transparent focus:outline-none" />
+              <SpeakerName speaker={k} name={name} onRename={renameSpeaker} />
               <span className="text-[10px] tabnum text-[var(--color-muted)]">{speakerLines(k)}</span>
               <button onClick={() => setHiddenSpeakers((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; })} className="p-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(hiddenSpeakers.has(k) ? t("listen.showSpeaker") : t("listen.hideSpeaker"))}>{hiddenSpeakers.has(k) ? <EyeOff size={12} /> : <Eye size={12} />}</button>
               <button onClick={() => void makeVoices(k)} disabled={!!busy} className="p-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("listen.voiceOf", { name }))}><UserPlus size={12} /></button>
@@ -650,7 +651,8 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
       {dialog === "compare" && selection && <CompareAsr pid={pid} editor={{ ...editor, edit, undo, redo }} selection={selection}
         hidden={hiddenSpeakers} editedLines={editedLines} onClose={() => setDialog(null)}
         onApplied={() => { setDialog(null); setSelection(null); document.querySelector<HTMLElement>("ol[tabindex]")?.focus(); }} />}
-      {dialog === "stats" && <ListenStats pid={pid} refresh={saving ? undefined : project} onClose={() => setDialog(null)} />}
+      {dialog === "stats" && <ListenStats pid={pid} refresh={saving ? undefined : project} speakers={project.speakers}
+        onRename={renameSpeaker} saveError={conflict ? t("speech.changedElsewhere") : error} onClose={() => setDialog(null)} />}
       {dialog === "check" && <ReferenceCheck pid={pid} reference={project.reference} onReference={(reference) => edit((p) => ({ ...p, reference }))} onAlign={(lines) => edit((p) => ({ ...p, lines }))} onClose={() => setDialog(null)} />}
       {pair && <DialogueLanes pid={pid} pair={pair} speakers={project.speakers} lane={lane} select={selectLane} />}
       {project.dialogue_pair != null && !pair && <p role="alert" className="text-warn">{t("idea11.invalid")}</p>}

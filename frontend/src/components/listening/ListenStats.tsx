@@ -1,17 +1,62 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Loader2, X } from "lucide-react";
+import { Loader2, Pencil, X } from "lucide-react";
 import { clock, listenApi, type SpeakerStats } from "../../lib/listen";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import { Tip } from "../Hint";
 
+type Rename = (speaker: string, name: string) => void;
+
+export function SpeakerName({ speaker, name, onRename }: { speaker: string; name: string; onRename: Rename }) {
+  const { t } = useTranslation();
+  const input = useRef<HTMLInputElement>(null);
+  const cancelled = useRef(false);
+  const [focused, setFocused] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
+  useEscapeLayer(() => {
+    cancelled.current = true;
+    input.current?.blur();
+  }, focused, false);
+
+  return (
+    <label className="inline-flex min-w-0 items-center gap-1 rounded-md border border-transparent px-1 cursor-text hover:border-[var(--color-border)] focus-within:border-[var(--color-accent)]">
+      <Pencil size={12} aria-hidden="true" className="shrink-0 text-[var(--color-muted)]" />
+      <input ref={input} value={draft ?? name} size={Math.max(6, Math.min(20, name.length))}
+        className="min-w-0 max-w-40 bg-transparent focus:outline-none"
+        aria-label={`${t("listen.speakerName")}: ${name} (${speaker})`} title={name}
+        onFocus={e => {
+          cancelled.current = false;
+          setFocused(true);
+          e.currentTarget.select();
+        }}
+        onChange={e => setDraft(e.currentTarget.value)}
+        onKeyDown={e => {
+          if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+            e.preventDefault();
+            e.currentTarget.blur();
+          }
+        }}
+        onBlur={() => {
+          const next = draft?.trim();
+          setFocused(false);
+          setDraft(null);
+          if (!cancelled.current && next && next !== name) onRename(speaker, next);
+        }} />
+    </label>
+  );
+}
+
 /** Who speaks how much in the recording, over the lines shown: talk time and share, lines, words, pace, longest stretch. */
 /** `refresh` changes when the saved project changes; `undefined` while a save is on its way. */
-export default function ListenStats({ pid, refresh, onClose }: { pid: string; refresh: unknown; onClose: () => void }) {
+export default function ListenStats({ pid, refresh, speakers, onRename, saveError, onClose }: {
+  pid: string; refresh: unknown; speakers: Record<string, string>; onRename: Rename;
+  saveError: string | null; onClose: () => void;
+}) {
   const { t } = useTranslation();
-  useEscapeLayer(onClose);
+  const dialog = useRef<HTMLDivElement>(null);
+  useEscapeLayer(onClose, true, true, dialog);
   const [stats, setStats] = useState<SpeakerStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -22,11 +67,12 @@ export default function ListenStats({ pid, refresh, onClose }: { pid: string; re
   }, [pid, refresh]);
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-labelledby="ls-title" className="w-[min(94vw,620px)] max-h-[90vh] flex flex-col rounded-xl glass-panel anim-pop p-5 gap-3" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="ls-title" className="w-[min(94vw,720px)] max-h-[90vh] flex flex-col rounded-xl glass-panel anim-pop p-5 gap-3" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 id="ls-title" className="font-semibold">{t("listen.statsTitle")}</h2>
           <button onClick={onClose} className="text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
+        {saveError && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{saveError}</p>}
         {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
         {!stats && !error && <Loader2 size={14} className="animate-spin text-[var(--color-muted)]" />}
         {stats && (
@@ -48,7 +94,9 @@ export default function ListenStats({ pid, refresh, onClose }: { pid: string; re
                 <tbody>
                   {stats.speakers.map((s) => (
                     <tr key={s.speaker} className="border-t border-[var(--color-border)]">
-                      <td className="py-1.5 pr-3 font-semibold">{s.name}</td>
+                      <td className="py-1.5 pr-3 font-semibold">
+                        <SpeakerName speaker={s.speaker} name={speakers[s.speaker] ?? s.name} onRename={onRename} />
+                      </td>
                       <td className="py-1.5 pr-3">
                         <span className="inline-flex items-center gap-2">
                           <span className="block h-1.5 w-16 rounded bg-[var(--color-surface-2)] overflow-hidden"><span className="block h-full bg-[var(--color-accent)]" style={{ width: `${s.share}%` }} /></span>
