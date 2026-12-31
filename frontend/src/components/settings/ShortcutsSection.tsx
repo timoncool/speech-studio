@@ -45,8 +45,8 @@ export default function ShortcutsSection() {
     <div className="max-w-2xl rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)]/40">
       <ul aria-label={t("hotkeys.title")} className="divide-y divide-[var(--color-border)]">
         {SHORTCUT_IDS.map((id) => (
-          <li key={id} className={`grid grid-cols-[minmax(0,1fr)_auto] @[360px]:grid-cols-[minmax(0,1fr)_fit-content(50%)_auto] items-center gap-x-2 gap-y-1 px-3 py-2 first:rounded-t-lg last:rounded-b-lg ${recording === id ? "bg-[var(--color-accent)]/5" : ""}`} data-mcp-row={`shortcut ${t(LABELS[id])}: ${keys[id]}`}>
-            <div className="col-span-full @[360px]:col-span-1 min-w-0 text-[13px]">
+          <li key={id} data-settings-part={id} className={`grid grid-cols-[minmax(0,1fr)_auto] @[360px]:grid-cols-[minmax(0,1fr)_fit-content(50%)_auto] items-center gap-x-2 gap-y-1 px-3 py-2 first:rounded-t-lg last:rounded-b-lg ${recording === id ? "bg-[var(--color-accent)]/5" : ""}`} data-mcp-row={`shortcut ${t(LABELS[id])}: ${keys[id]}`}>
+            <div className="col-span-full @[360px]:col-span-1 min-w-0 wrap-anywhere text-[13px]">
               {t(LABELS[id])}
               {clash?.id === id && <span ref={warning} id={conflict} role="alert" className="mt-0.5 flex items-start gap-1 text-[12px] leading-snug text-[var(--color-warn)]">
                 <CircleAlert size={14} aria-hidden className="mt-0.5 shrink-0" />

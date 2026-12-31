@@ -80,7 +80,7 @@ export default function InterfaceSection() {
   return (
     <div className="@container min-w-0 space-y-4 wrap-anywhere">
     <div className="max-w-2xl rounded-lg border border-[var(--color-border)] divide-y divide-[var(--color-border)] bg-[var(--color-surface-2)]/40">
-      <div className={settingRow}>
+      <div className={settingRow} data-settings-part="language">
         <Languages size={15} className="shrink-0 text-[var(--color-accent-2)]" />
         <label htmlFor={selectId} className="min-w-0">
           <span className="block text-[13px] font-medium">{t("prefs.uiLanguage")}</span>
@@ -90,7 +90,7 @@ export default function InterfaceSection() {
           {LANGS.map((l) => <option key={l} value={l} lang={l}>{interfaceLanguageName(l)}</option>)}
         </select>
       </div>
-      <div className={settingRow}>
+      <div className={settingRow} data-settings-part="theme">
         <SunMoon size={15} className="shrink-0 text-[var(--color-accent-2)]" />
         <label htmlFor={themeId} className="min-w-0">
           <span className="block text-[13px] font-medium">{t("prefs.theme")}</span>
@@ -101,7 +101,7 @@ export default function InterfaceSection() {
           {THEMES.map((v) => <option key={v} value={v}>{t(`prefs.theme_${v}`)}</option>)}
         </select>
       </div>
-      <div className={settingRow}>
+      <div className={settingRow} data-settings-part="scale">
         <Scaling size={15} className="shrink-0 text-[var(--color-accent-2)]" />
         <label htmlFor={scaleId} className="min-w-0">
           <span className="block text-[13px] font-medium">{t("prefs.uiScale")}</span>
@@ -127,7 +127,7 @@ export default function InterfaceSection() {
           <span className="w-9 shrink-0 whitespace-nowrap text-right mono text-[11px] tabular-nums text-[var(--color-muted)]">{scale}%</span>
         </div>
       </div>
-      <div className={settingRow}>
+      <div className={settingRow} data-settings-part="volume">
         <Volume2 size={15} className="shrink-0 text-[var(--color-accent-2)]" />
         <label htmlFor={volumeId} className="min-w-0">
           <span className="block text-[13px] font-medium">{t("prefs.volume")}</span>
