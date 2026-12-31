@@ -6,6 +6,13 @@ use std::time::Duration;
 
 const BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum KeyAccess {
+    Valid,
+    Rejected,
+    Unknown,
+}
+
 pub struct Client {
     http: reqwest::blocking::Client,
     sdk: rust_genai::Client,
@@ -65,6 +72,35 @@ impl Client {
             return Err(format!("Google {status}: {}", safe.chars().take(1500).collect::<String>()));
         }
         serde_json::from_str(&text).map_err(|e| format!("invalid Google JSON: {e}"))
+    }
+
+    pub(crate) fn check_key(&self) -> Result<KeyAccess, reqwest::Error> {
+        let response = self.http.get(format!("{}/models?pageSize=1", self.base))
+            .header("x-goog-api-key", &self.key)
+            .timeout(Duration::from_secs(15))
+            .send()?;
+        let status = response.status();
+        if status.as_u16() == 401 {
+            return Ok(KeyAccess::Rejected);
+        }
+        let Ok(body) = serde_json::from_slice::<Value>(&response.bytes()?) else {
+            return Ok(KeyAccess::Unknown);
+        };
+        if status.is_success() && body["models"].is_array() && body.get("error").is_none() {
+            return Ok(KeyAccess::Valid);
+        }
+        let error = &body["error"];
+        let invalid = error["details"].as_array().is_some_and(|details| {
+            details.iter().any(|detail| matches!(detail["reason"].as_str(),
+                Some("API_KEY_INVALID" | "API_KEY_EXPIRED" | "API_KEY_REVOKED")))
+        });
+        if matches!(status.as_u16(), 400 | 403) && (invalid || matches!(error["message"].as_str(),
+            Some("API key not valid. Please pass a valid API key."
+                | "API key expired. Please renew the API key."
+                | "Your API key was reported as leaked. Please use another API key."))) {
+            return Ok(KeyAccess::Rejected);
+        }
+        Ok(KeyAccess::Unknown)
     }
 
     pub fn models(&self) -> Result<Value, String> {
@@ -309,6 +345,31 @@ pub fn estimate(model: &str, batch: bool, usage: &Value) -> Value {
 mod tests {
     use super::*;
     use dub_llm::test_http::{serve, Reply};
+
+    #[test]
+    fn key_check_reads_one_page_and_distinguishes_access_from_key_refusal() {
+        use KeyAccess::*;
+        let server = serve(vec![
+            Reply::json(200, r#"{"models":[],"nextPageToken":"more"}"#),
+            Reply::json(400, r#"{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}"#),
+            Reply::json(403, r#"{"error":{"details":[{"reason":"SERVICE_DISABLED"}]}}"#),
+            Reply::json(401, "{}"),
+            Reply::json(429, r#"{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}"#),
+            Reply::json(500, "{}"),
+            Reply::json(400, r#"{"error":{"message":"invalid page size"}}"#),
+            Reply::json(200, "{}"),
+        ]);
+        let client = Client::with_base("private-key".into(), &server.base()).unwrap();
+        for (index, expected) in [Valid, Rejected, Unknown, Rejected, Unknown, Unknown, Unknown, Unknown]
+            .into_iter().enumerate()
+        {
+            assert_eq!(client.check_key().unwrap(), expected);
+            let request = server.request(index);
+            assert!(request.starts_with("GET /v1beta/models?pageSize=1 HTTP/"));
+            assert!(request.to_ascii_lowercase().contains("x-goog-api-key: private-key"));
+        }
+        assert_eq!(server.count(), 8);
+    }
 
     #[test]
     fn catalog_preserves_developer_api_batch_capabilities() {

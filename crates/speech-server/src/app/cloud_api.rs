@@ -12,6 +12,9 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use vs_providers::{price, Role, Task};
 
+mod key_health;
+pub(super) use key_health::check_key;
+
 // ---------------------------------------------------------------- routes
 
 #[derive(Deserialize)]

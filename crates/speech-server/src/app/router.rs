@@ -802,6 +802,7 @@ pub fn build_router(state: AppState) -> Router {
             "/cloud/keys/{provider}",
             axum::routing::put(cloud_api::set_key).delete(cloud_api::delete_key),
         )
+        .route("/cloud/keys/{provider}/check", post(cloud_api::check_key))
         .route("/cloud/spend", get(cloud_api::spend))
         .route("/v1/models", get(openai_api::models))
         .route("/openai/settings", get(openai_api::settings))

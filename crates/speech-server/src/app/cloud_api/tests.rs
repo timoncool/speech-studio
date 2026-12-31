@@ -8,6 +8,17 @@ use axum::{
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn key_check_rejects_unknown_services_without_a_body_or_credentials() {
+    let router = Router::new().route("/cloud/keys/{provider}/check", post(check_key));
+    let response = router.oneshot(
+        Request::post("/cloud/keys/unknown/check").body(Body::empty()).unwrap()
+    ).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["error"], "unknown_provider");
+}
+
+#[tokio::test]
 async fn cloud_routes_keep_validation_errors_and_the_spending_response() {
     let root = tempfile::tempdir().unwrap();
     let state = AppState::new(root.path());
