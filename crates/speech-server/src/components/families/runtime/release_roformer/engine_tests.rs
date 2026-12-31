@@ -3,12 +3,17 @@ use serde_json::{json, Value};
 use speech_setup::package_catalogue as pkg;
 
 fn registry(os: &str, arch: &str, backend: &str) -> Registry {
+    target_registry(os, arch, backend, &[])
+}
+
+fn target_registry(os: &str, arch: &str, backend: &str, features: &[&str]) -> Registry {
     let mut registry = Registry::new(Build::Cpu, &[]);
     registry.host.adapters.clear();
     registry.owners.clear();
     registry.host.os = os.into();
     registry.host.arch = arch.into();
     registry.host.backend = backend.into();
+    registry.host.features = features.iter().map(|s| s.to_string()).collect();
     register(&mut registry);
     registry
 }
@@ -140,5 +145,30 @@ fn unsupported_hosts_have_no_engine_adapter() {
     ] {
         let registry = registry(os, arch, backend);
         assert!(!registry.host.adapters.iter().any(|a| a.kind == Kind::Engine));
+    }
+}
+
+#[test]
+fn macos_bsroformer_needs_arm64_15_and_all_five_loader_aliases() {
+    let mut doc = super::tests::packages();
+    let unit = "bsroformer-engine-cpu";
+    doc["units"].as_array_mut().unwrap().retain(|u| u["unit_id"] == unit);
+    doc["files"].as_array_mut().unwrap().retain(|f| f["file_id"].as_str().unwrap().starts_with(unit));
+    for backend in ["cpu", "metal"] {
+        for feature in ["macos-13.3", "macos-14"] {
+            let old = target_registry("macos", "aarch64", backend, &[feature]);
+            assert_eq!(resolve(&old, &doc), Err("unsupported_family"));
+        }
+        let mac = target_registry("macos", "aarch64", backend, &["macos-15"]);
+        assert_eq!(resolve(&mac, &doc), Ok(()));
+        let mut incomplete = doc.clone();
+        let archive = incomplete["files"].as_array_mut().unwrap().iter_mut()
+            .find(|f| f["file_id"] == "bsroformer-engine-cpu-macos").unwrap();
+        archive["contents"].as_array_mut().unwrap().retain(|m| m["path"] != "libggml-metal.0.dylib");
+        assert!(resolve(&mac, &incomplete).is_err());
+    }
+    for (os, arch, backend) in [("macos", "x86_64", "cpu"), ("macos", "aarch64", "gpu"), ("unknown", "aarch64", "cpu")] {
+        let other = target_registry(os, arch, backend, &["macos-15"]);
+        assert_eq!(resolve(&other, &doc), Err("unsupported_family"));
     }
 }

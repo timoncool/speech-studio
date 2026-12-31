@@ -635,12 +635,24 @@ mod platform {
 // Identify the bytes, not a URL or alias: an older compatible pin is not this build.
 const MACOS_ORT_SHA256: &str = "2e1344a1926ee50eb25b38153cb6992c3567515aef0e677a1a520a1798896d6f";
 
-fn archive_compatible(sha256: &str, supports_macos_ort: bool) -> bool {
-    supports_macos_ort || !sha256.eq_ignore_ascii_case(MACOS_ORT_SHA256)
+const MACOS_BSR_SHA256: &str = "d0fc45181d31dcceea99c3828378f4a7376e52e7fdbc43e29a07e806785b4c9a";
+const MACOS_BSR_ARCHIVE: &str = "tools/bsroformer-cpu/_engine.tar.xz";
+const MACOS_BSR_SIZE: u64 = 636_996;
+
+fn macos_archive_target(sha256: &str) -> Option<&'static str> {
+    if sha256.eq_ignore_ascii_case(MACOS_ORT_SHA256) {
+        Some(speech_sys::macos::ORT_MINIMUM)
+    } else if sha256.eq_ignore_ascii_case(MACOS_BSR_SHA256) {
+        Some("macos-15")
+    } else {
+        None
+    }
 }
 
-fn supported_archive(sha256: &str) -> bool {
-    archive_compatible(sha256, speech_sys::macos::managed_ort_supported())
+fn missing_archive_target(sha256: &str) -> Option<&'static str> {
+    macos_archive_target(sha256).filter(|required| {
+        cfg!(target_os = "macos") && !speech_sys::macos::features().any(|target| target == *required)
+    })
 }
 
 #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
@@ -701,9 +713,9 @@ mod platform {
     pub const BSROFORMER_CUDA12: Parts = NONE;
     pub const BSROFORMER_VULKAN: Parts = NONE;
     pub const BSROFORMER_CPU: Parts = Parts {
-        size: 636_996,
+        size: super::MACOS_BSR_SIZE,
         files: &[
-            FileSpec { url: "https://github.com/chenmozhijin/BSRoformer.cpp/releases/download/v0.1.0/BSRoformer-macos-arm64.tar.xz", dest_rel: "tools/bsroformer-cpu/_engine.tar.xz", size: 636_996, sha256: "d0fc45181d31dcceea99c3828378f4a7376e52e7fdbc43e29a07e806785b4c9a", extract: Extract::Flat },
+            FileSpec { url: "https://github.com/chenmozhijin/BSRoformer.cpp/releases/download/v0.1.0/BSRoformer-macos-arm64.tar.xz", dest_rel: super::MACOS_BSR_ARCHIVE, size: super::MACOS_BSR_SIZE, sha256: super::MACOS_BSR_SHA256, extract: Extract::Flat },
         ],
         markers: &[Marker { rel: "tools/bsroformer-cpu/bs_roformer-cli", expect: 0 }],
     };
@@ -1016,10 +1028,11 @@ mod tests {
 
     #[test]
     fn macos_legacy_ort_pin_is_checked_even_outside_the_manifest() {
-        assert!(!archive_compatible(MACOS_ORT_SHA256, false));
-        assert!(!archive_compatible(&MACOS_ORT_SHA256.to_ascii_uppercase(), false));
-        assert!(archive_compatible(MACOS_ORT_SHA256, true));
-        assert!(archive_compatible(&"b".repeat(64), false));
+        assert_eq!(macos_archive_target(MACOS_ORT_SHA256), Some("macos-14"));
+        assert_eq!(macos_archive_target(&MACOS_ORT_SHA256.to_ascii_uppercase()), Some("macos-14"));
+        assert_eq!(macos_archive_target(MACOS_BSR_SHA256), Some("macos-15"));
+        assert_eq!(macos_archive_target(&"b".repeat(64)), None);
+        assert_eq!(manifest().iter().any(|c| c.id == "bsroformer-engine-cpu"), missing_archive_target(MACOS_BSR_SHA256).is_none());
         let supported = speech_sys::macos::managed_ort_supported();
         assert_eq!(manifest().iter().any(|c| c.id == "onnxruntime"), supported);
         let component = Component {
@@ -1048,9 +1061,58 @@ mod tests {
     }
 
     #[test]
+    fn macos_bsroformer_projection_is_scoped_and_checks_archive_bytes() {
+        assert!(bsr_macos_path(MACOS_BSR_ARCHIVE));
+        for prefix in ["models/.speech-incoming/key/", "models/runtime/.speech-incoming/key/"] {
+            assert!(bsr_macos_path(&format!("{prefix}{MACOS_BSR_ARCHIVE}")));
+        }
+        for prefix in ["other/", "models/.speech-incoming/../", "models/.speech-incoming/key/extra/"] {
+            assert!(!bsr_macos_path(&format!("{prefix}{MACOS_BSR_ARCHIVE}")));
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("archive");
+        File::create(&path).unwrap().set_len(MACOS_BSR_SIZE).unwrap();
+        assert!(!bsr_macos_archive(File::open(&path).unwrap()).unwrap().1);
+        assert!(!is_macos_bsr_archive(MACOS_BSR_SHA256, MACOS_BSR_SIZE, "tools/other/_engine.tar.xz"));
+        assert!(!is_macos_bsr_archive(MACOS_BSR_SHA256, MACOS_BSR_SIZE + 1, MACOS_BSR_ARCHIVE));
+        for &(name, alias) in BSR_MACOS_DYLIBS {
+            assert_eq!(soname_of(name).as_deref(), Some(alias));
+        }
+    }
+
+    #[test]
+    #[ignore = "set SPEECH_TEST_BSR_MACOS_ARCHIVE to chenmozhijin v0.1.0 arm64 tar.xz"]
+    fn macos_bsroformer_extracts_signed_members_without_executing_the_cli() {
+        let path = PathBuf::from(std::env::var_os("SPEECH_TEST_BSR_MACOS_ARCHIVE").unwrap());
+        let doc: Value = serde_json::from_str(include_str!("../../../distribution/components-src/runtime.json")).unwrap();
+        let file: package_catalogue::FileEntry = serde_json::from_value(doc["files"].as_array().unwrap().iter()
+            .find(|f| f["file_id"] == "bsroformer-engine-cpu-macos").unwrap().clone()).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        for prefix in ["", "models/.speech-incoming/test/"] {
+            let dir = temp.path().join(if prefix.is_empty() { "offline" } else { "online" });
+            let written = extract_package(&path, &format!("{prefix}{MACOS_BSR_ARCHIVE}"), Extract::Flat, &dir, true).unwrap();
+            assert_eq!(written.len(), 11);
+            assert_eq!(written.len(), file.contents.len());
+            for member in &file.contents {
+                let target = dir.join(&member.path);
+                assert!(written.contains(&target));
+                let meta = std::fs::symlink_metadata(&target).unwrap();
+                assert!(meta.is_file());
+                assert_eq!(meta.len(), member.bytes);
+                assert_eq!(sha256_file(&target, &|| false).unwrap().unwrap(), member.sha256);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    assert_eq!(meta.permissions().mode() & 0o777, if member.role == "program" { 0o755 } else { 0o644 });
+                }
+            }
+        }
+    }
+
+    #[test]
     fn completion_and_removal_hooks_keep_the_component_claimed() {
         let root = tempfile::tempdir().unwrap();
-        let id = if speech_sys::macos::managed_ort_supported() { "onnxruntime" } else { "bsroformer-engine-cpu" };
+        let id = if speech_sys::macos::managed_ort_supported() { "onnxruntime" } else { "llama" };
         let c = manifest().into_iter().find(|c| c.id == id).unwrap();
         let ids = vec![c.id.to_string()];
         assert!(c.files.iter().all(|f| f.extract != Extract::None));

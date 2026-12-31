@@ -998,7 +998,7 @@ pub fn manifest() -> Vec<Component> {
         None => all,
     };
     components.retain(|c| !retired_engine(c.id)
-        && !c.files.iter().any(|f| retired_file(f) || !supported_archive(f.sha256))
+        && !c.files.iter().any(|f| retired_file(f) || missing_archive_target(f.sha256).is_some())
         && !c.markers.iter().any(|m| retired_path(m.rel)));
     // This container is bound to the native profile, not a replaceable audio.cpp quant.
     if voxcpm_runner::SUPPORTED {

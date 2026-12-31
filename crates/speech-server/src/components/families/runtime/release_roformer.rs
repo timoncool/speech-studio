@@ -48,6 +48,18 @@ impl Bundle {
         let asset = build.engine().context("backend_unavailable")?;
         let legacy_cli = program.is_none();
         let cli = program.unwrap_or_else(|| dub_sep::engine_cli_of(root, build.name()));
+        #[cfg(target_os = "macos")]
+        if std::fs::metadata(&cli)?.len() == 258_304
+            && speech_setup::sha256_file(&cli, &crate::jobs::cancelled)?.context("cancelled")?
+                == "378c1519bf1e5c44922a9100edb7d8572e293c52e691748c2f0fdba49fd9ee5b"
+        {
+            // A previously selected generation may have moved between hosts.
+            // Don't impose these install names on a different CLI build.
+            ensure!(speech_sys::macos::features().any(|f| f == "macos-15"), "missing_feature: macos-15");
+            for &(source, alias) in speech_setup::BSR_MACOS_DYLIBS {
+                ensure!(cli.with_file_name(source).is_file() && cli.with_file_name(alias).is_file(), "missing_runtime: {alias}");
+            }
+        }
         if legacy_cli {
             ensure!(cli == root.join(asset.archive).with_file_name(dub_sep::ENGINE_CLI_FILE), "unverified_cli");
         }
@@ -90,6 +102,16 @@ pub(super) fn register(registry: &mut Registry) {
             &quant.to_ascii_lowercase(), file("weights", Root::Models, path, Extract::None, &[]));
     }
 
+    if registry.host.macos_shared_cpu() && registry.host.features.contains("macos-15") {
+        let mut rule = file("archive", Root::Tools, "bsroformer-cpu/_engine.tar.xz", Extract::Flat,
+            &[("bs_roformer-cli", "program")]);
+        for &(source, alias) in speech_setup::BSR_MACOS_DYLIBS {
+            rule.members.insert(source.into(), source.into());
+            rule.members.insert(alias.into(), alias.into());
+        }
+        registry.register(Some(Engine::Cpu.component()), Kind::Engine, "runtime", "bsroformer-cli",
+            "cli-v1", "bundle-cpu", rule);
+    }
     if registry.host.arch != "x86_64" {
         return;
     }
@@ -145,7 +167,7 @@ mod tests {
     use serde_json::{json, Value};
     use speech_setup::package_catalogue as pkg;
 
-    fn packages() -> Value {
+    pub(super) fn packages() -> Value {
         let source: Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"), "/../../distribution/components-src/runtime.json"
         ))).unwrap();
@@ -357,6 +379,15 @@ mod tests {
             let mut doc = packages();
             // Replace the actual engine in the fixture, rather than introducing a duplicate ID.
             doc["units"].as_array_mut().unwrap().retain(|unit| unit["unit_id"] != id);
+            // Orphaned files lose their OS scope. Without their former builds,
+            // the macOS and Linux CLIs would collide before the impostor is tested.
+            let referenced: std::collections::BTreeSet<_> = doc["units"].as_array().unwrap().iter()
+                .flat_map(|unit| unit["releases"].as_array().unwrap())
+                .flat_map(|release| release["builds"].as_array().unwrap())
+                .flat_map(|build| build["roles"].as_array().unwrap())
+                .map(|role| role["file_id"].as_str().unwrap().to_owned()).collect();
+            doc["files"].as_array_mut().unwrap().retain(|file|
+                referenced.contains(file["file_id"].as_str().unwrap()));
             let mut impostor = doc["units"][0].clone();
             impostor["unit_id"] = json!(id);
             impostor["family"] = json!("analysis");

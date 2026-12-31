@@ -2006,6 +2006,43 @@ fn extract_archive(archive: &Path, name: &str, extract: Extract, dir: &Path) -> 
     extract_package(archive, name, extract, dir, generation)
 }
 
+// The five LC_ID_DYLIB install names in chenmozhijin's arm64 v0.1.0.
+// Legacy creates sibling links. Signed generations require individually
+// hashed regular files instead, including these five loader aliases.
+pub const BSR_MACOS_DYLIBS: &[(&str, &str)] = &[
+    ("libggml-base.0.15.1.dylib", "libggml-base.0.dylib"),
+    ("libggml-blas.0.15.1.dylib", "libggml-blas.0.dylib"),
+    ("libggml-cpu.0.15.1.dylib", "libggml-cpu.0.dylib"),
+    ("libggml-metal.0.15.1.dylib", "libggml-metal.0.dylib"),
+    ("libggml.0.15.1.dylib", "libggml.0.dylib"),
+];
+
+fn bsr_macos_path(name: &str) -> bool {
+    name == MACOS_BSR_ARCHIVE || ["models/.speech-incoming/", "models/runtime/.speech-incoming/"]
+        .iter().any(|prefix| name.strip_prefix(*prefix).and_then(|rel| rel.split_once('/'))
+            .is_some_and(|(key, path)| safe_relative(key) && !key.is_empty() && path == MACOS_BSR_ARCHIVE))
+}
+
+pub fn is_macos_bsr_archive(sha256: &str, size: u64, destination: &str) -> bool {
+    sha256 == MACOS_BSR_SHA256 && size == MACOS_BSR_SIZE && destination == MACOS_BSR_ARCHIVE
+}
+
+fn bsr_macos_archive(file: File) -> Result<(Box<dyn Read>, bool), String> {
+    use sha2::{Digest, Sha256};
+    if file.metadata().map_err(|e| e.to_string())?.len() != MACOS_BSR_SIZE {
+        return Ok((Box::new(file), false));
+    }
+    // Check the same bytes passed to XZ; never reopen the archive or a staged member.
+    let mut bytes = Vec::new();
+    file.take(MACOS_BSR_SIZE + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 != MACOS_BSR_SIZE {
+        return Err("changed macOS BS-Roformer archive".into());
+    }
+    let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    // Other independently verified releases at this path receive no projections.
+    Ok((Box::new(std::io::Cursor::new(bytes)), is_macos_bsr_archive(&hash, MACOS_BSR_SIZE, MACOS_BSR_ARCHIVE)))
+}
+
 fn extract_package(
     archive: &Path, name: &str, extract: Extract, dir: &Path, materialize: bool,
 ) -> Result<Vec<PathBuf>, String> {
@@ -2072,7 +2109,12 @@ fn extract_package(
             }
         }
         ArchiveFormat::TarGz | ArchiveFormat::TarXz => {
-            let reader: Box<dyn Read> = if format == ArchiveFormat::TarGz {
+            let mut bsr_macos = false;
+            let reader: Box<dyn Read> = if materialize && extract == Extract::Flat && bsr_macos_path(name) {
+                let (source, known) = bsr_macos_archive(file)?;
+                bsr_macos = known;
+                Box::new(lzma_rust2::XzReader::new(std::io::BufReader::new(source), true))
+            } else if format == ArchiveFormat::TarGz {
                 Box::new(flate2::read::GzDecoder::new(std::io::BufReader::new(file)))
             } else {
                 Box::new(lzma_rust2::XzReader::new(std::io::BufReader::new(file), true))
@@ -2094,7 +2136,18 @@ fn extract_package(
                 }
                 let mode = Some(entry.header().mode().map_err(|e| e.to_string())?);
                 ensure_space(dir, entry.size()).map_err(|e| e.detail)?;
-                write_entry(&mut entry, &out, mode)?;
+                let alias = bsr_macos.then(|| BSR_MACOS_DYLIBS.iter().find(|&&(source, _)| entry_name == source)).flatten();
+                if let Some(&(_, alias)) = alias {
+                    let mut bytes = Vec::new();
+                    entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                    let alias = dir.join(alias);
+                    ensure_space(dir, 2 * bytes.len() as u64).map_err(|e| e.detail)?;
+                    write_entry(&mut bytes.as_slice(), &out, mode)?;
+                    write_entry(&mut bytes.as_slice(), &alias, mode)?;
+                    written.push(alias);
+                } else {
+                    write_entry(&mut entry, &out, mode)?;
+                }
                 written.push(out);
             }
         }

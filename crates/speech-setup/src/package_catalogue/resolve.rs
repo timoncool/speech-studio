@@ -17,6 +17,10 @@ fn meets(actual: Option<&[u32]>, minimum: Option<&[u32]>) -> bool {
 impl Host {
     /// The Metal compute choice does not change the CPU runtime used by ORT.
     pub fn macos_cpu_ort(&self) -> bool {
+        self.macos_shared_cpu()
+    }
+
+    pub fn macos_shared_cpu(&self) -> bool {
         self.os == "macos" && self.arch == "aarch64" && matches!(self.backend.as_str(), "cpu" | "metal")
     }
 }
@@ -79,8 +83,11 @@ impl<'a> Resolver<'a, '_> {
         if builds.is_empty() {
             return Err(fail("arch_unavailable"));
         }
-        let backend = if self.host.macos_cpu_ort() && unit.unit_id == "onnxruntime"
-            && unit.kind == Kind::Runtime && release.protocol == "onnxruntime" {
+        // Only these two Apple silicon packages have a CPU slot shared with Metal.
+        let shared_cpu = matches!((unit.unit_id.as_str(), unit.kind, release.protocol.as_str()),
+            ("onnxruntime", Kind::Runtime, "onnxruntime")
+            | ("bsroformer-engine-cpu", Kind::Engine, "bsroformer-cli"));
+        let backend = if self.host.macos_shared_cpu() && shared_cpu {
             "cpu"
         } else {
             &self.host.backend
@@ -99,10 +106,12 @@ impl<'a> Resolver<'a, '_> {
             _ => return Err(fail("ambiguous_variant")),
         };
         let req = &build.requirements;
-        // Earlier catalogues can omit the deployment target. The known Microsoft
-        // archive still has that floor, whatever its file ID or delivery URL.
-        let ort_supported = self.host.os != "macos" || self.host.features.contains(speech_sys::macos::ORT_MINIMUM);
-        if build.roles.iter().any(|r| !crate::archive_compatible(&self.files[r.file_id.as_str()].sha256, ort_supported)) {
+        // Older catalogues can omit the deployment target. Known archive bytes
+        // still require their minimum, whatever their file ID or delivery URL.
+        if self.host.os == "macos" && build.roles.iter().any(|r| {
+            crate::macos_archive_target(&self.files[r.file_id.as_str()].sha256)
+                .is_some_and(|target| !self.host.features.contains(target))
+        }) {
             return Err(fail("missing_feature"));
         }
         if !req.features.iter().all(|f| self.host.features.contains(f)) {

@@ -787,5 +787,35 @@
         }
       }
     }
+  },
+  "bsroformer-engine-cpu:macos:aarch64:cpu": {
+    "unit": "bsroformer-engine-cpu",
+    "os": "macos",
+    "arch": "aarch64",
+    "backend": "cpu",
+    "variant": "bundle-cpu",
+    "protocol": "bsroformer-cli",
+    "abi": "cli-v1",
+    "roles": {
+      "archive": {
+        "root": "tools",
+        "path": "bsroformer-cpu/_engine.tar.xz",
+        "extract": "flat",
+        "marker": "bsroformer-cpu/bs_roformer-cli",
+        "members": {
+          "bs_roformer-cli": "program",
+          "libggml-base.0.15.1.dylib": "libggml-base.0.15.1.dylib",
+          "libggml-base.0.dylib": "libggml-base.0.dylib",
+          "libggml-blas.0.15.1.dylib": "libggml-blas.0.15.1.dylib",
+          "libggml-blas.0.dylib": "libggml-blas.0.dylib",
+          "libggml-cpu.0.15.1.dylib": "libggml-cpu.0.15.1.dylib",
+          "libggml-cpu.0.dylib": "libggml-cpu.0.dylib",
+          "libggml-metal.0.15.1.dylib": "libggml-metal.0.15.1.dylib",
+          "libggml-metal.0.dylib": "libggml-metal.0.dylib",
+          "libggml.0.15.1.dylib": "libggml.0.15.1.dylib",
+          "libggml.0.dylib": "libggml.0.dylib"
+        }
+      }
+    }
   }
 }

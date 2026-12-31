@@ -106,6 +106,23 @@ pub(super) fn check_tar(file: &FileEntry, root: &Path) -> Result<()> {
         }
         members.insert(name, member);
     }
+    // Only this exact Flat archive projects five LC_ID_DYLIB aliases. The
+    // transfer writes them from the same bytes, not from a second archive path.
+    if speech_setup::is_macos_bsr_archive(&file.sha256, file.bytes, &file.root.destination(&file.path)) {
+        ensure!(file.extract == Mode::Flat && file.role == "archive"
+            && file.marker.as_deref() == Some("bsroformer-cpu/bs_roformer-cli")
+            && members.len() == 6 && links.is_empty()
+            && members.get("bs_roformer-cli").is_some_and(|m| m.role == "program"),
+            "unexpected macOS BS-Roformer layout");
+        for &(source, alias) in speech_setup::BSR_MACOS_DYLIBS {
+            let original = members.get(source).context("missing BS-Roformer dylib")?;
+            let projection = expected.remove(&alias.to_uppercase()).context("missing BS-Roformer alias")?;
+            ensure!(original.path == source && original.role == source
+                && projection.path == alias && projection.role == alias
+                && projection.bytes == original.bytes && projection.sha256 == original.sha256,
+                "BS-Roformer alias mismatch: {alias}");
+        }
+    }
     ensure!(expected.is_empty(), "missing archive member");
     for dir in directories {
         ensure!(dir.is_empty() || parents.get(&dir.to_uppercase()) == Some(&dir), "unexpected directory: {dir}");
@@ -135,5 +152,40 @@ pub(super) fn check_tar(file: &FileEntry, root: &Path) -> Result<()> {
         }
         ensure!(buffer[..count].iter().all(|&byte| byte == 0), "data after TAR end");
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "SPEECH_TEST_BSR_MACOS_ARCHIVE: SHA-named official v0.1.0 arm64 tar.xz"]
+fn macos_bsroformer_publication_verifies_every_projected_pin() -> Result<()> {
+    let path = PathBuf::from(std::env::var_os("SPEECH_TEST_BSR_MACOS_ARCHIVE").context("missing archive")?);
+    let root = path.parent().context("missing archive pool")?;
+    let doc: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../../distribution/components-src/runtime.json"
+    )))?;
+    let file: FileEntry = serde_json::from_value(doc["files"].as_array().unwrap().iter()
+        .find(|f| f["file_id"] == "bsroformer-engine-cpu-macos").unwrap().clone())?;
+    ensure!(root.join(&file.sha256) == path, "wrong archive name");
+    check_tar(&file, root)?;
+    for &(source, alias) in speech_setup::BSR_MACOS_DYLIBS {
+        for name in [source, alias] {
+            let index = file.contents.iter().position(|m| m.path == name).unwrap();
+            let mut bad = file.clone();
+            bad.contents[index].sha256 = "0".repeat(64);
+            assert!(check_tar(&bad, root).is_err());
+            let mut bad = file.clone();
+            bad.contents[index].bytes += 1;
+            assert!(check_tar(&bad, root).is_err());
+            let mut bad = file.clone();
+            bad.contents[index].path = "other.dylib".into();
+            assert!(check_tar(&bad, root).is_err());
+            let mut bad = file.clone();
+            bad.contents.remove(index);
+            assert!(check_tar(&bad, root).is_err());
+        }
+    }
+    let mut other = file.clone();
+    other.path = "other/_engine.tar.xz".into();
+    assert!(check_tar(&other, root).is_err());
     Ok(())
 }

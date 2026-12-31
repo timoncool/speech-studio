@@ -2567,6 +2567,86 @@
       "path": "_ort.tgz",
       "mirrors": [],
       "extract": "tree"
+    },
+    {
+      "file_id": "bsroformer-engine-cpu-macos",
+      "url": "https://github.com/chenmozhijin/BSRoformer.cpp/releases/download/v0.1.0/BSRoformer-macos-arm64.tar.xz",
+      "bytes": 636996,
+      "sha256": "d0fc45181d31dcceea99c3828378f4a7376e52e7fdbc43e29a07e806785b4c9a",
+      "marker": "bsroformer-cpu/bs_roformer-cli",
+      "contents": [
+        {
+          "path": "bs_roformer-cli",
+          "role": "program",
+          "bytes": 258304,
+          "sha256": "378c1519bf1e5c44922a9100edb7d8572e293c52e691748c2f0fdba49fd9ee5b"
+        },
+        {
+          "path": "libggml-base.0.15.1.dylib",
+          "role": "libggml-base.0.15.1.dylib",
+          "bytes": 736328,
+          "sha256": "de65fe3fda286409ff7c72ebb6dee782e678a5f338be90a8ad46b4886d1faead"
+        },
+        {
+          "path": "libggml-base.0.dylib",
+          "role": "libggml-base.0.dylib",
+          "bytes": 736328,
+          "sha256": "de65fe3fda286409ff7c72ebb6dee782e678a5f338be90a8ad46b4886d1faead"
+        },
+        {
+          "path": "libggml-blas.0.15.1.dylib",
+          "role": "libggml-blas.0.15.1.dylib",
+          "bytes": 58664,
+          "sha256": "824665ee47d817059aea5949773e0f5b67ea66d806db0ab6020ecdcdb13ec8f4"
+        },
+        {
+          "path": "libggml-blas.0.dylib",
+          "role": "libggml-blas.0.dylib",
+          "bytes": 58664,
+          "sha256": "824665ee47d817059aea5949773e0f5b67ea66d806db0ab6020ecdcdb13ec8f4"
+        },
+        {
+          "path": "libggml-cpu.0.15.1.dylib",
+          "role": "libggml-cpu.0.15.1.dylib",
+          "bytes": 812704,
+          "sha256": "de1e2e262b411495763c2c092e19616c4113ca348cbc8df282b3f5ed7cd410f5"
+        },
+        {
+          "path": "libggml-cpu.0.dylib",
+          "role": "libggml-cpu.0.dylib",
+          "bytes": 812704,
+          "sha256": "de1e2e262b411495763c2c092e19616c4113ca348cbc8df282b3f5ed7cd410f5"
+        },
+        {
+          "path": "libggml-metal.0.15.1.dylib",
+          "role": "libggml-metal.0.15.1.dylib",
+          "bytes": 832296,
+          "sha256": "a557d2160f9d03ce0d82ba53ef1a90ad11186dcd13113813852137db7a0fd3d2"
+        },
+        {
+          "path": "libggml-metal.0.dylib",
+          "role": "libggml-metal.0.dylib",
+          "bytes": 832296,
+          "sha256": "a557d2160f9d03ce0d82ba53ef1a90ad11186dcd13113813852137db7a0fd3d2"
+        },
+        {
+          "path": "libggml.0.15.1.dylib",
+          "role": "libggml.0.15.1.dylib",
+          "bytes": 60032,
+          "sha256": "61509641e81d6507478e410752f9766a39afff0f0f3a4cdc3317bea198b8aceb"
+        },
+        {
+          "path": "libggml.0.dylib",
+          "role": "libggml.0.dylib",
+          "bytes": 60032,
+          "sha256": "61509641e81d6507478e410752f9766a39afff0f0f3a4cdc3317bea198b8aceb"
+        }
+      ],
+      "role": "archive",
+      "root": "tools",
+      "path": "bsroformer-cpu/_engine.tar.xz",
+      "mirrors": [],
+      "extract": "flat"
     }
   ],
   "proofs": [
@@ -4981,6 +5061,81 @@
           "sha256": "a2c7e224d0d73a551b3ca6aa505cae4f9072963358d5751df2f482329470027d"
         }
       ]
+    },
+    {
+      "file_id": "bsroformer-engine-cpu-macos",
+      "url": "https://github.com/chenmozhijin/BSRoformer.cpp/releases/download/v0.1.0/BSRoformer-macos-arm64.tar.xz",
+      "bytes": 636996,
+      "sha256": "d0fc45181d31dcceea99c3828378f4a7376e52e7fdbc43e29a07e806785b4c9a",
+      "marker": "bsroformer-cpu/bs_roformer-cli",
+      "contents": [
+        {
+          "path": "bs_roformer-cli",
+          "role": "program",
+          "bytes": 258304,
+          "sha256": "378c1519bf1e5c44922a9100edb7d8572e293c52e691748c2f0fdba49fd9ee5b"
+        },
+        {
+          "path": "libggml-base.0.15.1.dylib",
+          "role": "libggml-base.0.15.1.dylib",
+          "bytes": 736328,
+          "sha256": "de65fe3fda286409ff7c72ebb6dee782e678a5f338be90a8ad46b4886d1faead"
+        },
+        {
+          "path": "libggml-base.0.dylib",
+          "role": "libggml-base.0.dylib",
+          "bytes": 736328,
+          "sha256": "de65fe3fda286409ff7c72ebb6dee782e678a5f338be90a8ad46b4886d1faead"
+        },
+        {
+          "path": "libggml-blas.0.15.1.dylib",
+          "role": "libggml-blas.0.15.1.dylib",
+          "bytes": 58664,
+          "sha256": "824665ee47d817059aea5949773e0f5b67ea66d806db0ab6020ecdcdb13ec8f4"
+        },
+        {
+          "path": "libggml-blas.0.dylib",
+          "role": "libggml-blas.0.dylib",
+          "bytes": 58664,
+          "sha256": "824665ee47d817059aea5949773e0f5b67ea66d806db0ab6020ecdcdb13ec8f4"
+        },
+        {
+          "path": "libggml-cpu.0.15.1.dylib",
+          "role": "libggml-cpu.0.15.1.dylib",
+          "bytes": 812704,
+          "sha256": "de1e2e262b411495763c2c092e19616c4113ca348cbc8df282b3f5ed7cd410f5"
+        },
+        {
+          "path": "libggml-cpu.0.dylib",
+          "role": "libggml-cpu.0.dylib",
+          "bytes": 812704,
+          "sha256": "de1e2e262b411495763c2c092e19616c4113ca348cbc8df282b3f5ed7cd410f5"
+        },
+        {
+          "path": "libggml-metal.0.15.1.dylib",
+          "role": "libggml-metal.0.15.1.dylib",
+          "bytes": 832296,
+          "sha256": "a557d2160f9d03ce0d82ba53ef1a90ad11186dcd13113813852137db7a0fd3d2"
+        },
+        {
+          "path": "libggml-metal.0.dylib",
+          "role": "libggml-metal.0.dylib",
+          "bytes": 832296,
+          "sha256": "a557d2160f9d03ce0d82ba53ef1a90ad11186dcd13113813852137db7a0fd3d2"
+        },
+        {
+          "path": "libggml.0.15.1.dylib",
+          "role": "libggml.0.15.1.dylib",
+          "bytes": 60032,
+          "sha256": "61509641e81d6507478e410752f9766a39afff0f0f3a4cdc3317bea198b8aceb"
+        },
+        {
+          "path": "libggml.0.dylib",
+          "role": "libggml.0.dylib",
+          "bytes": 60032,
+          "sha256": "61509641e81d6507478e410752f9766a39afff0f0f3a4cdc3317bea198b8aceb"
+        }
+      ]
     }
   ],
   "units": [
@@ -5519,6 +5674,33 @@
                 "min_libc": [
                   2,
                   34
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "release_id": "v0.1.0",
+          "version": "v0.1.0",
+          "order": 0,
+          "protocol": "bsroformer-cli",
+          "abi": "cli-v1",
+          "builds": [
+            {
+              "variant": "bundle-cpu",
+              "os": "macos",
+              "arch": "aarch64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "archive",
+                  "file_id": "bsroformer-engine-cpu-macos"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "features": [
+                  "macos-15"
                 ]
               }
             }
@@ -6078,6 +6260,17 @@
       "release_id": "1.31.1",
       "variant": "cpu",
       "file_id": "onnxruntime-macos-runtime",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "macos",
+      "id": "bsroformer-engine-cpu",
+      "dest_rel": "tools/bsroformer-cpu/_engine.tar.xz",
+      "alias": "bsroformer-engine-cpu@macos",
+      "unit_id": "bsroformer-engine-cpu",
+      "release_id": "v0.1.0",
+      "variant": "bundle-cpu",
+      "file_id": "bsroformer-engine-cpu-macos",
       "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     }
   ]
