@@ -5,7 +5,7 @@ import { useStore } from "../src/store";
 import { mount, unmountAll } from "./support/mounted";
 
 const api = vi.hoisted(() => ({
-  setupStatus: vi.fn(),
+  setupReadiness: vi.fn(),
   capabilities: vi.fn(),
   serverReachable: vi.fn(),
 }));
@@ -36,7 +36,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   useStore.setState({ stage: "boot", mode: "speech" });
-  api.setupStatus.mockResolvedValue({ ready: true });
+  api.setupReadiness.mockResolvedValue({ ready: true });
   api.capabilities.mockResolvedValue({ device: "CPU", asr_label: "test" });
   api.serverReachable.mockResolvedValue(false);
 });
@@ -49,7 +49,7 @@ afterEach(async () => {
 });
 
 it.each([true, false])("waits calmly and repeats initialization after startup (ready=%s)", async (ready) => {
-  api.setupStatus.mockRejectedValueOnce(new TypeError()).mockResolvedValueOnce({ ready });
+  api.setupReadiness.mockRejectedValueOnce(new TypeError()).mockResolvedValueOnce({ ready });
   const { container } = await mount(<App />);
   expect(container.querySelector('[role="status"]')?.textContent).toBe("uxoffline.starting");
   expect(container.querySelector('[role="alert"]')).toBeNull();
@@ -59,10 +59,10 @@ it.each([true, false])("waits calmly and repeats initialization after startup (r
   expect(details.open).toBe(true);
   await act(() => vi.advanceTimersByTimeAsync(2000));
   expect(api.serverReachable).toHaveBeenCalledTimes(1);
-  expect(api.setupStatus).toHaveBeenCalledTimes(1);
+  expect(api.setupReadiness).toHaveBeenCalledTimes(1);
   api.serverReachable.mockResolvedValueOnce(true);
   await act(() => vi.advanceTimersByTimeAsync(2000));
-  expect(api.setupStatus).toHaveBeenCalledTimes(2);
+  expect(api.setupReadiness).toHaveBeenCalledTimes(2);
   expect(container.querySelector(ready ? "textarea" : "form")).not.toBeNull();
   await act(() => vi.advanceTimersByTimeAsync(4000));
   expect(api.serverReachable).toHaveBeenCalledTimes(2);
@@ -87,13 +87,13 @@ it("keeps the working draft and serializes clicks and automatic retries until re
   expect(container.querySelector("button")).toBeNull();
   expect(container.querySelector("textarea")).toBe(draft);
   expect(draft.value).toBe("draft");
-  expect(api.setupStatus).toHaveBeenCalledTimes(1);
+  expect(api.setupReadiness).toHaveBeenCalledTimes(1);
   expect(api.capabilities).toHaveBeenCalledTimes(3);
   expect(container.querySelector("footer")?.textContent).toContain("CPU");
 });
 
 it("ignores a late successful check and stops polling after unmount", async () => {
-  api.setupStatus.mockRejectedValueOnce(new TypeError());
+  api.setupReadiness.mockRejectedValueOnce(new TypeError());
   let resolve!: (reachable: boolean) => void;
   api.serverReachable.mockReturnValueOnce(new Promise<boolean>(done => { resolve = done; }));
   const { unmount } = await mount(<App />);
@@ -103,5 +103,5 @@ it("ignores a late successful check and stops polling after unmount", async () =
   await vi.advanceTimersByTimeAsync(6000);
   expect(api.serverReachable).toHaveBeenCalledTimes(1);
   expect(useStore.getState().stage).toBe("offline");
-  expect(api.setupStatus).toHaveBeenCalledTimes(1);
+  expect(api.setupReadiness).toHaveBeenCalledTimes(1);
 });
