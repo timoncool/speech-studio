@@ -122,7 +122,7 @@ fn placement_selects_exact_generation_member_before_start() {
         };
         let supported = placement.address(crate::setup::glibc_version())
             .is_ok_and(|(build, _)| !crate::setup::llama_parts(build).files.is_empty());
-        let request = GemmaLaunch { placement, external: None, lookup: &lookup,
+        let request = GemmaLaunch { glibc: crate::setup::glibc_version(), placement, external: None, lookup: &lookup,
             ..plan(&snapshot, root, &selection) };
         if supported {
             launch(&open, LlmMode::Text, request, |opts, target| {

@@ -23,14 +23,14 @@ if [ "${1:-}" = "--inside" ]; then
     curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable >/dev/null
   fi
   # the tests run ffmpeg; the build the app downloads on Linux, not Ubuntu's 4.4
-  ffmpeg_build=ffmpeg-N-127021-ge0c94b2d1c-linux64-gpl
+  ffmpeg_build=ffmpeg-N-131207-gda8c815cd5-linux64-gpl
   archive=/cache/$ffmpeg_build.tar.xz
   if [ ! -f "$archive" ]; then
     echo "[..] ffmpeg $ffmpeg_build"
-    curl -sSfL -o "$archive.part" "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-30-13-08/$ffmpeg_build.tar.xz"
+    curl -sSfL -o "$archive.part" "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-30-12-43/$ffmpeg_build.tar.xz"
     archive=$archive.part
   fi
-  echo "3a2a94e704752287833604501a79505c2319ad1d8b2f5577c63f2b1b7a6f2b66  $archive" | sha256sum -c -
+  echo "61cc3cfb7637dd62a5245e765fd52927039bb7bf11252e0e75618bad9f8910f0  $archive" | sha256sum -c -
   if [[ "$archive" == *.part ]]; then
     mv "$archive" "/cache/$ffmpeg_build.tar.xz"
     archive=/cache/$ffmpeg_build.tar.xz
@@ -56,6 +56,9 @@ if [ "${1:-}" = "--inside" ]; then
   rm -rf /cache/src && mkdir -p /cache/src
   git -c safe.directory=/src -C /src archive HEAD | tar -x -C /cache/src
   cd /cache/src
+  # Keep test files on the WSL filesystem, not Docker's overlay (directory locks and xattrs).
+  export TMPDIR=/cache/speech-test-tmp
+  mkdir -p "$TMPDIR"
   export CARGO_TARGET_DIR=/cache/target
   mkdir -p desktop/src-tauri
   ln -sfn /cache/target desktop/src-tauri/target

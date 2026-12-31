@@ -111,22 +111,18 @@ fn cached_digest(path: PathBuf, expected: &str, cancel: &dyn Fn() -> bool,
     #[derive(PartialEq)]
     struct Generation {
         identity: FileIdentity,
-        #[cfg(windows)]
         snapshot: Vec<u8>,
     }
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Generation, String, bool)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let capture = || -> std::io::Result<Generation> {
         let identity = identify()?;
-        #[cfg(windows)]
         let mut snapshot = Vec::new();
-        #[cfg(windows)]
         if identity.length <= 4096 {
             File::open(&path)?.take(identity.length + 1).read_to_end(&mut snapshot)?;
         }
         Ok(Generation {
             identity,
-            #[cfg(windows)]
             snapshot,
         })
     };

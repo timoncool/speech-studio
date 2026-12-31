@@ -8,7 +8,7 @@ const B: &str = "GPU-bbbbbbbb-1111-2222-3333-444444444444";
 
 pub(super) fn plan<'a>(snapshot: &'a JobSnapshot, external: &Path, selection: &'a Value) -> GemmaLaunch<'a> {
     GemmaLaunch {
-        snapshot, external: Some(external.into()), selection, device: None, model: None, lookup: &selected_binary,
+        glibc: Some((2, 38)), snapshot, external: Some(external.into()), selection, device: None, model: None, lookup: &selected_binary,
         placement: Placement::Cpu, visibility: Visibility { cuda: None, vulkan: None },
     }
 }

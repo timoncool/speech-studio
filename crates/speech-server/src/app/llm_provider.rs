@@ -246,7 +246,7 @@ fn start_gemma(o: &LlmOpen, mode: LlmMode) -> Result<LlmProvider, String> {
     } else {
         local_placement(&selection)?
     };
-    let plan = GemmaLaunch { snapshot: &snapshot, device: device.as_ref(), model, selection: &selection,
+    let plan = GemmaLaunch { glibc: crate::setup::glibc_version(), snapshot: &snapshot, device: device.as_ref(), model, selection: &selection,
         placement, external, lookup: &selected_binary, visibility: Visibility::inherited() };
     let (server, client) = launch(o, mode, plan, |opts, target| {
         let server = LlamaServer::start_on(opts, target).map_err(|e| e.code().to_string())?;
@@ -257,6 +257,7 @@ fn start_gemma(o: &LlmOpen, mode: LlmMode) -> Result<LlmProvider, String> {
 }
 
 struct GemmaLaunch<'a> {
+    glibc: Option<(u32, u32)>,
     snapshot: &'a JobSnapshot,
     device: Option<&'a DeviceLease>,
     model: Option<&'a models::Gemma>,
@@ -271,8 +272,8 @@ fn launch<T>(
     o: &LlmOpen, mode: LlmMode, plan: GemmaLaunch<'_>,
     start: impl FnOnce(&ServerOpts, ChildTarget<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let GemmaLaunch { snapshot, device, model, selection, placement, external, lookup, visibility } = plan;
-    let (build, target) = placement.address(crate::setup::glibc_version())?;
+    let GemmaLaunch { glibc, snapshot, device, model, selection, placement, external, lookup, visibility } = plan;
+    let (build, target) = placement.address(glibc)?;
     target.validate(&visibility).map_err(|_| "visibility_changed")?;
     let binary = if let Some(path) = external {
         path
