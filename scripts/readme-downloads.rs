@@ -1,4 +1,4 @@
-//! Checks (default) or rewrites (`--write`) the download tables of README.md and its five translations against what
+//! Checks (default) or rewrites (`--write`) the download tables of MODELS.md and its five translations against what
 //! the app downloads on Windows: `speech_server::windows_downloads`, which reads manifest() of setup.rs and the pins of
 //! the Dub crates. A table sits between `<!-- downloads:start -->` and `<!-- downloads:end -->`.
 //!
@@ -6,7 +6,7 @@
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("[ERROR] the README tables are of the Windows downloads: run this on Windows");
+    eprintln!("[ERROR] the MODELS tables are of the Windows downloads: run this on Windows");
     std::process::exit(1);
 }
 
@@ -16,24 +16,18 @@ fn main() {
     use std::collections::BTreeSet;
     use std::path::Path;
 
-    const START: &str = "<!-- downloads:start -->";
-    const END: &str = "<!-- downloads:end -->";
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let write = std::env::args().any(|a| a == "--write");
     let downloads = windows_downloads();
+    if downloads.is_empty() {
+        panic!("download manifest is empty");
+    }
     let mut failed = false;
+    let mut updates = Vec::new();
 
     for (lang, file) in FILES {
         let path = root.join(file);
         let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{file}: {e}"));
-        let crlf = raw.contains("\r\n");
-        let text = raw.replace("\r\n", "\n");
-        let (Some(a), Some(b)) = (text.find(START), text.find(END)) else {
-            eprintln!("[ERROR] {file}: no {START} ... {END} block");
-            failed = true;
-            continue;
-        };
-        let a = a + START.len();
         let t = text_of(lang);
         let mut rows = vec![format!("| {} |", t.head.join(" | ")), format!("|{}|", vec!["---"; t.head.len()].join("|"))];
         for d in &downloads {
@@ -75,21 +69,26 @@ fn main() {
             rows.push(format!("| {name} | {need} | {} | {} | {} |", links.join("<br>"), human(size), places.join("<br>")));
         }
         let fresh = format!("\n{}\n", rows.join("\n"));
+        let (out, have) = match replace_block(&raw, &fresh) {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("[ERROR] {file}: {error}");
+                failed = true;
+                continue;
+            }
+        };
         if write {
-            let out = format!("{}{fresh}{}", &text[..a], &text[b..]);
-            std::fs::write(&path, if crlf { out.replace('\n', "\r\n") } else { out }).unwrap_or_else(|e| panic!("{file}: {e}"));
-            println!("[OK] {file}: table written");
+            updates.push((path, file, out));
             continue;
         }
-        let have = &text[a..b];
         if have != fresh {
             let urls = |s: &str| -> BTreeSet<String> {
                 s.split("](").skip(1).filter_map(|p| p.split(')').next()).filter(|u| u.starts_with("http")).map(String::from).collect()
             };
-            let (present, wanted) = (urls(have), urls(&fresh));
+            let (present, wanted) = (urls(&have), urls(&fresh));
             eprintln!("[ERROR] {file}: the table differs from what the app downloads; run with --write");
             for u in wanted.difference(&present) {
-                eprintln!("  missing in README: {u}");
+                eprintln!("  missing in MODELS: {u}");
             }
             for u in present.difference(&wanted) {
                 eprintln!("  not downloaded: {u}");
@@ -99,18 +98,78 @@ fn main() {
             println!("[OK] {file}: {} components match", downloads.len());
         }
     }
+    if write && !failed {
+        for (path, file, out) in updates {
+            std::fs::write(path, out).unwrap_or_else(|e| panic!("{file}: {e}"));
+            println!("[OK] {file}: table written");
+        }
+    }
     std::process::exit(i32::from(failed));
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const FILES: [(&str, &str); 6] = [
-    ("en", "README.md"),
-    ("ru", "README.ru.md"),
-    ("zh", "README.zh.md"),
-    ("es", "README.es.md"),
-    ("fr", "README.fr.md"),
-    ("pt", "README.pt.md"),
+    ("en", "MODELS.md"),
+    ("ru", "MODELS.ru.md"),
+    ("zh", "MODELS.zh.md"),
+    ("es", "MODELS.es.md"),
+    ("fr", "MODELS.fr.md"),
+    ("pt", "MODELS.pt.md"),
 ];
+
+#[cfg(any(windows, test))]
+fn replace_block(raw: &str, fresh: &str) -> Result<(String, String), &'static str> {
+    const START: &str = "<!-- downloads:start -->";
+    const END: &str = "<!-- downloads:end -->";
+    let starts: Vec<_> = raw.match_indices(START).collect();
+    let ends: Vec<_> = raw.match_indices(END).collect();
+    if starts.len() != 1 || ends.len() != 1 || starts[0].0 + START.len() > ends[0].0 {
+        return Err("expected one ordered pair of download markers");
+    }
+    if fresh.trim().is_empty() {
+        return Err("generated download table is empty");
+    }
+    let a = starts[0].0 + START.len();
+    let b = ends[0].0;
+    let block = if raw.contains("\r\n") { fresh.replace('\n', "\r\n") } else { fresh.to_string() };
+    Ok((format!("{}{block}{}", &raw[..a], &raw[b..]), raw[a..b].replace("\r\n", "\n")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{replace_block, FILES};
+
+    #[test]
+    fn destinations_are_all_models_pages() {
+        assert_eq!(FILES, [("en", "MODELS.md"), ("ru", "MODELS.ru.md"), ("zh", "MODELS.zh.md"), ("es", "MODELS.es.md"), ("fr", "MODELS.fr.md"), ("pt", "MODELS.pt.md")]);
+    }
+
+    #[test]
+    fn compares_complete_block_and_preserves_line_endings() {
+        let fresh = "\n| [file](https://example.com) | 1 GB | first |\n";
+        let raw = format!("before\r\n<!-- downloads:start -->{}<!-- downloads:end -->\r\nafter", fresh.replace('\n', "\r\n"));
+        let (out, have) = replace_block(&raw, fresh).unwrap();
+        assert_eq!(have, fresh);
+        assert_eq!(out, raw);
+        for changed in [fresh.replace("1 GB", "2 GB"), fresh.replace("first", "second")] {
+            let (updated, previous) = replace_block(&raw, &changed).unwrap();
+            assert_ne!(previous, changed);
+            assert_eq!(replace_block(&updated, &changed).unwrap().0, updated);
+            assert!(updated.starts_with("before\r\n"));
+            assert!(updated.ends_with("\r\nafter"));
+        }
+        let lf = raw.replace("\r\n", "\n");
+        assert_eq!(replace_block(&lf, fresh).unwrap().0, lf);
+    }
+
+    #[test]
+    fn rejects_invalid_markers_and_empty_table() {
+        for raw in ["", "<!-- downloads:start -->", "<!-- downloads:end --><!-- downloads:start -->", "<!-- downloads:start --><!-- downloads:start --><!-- downloads:end -->", "<!-- downloads:start --><!-- downloads:end --><!-- downloads:end -->"] {
+            assert!(replace_block(raw, "\n| row |\n").is_err());
+        }
+        assert!(replace_block("<!-- downloads:start --><!-- downloads:end -->", "").is_err());
+    }
+}
 
 #[cfg(windows)]
 struct Text {
