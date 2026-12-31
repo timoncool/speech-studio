@@ -87,7 +87,7 @@ it.each([
   const initial = useStore.getState();
   initial.setStage("setup");
   const component: SetupComponent = {
-    id: "ruaccent", name: "RUAccent", purpose: "stress", requirement: "required", delivery: "download",
+    id: "ruaccent", name: "RUAccent".repeat(80), purpose: "stress", requirement: "required", delivery: "download",
     size: 1024, spaceNeeded: 2048, installed: false, bytesOnDisk: 0, missing: ["model"],
   };
   let status: SetupStatus = {
@@ -127,6 +127,12 @@ it.each([
   }
   try {
     const first = await open();
+    const checkbox = first.container.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="' + component.name + '"]')!;
+    expect(checkbox.checked).toBe(true);
+    expect(checkbox.parentElement!.textContent).toContain(component.name);
+    await act(async () => checkbox.click());
+    expect(checkbox.checked).toBe(false);
+    await act(async () => checkbox.click());
     const preset = first.container.querySelector<HTMLSelectElement>("select")!;
     expect(preset.disabled).toBe(false);
     expect(preset.value).toBe("custom");
@@ -169,5 +175,49 @@ it.each([
   } finally {
     useStore.setState(initial);
     for (const spy of [poll, browse, download, intervals, clears]) spy.mockRestore();
+  }
+});
+
+it("keeps a long server URL editable after validation fails and refreshes the saved endpoint", async () => {
+  const { ServerSettings } = await import("../src/components/LlmProviders");
+  const { api } = await import("../src/lib/api");
+  const { default: i18n } = await import("../src/lib/i18n");
+  const initial = "http://localhost:8080";
+  const next = initial + "/" + "endpoint".repeat(80);
+  const models = vi.spyOn(api, "serverModels").mockResolvedValue({ models: ["local"] });
+  const key = vi.spyOn(api, "serverKey").mockResolvedValue({ configured: true });
+  const save = vi.spyOn(api, "setSelection").mockResolvedValue({ srv_url: next });
+  const saved = vi.fn();
+  const view = await mount(<ServerSettings url={initial} onSaved={saved} />);
+  try {
+    const input = view.container.querySelector<HTMLInputElement>("input")!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const edit = async (url: string) => {
+      await act(async () => {
+        input.focus();
+        setter.call(input, url);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(document.activeElement).toBe(input);
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+    };
+    await edit(next + "#invalid");
+    expect(input.value).toBe(next + "#invalid");
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(i18n.t("assistantProvider.saveFailed"));
+    expect(save).not.toHaveBeenCalled();
+    await edit(next);
+    expect(save).toHaveBeenCalledExactlyOnceWith("srv_url", next);
+    expect(saved).toHaveBeenCalledExactlyOnceWith(next);
+    await view.rerender(<ServerSettings url={next} onSaved={saved} />);
+    expect(input.value).toBe(next);
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    models.mockClear();
+    await activate(view.container.querySelector<HTMLButtonElement>('button[aria-label="' + i18n.t("providers.refreshModels") + '"]')!);
+    expect(models).toHaveBeenCalledExactlyOnceWith(next);
+  } finally {
+    await view.unmount();
+    for (const spy of [models, key, save]) spy.mockRestore();
   }
 });

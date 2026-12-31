@@ -336,6 +336,43 @@ it("adds B then C on first run without declaring readiness", async () => {
   expect(stage).not.toHaveBeenCalled();
 });
 
+it("keeps long queue errors readable and focus on the panel through retry and attempt replacement", async () => {
+  const name = "audio8".repeat(100);
+  const detail = "https://example.invalid/" + "segment".repeat(100);
+  status.components[0].name = name;
+  const failed: QueueJob = { ...a, status: "failed", errorCode: "network", error: detail };
+  status.queue!.items = [failed];
+  status.active = failed;
+  const retryError = "retry:" + detail;
+  vi.mocked(api.setupQueueAction).mockRejectedValueOnce(new Error(retryError));
+  const resume = vi.fn();
+  const { container, rerender } = await mount(<DownloadQueuePanel status={status} refresh={refresh} onResume={resume} />);
+  const panel = container.querySelector("section")!;
+  expect(panel.textContent).toContain(detail);
+  const retry = action(panel, i18n.t("url.retry"), name);
+  retry.focus();
+  await act(async () => retry.click());
+  expect(panel.querySelector('[role="alert"]')?.textContent).toContain(retryError);
+  expect(document.activeElement).toBe(panel);
+  expect(retry.disabled).toBe(false);
+  retry.focus();
+  await act(async () => retry.click());
+  const running = { ...a, attempt: 2, downloaded: 45 };
+  status = { ...status, active: running, queue: { revision: 2, items: [running] } };
+  await rerender(<DownloadQueuePanel status={status} refresh={refresh} onResume={resume} />);
+  expect(retry.isConnected).toBe(false);
+  expect(document.activeElement).toBe(panel);
+  expect(panel.querySelector('[role="alert"]')).toBeNull();
+  expect(panel.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("45");
+  const pause = action(panel, i18n.t("downloads.pause"), name);
+  pause.focus();
+  expect(document.activeElement).toBe(pause);
+  await act(async () => pause.click());
+  expect(vi.mocked(api.setupQueueAction).mock.calls).toEqual([[failed, "retry"], [failed, "retry"], [running, "pause"]]);
+  expect(refresh).toHaveBeenCalledTimes(3);
+  expect(resume).not.toHaveBeenCalled();
+});
+
 it("keeps legacy pause and blocks concurrent requests", async () => {
   catalogueReads(1, 1);
   delete status.queue;

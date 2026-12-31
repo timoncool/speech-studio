@@ -166,9 +166,9 @@ export default function FirstRun() {
   });
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto grid place-items-center px-6 py-10">
+    <div className="flex min-w-0 min-h-0 flex-1 flex-col overflow-y-auto px-3 sm:px-6 py-10">
       <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease: EASE }}
-        className="w-full max-w-2xl">
+        className="m-auto w-full max-w-2xl shrink-0 [overflow-wrap:anywhere]">
         <div className="mono text-[11px] tracking-[0.2em] text-[var(--color-muted)] flex items-center gap-2">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-accent)] shadow-[0_0_8px_var(--color-accent)]" />{t(updating ? "setup.updateTitle" : "setup.title")}
         </div>
@@ -219,7 +219,7 @@ export default function FirstRun() {
               const { group, members } = row;
               return (
                 <div key={group} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-3">
-                  <div className="flex items-center justify-between mb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1 mb-2">
                     <span className="text-[13px] font-semibold">{GROUP_LABEL[group]}</span>
                     <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-[color-mix(in_oklab,var(--color-accent)_16%,transparent)] text-[var(--color-accent)]">{t("setup.pickOneQuant")}</span>
                   </div>
@@ -236,13 +236,13 @@ export default function FirstRun() {
                       const checked = sel.has(c.id);
                       const pct = partPct(c.id);
                       return (
-                        <label key={c.id} className={`flex items-center gap-2.5 rounded-lg px-2 py-1.5 ${c.installed ? "" : "cursor-pointer hover:bg-[var(--color-surface-2)]"} ${checked && !c.installed ? "bg-[color-mix(in_oklab,var(--color-accent)_8%,transparent)]" : ""}`}>
+                        <label key={c.id} className={`flex flex-wrap items-center gap-2.5 rounded-lg px-2 py-1.5 ${c.installed ? "" : "cursor-pointer hover:bg-[var(--color-surface-2)]"} ${checked && !c.installed ? "bg-[color-mix(in_oklab,var(--color-accent)_8%,transparent)]" : ""}`}>
                           {c.installed
                             ? <span className="w-4 h-4 shrink-0 grid place-items-center text-[var(--color-accent)]"><Check size={15} strokeWidth={3} /></span>
                             : <input type="radio" name={`grp-${group}`} checked={checked} onChange={() => pickOne(c.id, group)} disabled={blocked || waiting(c.id) || c.delivery !== "download" || c.fitsVram === false} className="w-4 h-4 accent-[var(--color-accent)] shrink-0" />}
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="text-[13px] truncate">{c.name}</span>
+                          <div className="min-w-0 grow basis-44">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[13px]">{c.name}</span>
                               {isDefault
                                 ? <span className="text-[9px] px-1.5 py-0.5 rounded bg-[color-mix(in_oklab,var(--color-accent)_16%,transparent)] text-[var(--color-accent)] uppercase tracking-wide shrink-0">{t("setup.default")}</span>
                                 : <span className="text-[9px] px-1.5 py-0.5 rounded bg-[var(--color-surface-2)] text-[var(--color-muted)] uppercase tracking-wide shrink-0">{t("setup.alt")}</span>}
@@ -252,7 +252,7 @@ export default function FirstRun() {
                             {c.fitsVram === false && !c.installed && <div className="text-[11px] leading-snug text-[var(--color-warn)]">{t("setup.noVram")}</div>}
                             {pct != null && <div className="mt-1 h-1 rounded-full bg-[var(--color-surface-2)] overflow-hidden"><div className="h-full bg-[var(--color-accent)]" style={{ width: `${pct}%` }} /></div>}
                           </div>
-                          <span className="mono text-[11px] text-[var(--color-muted)] shrink-0">{fmtBytes(c.size)}{c.vram ? ` · ${fmtBytes(c.vram)} VRAM` : ""}</span>
+                          <span className="ml-auto mono text-[11px] text-[var(--color-muted)]">{fmtBytes(c.size)}{c.vram ? ` · ${fmtBytes(c.vram)} VRAM` : ""}</span>
                         </label>
                       );
                     })}
@@ -267,7 +267,7 @@ export default function FirstRun() {
             const canPick = c.delivery === "download" && !c.installed;
             return (
               <div key={c.id} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-3">
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                   {canPick ? (
                     <input type="checkbox" checked={sel.has(c.id)} onChange={() => toggle(c.id)} disabled={blocked || waiting(c.id) || c.fitsVram === false} aria-label={c.name}
                       className="w-4 h-4 accent-[var(--color-accent)] shrink-0" />
@@ -276,9 +276,9 @@ export default function FirstRun() {
                       {c.installed ? <Check size={16} strokeWidth={3} /> : <X size={14} />}
                     </span>
                   )}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-[14px] truncate">{c.name}</span>
+                  <div className="min-w-0 grow basis-44">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[14px]">{c.name}</span>
                       <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide ${c.requirement === "required" ? "bg-[color-mix(in_oklab,var(--color-accent)_16%,transparent)] text-[var(--color-accent)]" : "bg-[var(--color-surface-2)] text-[var(--color-muted)]"}`}>{reqLabel(c.requirement)}</span>
                     </div>
                     <div className="text-[12px] text-[var(--color-muted)] break-words">{c.purpose}</div>
@@ -290,7 +290,7 @@ export default function FirstRun() {
                       </div>
                     )}
                   </div>
-                  <div className="text-right shrink-0">
+                  <div className="ml-auto max-w-full text-right">
                     {c.delivery === "external" ? (
                       c.installed ? <span className="text-[12px] text-[var(--color-accent)]">{t("setup.installed")}</span>
                         : <button onClick={() => c.externalUrl && window.open(c.externalUrl, "_blank")}
@@ -321,7 +321,7 @@ export default function FirstRun() {
           </details>
         )}
 
-        <div className="mt-6 flex items-center gap-3">
+        <div className="mt-6 flex flex-wrap items-center gap-3">
           {status && (!status.ready || selectedComps.length > 0) && (
             <button onClick={() => download(selectedComps.map((c) => c.id))} disabled={blocked || selectedComps.length === 0 || noSpace || selectedComps.some(c => c.fitsVram === false)} title={noSpace ? t("downloads.noSpace", { need: fmtBytes(selectedSpace), free: fmtBytes(status.freeBytes ?? 0) }) : undefined}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold disabled:opacity-40 hover:brightness-105">

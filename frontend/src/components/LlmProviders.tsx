@@ -8,10 +8,10 @@ import Hint from "./Hint";
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const rowCls = "px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]";
-const fieldCls = "flex-1 min-w-0 px-2 py-1 rounded-md bg-[var(--color-surface)] border border-[var(--color-border)] text-[12px] mono focus:border-[var(--color-accent)] outline-none disabled:opacity-60";
+const fieldCls = "grow basis-36 min-w-0 px-2 py-1 rounded-md bg-[var(--color-surface)] border border-[var(--color-border)] text-[12px] mono focus:border-[var(--color-accent)] outline-none disabled:opacity-60";
 const selectCls = "w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[11px] mono focus:border-[var(--color-accent)] focus:outline-none";
 const tabCls = (on: boolean) =>
-  `flex-1 px-2 py-1.5 rounded-md text-[12px] font-medium border transition-colors ${on ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] text-[var(--color-text)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"} disabled:opacity-40`;
+  `grow basis-24 min-w-0 px-2 py-1.5 rounded-md text-[12px] font-medium border transition-colors ${on ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] text-[var(--color-text)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"} disabled:opacity-40`;
 
 function ServerKey({ url, onChanged }: { url: string; onChanged: () => void }) {
   const { t } = useTranslation();
@@ -46,7 +46,7 @@ function ServerKey({ url, onChanged }: { url: string; onChanged: () => void }) {
   return (
     <div>
       <div className="text-[11px] text-[var(--color-muted)] mb-0.5">{t("providers.serverKey")}</div>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <input type={show ? "text" : "password"} data-mcp-secret value={key} onChange={(e) => setKey(e.target.value)} disabled={configured === null}
           placeholder={configured ? t("providers.serverKeySaved") : t("providers.serverKeyPlaceholder")} aria-label={t("providers.serverKey")}
           autoComplete="off" spellCheck={false} className={fieldCls} />
@@ -118,7 +118,7 @@ export function ServerSettings({ url, onSaved, director }: {
   };
 
   return (
-    <div className={`${rowCls} min-w-0 space-y-2`}>
+    <div className={`${rowCls} min-w-0 space-y-2 [overflow-wrap:anywhere]`}>
       {director && (
         <select value={director.model} onChange={e => { if (e.target.value) director.select(e.target.value); }}
           className={selectCls} aria-label={t("providers.pickTranslateModel")}>
@@ -131,7 +131,7 @@ export function ServerSettings({ url, onSaved, director }: {
       <div className="mono text-[10px] text-[var(--color-muted)] leading-snug">{t(director ? "providers.serverHint" : "assistantProvider.serverNote")}</div>
       <div>
         <div className="text-[11px] text-[var(--color-muted)] mb-0.5">{t("providers.serverUrl")}</div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <input value={draft ?? (valid ? url : "")} disabled={saving} onChange={e => setDraft(e.target.value)} onBlur={commitUrl}
             onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
             placeholder={t("providers.serverUrlPlaceholder")} aria-label={t("providers.serverUrl")} autoComplete="off" spellCheck={false} className={fieldCls} />
@@ -204,12 +204,12 @@ export default function LlmProviders({ selection, hasOrKey, onChanged }: {
   ];
 
   return (
-    <div className="space-y-1.5">
+    <div className="min-w-0 max-w-full space-y-1.5 [overflow-wrap:anywhere]">
       <div className={`${rowCls} space-y-1.5`}>
         <div className="flex items-baseline gap-2">
           <span className="text-[12px] font-medium">{t("providers.translate")} <Hint text={t("hint.assistantLlm")} /></span>
         </div>
-        <div className="flex gap-1">
+        <div className="flex flex-wrap gap-1">
           {tabs.map((tab) => (
             <button key={tab.id} disabled={tab.disabled} title={tab.title} className={tabCls(provider === tab.id)}
               onClick={() => { if (provider !== tab.id) set("llm_provider", tab.id); }}>{tab.label}</button>

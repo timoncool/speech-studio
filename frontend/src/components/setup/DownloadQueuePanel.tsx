@@ -23,7 +23,7 @@ export default function DownloadQueuePanel({ status, refresh, onResume, onResume
   async function actOn(send: () => Promise<unknown>) {
     if (locked.current) return;
     locked.current = true;
-    panel.current?.focus();
+    panel.current?.focus({ preventScroll: true });
     setPending(true);
     setError("");
     const errors: string[] = [];
@@ -47,7 +47,7 @@ export default function DownloadQueuePanel({ status, refresh, onResume, onResume
     const name = [job.requirement, ...names].filter(Boolean).join(" · ");
     const button = (action: QueueAction, label: string) => (
       <button type="button" disabled={pending} aria-label={label + ": " + name}
-        className="rounded-md border border-[var(--color-border)] px-2 py-1 text-[12px] text-[var(--color-accent-2)] disabled:opacity-40"
+        className="min-w-0 max-w-full whitespace-normal rounded-md border border-[var(--color-border)] px-2 py-1 text-[12px] text-[var(--color-accent-2)] disabled:opacity-40"
         onClick={() => actOn(() => api.setupQueueAction(job, action))}>{label}</button>
     );
     const { subscribers, subscription } = job;
@@ -80,7 +80,7 @@ export default function DownloadQueuePanel({ status, refresh, onResume, onResume
   }
 
   return <section ref={panel} tabIndex={-1} aria-label={t("queue84.title")}
-    className="mb-3 space-y-2 text-[12px] [overflow-wrap:anywhere]">
+    className="mb-3 min-w-0 max-w-full space-y-2 text-[12px] [overflow-wrap:anywhere]">
     {error && <p role="alert" className="text-[var(--color-warn)]">{t("queue84.failed")} {error}</p>}
     {legacy && <DownloadProgress job={legacy} onPause={() => actOn(() => api.setupCancel())}
       onResume={onResume} onResumeRequirement={onResumeRequirement} />}
