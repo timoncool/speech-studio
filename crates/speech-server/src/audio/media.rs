@@ -786,7 +786,158 @@ mod lossless_tests {
         let at = |t: f64| (t * sr as f64) as usize;
         assert!(rms_of(&s[at(1.1)..at(1.4)]) < 1e-3);
         assert!(rms_of(&s[at(1.6)..at(1.9)]) > 0.05);
+
+        let native = d.join("native.wav");
+        extract_audio(&src, &native, 48_000, 1).unwrap();
+        let pcm = |path: &Path| hound::WavReader::open(path).unwrap()
+            .into_samples::<i16>().collect::<Result<Vec<_>, _>>().unwrap();
+        let timeline = pcm(&native);
+        let cut = d.join("cut.flac");
+        let decoded = d.join("decoded.wav");
+        for ranges in [vec![(1.25, 1.75)], vec![(1.25, 1.75), (2.5, 2.75)]] {
+            keep_audio_ranges(&src, &cut, &ranges).unwrap();
+            extract_audio(&cut, &decoded, 48_000, 1).unwrap();
+            let expected: Vec<_> = ranges.iter().flat_map(|&(start, end)| {
+                &timeline[(start * 48_000.0) as usize..(end * 48_000.0) as usize]
+            }).copied().collect();
+            let actual = pcm(&decoded);
+            assert_eq!(actual.len(), expected.len());
+            assert!(actual == expected, "cut differs from listening timeline: {ranges:?}");
+        }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn kept_flac_matches_every_source_frame_across_cuts() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source.wav");
+        let dst = dir.path().join("cut.flac");
+        let decoded = dir.path().join("decoded.wav");
+        for (sample_rate, channels) in [(16_000, 1), (44_100, 2)] {
+            let spec = hound::WavSpec {
+                channels,
+                sample_rate,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let width = usize::from(channels);
+            let pcm: Vec<i16> = (0..96_000 * width)
+                .map(|i| (i * 7919 + i / 997) as i16)
+                .collect();
+            let mut writer = hound::WavWriter::create(&src, spec).unwrap();
+            for &sample in &pcm {
+                writer.write_sample(sample).unwrap();
+            }
+            writer.finalize().unwrap();
+            let original = std::fs::read(&src).unwrap();
+            let seconds = |frame: f64| frame / f64::from(sample_rate);
+            for (keep, ranges) in [
+                (vec![(seconds(5601.0), seconds(91_200.0))], vec![(5601, 91_200)]),
+                (
+                    vec![(seconds(5600.8), seconds(12_347.2)), (seconds(40_009.1), seconds(91_200.9))],
+                    vec![(5601, 12_347), (40_009, 91_201)],
+                ),
+            ] {
+                keep_audio_ranges(&src, &dst, &keep).unwrap();
+                assert_eq!(&std::fs::read(&dst).unwrap()[..4], b"fLaC");
+                run_ff(&[
+                    OsStr::new("-y"), OsStr::new("-i"), dst.as_os_str(),
+                    OsStr::new("-c:a"), OsStr::new("pcm_s16le"), decoded.as_os_str(),
+                ]).unwrap();
+                let mut reader = hound::WavReader::open(&decoded).unwrap();
+                assert_eq!(reader.spec(), spec);
+                let actual = reader.samples::<i16>().collect::<Result<Vec<_>, _>>().unwrap();
+                let expected: Vec<_> = ranges.iter()
+                    .flat_map(|&(start, end)| &pcm[start * width..end * width])
+                    .copied()
+                    .collect();
+                assert_eq!(actual.len(), expected.len());
+                for (i, (got, want)) in actual.iter().zip(expected).enumerate() {
+                    assert_eq!(*got, want, "{sample_rate} Hz, {ranges:?}, sample {i}");
+                }
+            }
+            assert_eq!(std::fs::read(&src).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn final_container_boundary_keeps_only_the_remaining_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("longer-video.mkv");
+        let dst = dir.path().join("cut.flac");
+        let decoded = dir.path().join("decoded.wav");
+        run_ff(&[
+            OsStr::new("-y"), OsStr::new("-f"), OsStr::new("lavfi"),
+            OsStr::new("-i"), OsStr::new("sine=f=440:d=9.5:r=16000"),
+            OsStr::new("-f"), OsStr::new("lavfi"),
+            OsStr::new("-i"), OsStr::new("color=c=black:s=64x64:r=25:d=10"),
+            OsStr::new("-c:v"), OsStr::new("rawvideo"),
+            OsStr::new("-c:a"), OsStr::new("pcm_s16le"), src.as_os_str(),
+        ]).unwrap();
+        let total = duration(&src).unwrap();
+        assert_eq!(total, 10.0);
+        for (keep, frames) in [
+            (vec![(2.0, total)], 120_000),
+            (vec![(0.0, 1.0), (2.0, total)], 136_000),
+        ] {
+            keep_audio_ranges(&src, &dst, &keep).unwrap();
+            to_16k_mono(&dst, &decoded).unwrap();
+            assert_eq!(hound::WavReader::open(&decoded).unwrap().duration(), frames);
+        }
+        let previous = std::fs::read(&dst).unwrap();
+        for keep in [
+            vec![(0.0, 1.0), (2.0, 9.75)],
+            vec![(0.0, 1.0), (9.75, total)],
+            vec![(0.0, 9.75), (2.0, total)],
+        ] {
+            assert!(keep_audio_ranges(&src, &dst, &keep).is_err());
+            assert_eq!(std::fs::read(&dst).unwrap(), previous);
+        }
+    }
+
+    #[test]
+    fn prepared_voice_boundary_keeps_the_native_tail_without_padding() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source.wav");
+        let prepared = dir.path().join("prepared.wav");
+        let dst = dir.path().join("cut.flac");
+        let decoded = dir.path().join("decoded.wav");
+        let mut samples = vec![0.0; 287_999];
+        samples[287_998] = 0.5;
+        crate::audio::wavio::write_mono_f32(&src, &samples, 48_000).unwrap();
+        to_16k_mono(&src, &prepared).unwrap();
+        let frames = hound::WavReader::open(&prepared).unwrap().duration();
+        assert_eq!(frames, 96_000);
+        let end = f64::from(frames) / 16_000.0;
+        keep_audio_ranges(&src, &dst, &[(0.5, end)]).unwrap();
+        extract_audio(&dst, &decoded, 48_000, 1).unwrap();
+        let (cut, rate) = crate::audio::wavio::read_mono_f32(&decoded).unwrap();
+        assert_eq!((rate, cut.len()), (48_000, 263_999));
+        assert!((cut.last().unwrap() - 0.5).abs() < 0.0001);
+        let previous = std::fs::read(&dst).unwrap();
+        for overrun in [end + 1.0 / 48_000.0, end + 1.0 / 16_000.0] {
+            assert!(keep_audio_ranges(&src, &dst, &[(0.5, overrun)]).is_err());
+            assert_eq!(std::fs::read(&dst).unwrap(), previous);
+        }
+    }
+
+    #[test]
+    fn invalid_audio_ranges_leave_previous_cut_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source.wav");
+        let dst = dir.path().join("cut.flac");
+        sine_wav(&src, 16_000, 1, 0.5, 1.0);
+        std::fs::write(&dst, b"previous").unwrap();
+        for invalid in [
+            (-0.000001, 0.2), (0.3, 0.2), (0.3, 0.3), (0.3, 0.300001),
+            (f64::NAN, 0.5), (0.3, f64::INFINITY), (0.3, f64::MAX),
+            (0.75, 1.25), (1.0, 1.25), (0.75, 1.0 + 1.0 / 16_000.0),
+        ] {
+            for keep in [vec![invalid], vec![(0.0, 0.1), invalid]] {
+                assert!(keep_audio_ranges(&src, &dst, &keep).is_err(), "{keep:?}");
+                assert_eq!(std::fs::read(&dst).unwrap(), b"previous");
+            }
+        }
     }
 
     #[test]
@@ -899,22 +1050,95 @@ impl Quality {
 /// Звук `src` из кусков `keep` (секунды) встык — FLAC. Граф фильтров идёт файлом: кусков бывают сотни, а командная
 /// строка Windows короче.
 pub fn keep_audio_ranges(src: &Path, dst: &Path, keep: &[(f64, f64)]) -> Result<(), String> {
-    if keep.is_empty() {
+    let Some(&(_, final_end)) = keep.last() else {
         return Err("nothing to keep".into());
+    };
+    let rate = f64::from(audio_rate(src)?);
+    let mut expected_frames = 0_i64;
+    let mut last_span = 0..0;
+    let mut ordered = true;
+    let mut filters = Vec::with_capacity(keep.len());
+    for &(start, end) in keep {
+        let first = (start * rate).round();
+        let limit = (end * rate).round();
+        if !(start >= 0.0 && first < limit && limit < i64::MAX as f64) {
+            return Err(format!("invalid audio range [{start}, {end}) at {rate} Hz"));
+        }
+        let (first, limit) = (first as i64, limit as i64);
+        ordered &= last_span.end <= first;
+        last_span = first..limit;
+        expected_frames = expected_frames.checked_add(limit - first)
+            .ok_or_else(|| "audio range length overflow".to_string())?;
+        filters.push(format!(
+            "{SYNC_AF},atrim=start_sample={first}:end_sample={limit},asetpts=PTS-STARTPTS"
+        ));
     }
-    if let [(start, end)] = keep {
-        let filter = format!("atrim=start={start:.3}:end={end:.3},asetpts=PTS-STARTPTS");
+    let verify_length = |tmp: &Path| -> Result<(), String> {
+        // FLAC stream duration_ts counts sample frames, not rounded container seconds.
+        let pair = media_pair()?;
+        let out = dub_core::proc::output(dub_core::proc::host_command(pair.dir.join(FFPROBE))
+            .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration_ts", "-of", "csv=p=0"])
+            .arg(tmp))
+            .map_err(|e| t!("media-ffprobe-start", error = e.to_string()))?;
+        if !out.status.success() {
+            return Err(t!("media-ffprobe-exit",
+                code = format!("{:?}", out.status.code()),
+                stderr = String::from_utf8_lossy(&out.stderr).into_owned()
+            ));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let frames = text.trim().parse::<i64>()
+            .map_err(|e| format!("FLAC duration_ts {:?}: {e}", text.trim()))?;
+        if frames == expected_frames {
+            return Ok(());
+        }
+        // For ordered cuts a nonempty last piece proves every earlier endpoint was reached.
+        let prefix = expected_frames - (last_span.end - last_span.start);
+        if ordered && frames > prefix && frames < expected_frames {
+            let native_end = last_span.start + (frames - prefix);
+            if final_end == duration(src)? {
+                return Ok(());
+            }
+            // A single voice selection may end on the last 16 kHz boundary, just past native EOF.
+            let prepared_end = (final_end * 16_000.0).round();
+            if keep.len() == 1 && rate > 16_000.0 && final_end == prepared_end / 16_000.0
+                && prepared_end - native_end as f64 * 16_000.0 / rate < 1.0
+            {
+                // Decode only the two samples straddling that boundary to stdout. Exactly one
+                // must exist: this distinguishes the actual resampler tail from an explicit overrun.
+                let boundary = prepared_end as i64;
+                let filter = format!(
+                    "{SYNC_AF},aformat=sample_rates=16000:channel_layouts=mono:sample_fmts=s16,atrim=start_sample={}:end_sample={}",
+                    boundary - 1, boundary + 1
+                );
+                let out = dub_core::proc::output(dub_core::proc::host_command(pair.dir.join(FFMPEG))
+                    .args(["-v", "error", "-i"]).arg(src)
+                    .args(["-map", "0:a:0", "-af", &filter, "-f", "s16le", "pipe:1"]))
+                    .map_err(|e| t!("common-ffmpeg-start", error = e.to_string()))?;
+                if !out.status.success() {
+                    return Err(t!("common-ffmpeg-exit", code = format!("{:?}", out.status.code()),
+                        tail = String::from_utf8_lossy(&out.stderr).into_owned()));
+                }
+                if out.stdout.len() == 2 {
+                    return Ok(());
+                }
+            }
+        }
+        Err(format!("expected {expected_frames} FLAC frames, got {frames}"))
+    };
+    if let [filter] = filters.as_slice() {
         return dub_core::atomic::write_with(dst, |tmp| {
             run_ff(&[
                 OsStr::new("-y"), OsStr::new("-i"), src.as_os_str(),
-                OsStr::new("-map"), OsStr::new("0:a:0"), OsStr::new("-af"), OsStr::new(&filter),
+                OsStr::new("-map"), OsStr::new("0:a:0"), OsStr::new("-af"), OsStr::new(filter),
                 OsStr::new("-c:a"), OsStr::new("flac"), OsStr::new("-f"), OsStr::new("flac"), tmp.as_os_str(),
-            ])
+            ])?;
+            verify_length(tmp)
         });
     }
     let mut graph = String::new();
-    for (i, (a, b)) in keep.iter().enumerate() {
-        graph.push_str(&format!("[0:a:0]atrim=start={a:.3}:end={b:.3},asetpts=PTS-STARTPTS[k{i}];"));
+    for (i, filter) in filters.iter().enumerate() {
+        graph.push_str(&format!("[0:a:0]{filter}[k{i}];"));
     }
     for i in 0..keep.len() {
         graph.push_str(&format!("[k{i}]"));
@@ -927,7 +1151,8 @@ pub fn keep_audio_ranges(src: &Path, dst: &Path, keep: &[(f64, f64)]) -> Result<
             OsStr::new("-y"), OsStr::new("-i"), src.as_os_str(),
             OsStr::new("-/filter_complex"), script.path().as_os_str(),
             OsStr::new("-map"), OsStr::new("[out]"), OsStr::new("-c:a"), OsStr::new("flac"), OsStr::new("-f"), OsStr::new("flac"), tmp.as_os_str(),
-        ]))
+        ]))?;
+        verify_length(tmp)
     })
 }
 
