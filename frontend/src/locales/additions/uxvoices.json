@@ -1,0 +1,100 @@
+{
+  "en": {
+    "uxvoices": {
+      "library": "Library",
+      "sample": "From a sample",
+      "design": "From a description",
+      "training": "Training",
+      "cloud": "Cloud",
+      "hint": "Choose a recording or upload a file, then check the spoken text.",
+      "steps": "Recordings → Settings → Progress → Results",
+      "discard": "Discard unsaved voice drafts?",
+      "loading": "Loading voices…",
+      "empty": "No cloud voices available."
+    }
+  },
+  "ru": {
+    "uxvoices": {
+      "library": "Библиотека",
+      "sample": "По образцу",
+      "design": "По описанию",
+      "training": "Обучение",
+      "cloud": "Облачные",
+      "hint": "Выберите запись или загрузите файл, затем проверьте текст записи.",
+      "steps": "Записи → Настройки → Ход обучения → Результат",
+      "discard": "Отменить несохранённые изменения голосов?",
+      "loading": "Загрузка голосов…",
+      "empty": "В облачном каталоге нет голосов."
+    }
+  },
+  "zh": {
+    "uxvoices": {
+      "library": "语音库",
+      "sample": "根据样本",
+      "design": "根据描述",
+      "training": "训练",
+      "cloud": "云端",
+      "hint": "选择录音或上传文件，然后核对录音文本。",
+      "steps": "录音 → 设置 → 进度 → 结果",
+      "discard": "放弃未保存的语音草稿？",
+      "loading": "正在加载语音…",
+      "empty": "暂无云端语音。"
+    }
+  },
+  "es": {
+    "uxvoices": {
+      "library": "Biblioteca",
+      "sample": "Por muestra",
+      "design": "Por descripción",
+      "training": "Entrenamiento",
+      "cloud": "En la nube",
+      "hint": "Elige una grabación o sube un archivo y revisa la transcripción.",
+      "steps": "Grabaciones → Ajustes → Progreso → Resultados",
+      "discard": "¿Descartar los borradores de voz sin guardar?",
+      "loading": "Cargando voces…",
+      "empty": "No hay voces en la nube."
+    }
+  },
+  "pt": {
+    "uxvoices": {
+      "library": "Biblioteca",
+      "sample": "Por amostra",
+      "design": "Por descrição",
+      "training": "Treinamento",
+      "cloud": "Na nuvem",
+      "hint": "Escolha uma gravação ou envie um arquivo e confira a transcrição.",
+      "steps": "Gravações → Configurações → Progresso → Resultados",
+      "discard": "Descartar os rascunhos de voz não salvos?",
+      "loading": "Carregando vozes…",
+      "empty": "Não há vozes na nuvem."
+    }
+  },
+  "fr": {
+    "uxvoices": {
+      "library": "Bibliothèque",
+      "sample": "Par échantillon",
+      "design": "Par description",
+      "training": "Entraînement",
+      "cloud": "En ligne",
+      "hint": "Choisissez un enregistrement ou importez un fichier, puis vérifiez la transcription.",
+      "steps": "Enregistrements → Réglages → Progression → Résultats",
+      "discard": "Abandonner les brouillons de voix non enregistrés ?",
+      "loading": "Chargement des voix…",
+      "empty": "Aucune voix en ligne."
+    }
+  },
+  "tr": {
+    "uxvoices": {
+      "library": "Kitaplık",
+      "sample": "Örnekten",
+      "design": "Açıklamadan",
+      "training": "Eğitim",
+      "cloud": "Bulut",
+      "hint": "Bir kayıt seçin veya dosya yükleyin, ardından konuşma metnini kontrol edin.",
+      "steps": "Kayıtlar → Ayarlar → İlerleme → Sonuçlar",
+      "discard": "Kaydedilmemiş ses taslakları silinsin mi?",
+      "loading": "Sesler yükleniyor…",
+      "empty": "Bulutta ses yok."
+    }
+  }
+}
