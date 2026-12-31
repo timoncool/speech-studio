@@ -169,6 +169,19 @@ mod tests {
         }
         assert!(replace_block("<!-- downloads:start --><!-- downloads:end -->", "").is_err());
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn every_windows_download_has_a_name() {
+        let downloads = speech_server::windows_downloads();
+        assert!(!downloads.is_empty());
+        for download in downloads {
+            let name = super::name_of(download.id)
+                .unwrap_or_else(|| panic!("missing name for {}", download.id));
+            assert!(!name.trim().is_empty(), "empty name for {}", download.id);
+        }
+        assert_eq!(super::name_of("unknown-component-id"), None);
+    }
 }
 
 #[cfg(windows)]
@@ -247,8 +260,10 @@ fn text_of(lang: &str) -> Text {
 fn name_of(id: &str) -> Option<&'static str> {
     Some(match id {
         "higgs" => "Higgs Audio v3 Q8_0",
-        "higgs-engine" => "audio.cpp server, CUDA 13 (Higgs, Audio8, Supertonic, Parakeet, Nemotron, CrisperWhisper, diarization)",
-        "audiocpp-cuda12" => "audio.cpp server, CUDA 12.9 (cards and drivers CUDA 13 left)",
+        "mat-tts-v3" => "Mat-TTS v3 RU INT8 (OpenRAIL)",
+        "mat-tts-v3-campplus" => "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0)",
+        "higgs-engine" => "audio.cpp server, CUDA 13",
+        "audiocpp-cuda12" => "audio.cpp server, CUDA 12.9",
         "audiocpp-vulkan" => "audio.cpp server, Vulkan",
         "audiocpp-cpu" => "audio.cpp server, CPU",
         "gemma" => "Gemma-4 12B QAT q4_0 + vision",
@@ -259,7 +274,7 @@ fn name_of(id: &str) -> Option<&'static str> {
         "higgs-q6_k" => "Higgs Audio v3 Q6_K",
         "higgs-q4_k_m" => "Higgs Audio v3 Q4_K_M",
         "parakeet-ultra" => "Parakeet Ultra 0.6B Q8_0 (Moondream)",
-        "crisperwhisper-turbo" => "CrisperWhisper 2.0 turbo (audio.cpp)",
+        "crisperwhisper-turbo" => "CrisperWhisper 2.0 turbo",
         "sortformer" => "Nemotron 3 Diarization",
         "roformer" => "Mel-Band Roformer voc_fv6 Q8_0",
         "roformer-q5" => "Mel-Band Roformer voc_fv6 Q5_0",
@@ -272,15 +287,16 @@ fn name_of(id: &str) -> Option<&'static str> {
         "llama-cuda12" => "llama.cpp server (CUDA 12.4)",
         "llama-vulkan" => "llama.cpp server (Vulkan)",
         "llama-cpu" => "llama.cpp server (CPU)",
-        "onnxruntime" => "ONNX Runtime",
-        "onnxruntime-gpu" => "ONNX Runtime GPU (CUDA)",
+        "onnxruntime" => "ONNX Runtime 1.31.1",
+        "onnxruntime-gpu" => "ONNX Runtime 1.31.1 GPU (CUDA)",
         "ffmpeg" => "FFmpeg (static build)",
         "ytdlp" => "yt-dlp + deno",
         "cuda-runtime" => "CUDA 13 runtime (cudart, cuBLAS, cuFFT)",
         "cuda12-runtime" => "CUDA 12.9 runtime (cudart, cuBLAS, cuFFT)",
-        "cudnn" => "cuDNN 9",
+        "cudnn" => "cuDNN 9 (CUDA 13)",
         "fish-audio" => "Fish Audio S2 Pro (GGUF Q8_0)",
         "voxcpm2" => "VoxCPM2 (Q8_0, 48 kHz)",
+        "voxcpm2-training-q8" => "ml-rust VoxCPM2 Q8_0",
         "drama3" => "Fish Audio Drama 3 Q4 + drama_engine (6 GB+ GPU, 32 GB RAM under 24 GB)",
         "audio8" => "Audio8 TTS Realistic-Air Q8_0",
         "supertonic3" => "Supertonic 3 int8",
@@ -295,13 +311,20 @@ fn name_of(id: &str) -> Option<&'static str> {
         "qwen3-tts-design-q8_0" => "Qwen3-TTS VoiceDesign Q8_0",
         "ruaccent" => "RUAccent (stress, «ё», homographs)",
         "ruaccent-omograph-big" => "RUAccent big_poetry homographs int8",
+        "ruaccent2-dictionary" => "RUAccent 2 · dictionary",
+        "ruaccent2-large" => "RUAccent 2 · large homograph model",
+        "ruaccent2-medium" => "RUAccent 2 · medium homograph model",
+        "ruaccent2-small" => "RUAccent 2 · small homograph model",
+        "ruaccent2-stress-big" => "RUAccent 2 · big stress model",
+        "ruaccent2-stress-small" => "RUAccent 2 · small stress model",
+        "ruaccent2-patch" => "RUAccent 2 · stress patch",
         "asr-gguf-nemotron" => "Nemotron 3.5 ASR 0.6B Q8_0 (NVIDIA)",
         "asr-gguf-gigaam-v4" => "GigaAM v4 Q6_K (Russian, Sber)",
         "asr-gguf-gigaam-multilingual" => "GigaAM Multilingual v2 Q4_K_M (21 languages, Sber)",
         "wespeaker" => "WeSpeaker ResNet34-LM (voice similarity)",
         "silero-vad" => "Silero VAD v6.2",
-        "langid" => "VoxLingua107 language identification Q8_0",
-        "dpdfnet" => "DPDFNet 48 kHz (noise suppression)",
+        "langid" => "VoxLingua107 ECAPA language identification Q8_0",
+        "dpdfnet" => "DPDFNet2 48 kHz HR (noise suppression)",
         "voice-gate" => "Voice gate (ReDimNet2-B3)",
         "wake-word" => "Wake word (PhoneticXeus int8)",
         "smart-turn" => "Smart Turn v3.2 (end of phrase in Live)",
