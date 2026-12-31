@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{io::Write, path::Path, sync::Arc};
 
+// Temporary roots still share the process-wide inventory and audio.cpp backend gates.
+#[cfg(test)]
+pub(crate) static AUDIO_FIXTURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub(crate) enum Input {
@@ -622,7 +626,8 @@ fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_
     let _mutation = downloads.begin_mutation(None).map_err(|_| "busy")?;
     let _gate = acpp::try_one_at_a_time(row["planned_backend"].as_str().ok_or("backend_unavailable")?).ok_or("busy")?;
     let _lock = models::selection_writes();
-    if &models::try_load_selection(models_root).map_err(|_| "selection_invalid")? != settings {
+    let current = models::try_load_selection(models_root).map_err(|_| "selection_invalid")?;
+    if !models::same_selection_except_dictation_language(&current, settings) {
         return Err("selection_changed");
     }
     commit_profile(models_root, row, &plan, &binding, downloads, &selection)?;
@@ -781,6 +786,7 @@ mod tests {
 
     #[tokio::test]
     async fn staged_queue_receipt_is_verified_before_atomic_profile_selection() {
+        let _fixture = AUDIO_FIXTURE_LOCK.lock().await;
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let models = root.join("models");
@@ -851,7 +857,26 @@ mod tests {
         let path = parameters_path(&models, &scoped.route_id, plan.generation());
         assert!(!path.exists());
         scoped.plan = None;
-        let saved = choose(&live, &scoped).unwrap();
+        let active = models.join("active.json");
+        fs::write(&active, json!({"tinyasr_dictation_lang":"auto"}).to_string()).unwrap();
+        let preview = models::try_load_selection(&models).unwrap();
+        let confirm = || activate(&sessions, &downloads, &models, std::slice::from_ref(&live),
+            &scoped, &preview, &snapshot, None);
+        fs::write(&active, b"{").unwrap();
+        assert_eq!(confirm().unwrap_err(), "selection_invalid");
+        let language = json!({"tinyasr_dictation_lang":"ru"});
+        for (key, value) in [("tinyasr_pack", "tinyasr-en-ru-uk"), ("asr_backend", "cpu")] {
+            let mut changed = language.clone();
+            changed[key] = json!(value);
+            fs::write(&active, changed.to_string()).unwrap();
+            assert_eq!(confirm().unwrap_err(), "selection_changed", "{key}");
+            assert!(!plan.profile_selected(&scoped.route_id).unwrap());
+            assert!(!path.exists());
+        }
+        fs::write(&active, language.to_string()).unwrap();
+        let saved = confirm().unwrap();
+        assert_eq!(models::try_load_selection(&models).unwrap(), language);
+        fs::remove_file(&active).unwrap();
         assert_eq!(saved["session"], body["session"]);
         assert_eq!(saved["request"], body["request"]);
         let reopen = || {

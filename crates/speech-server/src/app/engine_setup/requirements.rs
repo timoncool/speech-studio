@@ -266,7 +266,8 @@ fn synthesis_device(root: &Path) -> Result<(Build, Option<String>), &'static str
             Some(card.id.clone())
         }
     };
-    if models::try_load_selection(root).map_err(|_| "selection_invalid")? != selection {
+    let current = models::try_load_selection(root).map_err(|_| "selection_invalid")?;
+    if !models::same_selection_except_dictation_language(&current, &selection) {
         return Err("selection_changed");
     }
     Ok((build, target))

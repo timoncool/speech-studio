@@ -268,7 +268,8 @@ fn prepare_modes(data: &Path, models: &Path, all: Vec<Component>, keys: &[String
     let addresses: Vec<_> = modes.iter().flat_map(|p| &p.parts)
         .filter_map(|part| part.dest_rel.map(|path| (part.component_id, path))).collect();
     if addresses.is_empty() && !modes.is_empty() && modes.iter().all(local_base) {
-        if models::try_load_selection(models)? != before { return Err(changed()); }
+        let current = models::try_load_selection(models)?;
+        if !models::same_selection_except_dictation_language(&current, &before) { return Err(changed()); }
         return Ok(ModePlan::Local(modes));
     }
     let transfer = TransferPlan::addressed(data, models, all, &addresses)?;

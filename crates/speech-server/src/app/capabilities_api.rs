@@ -208,7 +208,8 @@ pub(super) async fn apple_models(st: &AppState) -> Result<(Vec<String>, Option<S
                 }
             }
         }
-        if selection != models::try_load_selection(&library).map_err(|e| e.to_string())? {
+        let current = models::try_load_selection(&library).map_err(|e| e.to_string())?;
+        if !models::same_selection_except_dictation_language(&current, &selection) {
             return Err("selection_changed".into());
         }
         Ok((ready, llm))
@@ -330,6 +331,21 @@ mod tests {
 
     #[tokio::test]
     async fn capabilities_keeps_cloud_selection_and_adds_local_inventory() {
+        // A rescan in any other test replaces the process-wide inventory Arc
+        // and correctly invalidates an in-flight capabilities snapshot.
+        const ISOLATED: &str = "SPEECH_TEST_ISOLATED_CAPABILITIES";
+        if std::env::var_os(ISOLATED).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let name = format!("{module}::capabilities_keeps_cloud_selection_and_adds_local_inventory");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name])
+                .env(ISOLATED, "1")
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"),
+                "{name}: {}\n{stdout}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let mut state = AppState::new(root.path());
         state.models_root = root.path().join("isolated");
@@ -339,7 +355,12 @@ mod tests {
             "asr":"ultra-int8", "tts_backend":"cpu", "asr_backend":"cpu"
         }).to_string()).unwrap();
         use tower::ServiceExt;
-        tokio::task::spawn_blocking(hw::local_inventory).await.unwrap();
+        let repo = state.repo_root.clone();
+        // Keep one-time catalogue and hardware discovery outside the snapshot deadline.
+        tokio::task::spawn_blocking(move || {
+            crate::model_storage::sessions(&repo).catalogue();
+            hw::local_inventory();
+        }).await.unwrap();
         let request = axum::http::Request::get("/engine/capabilities")
             .header("host", "127.0.0.1:8797").body(axum::body::Body::empty()).unwrap();
         let response = crate::build_router(state).oneshot(request).await.unwrap();
@@ -368,7 +389,8 @@ mod tests {
             let refused = row["requestedTargetId"].is_string() && row["plannedTargetId"].is_null()
                 && row["targets"].as_array().unwrap().iter().any(|target|
                     target["targetId"] == row["requestedTargetId"] && target["kind"] != "auto");
-            if row["engine"] == "audio.cpp" && (row["targetReason"].is_string() || refused) {
+            if (row["engine"] == "audio.cpp" && row["targetReason"].is_string())
+                || (matches!(row["engine"].as_str(), Some("audio.cpp" | "tinyasr")) && refused) {
                 assert_eq!(row.get("pendingTargetId"), row.get("requestedTargetId"));
                 assert!(row["reason"].is_string());
                 if !refused { assert_eq!(row["reason"], row["targetReason"]); }

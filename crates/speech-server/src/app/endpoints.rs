@@ -414,6 +414,10 @@ async fn device_selection(st: AppState, selection: profiles::ProfileSelection, r
     use std::time::{Duration, Instant};
     let route = selection.route_id.clone();
     let target = selection.target_id.clone().ok_or("target_missing")?;
+    #[cfg(test)]
+    let _fixture = if super::capabilities_api::TEST_ROUTES.try_with(|_| ()).is_ok() {
+        Some(profiles::packages::AUDIO_FIXTURE_LOCK.lock().await)
+    } else { None };
     let inventory = tokio::task::spawn_blocking(hw::refresh_local_inventory).await.map_err(|_| "device_unknown")?;
     let settings = models::try_load_selection(&st.models_root).map_err(|_| "selection_invalid")?;
     let sessions = crate::model_storage::sessions(&st.repo_root);
@@ -505,7 +509,8 @@ async fn device_selection(st: AppState, selection: profiles::ProfileSelection, r
         let _gate = crate::engines::acpp::try_one_at_a_time(row["planned_backend"].as_str().ok_or("backend_unavailable")?)
             .ok_or("busy")?;
         let _lock = models::selection_writes();
-        if models::try_load_selection(&st.models_root).map_err(|_| "selection_invalid")? != settings
+        let current = models::try_load_selection(&st.models_root).map_err(|_| "selection_invalid")?;
+        if !models::same_selection_except_dictation_language(&current, &settings)
             || sessions.catalogue().digest() != digest || !std::sync::Arc::ptr_eq(&inventory, &hw::local_inventory())
         { return Err("selection_changed"); }
         let request = devices::Request { route_id: route.clone(), unit: plan.slot().into(), requested_target_id: target, automatic };
