@@ -118,8 +118,21 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { projects, loadError, load, removed: projectRemoved } = useRecentProjects(readSpeechProjects);
-  const [find, setFind] = useState("");
+  const [projectFind, setProjectFind] = useState("");
+  const [renderFind, setRenderFind] = useState("");
   const [tab, setTab] = useState<"projects" | "renders">("projects");
+  const projectsTab = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const find = tab === "renders" ? renderFind : projectFind;
+  const setFind = tab === "renders" ? setRenderFind : setProjectFind;
+  const searchLabel = tab === "renders" ? t("renders.find") : t("speech.findProject");
+  const showEmptySearch = tab === "renders" || (projects !== null && projects.length > 5);
+  const query = projectFind.trim().toLowerCase();
+  const shownProjects = query ? projects?.filter(p => p.name?.toLowerCase().includes(query)) : projects;
+  const clearSearch = () => {
+    setFind("");
+    (showEmptySearch ? searchInput : projectsTab).current?.focus();
+  };
   const [removed, setRemoved] = useState<ProjectCard | null>(null);
   const remove = async (card: ProjectCard) => {
     if (batchSavingRef.current) return;
@@ -508,15 +521,19 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           <div role="tablist" aria-labelledby="recent-title" className="flex items-center gap-1">
             <h2 id="recent-title" className="sr-only">{t("speech.recent")}</h2>
             {(["projects", "renders"] as const).map((id) => (
-              <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+              <button key={id} ref={id === "projects" ? projectsTab : undefined} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
                 className={`px-2.5 py-1 rounded-md text-[13px] font-semibold ${tab === id ? "bg-[var(--color-surface-2)] text-[var(--color-text)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>{id === "projects" ? t("speech.recent") : t("renders.title")}</button>
             ))}
           </div>
-          {(tab === "renders" || (projects?.length ?? 0) > 5) && (
-            <input value={find} onChange={(e) => setFind(e.target.value)} placeholder={tab === "renders" ? t("renders.find") : t("speech.findProject")} aria-label={tab === "renders" ? t("renders.find") : t("speech.findProject")}
-              className="w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-3 py-1.5 text-[12px] focus:border-[var(--color-accent)] focus:outline-none" />
+          {(showEmptySearch || find.length > 0) && (
+            <div className="flex items-center gap-2">
+              <input ref={searchInput} value={find} onChange={(e) => e.target.value ? setFind(e.target.value) : clearSearch()}
+                placeholder={searchLabel} aria-label={searchLabel}
+                className="min-w-0 flex-1 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-3 py-1.5 text-[12px] focus:border-[var(--color-accent)] focus:outline-none" />
+              {find && <button type="button" onClick={clearSearch} className="text-[12px] text-[var(--color-accent)] underline">{t("status.clear")}</button>}
+            </div>
           )}
-          {tab === "renders" && <RenderLibrary find={find} onOpen={onOpen} />}
+          {tab === "renders" && <RenderLibrary find={renderFind} onOpen={onOpen} />}
           {tab === "projects" && <>
           {loadError !== null && (
             <div role="alert" className="text-[12px] text-[var(--color-warn)] break-words">
@@ -525,9 +542,11 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
             </div>
           )}
           {projects === null && loadError === null && <Loader2 size={16} className="animate-spin text-[var(--color-muted)]" />}
-          {projects?.length === 0 && <p className="text-[13px] text-[var(--color-muted)]">{t("speech.noProjects")}</p>}
+          {loadError === null && shownProjects?.length === 0 && (
+            <p role="status" className="text-[13px] text-[var(--color-muted)]">{projects?.length ? t("renders.noneFound") : t("speech.noProjects")}</p>
+          )}
           <ul className="space-y-1.5">
-            {projects?.filter((p) => !find.trim() || (p.name || "").toLowerCase().includes(find.trim().toLowerCase())).map((p) => (
+            {shownProjects?.map((p) => (
               <li key={p.pid} className="group flex items-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-accent)] transition-colors">
                 <button disabled={batchSaving} onClick={() => onOpen(p.pid)} title={p.name || t("speech.untitled")} className="flex-1 min-w-0 text-left px-3 py-2">
                   <div className="text-[13px] font-medium truncate">{p.name || t("speech.untitled")}</div>
