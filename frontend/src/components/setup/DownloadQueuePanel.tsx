@@ -1,9 +1,10 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, type SetupStatus } from "../../lib/api";
 import { queueItems, queueSupported, type QueueAction, type QueueJob } from "../../lib/setupQueue";
 import { fmtBytes } from "../../lib/format";
 import DownloadProgress from "../DownloadProgress";
+import { tabInDialog } from "../../lib/dialogFocus";
 
 export default function DownloadQueuePanel({ status, refresh, onResume, onResumeRequirement }: {
   status: SetupStatus;
@@ -18,7 +19,19 @@ export default function DownloadQueuePanel({ status, refresh, onResume, onResume
   const [error, setError] = useState("");
   const jobs = queueItems(status).filter(job => job.status !== "completed" && job.status !== "cancelled");
   const legacy = !queueSupported(status) && status.active?.status !== "completed" && status.active;
-  if (!jobs.length && !legacy && !error && !pending) return null;
+  const [focused, setFocused] = useState(false);
+  const empty = !jobs.length && !legacy && !error && !pending;
+  useLayoutEffect(() => {
+    const section = panel.current;
+    if (!empty || !focused || !section) return;
+    // Keep the queue in the tab order until its last action has handed focus on.
+    if (document.activeElement === section) {
+      const root = section.closest<HTMLElement>('[role="dialog"],[role="alertdialog"],main') ?? document.body;
+      tabInDialog(root, false);
+    }
+    setFocused(false);
+  }, [empty, focused]);
+  if (empty && !focused) return null;
 
   async function actOn(send: () => Promise<unknown>) {
     if (locked.current) return;
@@ -79,7 +92,8 @@ export default function DownloadQueuePanel({ status, refresh, onResume, onResume
     </li>;
   }
 
-  return <section ref={panel} tabIndex={-1} aria-label={t("queue84.title")}
+  return <section ref={panel} tabIndex={0} aria-label={t("queue84.title")}
+    onFocus={event => setFocused(event.target === event.currentTarget)} onBlur={() => setFocused(false)}
     className="mb-3 min-w-0 max-w-full space-y-2 text-[12px] [overflow-wrap:anywhere]">
     {error && <p role="alert" className="text-[var(--color-warn)]">{t("queue84.failed")} {error}</p>}
     {legacy && <DownloadProgress job={legacy} onPause={() => actOn(() => api.setupCancel())}

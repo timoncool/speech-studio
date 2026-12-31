@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, useRef } from "react";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { mount } from "./support/mounted";
 import ModelsSection from "../src/components/setup/ModelsSection";
@@ -9,6 +9,7 @@ import { MAT3 } from "../src/lib/speech";
 import i18n from "../src/lib/i18n";
 import { fmtBytes } from "../src/lib/format";
 import { setUiScale } from "../src/lib/uiScale";
+import { useEscapeLayer } from "../src/lib/escape";
 import { useStore } from "../src/store";
 
 const previousLanguage = vi.hoisted(() => {
@@ -336,7 +337,7 @@ it("adds B then C on first run without declaring readiness", async () => {
   expect(stage).not.toHaveBeenCalled();
 });
 
-it("keeps long queue errors readable and focus on the panel through retry and attempt replacement", async () => {
+it("tabs to retry and replacement actions, then past the queue after final cancellation", async () => {
   const name = "audio8".repeat(100);
   const detail = "https://example.invalid/" + "segment".repeat(100);
   status.components[0].name = name;
@@ -346,30 +347,62 @@ it("keeps long queue errors readable and focus on the panel through retry and at
   const retryError = "retry:" + detail;
   vi.mocked(api.setupQueueAction).mockRejectedValueOnce(new Error(retryError));
   const resume = vi.fn();
-  const { container, rerender } = await mount(<DownloadQueuePanel status={status} refresh={refresh} onResume={resume} />);
+  function SettingsDialog() {
+    const dialog = useRef<HTMLDivElement>(null);
+    useEscapeLayer(vi.fn(), true, true, dialog);
+    return <div role="dialog" ref={dialog}>
+      <button type="button">Before</button>
+      <DownloadQueuePanel status={status} refresh={refresh} onResume={resume} />
+      <button type="button">After</button>
+    </div>;
+  }
+  const tab = async () => {
+    const event = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    await act(async () => { document.activeElement!.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+  };
+  const { container, rerender } = await mount(<SettingsDialog />);
   const panel = container.querySelector("section")!;
   expect(panel.textContent).toContain(detail);
   const retry = action(panel, i18n.t("url.retry"), name);
-  retry.focus();
+  container.querySelector("button")!.focus();
+  await tab();
+  expect(document.activeElement).toBe(panel);
+  await tab();
+  expect(document.activeElement).toBe(retry);
   await act(async () => retry.click());
   expect(panel.querySelector('[role="alert"]')?.textContent).toContain(retryError);
   expect(document.activeElement).toBe(panel);
   expect(retry.disabled).toBe(false);
-  retry.focus();
+  await tab();
+  expect(document.activeElement).toBe(retry);
   await act(async () => retry.click());
   const running = { ...a, attempt: 2, downloaded: 45 };
   status = { ...status, active: running, queue: { revision: 2, items: [running] } };
-  await rerender(<DownloadQueuePanel status={status} refresh={refresh} onResume={resume} />);
+  await rerender(<SettingsDialog />);
   expect(retry.isConnected).toBe(false);
   expect(document.activeElement).toBe(panel);
   expect(panel.querySelector('[role="alert"]')).toBeNull();
   expect(panel.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("45");
   const pause = action(panel, i18n.t("downloads.pause"), name);
-  pause.focus();
+  await tab();
   expect(document.activeElement).toBe(pause);
   await act(async () => pause.click());
-  expect(vi.mocked(api.setupQueueAction).mock.calls).toEqual([[failed, "retry"], [failed, "retry"], [running, "pause"]]);
-  expect(refresh).toHaveBeenCalledTimes(3);
+  expect(document.activeElement).toBe(panel);
+  await tab();
+  expect(document.activeElement).toBe(pause);
+  await tab();
+  const stop = action(panel, i18n.t("queue84.stop"), name);
+  expect(document.activeElement).toBe(stop);
+  await act(async () => stop.click());
+  status = { ...status, active: null, queue: { revision: 3, items: [] } };
+  await rerender(<SettingsDialog />);
+  expect(panel.isConnected).toBe(false);
+  expect(document.activeElement).toBe(container.querySelector('[role="dialog"] > button:last-child'));
+  expect(vi.mocked(api.setupQueueAction).mock.calls).toEqual([
+    [failed, "retry"], [failed, "retry"], [running, "pause"], [running, "cancel"],
+  ]);
+  expect(refresh).toHaveBeenCalledTimes(4);
   expect(resume).not.toHaveBeenCalled();
 });
 
