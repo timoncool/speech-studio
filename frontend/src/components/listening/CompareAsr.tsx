@@ -209,25 +209,28 @@ function RecordingComparison({ pid, editor, selection, hidden, editedLines, onCl
       </section>}
       {review && <>
         <p>{t("idea07.hint")}</p>
+        <p className="text-[var(--color-muted)]">{t("uxreference.intervals")}</p>
         {review.base.lines.filter(line => line.hidden && intersects(line)).map(line =>
           <p key={line.id} className="break-words">{t("listen.hiddenByYou")} {line.text}</p>)}
         <div className="grid grid-cols-2 gap-2 my-2 font-semibold">
           <span>{t("idea07.original")}</span><span>{t("idea07.repeat")} {review.request.engine} · {review.request.lang}</span>
         </div>
         {review.rows.map(({ original, repeat, changed, blocked, speakerChange }, index) => {
-          const first = original[0] || repeat[0];
+          const interval = (terms: Difference["original"]) => terms.length > 0 &&
+            <span className="block tabnum text-[var(--color-muted)]">{number.format(terms[0].start)} – {number.format(terms[terms.length - 1].end)}</span>;
           const manual = original.some(term => editedLines.has(review.base.lines[term.line].id)
             || review.base.fixes.some(fix => fix.say === term.text));
           return <label key={index} className="block border-t border-[var(--color-border)] py-2 break-words">
             <span className="text-[var(--color-muted)]">
-              {number.format(first.start)} {original[0]?.speaker} {speakerChange && t("idea07.speaker")} {manual && t("idea07.manual")}
+              {original[0]?.speaker} {speakerChange && t("idea07.speaker")} {manual && t("idea07.manual")}
               {original.some(term => term.cut) && t("listen.cut")} {original.some(term => term.hidden) && t("listen.hiddenByYou")}
               {[...original, ...repeat].some(term => term.approx) && t("listen.approx")}
               {blocked && t("idea07.protected")}
             </span>
             <span className="grid grid-cols-2 gap-2">
-              <span>{phrase(original)}</span>
+              <span>{interval(original)}{phrase(original)}</span>
               <span className={changed ? "font-semibold" : ""}>
+                {interval(repeat)}
                 {changed && !blocked && <input type="checkbox" className="mr-2" disabled={busy || stale} checked={choices.has(index)}
                   onChange={event => {
                     const next = new Set(choices);
