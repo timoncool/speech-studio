@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Trans, useTranslation } from "react-i18next";
+import { useTranslation } from "react-i18next";
 import { motion } from "motion/react";
 import { Check, Download, ExternalLink, FolderDown, Loader2, X } from "lucide-react";
 import { api, SetupError, type DownloadJob, type SetupComponent, type SetupStatus } from "../../lib/api";
@@ -13,6 +13,7 @@ import GpuNotice from "../GpuNotice";
 import DownloadQueuePanel from "./DownloadQueuePanel";
 import { queueItems, queueSupported } from "../../lib/setupQueue";
 import ModelsFolder from "../ModelsFolder";
+import Hint from "../Hint";
 import OpenRouterKey from "../OpenRouterKey";
 import HubTelemetryPreview from "../HubTelemetryPreview";
 import PresetsSection from "./PresetsSection";
@@ -91,12 +92,16 @@ export default function FirstRun() {
   const audio = inventory && audioSetup(inventory, t, statusErr);
   const status = audio ? audio.status : null;
   const owed = status && !status.ready ? owedNames(status) : "";
-  const sel = picked ?? (status ? preselect(status) : new Set<string>());
+  const hasChanges = !!status?.updates?.length;
+  const [wasUpdating, setWasUpdating] = useState(false);
+  if (hasChanges && !wasUpdating) setWasUpdating(true);
+  const updating = hasChanges || (wasUpdating && (status?.ready || busy));
+  const sel = updating ? new Set(status?.updates.map(u => u.id)) : picked ?? (status ? preselect(status) : new Set<string>());
   const setSel = (f: (prev: Set<string>) => Set<string>) => setPicked(f(sel));
   const active = status?.active ?? null;
   const starting = useRef(false);
   const [pending, setPending] = useState(false);
-  const blocked = pending || (busy && !queueSupported(status));
+  const blocked = !!statusErr || pending || (busy && !queueSupported(status));
   const live = queueItems(status).filter(job => job.status === "queued" || job.status === "downloading");
   const waiting = (id: string) => live.some(job => !job.requirement && job.ids.includes(id));
   const addLabel = live.length ? t("queue84.add") : t("setup.downloadOne");
@@ -105,6 +110,20 @@ export default function FirstRun() {
     const p = active.parts.find((x) => x.id === id);
     return p && p.total > 0 ? (p.done / p.total) * 100 : active.ids.includes(id) ? 0 : null;
   };
+
+  async function syncStatus() {
+    try {
+      await refresh();
+    } catch (error) {
+      // useSetupStatus surfaces current failures as statusErr, not download errors.
+      console.warn(error);
+    }
+  }
+
+  function resetSelection() {
+    setPicked(null);
+    void syncStatus();
+  }
 
   async function download(ids: string[]) {
     if (ids.some(retiredEngine)) return setErr(t("audioMigration.retired"));
@@ -118,11 +137,7 @@ export default function FirstRun() {
       const msg = e instanceof SetupError ? `${errText(e.code)} · ${e.detail}` : String(e);
       setErr(msg); useStore.getState().pushActivity(msg, "error");
     } finally {
-      try {
-        await refresh();
-      } catch (e) {
-        setErr(previous => [previous, String(e)].filter(Boolean).join(" · "));
-      }
+      await syncStatus();
       starting.current = false;
       setPending(false);
     }
@@ -136,9 +151,12 @@ export default function FirstRun() {
   }
   const selectedComps = status ? status.components.filter((c) => fetchIds.has(c.id) && c.delivery === "download" && !c.installed && !waiting(c.id)) : [];
   const serviceComps = selectedComps.filter((c) => isService(c.id));
-  const selectedBytes = selectedComps.reduce((a, c) => a + Math.max(0, c.size - c.bytesOnDisk), 0);
-  const selectedSpace = selectedComps.reduce((a, c) => a + c.spaceNeeded, 0);
-  const noSpace = status?.freeBytes != null && selectedSpace > status.freeBytes;
+  const totalSize = (items: SetupComponent[]) => items.some(c => !(c.size > 0))
+    ? t("uxstart.unknown")
+    : fmtBytes(items.reduce((a, c) => a + Math.max(0, c.size - c.bytesOnDisk), 0));
+  const selectedSpace = selectedComps.reduce((a, c) => a + (c.spaceNeeded > 0 ? c.spaceNeeded : 0), 0);
+  const deficit = status?.freeBytes != null ? Math.max(0, selectedSpace - status.freeBytes) : 0;
+  const tasks = [...new Set(selectedComps.filter(c => !isService(c.id)).map(c => c.purpose))].join(", ");
 
   const reqLabel = (r: string) => t(r === "required" ? "setup.required" : r === "recommended" ? "setup.recommended" : "setup.optional");
   const deliveryNote = (c: SetupComponent) =>
@@ -154,7 +172,6 @@ export default function FirstRun() {
     return n;
   });
   const comps = (status?.components ?? []).filter((c) => !isService(c.id) && !(c.delivery === "external" && c.installed));
-  const updating = !!status?.updates?.length;
   const gseen = new Set<string>();
   type SetupRow = { kind: "one"; c: SetupComponent } | { kind: "group"; group: string; members: SetupComponent[] };
   const rows: SetupRow[] = comps.flatMap((c): SetupRow[] => {   // одиночные компоненты + по одной группе квантов (на первом её члене)
@@ -169,12 +186,12 @@ export default function FirstRun() {
     <div className="flex min-w-0 min-h-0 flex-1 flex-col overflow-y-auto px-3 sm:px-6 py-10">
       <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease: EASE }}
         className="m-auto w-full max-w-2xl shrink-0 [overflow-wrap:anywhere]">
-        <div className="mono text-[11px] tracking-[0.2em] text-[var(--color-muted)] flex items-center gap-2">
-          <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-accent)] shadow-[0_0_8px_var(--color-accent)]" />{t(updating ? "setup.updateTitle" : "setup.title")}
-        </div>
-        <h1 className="mt-4 text-2xl lg:text-[28px] leading-tight font-extrabold tracking-tight">{t(updating ? "setup.updateTitle" : "setup.title")}</h1>
-        <p className="mt-3 text-[14px] leading-relaxed text-[var(--color-muted)]">{t(updating ? "setup.updateSubtitle" : "setup.subtitle")}</p>
-        {updating && (
+        <h1 className="text-2xl lg:text-[28px] leading-tight font-extrabold tracking-tight">{t(updating ? "setup.updateTitle" : "setup.title")}</h1>
+        {status && !updating && !status.ready && <div className="mt-3 text-sm">
+          <p>{t(picked ? "uxstart.selected" : "uxstart.recommend")} {status.gpu?.name}</p>
+          {tasks && <p className="text-xs text-muted">{tasks}</p>}
+        </div>}
+        {hasChanges && (
           <ul aria-label={t("setup.updateList")} className="mt-3 space-y-1.5 rounded-lg border border-[var(--color-border)] px-3 py-2.5 text-[13px]">
             {status?.updates.map((u) => (
               <li key={u.id}><span className="font-semibold">{u.name}</span><span className="text-[var(--color-muted)]"> — {u.reason}</span></li>
@@ -189,28 +206,65 @@ export default function FirstRun() {
         )}
 
         {statusErr && (
-          <div role="alert" className="mt-4 rounded-lg border border-[var(--color-warn)]/40 px-3 py-2 mono text-[11px] text-[var(--color-warn)] break-words">{statusErr}</div>
+          <div role="alert" className="mt-4 rounded-lg border border-warn/40 px-3 py-2 text-sm text-warn">
+            {t("uxstart.stale")} <button type="button" className="underline" onClick={syncStatus}>{t("uxdownloads.refresh")}</button>
+            <div className="mono text-xs">{statusErr}</div>
+          </div>
         )}
 
-        {audio?.notice && <p role="status" className="mt-3 text-xs text-muted">{audio.notice}</p>}
+        {!updating && audio?.notice && <p role="status" className="mt-3 text-xs text-muted">{audio.notice}</p>}
         {status && (
           <div className="mt-4 space-y-2">
-            <GpuNotice gpu={status.gpu} driverUrl={status.components.find((c) => c.delivery === "external")?.externalUrl} />
-            <DownloadQueuePanel status={status} refresh={refresh} onResume={download} />
+            {!updating && status.gpu?.reason && <GpuNotice gpu={status.gpu} driverUrl={status.components.find((c) => c.delivery === "external")?.externalUrl} />}
+            <fieldset disabled={!!statusErr} className="min-w-0">
+              <DownloadQueuePanel status={status} refresh={refresh} onResume={download} />
+            </fieldset>
             <ModelsFolder status={status} need={selectedSpace} />
           </div>
         )}
 
-        <div className="mt-4 rounded-lg border border-[var(--color-accent)]/30 bg-[color-mix(in_oklab,var(--color-accent)_8%,transparent)] px-3.5 py-2.5 text-[12.5px] leading-snug text-[var(--color-text)]">
-          <span className="font-semibold text-[var(--color-accent)]">{t("setup.pickNoteTitle")}</span> {t("setup.pickNote")}
+        {selectedComps.length > 0 && <div role="status" className="mt-3 text-sm">
+          {t("setup.totalToDownload")}: {totalSize(selectedComps)}
+          {selectedComps.some(c => c.fitsVram === false) && <p className="text-warn">{t("setup.noVram")}</p>}
+          {deficit > 0 && <p className="text-warn">
+            {t("uxcomponents.space", { size: fmtBytes(deficit) })}{" "}
+            <button className="underline" onClick={syncStatus}>{t("up08.retry")}</button>
+          </p>}
+        </div>}
+        {status?.ready && !statusErr && !busy && !live.length && <p role="status" className="mt-3">{t("setup.ready")}</p>}
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          {status && (!status.ready || selectedComps.length > 0) && (
+            <button onClick={() => download(selectedComps.map((c) => c.id))} disabled={blocked || selectedComps.length === 0 || deficit > 0 || selectedComps.some(c => c.fitsVram === false)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold disabled:opacity-40 hover:brightness-105">
+              {pending ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+              {live.length ? addLabel : t("setup.download")}
+            </button>
+          )}
+          {!busy && !pending && !statusErr && (!updating || deficit > 0) && (
+            <button onClick={async () => {
+                try {
+                  const r = await api.setupBrowse();
+                  if (r.picked) { adopt(r.status); setPicked(null); }
+                  if (r.errors.length > 0) setErr(`${t("downloads.importErrors")} · ${r.errors.join("; ")}`);
+                } catch (e) { setErr(e instanceof SetupError ? `${errText(e.code)} · ${e.detail}` : String(e)); }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg border border-dashed border-[var(--color-border)] text-sm text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] transition-colors">
+              <FolderDown size={14} />{t("settings.browseFolder")}</button>
+          )}
+          {status?.ready && !blocked && !busy && !live.length && (
+            <button onClick={() => setStage("ready")}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold hover:brightness-105">
+              <Check size={16} />{t("setup.continue")}</button>
+          )}
         </div>
+        {owed && !updating && !busy && <div className="mt-3 text-[13px] leading-snug text-[var(--color-text)]">{t("setup.owed", { list: owed })}</div>}
 
-        {/* Пресет под железо + ключ OpenRouter: выбрал «Облако» → облачные движки, локальные модели ниже
-            становятся необязательными (не тянешь лишние гигабайты). Refresh обновляет чеклист под выбор. */}
+        {status && !updating && <details className="mt-4">
+        <summary className="cursor-pointer text-sm text-accent-2 focus-visible:outline-2">{t("uxstart.customize")}</summary>
         <div className="mt-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-3 space-y-2">
-          <PresetsSection onApplied={() => { setPicked(null); refresh().catch(() => {}); }} />
-          <OpenRouterKey onSaved={() => { setPicked(null); refresh().catch(() => {}); }} />
-          <div className="text-[11px] text-[var(--color-muted)] leading-snug"><Trans i18nKey="setup.cloudHint" components={{ b: <span className="text-[var(--color-text)]" /> }} /></div>
+          <PresetsSection onApplied={resetSelection} />
+          <OpenRouterKey onSaved={resetSelection} />
+          <Hint text={t("setup.cloudHint").replace(/<\/?b>/g, "")} />
         </div>
 
         <div className="mt-4 space-y-2">
@@ -220,7 +274,7 @@ export default function FirstRun() {
               return (
                 <div key={group} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-3">
                   <div className="flex flex-wrap items-center justify-between gap-1 mb-2">
-                    <span className="text-[13px] font-semibold">{GROUP_LABEL[group]}</span>
+                    <span className="text-[13px] font-semibold">{GROUP_LABEL[group]} <Hint text={t("setup.quantHint")} /></span>
                     <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-[color-mix(in_oklab,var(--color-accent)_16%,transparent)] text-[var(--color-accent)]">{t("setup.pickOneQuant")}</span>
                   </div>
                   <div className="space-y-0.5">
@@ -257,7 +311,6 @@ export default function FirstRun() {
                       );
                     })}
                   </div>
-                  <div className="mt-1.5 text-[10px] text-[var(--color-muted)]">{t("setup.quantHint")}</div>
                   {members.every((m) => m.fitsVram === false) && <div className="mt-1 text-[11px] leading-snug text-[var(--color-warn)]">{t("setup.noVramGroup")}</div>}
                 </div>
               );
@@ -314,47 +367,22 @@ export default function FirstRun() {
           })}
         </div>
 
+        </details>}
         {serviceComps.length > 0 && (
           <details className="mt-3 text-[12px] text-[var(--color-muted)]">
-            <summary className="cursor-pointer">{t("setup.serviceNote", { size: fmtBytes(serviceComps.reduce((a, c) => a + Math.max(0, c.size - c.bytesOnDisk), 0)) })}</summary>
+            <summary className="cursor-pointer">{t("setup.serviceNote", { size: totalSize(serviceComps) })}</summary>
             <div className="mt-1 pl-4 leading-relaxed">{serviceComps.map((c) => c.name).join(", ")}</div>
           </details>
         )}
 
-        <div className="mt-6 flex flex-wrap items-center gap-3">
-          {status && (!status.ready || selectedComps.length > 0) && (
-            <button onClick={() => download(selectedComps.map((c) => c.id))} disabled={blocked || selectedComps.length === 0 || noSpace || selectedComps.some(c => c.fitsVram === false)} title={noSpace ? t("downloads.noSpace", { need: fmtBytes(selectedSpace), free: fmtBytes(status.freeBytes ?? 0) }) : undefined}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold disabled:opacity-40 hover:brightness-105">
-              {pending ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
-              {live.length ? addLabel : t("setup.download")} {selectedBytes > 0 && <span className="opacity-80">· {fmtBytes(selectedBytes)}</span>}
-            </button>
-          )}
-          {!busy && (
-            <button onClick={async () => {
-                try {
-                  const r = await api.setupBrowse();
-                  if (r.picked) { adopt(r.status); setPicked(null); }
-                  if (r.errors.length > 0) setErr(`${t("downloads.importErrors")} · ${r.errors.join("; ")}`);
-                } catch (e) { setErr(e instanceof SetupError ? `${errText(e.code)} · ${e.detail}` : String(e)); }
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg border border-dashed border-[var(--color-border)] text-sm text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] transition-colors">
-              <FolderDown size={14} />{t("settings.browseFolder")}</button>
-          )}
-          {status?.ready && !busy && (
-            <button onClick={() => setStage("ready")}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold hover:brightness-105">
-              <Check size={16} />{t("setup.continue")}</button>
-          )}
-        </div>
-        {owed && !busy && <div className="mt-3 text-[13px] leading-snug text-[var(--color-text)]">{t("setup.owed", { list: owed })}</div>}
-        <div className="mt-4 w-fit text-[13px] leading-5 text-[var(--color-muted)]">
+        {status && !updating && <div className="mt-4 w-fit text-[13px] leading-5 text-[var(--color-muted)]">
           <HubPrivacyChoices />
           <button type="button" onClick={() => setTelemetryPreview(true)}
             className="mt-1.5 ml-[26px] block text-xs text-[var(--color-accent)] underline decoration-current/40 underline-offset-3 hover:decoration-current">
             {t("hub.what")}
           </button>
-        </div>
-        {telemetryPreview && <HubTelemetryPreview onClose={() => setTelemetryPreview(false)} />}
+        </div>}
+        {!updating && telemetryPreview && <HubTelemetryPreview onClose={() => setTelemetryPreview(false)} />}
       </motion.div>
     </div>
   );

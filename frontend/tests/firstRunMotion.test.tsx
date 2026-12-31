@@ -127,6 +127,10 @@ it.each([
   }
   try {
     const first = await open();
+    const options = first.container.querySelector("select")!.closest("details")!;
+    expect(options.open).toBe(false);
+    await act(async () => options.querySelector("summary")!.click());
+    expect(options.open).toBe(true);
     const checkbox = first.container.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="' + component.name + '"]')!;
     expect(checkbox.checked).toBe(true);
     expect(checkbox.parentElement!.textContent).toContain(component.name);
