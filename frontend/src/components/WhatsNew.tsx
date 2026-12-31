@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Sparkles, X, ExternalLink } from "lucide-react";
@@ -26,8 +26,7 @@ interface ChangelogRelease { heading: string; unreleased: boolean; version: stri
 const BUNDLED = newsData as NewsItem[];
 
 // Новости хаба — сверху: новая доходит до студии без релиза; вшитые с тем же id не повторяются.
-function useNews(lang: string): NewsItem[] {
-  const hub: HubState | null = useHubState(lang);
+function availableNews(lang: string, hub: HubState | null) {
   const fromHub: NewsItem[] = (hub?.items ?? [])
     .filter((item) => item.kind === "news" && item.eligible)
     .map((item) => ({
@@ -41,7 +40,7 @@ function useNews(lang: string): NewsItem[] {
     }))
     .filter((n) => !BUNDLED.some((b) => b.id === n.id.slice(4)))
     .sort((a, b) => b.date.localeCompare(a.date));
-  return [...fromHub, ...BUNDLED];
+  return { news: [...fromHub, ...BUNDLED], error: hub?.privacyError || hub?.lastError };
 }
 
 const pick = (text: Localized, lang: string): string => text[lang] ?? text.en ?? Object.values(text)[0] ?? "";
@@ -207,11 +206,51 @@ function ChangelogTab() {
   );
 }
 
+// About reads only the feed already loaded by the toolbar; it never starts hub polling.
+let toolbarFeed: { lang: string; hub: HubState | null } | null = null;
+const listeners = new Set<() => void>();
+function subscribeFeed(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function AboutNews() {
+  const { t, i18n } = useTranslation();
+  const lang = i18n.language;
+  const hub = useSyncExternalStore(subscribeFeed, () => toolbarFeed?.lang === lang ? toolbarFeed.hub : null);
+  const { news, error } = availableNews(lang, hub);
+  const [showLog, setShowLog] = useState(false);
+  const summary = "cursor-pointer rounded py-2 text-[13px] font-medium hover:text-[var(--color-accent)] focus-visible:outline-2";
+  const note = (item: NewsItem) => (
+    <article key={item.id} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3">
+      <h5 className="text-[13px] font-semibold">{pick(item.title, lang)}</h5>
+      {item.ad?.label && <p className="text-[11px]">{item.ad.erid ? t("hub.adErid", { erid: item.ad.erid }) : t("hub.ad")}</p>}
+      <NewsBody text={pick(item.body, lang)} />
+    </article>
+  );
+  return (
+    <>
+      {error && <p role="alert" className="text-[12px] text-[var(--color-warn)]">{t("uxnews.failed", { error })}</p>}
+      {news.length ? note(news[0]) : <p className="text-[13px] text-[var(--color-muted)]">{t("news.empty")}</p>}
+      {news.length > 1 && (
+        <details>
+          <summary className={summary}>{t("uxnews.more")}</summary>
+          <div className="space-y-2">{news.slice(1).map(note)}</div>
+        </details>
+      )}
+      <details onToggle={event => setShowLog(event.currentTarget.open)}>
+        <summary className={summary}>{t("uxnews.technical")}</summary>
+        {showLog && <ChangelogTab />}
+      </details>
+    </>
+  );
+}
+
 type Tab = "news" | "changelog";
 
 function WhatsNewModal({ onClose, news }: { onClose: () => void; news: NewsItem[] }) {
   const { t, i18n } = useTranslation();
-  const [tab, setTab] = useState<Tab>(news.length ? "news" : "changelog");
+  const [tab, setTab] = useState<Tab>("news");
   useEscapeLayer(onClose);
   const tabCls = (on: boolean) =>
     `px-3 py-1.5 rounded-md text-[13px] transition-colors ${on ? "bg-[var(--color-surface-2)] text-[var(--color-text)] border border-[var(--color-border)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)] border border-transparent"}`;
@@ -235,7 +274,17 @@ function WhatsNewModal({ onClose, news }: { onClose: () => void; news: NewsItem[
 
 export default function WhatsNew() {
   const { t, i18n } = useTranslation();
-  const NEWS = useNews(i18n.language);
+  const lang = i18n.language;
+  const hub = useHubState(lang);
+  useEffect(() => {
+    toolbarFeed = { lang, hub };
+    listeners.forEach(listener => listener());
+    return () => {
+      toolbarFeed = null;
+      listeners.forEach(listener => listener());
+    };
+  }, [lang, hub]);
+  const { news: NEWS } = availableNews(lang, hub);
   const latest = NEWS.length ? NEWS[0].id : null;
   const [seen, setSeen] = useState<string | null>(readSeen);
   const [open, setOpen] = useState(false);
