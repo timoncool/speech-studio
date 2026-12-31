@@ -61,6 +61,7 @@ export const parameters = {
   audio_chunk_mode: "gigaProfile.chunk", audio_chunk_duration_sec: "gigaProfile.duration",
   endpoint_silence_ms: "gigaProfile.silence",
   exit_layer: "modelReuse.layer", lookahead_frames: "modelReuse.frames",
+  trim_tail_noise: "modelIndexTail.trim",
 } as const;
 type Parameter = keyof typeof parameters;
 export type ProfileProps = Readonly<{
@@ -99,7 +100,7 @@ export const profileRegistry = buildProfileRegistry(
   import.meta.glob<ProfileModule>("../components/profiles/*.tsx", { eager: true }),
 );
 
-function profileRules(route: ModelRoute) {
+function profileRules(route: ModelRoute, pkg: Package) {
   const rules: ModelRoute["profile_params"] = { session: {}, request: {} };
   const { profile_stage: stage, task, mode } = route;
   if (route.profile_slug === "zonos_small") {
@@ -157,6 +158,12 @@ function profileRules(route: ModelRoute) {
   if (route.profile_slug === "delta_drama" && stage === "tts" && task === "tts" && mode === "offline") {
     include("request", "duration_sec", "number");
     include("request", "postprocess_output", "boolean");
+  }
+  if (route.profile_slug === "index_tail" && stage === "tts" && task === "tts" && mode === "offline"
+    && route.engine === "audio.cpp" && route.family === "index_tts2" && route.model === "index_tts2"
+    && pkg.unitId === "index_tts2_q8_0" && pkg.variant === "q8_0"
+    && !Object.hasOwn(route.profile_params.session, "trim_tail_noise")) {
+    include("request", "trim_tail_noise", "boolean");
   }
   if (task === "tts" && stage === "tts" && mode === "streaming") {
     include("session", "incremental_streaming", "boolean");
@@ -363,6 +370,12 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || (route.runningTargetId ?? null) !== (route.plannedTargetId ?? null)
     || (pkg.revision ?? null) !== (route.revision ?? null)
     || route.profile_params?.request?.postprocess_output?.type !== "boolean")) return null;
+  if (slug === "index_tail" && (!pkg.selected || pkg.busy || pkg.restartRequired || route.restartRequired
+    || route.pendingTargetId || route.runningReason || route.runningReleaseId !== pkg.release_id
+    || route.packages.filter(p => p.selected).length !== 1
+    || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
+    || (route.runningTargetId ?? null) !== (route.plannedTargetId ?? null)
+    || (pkg.revision ?? null) !== (route.revision ?? null))) return null;
   // A self-consistent probe is not proof of a licensed Thinker release.
   if (thinker(route, pkg)) return null;
   const sidon = slug === "sidon";
@@ -498,7 +511,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
   const mod = registry(slug);
   if (!mod || mod.identity.slug !== slug || !mod.identity.stages.includes(stage)) return null;
   return { Renderer: mod.Renderer, stage, model: route.model, route_id: route.route_id,
-    release_id: pkg.release_id, rules: profileRules(route) };
+    release_id: pkg.release_id, rules: profileRules(route, pkg) };
 }
 function isGradium(route: ModelRoute) {
   return route.family === "gradium_phonon" || route.profile_slug === "gradium"
@@ -621,6 +634,13 @@ export async function selectProfile(r: ModelRoute, p: Package, values: ProfileSe
   if ((r.profile_slug === "tcpp_cohere" || r.profile_slug === "tcpp_turn")
     && (values.route_id !== r.route_id || Object.keys(values.session).length || Object.keys(values.request).length)) {
     throw new ApiError("invalid_parameter", "");
+  }
+  if (r.profile_slug === "index_tail" && (Object.keys(values.session).length || Object.keys(values.request).length)
+    || Object.hasOwn(values.session, "trim_tail_noise") || Object.hasOwn(values.request, "trim_tail_noise")) {
+    const binding = resolveProfile([r], r, p, "tts");
+    if (!binding || values.route_id !== r.route_id || (["session", "request"] as const).some(scope =>
+      Object.entries(values[scope]).some(([key, value]) => !Object.hasOwn(binding.rules[scope], key)
+        || !validValue(binding.rules[scope][key], value)))) throw new ApiError("invalid_parameter", "");
   }
   if (r.profile_slug === "sidon") {
     const duration = values.request.audio_chunk_duration_sec ?? 30;

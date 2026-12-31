@@ -6,7 +6,7 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import ProfileSlot from "../../src/components/ProfileSlot";
 import ModelSpeechProfile from "../../src/components/speech/ModelSpeechProfile";
 import { api, SELECTION_CHANGED, type SetupStatus } from "../../src/lib/api";
-import { resolveProfile, type ModelRoute, type Package, type ProfileSelection } from "../../src/lib/modelRoutes";
+import { resolveProfile, selectProfile, type ModelRoute, type Package, type ProfileSelection } from "../../src/lib/modelRoutes";
 import messages from "../../src/locales/additions/model_index_tail.json";
 import { mount } from "../support/mounted";
 
@@ -38,7 +38,8 @@ it("sends only a request boolean when ProfileSlot receives the verified rule", a
   const { route, pkg, values } = fixture();
   const resolved = resolveProfile([route], route, pkg, "tts");
   if (!resolved) throw new Error("index_tail not registered");
-  const binding = { ...resolved, rules: route.profile_params };
+  const binding = resolved;
+  expect(binding.rules).toEqual(route.profile_params);
   const change = vi.fn();
   const view = (value: ProfileSelection, allowed = true) => <I18nextProvider i18n={language}>
     <ProfileSlot binding={binding} values={value} allowed={allowed} onChange={change} />
@@ -58,6 +59,101 @@ it("sends only a request boolean when ProfileSlot receives the verified rule", a
   await rerender(view({ ...values, request: { trim_tail_noise: 1 } }));
   expect(container.querySelector('[role="alert"]')).not.toBeNull();
   expect(change).toHaveBeenCalledTimes(3);
+});
+
+it("exposes only the confirmed request rule for the IndexTTS2 route", () => {
+  const { route, pkg } = fixture();
+  const rules = () => resolveProfile([route], route, pkg, "tts")?.rules;
+  delete route.profile_params.request.trim_tail_noise;
+  expect(rules()?.request).toEqual({});
+  route.profile_params.request.trim_tail_noise = { type: "integer", minimum: 0, maximum: 1 };
+  expect(rules()?.request).toEqual({});
+  route.profile_params.request.trim_tail_noise = { type: "boolean" };
+  route.profile_params.session.trim_tail_noise = { type: "boolean" };
+  expect(rules()).toEqual({ session: {}, request: {} });
+  delete route.profile_params.session.trim_tail_noise;
+  route.family = "other";
+  expect(rules()?.request).toEqual({});
+  route.family = "index_tts2";
+  pkg.variant = "other";
+  expect(rules()?.request).toEqual({});
+  pkg.variant = "q8_0";
+  pkg.unitId = "other";
+  expect(rules()?.request).toEqual({});
+  pkg.unitId = "index_tts2_q8_0";
+  route.profile_slug = "other";
+  const other = resolveProfile([route], route, pkg, "tts", slug => slug === "other"
+    ? { identity: { slug: "other", stages: ["tts"] }, Renderer: () => null } : undefined);
+  expect(other?.rules.request).toEqual({});
+});
+
+it.each(["missing", "wrong type", "session"])("does not offer an unconfirmed rule: %s", async scenario => {
+  const { route, pkg, values } = fixture();
+  if (scenario === "missing") delete route.profile_params.request.trim_tail_noise;
+  if (scenario === "wrong type") route.profile_params.request.trim_tail_noise = { type: "integer", minimum: 0, maximum: 1 };
+  if (scenario === "session") route.profile_params.session.trim_tail_noise = { type: "boolean" };
+  const binding = resolveProfile([route], route, pkg, "tts");
+  const change = vi.fn();
+  const view = await mount(<I18nextProvider i18n={language}>
+    <ProfileSlot binding={binding} values={values} allowed onChange={change} />
+  </I18nextProvider>);
+  expect(view.container.querySelector('input[type="checkbox"]')).toBeNull();
+  expect(view.container.textContent).toContain(messages.en.modelIndexTail.unavailable);
+  expect(change).not.toHaveBeenCalled();
+  await view.unmount();
+});
+
+it("saves explicit true and false through the selection API", async () => {
+  const { route, pkg, values } = fixture();
+  const binding = resolveProfile([route], route, pkg, "tts");
+  if (!binding) throw new Error("index_tail not registered");
+  const posts: ProfileSelection[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    posts.push(body);
+    return Response.json({ ...pkg, ...body });
+  });
+  let current = values;
+  const view = () => <I18nextProvider i18n={language}>
+    <ProfileSlot binding={binding} values={current} allowed onChange={value => { current = value; }} />
+  </I18nextProvider>;
+  const mounted = await mount(view());
+  for (const flag of [true, false]) {
+    await act(async () => { mounted.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); });
+    expect(current.request).toEqual({ trim_tail_noise: flag });
+    await selectProfile(route, pkg, current);
+    await mounted.rerender(view());
+  }
+  expect(posts.map(post => post.request)).toEqual([{ trim_tail_noise: true }, { trim_tail_noise: false }]);
+  await mounted.unmount();
+});
+
+it("refuses unconfirmed values before sending a selection", async () => {
+  const { route, pkg, values } = fixture();
+  const fetchMock = vi.spyOn(globalThis, "fetch");
+  const save = (session: ProfileSelection["session"], request: ProfileSelection["request"]) =>
+    selectProfile(route, pkg, { ...values, session, request });
+  await expect(save({ trim_tail_noise: true }, {})).rejects.toThrow();
+  await expect(save({}, { trim_tail_noise: 1 })).rejects.toThrow();
+  delete route.profile_params.request.trim_tail_noise;
+  await expect(save({}, { trim_tail_noise: false })).rejects.toThrow();
+  route.profile_params.request.trim_tail_noise = { type: "boolean" };
+  route.profile_params.session.trim_tail_noise = { type: "boolean" };
+  await expect(save({}, { trim_tail_noise: true })).rejects.toThrow();
+  delete route.profile_params.session.trim_tail_noise;
+  route.runningReleaseId = "stale";
+  await expect(save({}, { trim_tail_noise: true })).rejects.toThrow();
+  route.runningReleaseId = pkg.release_id;
+  route.generation = "stale";
+  await expect(save({}, { trim_tail_noise: false })).rejects.toThrow();
+  route.generation = pkg.generation;
+  pkg.revision = "stale";
+  route.revision = "current";
+  await expect(save({}, { trim_tail_noise: true })).rejects.toThrow();
+  pkg.revision = "current";
+  route.profile_slug = "other";
+  await expect(save({}, { trim_tail_noise: true })).rejects.toThrow();
+  expect(fetchMock).not.toHaveBeenCalled();
 });
 
 it("rejects foreign stage, release, missing target and stale card on the same backend", () => {
@@ -83,11 +179,12 @@ it("rejects foreign stage, release, missing target and stale card on the same ba
 it("keeps a saved profile across refresh and reopen without enabling an unconfirmed rule", async () => {
   const { route, values } = fixture();
   const status = (row: ModelRoute) => ({ engine_capabilities: { schema: 1, routes: [row] } } as unknown as SetupStatus);
+  const withoutRule: ModelRoute = { ...route, profile_params: { session: {}, request: {} } };
   let finish!: (value: SetupStatus) => void;
   const pending = new Promise<SetupStatus>(resolve => { finish = resolve; });
   vi.spyOn(api, "setupStatus").mockReturnValueOnce(pending)
     .mockResolvedValueOnce(status({ ...route, packages: [], release_id: null, selectable: false, reason: "missing_release" }))
-    .mockResolvedValue(status(route));
+    .mockResolvedValue(status(withoutRule));
   const change = vi.fn();
   const view = <I18nextProvider i18n={language}>
     <ModelSpeechProfile value={values} onChange={change} lang="en" />
