@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { Mic, Square, X } from "lucide-react";
+import { LoaderCircle, Mic, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import DictationPreview from "./DictationPreview";
 import { recordPhrase, tinyAsrPackFailure, type DictationDraft, type TinyAsrPackFailure } from "../lib/blockDictation";
@@ -19,6 +19,8 @@ type Props = {
   clipFilename?: string;
   lang?: string;
   disabled?: boolean;
+  /** Share grid cell 1/1 with a textarea. Extra status, controls and errors use the next row. */
+  inset?: boolean;
 };
 
 type Session = {
@@ -60,6 +62,7 @@ export default function FieldDictation(props: Props) {
   const { t } = useTranslation();
   const controls = useRef<HTMLSpanElement>(null);
   const preview = useRef<HTMLSpanElement>(null);
+  const mic = useRef<HTMLButtonElement>(null);
   const latest = useRef(props);
   const active = useRef<Session | null>(null);
   const composing = useRef<HTMLTextAreaElement | null>(null);
@@ -68,6 +71,30 @@ export default function FieldDictation(props: Props) {
   const [error, setError] = useState("");
   const [draft, setDraft] = useState<DictationDraft | null>(null);
   const [packFailure, setPackFailure] = useState<TinyAsrPackFailure | null>(null);
+
+  // Only reserve a gutter when a non-overlay scrollbar is actually taking up space.
+  // Content-box changes cover text overflow, zoom and manual resizing without polling.
+  useLayoutEffect(() => {
+    const input = area.current;
+    const button = mic.current;
+    if (!props.inset || !input || !button || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      const css = getComputedStyle(input);
+      const borders = parseFloat(css.borderLeftWidth) + parseFloat(css.borderRightWidth);
+      // offsetWidth and clientWidth round independently at non-integer page zoom.
+      const gutter = input.offsetWidth - input.clientWidth - Math.round(borders);
+      button.style.setProperty("--dictation-gutter", gutter > 1 ? `${gutter}px` : "0px");
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, [area, props.inset]);
+
+  // In a short, scrollable form the first partial phrase may otherwise land below the fold.
+  // Reveal it once, not on every correction while the user is reading or scrolling.
+  const inlinePreview = !!(props.inset && draft?.text);
+  useLayoutEffect(() => {
+    if (inlinePreview) preview.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [inlinePreview]);
 
   function cancel() {
     const session = active.current;
@@ -231,23 +258,33 @@ export default function FieldDictation(props: Props) {
     active.current = session;
   }
 
-  const label = phase ? t("fieldDictation.finish") : t("fieldDictation.start");
-  const button = "inline-flex items-center justify-center rounded-md p-2 hover:bg-[var(--color-surface-2)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] disabled:opacity-40";
-  return <span ref={controls} {...(props.privateProse ? { "data-mcp-secret": "" } : {})} className="relative inline-flex flex-wrap items-center gap-1 text-xs"
+  const waiting = phase === "finishing" || phase === "cancelling";
+  const label = waiting ? t(`idea15.${phase}`) : phase ? t("fieldDictation.finish") : t("fieldDictation.start");
+  const button = "inline-flex size-8 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] disabled:opacity-40 motion-safe:transition-[background-color,color,opacity] motion-safe:duration-[110ms] motion-safe:ease-out";
+  const idle = " text-[var(--color-muted)] opacity-80 enabled:hover:opacity-100 enabled:hover:bg-[var(--color-text)]/10 enabled:hover:text-[var(--color-text)] focus-visible:opacity-100 focus-visible:text-[var(--color-text)]";
+  const activeTone = " text-[var(--color-bad)] bg-[var(--color-bad)]/15 enabled:hover:bg-[var(--color-bad)]/25";
+  const glyph = "col-start-1 row-start-1 motion-safe:transition-[opacity,scale] motion-safe:duration-[110ms] motion-safe:ease-out";
+  // Same inset on both sides. The 32px start/stop target is centred on the first line.
+  const placement = props.inset ? " relative col-start-1 row-start-1 self-start justify-self-end mt-[3px] mr-[calc(3px+var(--dictation-gutter,0px))]" : "";
+  return <span ref={controls} {...(props.privateProse ? { "data-mcp-secret": "" } : {})} className={props.inset ? "contents text-xs" : "relative inline-flex flex-wrap items-center gap-1 text-xs"}
     onKeyDown={event => event.stopPropagation()} onMouseDown={event => event.preventDefault()}
     onClick={event => event.stopPropagation()}>
-    <button type="button" {...PERSON_ONLY} aria-label={label} title={label} aria-pressed={!!phase}
-      className={button + (phase ? " text-[var(--color-bad)]" : " text-[var(--color-accent)]")}
-      disabled={disabled || phase === "finishing" || phase === "cancelling"}
+    <button ref={mic} type="button" {...PERSON_ONLY} aria-label={label} title={label}
+      className={button + placement + (phase ? activeTone : idle)}
+      disabled={disabled || waiting}
       onClick={event => { if (byPerson(event)) toggle(); }}>
-      {phase ? <Square size={16} /> : <Mic size={16} />}
+      <span aria-hidden="true" className="grid place-items-center">
+        <Mic size={17} strokeWidth={1.8} className={glyph + (phase ? " opacity-0 motion-safe:scale-90" : "")} />
+        <span className={glyph + " size-3 rounded-[3px] bg-current" + (phase && !waiting ? "" : " opacity-0 motion-safe:scale-75")} />
+        {waiting && <LoaderCircle size={17} className="col-start-1 row-start-1 motion-safe:animate-spin" />}
+      </span>
     </button>
-    {phase && <>
+    {phase && <span className={props.inset ? "col-start-1 flex min-w-0 items-center gap-1" : "contents"}>
       <span role="status">{t(`idea15.${phase}`)}</span>
-      <button type="button" className={button} title={t("idea15.cancel")} aria-label={t("idea15.cancel")}
+      <button type="button" className={button + idle} title={t("idea15.cancel")} aria-label={t("idea15.cancel")}
         disabled={phase === "cancelling"} onClick={cancel}><X size={16} /></button>
-    </>}
-    {draft && draft.text && <DictationPreview draft={draft} anchor={controls} popup={preview} />}
+    </span>}
+    {draft && draft.text && <DictationPreview draft={draft} anchor={props.inset ? undefined : controls} popup={preview} />}
     {packFailure && <DictationPackNotice failure={packFailure} />}
     {error && <span role="alert" className="wrap-anywhere text-[var(--color-warn)]">{error}</span>}
   </span>;

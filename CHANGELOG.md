@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Put the dictation control inside each problem-report field, align it with the first line, and keep a clear start/stop target at high zoom and beside scrollbars.
+
 - Help and Settings share the author links, direct one-time and monthly support options and a localized guide. Issues, ideas and questions can be reviewed and sent from either screen, diagnostics or an error. Drafts are separate, logs are opt-in, and a receipt must point to this project's issue. Narrow settings windows now use a labelled section picker with keyboard focus restoration.
 
 - Offer the verified native recognition profile in both files and Live. Report an idle CPU package as ready on demand, not as a running server.

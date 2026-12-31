@@ -91,7 +91,8 @@ it("starts dictation without revoicing and submits the literal selection only on
   select(0, 11);
   expect(field().value).toBe(symbol + "\nма\u0301ма\n中文");
   await act(async () => button("fieldDictation.start").click());
-  expect(button("fieldDictation.finish").getAttribute("aria-pressed")).toBe("true");
+  expect(button("fieldDictation.finish").getAttribute("title")).toBe("fieldDictation.finish");
+  expect(container.querySelector('button[aria-label="fieldDictation.start"]')).toBeNull();
   await act(async () => button("idea15.cancel").click());
   expect(request.mock.calls.map(([url, init]) => {
     expect(url.endsWith("/record/dictation")).toBe(true);

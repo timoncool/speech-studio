@@ -53,6 +53,27 @@ html.talk-widget, html.talk-widget body { background: transparent; color-scheme:
 html.talk-widget body::after { display: none; }
 ::selection { background: color-mix(in oklab, var(--color-accent) 35%, transparent); color: var(--color-text); }
 
+/* Use the field's own grid cell: moving the recording status must never move the stop target.
+   Keep labels outside this grid so wrapping captions never shift the button. */
+.dictation-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  row-gap: 0.25rem;
+}
+@layer components {
+  .dictation-field > textarea { min-height: 2.75rem; }
+}
+.dictation-field > textarea {
+  grid-area: 1 / 1;
+  min-width: 0;
+  margin: 0;
+  display: block;
+  width: 100%;
+  padding-top: 0.5rem;
+  padding-right: 2.5rem;
+}
+
 /* faint grain overlay for studio texture (very subtle) */
 body::after {
   content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 9999; opacity: 0.025;

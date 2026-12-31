@@ -391,6 +391,15 @@ it("dictates a report as a normal edit without prefilling GitHub or submitting",
   area.focus();
   area.setSelectionRange(0, 0);
   expect(microphones(container)).toHaveLength(3);
+  for (const field of container.querySelectorAll("textarea")) {
+    const label = field.labels![0];
+    const mic = microphones(label.parentElement!)[0];
+    expect(label.contains(mic)).toBe(false);
+    expect(mic.closest(".dictation-field")).toBe(field.parentElement);
+    expect([...mic.classList]).toEqual(expect.arrayContaining([
+      "text-[var(--color-muted)]", "opacity-80", "enabled:hover:opacity-100", "focus-visible:opacity-100", "self-start", "justify-self-end", "size-8", "row-start-1", "col-start-1",
+    ]));
+  }
   await dictate(area.labels![0].parentElement!, area);
   expect(area.value).toBe("новый текст");
   expect(prefill.checked).toBe(false);

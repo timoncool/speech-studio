@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Bug, CheckCircle2, ExternalLink, HelpCircle, Lightbulb, Loader2, X } from "lucide-react";
 import { apiFetch, BASE, type GpuReport } from "../../lib/api";
@@ -35,6 +35,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
   // Separate local drafts like Art Studio. Consent and review tokens never follow a draft.
   const [drafts, setDrafts] = useState<Record<Kind, DraftText>>(initialDrafts);
   const { what, steps, expected } = drafts[kind];
+  const reportId = useId();
   const whatArea = useRef<HTMLTextAreaElement>(null);
   const stepsArea = useRef<HTMLTextAreaElement>(null);
   const expectedArea = useRef<HTMLTextAreaElement>(null);
@@ -144,7 +145,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
     }
   };
 
-  const box = "w-full resize-y bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[13px] text-[var(--color-text)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-accent)] focus:outline-none";
+  const box = "resize-y bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md pl-2 pb-2 text-[13px] text-[var(--color-text)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-accent)] focus:outline-none";
   const fields = { what: whatArea, steps: stepsArea, expected: expectedArea };
   const field = (key: keyof DraftText, label: string, rows: number, placeholder: string) => {
     const area = fields[key];
@@ -155,15 +156,16 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
       setError(null);
       setPrefill(false);
     };
-    return <div className="flex items-end gap-1">
-      <label className="min-w-0 flex-1 space-y-1 text-[12px]">
-        <span className="text-[var(--color-muted)]">{label}{key === "what" && <span className="text-[var(--color-warn)]"> *</span>}</span>
-        <textarea ref={area} aria-required={key === "what"} value={value} rows={rows} disabled={busy} placeholder={placeholder}
+    const id = `${reportId}-${key}`;
+    return <div className="space-y-1 text-[12px]">
+      <label htmlFor={id} className="block text-[var(--color-muted)]">{label}{key === "what" && <span className="text-[var(--color-warn)]"> *</span>}</label>
+      <div className="dictation-field">
+        <textarea id={id} ref={area} aria-required={key === "what"} value={value} rows={rows} disabled={busy} placeholder={placeholder}
           onChange={e => change(e.target.value)} className={box} />
-      </label>
-      <span {...PERSON_ONLY} className="contents" onClickCapture={event => { if (!byPerson(event)) event.stopPropagation(); }}>
-        <FieldDictation area={area} value={value} onChange={change} targetKey={kind + ":" + key} disabled={busy} />
-      </span>
+        <span {...PERSON_ONLY} className="contents" onClickCapture={event => { if (!byPerson(event)) event.stopPropagation(); }}>
+          <FieldDictation inset area={area} value={value} onChange={change} targetKey={kind + ":" + key} disabled={busy} />
+        </span>
+      </div>
     </div>;
   };
 

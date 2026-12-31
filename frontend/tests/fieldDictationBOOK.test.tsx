@@ -99,7 +99,7 @@ it("cancels a late finish on chapter switch and submits only the intended chapte
   const create = vi.spyOn(speechApi, "fromBook").mockResolvedValue({ project_id: "p" });
   const { container } = await mount(<BookImport preview={preview} onClose={vi.fn()} onCreated={vi.fn()} />);
   const chapters = container.querySelectorAll<HTMLButtonElement>('button[aria-label="book.editText"]');
-  const toggle = () => click(container.querySelector<HTMLButtonElement>("button[aria-pressed]")!);
+  const toggle = () => click(container.querySelector<HTMLButtonElement>('button[aria-label="fieldDictation.start"],button[aria-label="fieldDictation.finish"]')!);
   const area = () => container.querySelector("textarea")!;
   await click(chapters[0]);
   area().focus();
