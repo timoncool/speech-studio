@@ -698,15 +698,20 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "music_studios",
-            description: "The music studios of this computer (YuE2 Studio, MiniMax Music3 Studio, ACE-Step Studio): whether each runs now, the fields of its song form (the input of its song_create) for project_track_music, and page, its site: what it does and how it is installed. A studio that does not run is installed or started by the person.",
+            description: "Ultimate Music Studio on this computer: its id (yue2-studio), page and song_create fields for project_track_music. running=false means the studio is unavailable now, not that it is uninstalled.",
             schema: || object(json!({}), &[]),
             call: |_| get("/music/studios".into()),
         },
         Tool {
             name: "project_track_music",
-            description: "Make the music of a book or play in a music studio of this computer and put it on a track: studio is an id from music_studios, values its song form's fields (style, lyrics or none for an instrumental, duration...). A job, follow it with studio_wait: the song is kept in the studio's library and its audio comes into the project's media as a clip on the track whose id track names or a new one called name, at at seconds (by default after the track's last clip). Answers the job id.",
-            schema: || object(json!({ "pid": pid(), "studio": { "type": "string", "enum": ["yue2-studio", "minimax-music3-studio", "ace-step-studio"] }, "values": { "type": "object" }, "track": { "type": "string" }, "name": { "type": "string" }, "at": { "type": "number", "minimum": 0 } }), &["pid", "studio", "values"]),
-            call: |args| post(project_path(args, "/tracks/music")?, body_without(args, &["pid"])),
+            description: "Make music in Ultimate Music Studio (studio: yue2-studio) using the song form values from music_studios. Follow the returned job id with studio_wait. The song stays in the studio's library and its audio is copied to the project's media as a clip on track or a new track called name. Set at in seconds or omit it to append after the last clip.",
+            schema: || object(json!({ "pid": pid(), "studio": { "type": "string", "enum": ["yue2-studio"] }, "values": { "type": "object" }, "track": { "type": "string" }, "name": { "type": "string" }, "at": { "type": "number", "minimum": 0 } }), &["pid", "studio", "values"]),
+            call: |args| {
+                if args["studio"] != "yue2-studio" {
+                    return Err("'studio' must be yue2-studio (Ultimate Music Studio)".into());
+                }
+                post(project_path(args, "/tracks/music")?, body_without(args, &["pid"]))
+            },
         },
         Tool {
             name: "project_track_upload",
