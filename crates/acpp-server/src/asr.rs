@@ -185,7 +185,78 @@ pub(crate) fn recognition_error(status: u16, value: &Value) -> AcppError {
 
 impl Server {
     pub fn transcribe_details(&self, req: &TranscribeRequest) -> Result<Transcript, AcppError> {
-        let entry = self.config().model(&req.model).ok_or_else(|| AcppError::Protocol("unsupported_model".into()))?;
+        // Existing callers may already be inside a runtime. Keep their blocking client.
+        Self::transcribe(&self.base, self.config().model(&req.model), req, |url, body| {
+            let mut call = self.http.post(url).json(body);
+            if let Some(within) = req.within {
+                call = call.timeout(within);
+            }
+            let response = call.send().map_err(transcription_io)?;
+            transcription_response(response.status(), response.json())
+        })
+    }
+
+    /// Call from a synchronous worker outside Tokio. Cancellation closes this request's socket.
+    pub fn transcribe_details_cancellable(
+        &self,
+        req: &TranscribeRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Transcript, AcppError> {
+        Self::transcribe_cancellable(&self.base, self.config().model(&req.model), req, cancelled)
+    }
+
+    fn transcribe_cancellable(
+        base: &str,
+        entry: Option<&crate::ModelEntry>,
+        req: &TranscribeRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Transcript, AcppError> {
+        if cancelled() {
+            return Err(AcppError::Cancelled);
+        }
+        let result = Self::transcribe(base, entry, req, |url, body| {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|e| AcppError::Io(format!("HTTP runtime: {e}")))?;
+            runtime.block_on(async {
+                let client = reqwest::Client::builder().no_proxy()
+                    .redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never())
+                    .build().map_err(transcription_io)?;
+                let mut call = client.post(url).json(body);
+                if let Some(within) = req.within {
+                    call = call.timeout(within);
+                }
+                let receive = async {
+                    let response = call.send().await.map_err(transcription_io)?;
+                    transcription_response(response.status(), response.json().await)
+                };
+                let stop = async {
+                    while !cancelled() {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    _ = stop => Err(AcppError::Cancelled),
+                    result = receive => result,
+                }
+            })
+        });
+        if cancelled() {
+            return Err(AcppError::Cancelled);
+        }
+        result.map_err(|error| match error {
+            AcppError::Input { why, .. } => AcppError::Input { path: "WAV".into(), why },
+            other => other,
+        })
+    }
+
+    fn transcribe(
+        base: &str,
+        entry: Option<&crate::ModelEntry>,
+        req: &TranscribeRequest,
+        send: impl FnOnce(String, &Value) -> Result<Value, AcppError>,
+    ) -> Result<Transcript, AcppError> {
+        let entry = entry.ok_or_else(|| AcppError::Protocol("unsupported_model".into()))?;
         if entry.task != "asr" || entry.mode != crate::Mode::Offline {
             return Err(AcppError::Protocol("unsupported_mode".into()));
         }
@@ -200,27 +271,133 @@ impl Server {
         if !req.options.is_empty() {
             body["options"] = Value::Object(req.options.clone());
         }
-        let mut call = self.http.post(format!("{}/v1/audio/transcriptions/details", self.base)).json(&body);
-        if let Some(within) = req.within {
-            call = call.timeout(within);
-        }
-        let resp = call
-            .send()
-            .map_err(|e| AcppError::Io(format!("audiocpp_server transcription: {e}")))?;
-        if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            return Err(recognition_error(status, &resp.json().unwrap_or(Value::Null)));
-        }
-        let value = resp.json::<Value>().map_err(|e| AcppError::Protocol(format!("invalid transcription response: {e}")))?;
+        let value = send(format!("{base}/v1/audio/transcriptions/details"), &body)?;
         let transcript = parse_transcript(&value)?;
         transcript.validate_audio(entry.requires_ultra(), samples)?;
         Ok(transcript)
     }
 }
 
+fn transcription_io(error: reqwest::Error) -> AcppError {
+    AcppError::Io(format!("audiocpp_server transcription: {}", error.without_url()))
+}
+
+fn transcription_response(
+    status: reqwest::StatusCode,
+    body: Result<Value, reqwest::Error>,
+) -> Result<Value, AcppError> {
+    if !status.is_success() {
+        return Err(recognition_error(status.as_u16(), &body.unwrap_or(Value::Null)));
+    }
+    body.map_err(|e| AcppError::Protocol(format!("invalid transcription response: {}", e.without_url())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_closes_stalled_transcription_and_allows_next_request() {
+        use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Instant;
+
+        fn read_request(listener: &TcpListener, expected: &Value) -> TcpStream {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            let socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline =>
+                        std::thread::sleep(Duration::from_millis(5)),
+                    Err(e) => panic!("accept: {e}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            socket.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut headers = reader.by_ref().lines();
+            assert_eq!(headers.next().unwrap().unwrap(), "POST /v1/audio/transcriptions/details HTTP/1.1");
+            let mut length = None;
+            for line in headers {
+                let line = line.unwrap().to_ascii_lowercase();
+                if line.is_empty() { break; }
+                if let Some(value) = line.strip_prefix("content-length:") {
+                    length = Some(value.trim().parse::<usize>().unwrap());
+                }
+            }
+            let mut body = vec![0; length.unwrap()];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(&serde_json::from_slice::<Value>(&body).unwrap(), expected);
+            socket
+        }
+
+        let wav = std::env::temp_dir().join(format!("acpp-cancel-{}.wav", std::process::id()));
+        let mut writer = hound::WavWriter::create(&wav, hound::WavSpec {
+            channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int,
+        }).unwrap();
+        for _ in 0..1600 { writer.write_sample(0i16).unwrap(); }
+        writer.finalize().unwrap();
+        let entry = crate::ModelEntry::crisperwhisper("fixture", Path::new("fixture.gguf"));
+        let req = TranscribeRequest {
+            model: entry.id.clone(), wav, language: Some("en".into()), prompt: Some("context".into()),
+            options: Map::from_iter([("return_timestamps".into(), json!(true))]),
+            within: Some(Duration::from_secs(8)),
+        };
+        let expected = json!({"model":"fixture", "audio":req.wav, "language":"en", "text":"context",
+            "options":{"return_timestamps":true}});
+        for partial in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let stop = AtomicBool::new(true);
+            let send = || Server::transcribe_cancellable(&base, Some(&entry), &req, &|| stop.load(Ordering::Acquire));
+            assert!(matches!(send(), Err(AcppError::Cancelled)));
+            assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+            stop.store(false, Ordering::Release);
+            std::thread::scope(|scope| {
+                let peer = scope.spawn(|| {
+                    let mut first = read_request(&listener, &expected);
+                    if partial {
+                        first.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"text\":\"").unwrap();
+                    }
+                    std::thread::sleep(Duration::from_millis(75));
+                    let stopped = Instant::now();
+                    stop.store(true, Ordering::Release);
+                    match first.read(&mut [0]) {
+                        Ok(0) => {}
+                        Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
+                        other => panic!("socket still open after cancellation: {other:?}"),
+                    }
+                    assert!(stopped.elapsed() < Duration::from_secs(2));
+                    stopped
+                });
+                let result = send();
+                let returned = Instant::now();
+                let stopped = peer.join().unwrap();
+                assert!(matches!(result, Err(AcppError::Cancelled)));
+                assert!(returned.duration_since(stopped) < Duration::from_secs(2));
+
+                stop.store(false, Ordering::Release);
+                let peer = scope.spawn(|| {
+                    let mut next = read_request(&listener, &expected);
+                    let body = json!({"text":"ok", "language":"en", "sample_rate":16000,
+                        "words":[{"word":" ok", "start_sample":0, "end_sample":1600, "confidence":0.9}],
+                        "segments":[{"text":"ok", "start_sample":0, "end_sample":1600}]}).to_string();
+                    write!(next, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                });
+                let transcript = send().unwrap();
+                peer.join().unwrap();
+                assert_eq!(transcript.text, "ok");
+                assert_eq!(transcript.language.as_deref(), Some("en"));
+                assert_eq!(transcript.words[0].text, "ok");
+                assert_eq!(transcript.words[0].confidence, 0.9);
+                assert_eq!(transcript.segments[0].end, 0.1);
+            });
+        }
+        std::fs::remove_file(req.wav).unwrap();
+    }
 
     #[test]
     fn asr_error_routes_survive_without_private_context() {
