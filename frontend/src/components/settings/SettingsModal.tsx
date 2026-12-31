@@ -9,7 +9,7 @@ import InterfaceSection from "./InterfaceSection";
 import ShortcutsSection from "./ShortcutsSection";
 import VoiceGateSection from "./VoiceGateSection";
 import AboutSection from "./AboutSection";
-import PrivacySection from "./PrivacySection";
+import PrivacySection, { HubPrivacyChoices } from "./PrivacySection";
 import ApiSection from "./ApiSection";
 
 // Разделы, которые окно настроек получает от места подключения: их компоненты живут рядом со своим
@@ -197,7 +197,10 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
             {section === "models" && panes.models}
             {section === "cloud" && (typeof panes.cloud === "function" ? panes.cloud(focus?.part === "key" ? request : undefined) : panes.cloud)}
             {section === "quality" && <QualitySection />}
-            {section === "network" && panes.network}
+            {section === "network" && <div className="space-y-4">
+              <HubPrivacyChoices networkOnly />
+              {panes.network}
+            </div>}
             {section === "interface" && <InterfaceSection />}
             {section === "shortcuts" && <ShortcutsSection />}
             {section === "voicegate" && <VoiceGateSection />}

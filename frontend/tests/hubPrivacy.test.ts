@@ -61,7 +61,6 @@ beforeEach(() => {
   setup.language = "en-x-" + ++sequence;
   setup.ready = false;
   server = response();
-  server.telemetry.acknowledged = false;
   request.mockReset().mockImplementation(async (url, init) => {
     if (url === "/v1/hub/privacy" && init?.method === "POST") {
       const body = JSON.parse(String(init.body));
@@ -98,46 +97,47 @@ function writes() {
     .map(([url, init]) => [url, init?.body === undefined ? undefined : JSON.parse(String(init.body))]);
 }
 
-it("keeps unacknowledged telemetry off on first run and persists only the explicit choice", async () => {
-  server = response(true);
+it.each([false, true])("starts with statistics and news checked unless statistics are disabled by environment (%s)", async disabled => {
+  server = response(false, false, disabled);
   server.telemetry.acknowledged = false;
   await render(FirstRun);
-  expect(boxes().slice(-3).map(box => box.checked)).toEqual([true, false, false]);
-  expect(writes()).toEqual([]);
-  await act(async () => boxes().at(-2)!.click());
-  expect(writes()).toEqual([["/v1/hub/privacy", { telemetry: true, news: false, local_only: true }]]);
+  expect(container.textContent).not.toContain("fk071.localOnly");
+  expect(boxes().slice(-2).map(box => box.checked)).toEqual([!disabled, true]);
+  expect(writes()).toEqual([["/v1/hub/privacy", { initial: true, telemetry: !disabled, news: true, local_only: false }]]);
+  if (!disabled) await act(async () => boxes().at(-2)!.click());
+  await act(async () => boxes().at(-1)!.click());
   setup.language = "ru";
   await render(Settings);
   expect(request.mock.calls.at(-1)?.[0]).toBe("/v1/hub/state?lang=ru");
-  expect(boxes().map(box => box.checked)).toEqual([true, true, false]);
-  expect(writes()).toHaveLength(1);
+  expect(boxes().map(box => box.checked)).toEqual([false, false]);
+  expect(writes()).toHaveLength(disabled ? 2 : 3);
 });
 
 it("posts independent privacy choices only on explicit changes", async () => {
   await render();
   expect(request.mock.calls).toEqual([["/v1/hub/state?lang=" + setup.language, undefined]]);
-  expect(boxes().map(box => box.checked)).toEqual([true, false, false]);
+  expect(boxes().map(box => box.checked)).toEqual([false, false]);
   expect(button("hub.refresh").disabled).toBe(true);
   for (const [index, local_only, telemetry, news] of [
-    [0, false, false, false],
-    [1, false, true, false],
-    [2, false, true, true],
-    [0, true, true, true],
+    [0, true, true, false],
+    [1, true, true, true],
+    [0, true, false, true],
+    [1, true, false, false],
     [1, true, false, true],
-    [2, true, false, false],
+    [1, true, false, false],
   ] as const) {
     await act(async () => boxes()[index].click());
     expect(writes().at(-1)).toEqual(["/v1/hub/privacy", { telemetry, news, local_only }]);
-    expect(boxes().map(box => box.checked)).toEqual([local_only, telemetry, news]);
+    expect(boxes().map(box => box.checked)).toEqual([telemetry, news]);
     expect(button("hub.refresh").disabled).toBe(!news);
   }
   expect(writes()).toHaveLength(6);
 });
 
-it.each([false, true])("does not acknowledge on first-run download or continue (ready=%s)", async ready => {
+it.each([false, true])("keeps saved opt-outs on download or continue (ready=%s)", async ready => {
   setup.ready = ready;
   await render(FirstRun);
-  expect(boxes().slice(-3).map(box => box.checked)).toEqual([true, false, false]);
+  expect(boxes().slice(-2).map(box => box.checked)).toEqual([false, false]);
   await act(async () => button(ready ? "setup.continue" : "setup.download").click());
   if (ready) expect(setup.stage).toHaveBeenCalledWith("ready");
   else expect(setup.download).toHaveBeenCalledWith(["demo"]);
@@ -154,7 +154,7 @@ it.each(["legacy", "missing local_only", "error", "offline"])("fails closed on %
   await render();
   expect(container.textContent).toContain("hub.consentUnavailable");
   expect(boxes().every(box => box.disabled)).toBe(true);
-  expect(boxes().map(box => box.checked)).toEqual([true, false, false]);
+  expect(boxes().map(box => box.checked)).toEqual([false, false]);
   await act(async () => openNews());
   expect(container.querySelector("img")).toBeNull();
   expect(hubMediaUrl(external)).not.toBe(external);
@@ -166,8 +166,8 @@ it.each(["legacy", "missing local_only", "error", "offline"])("fails closed on %
 it("honours DNT without disabling news", async () => {
   server = response(true, false, true);
   await render();
-  expect(boxes()[1].disabled).toBe(true);
-  expect(boxes()[1].checked).toBe(false);
+  expect(boxes()[0].disabled).toBe(true);
+  expect(boxes()[0].checked).toBe(false);
   await act(async () => openNews());
   expect(container.querySelector("img")).toBeNull();
   expect(hubMediaUrl(external)).toBe("about:blank");
@@ -175,15 +175,15 @@ it("honours DNT without disabling news", async () => {
   expect(request.mock.calls).toEqual([get]);
   let confirm!: (r: Response) => void;
   request.mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
-  await act(async () => boxes()[2].click());
+  await act(async () => boxes()[1].click());
   expect(writes()).toEqual([["/v1/hub/privacy", { telemetry: false, news: true, local_only: true }]]);
   expect(container.querySelector("img")).toBeNull();
   expect(hubMediaUrl(external)).toBe("about:blank");
   server = response(true, true, true);
   await act(async () => confirm(Response.json(server)));
   expect(container.querySelector("img")?.src).toBe(external);
-  expect(boxes()[1].checked).toBe(false);
-  expect(boxes()[1].disabled).toBe(true);
+  expect(boxes()[0].checked).toBe(false);
+  expect(boxes()[0].disabled).toBe(true);
   expect(request.mock.calls).toEqual([
     get, ["/v1/hub/privacy", expect.objectContaining({ method: "POST" })], get,
     ["/v1/hub/notices/remote-dnt/shown", { method: "POST" }],
@@ -193,20 +193,19 @@ it("honours DNT without disabling news", async () => {
 });
 
 it("reports clicks only after the server confirms telemetry", async () => {
-  server = response(true, true);
-  server.telemetry.acknowledged = false;
+  server = response(false, true);
   await render();
   await act(async () => reportNotice("remote", "clicked", "b0"));
   expect(writes()).toEqual([]);
   let confirm!: (r: Response) => void;
   request.mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
-  await act(async () => boxes()[1].click());
-  expect(boxes()[1].checked).toBe(false);
+  await act(async () => boxes()[0].click());
+  expect(boxes()[0].checked).toBe(false);
   await act(async () => reportNotice("remote", "clicked", "b0"));
   expect(writes()).toEqual([["/v1/hub/privacy", { telemetry: true, news: true, local_only: true }]]);
-  server.telemetry.acknowledged = true;
+  server = response(true, true);
   await act(async () => confirm(Response.json(server)));
-  expect(boxes()[1].checked).toBe(true);
+  expect(boxes()[0].checked).toBe(true);
   await act(async () => reportNotice("remote", "clicked", "b0"));
   expect(writes()).toHaveLength(2);
   expect(writes().at(-1)).toEqual(["/v1/hub/notices/remote/clicked?button=b0", undefined]);
@@ -215,11 +214,11 @@ it("reports clicks only after the server confirms telemetry", async () => {
 it("never displays a refused opt-in and retries the requested choice", async () => {
   await render();
   request.mockResolvedValueOnce(new Response(null, { status: 403 }));
-  await act(async () => boxes()[1].click());
-  expect(boxes()[1].checked).toBe(false);
+  await act(async () => boxes()[0].click());
+  expect(boxes()[0].checked).toBe(false);
   expect(container.textContent).toContain("hub.saveFailed");
   await act(async () => button("url.retry").click());
-  expect(boxes()[1].checked).toBe(true);
+  expect(boxes()[0].checked).toBe(true);
   expect(writes()).toHaveLength(2);
 });
 
@@ -230,9 +229,9 @@ it("serializes rapid input and ignores an old GET across language and screen cha
   request.mockReturnValueOnce(new Promise(resolve => { finishRead = resolve; }));
   hubChanged();
   request.mockReturnValueOnce(new Promise(resolve => { finishWrite = resolve; }));
-  await act(async () => boxes()[1].click());
+  await act(async () => boxes()[0].click());
   expect(boxes().every(box => box.disabled)).toBe(true);
-  boxes()[2].click();
+  boxes()[1].click();
   setup.language = "fr";
   setup.ready = true;
   await render(FirstRun);
@@ -240,7 +239,7 @@ it("serializes rapid input and ignores an old GET across language and screen cha
   await act(async () => finishWrite(Response.json(server)));
   await act(async () => finishRead(Response.json(response(false, true))));
   expect(writes()).toHaveLength(1);
-  expect(boxes().map(box => box.checked)).toEqual([true, true, false]);
+  expect(boxes().map(box => box.checked)).toEqual([true, false]);
   expect(request.mock.calls.at(-1)?.[0]).toBe("/v1/hub/state?lang=fr");
 });
 
@@ -256,7 +255,7 @@ it("drops cached images immediately and ignores a late feed even after a failed 
   expect(request.mock.calls.at(-1)).toEqual(["/v1/hub/state?lang=" + setup.language, undefined]);
   let refuse!: (r: Response) => void;
   request.mockReturnValueOnce(new Promise(resolve => { refuse = resolve; }));
-  await act(async () => boxes()[2].click());
+  await act(async () => boxes()[1].click());
   const revoke = ["/v1/hub/privacy", { telemetry: true, news: false, local_only: true }];
   expect(writes().at(-1)).toEqual(revoke);
   expect(container.querySelector("img")).toBeNull();
@@ -266,7 +265,7 @@ it("drops cached images immediately and ignores a late feed even after a failed 
   await act(async () => finish(Response.json(server)));
   expect(container.querySelector("img")).toBeNull();
   expect(hubMediaUrl(external)).not.toBe(external);
-  expect(boxes().map(box => box.checked)).toEqual([true, true, false]);
+  expect(boxes().map(box => box.checked)).toEqual([true, false]);
   await act(async () => button("url.retry").click());
   expect(writes().slice(1)).toEqual([revoke, revoke]);
   expect(request.mock.calls.at(-1)).toEqual(["/v1/hub/state?lang=" + setup.language, undefined]);

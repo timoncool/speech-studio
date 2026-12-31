@@ -4,7 +4,7 @@ import { Loader2 } from "lucide-react";
 import { api, SELECTION_CHANGED } from "./lib/api";
 import { SETTINGS_CHANGED } from "./lib/mcpBridge";
 import { useStore } from "./store";
-import { showsNow, useHubState, type HubView } from "./lib/studioHub";
+import { initializeHubDefaults, showsNow, useHubState, type HubView } from "./lib/studioHub";
 import { HubBars } from "./components/HubBars";
 import HubPopup from "./components/HubPopup";
 import ServerOffline from "./components/ServerOffline";
@@ -29,6 +29,9 @@ export default function App() {
   const mode = useStore((s) => s.mode);
   const setStage = useStore((s) => s.setStage);
   const hub = useHubState(i18n.language);
+  useEffect(() => {
+    if (stage === "ready" && hub) void initializeHubDefaults(hub);
+  }, [stage, hub]);
   useAloudPlayback();
   const speaking = useSyncExternalStore(onLiveEvents, () => !!aloudPlayback()?.speaking);
   useEffect(serveTalkFeed, []);

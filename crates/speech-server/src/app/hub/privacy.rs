@@ -68,7 +68,7 @@ struct Saved {
 }
 
 fn local_default() -> bool {
-    true
+    false
 }
 
 fn load(path: &Path) -> Result<Option<Saved>, String> {
@@ -85,6 +85,18 @@ fn load(path: &Path) -> Result<Option<Saved>, String> {
         return Err("invalid Hub privacy record".into());
     }
     Ok(Some(saved))
+}
+
+fn persist(path: &Path, previous: Option<Saved>, saved: Saved) -> Result<(), String> {
+    if load(path)? != previous {
+        return Err("Hub privacy changed on disk".into());
+    }
+    let bytes = serde_json::to_vec(&saved).map_err(|error| error.to_string())?;
+    crate::platform::fs::write_atomic(path, &bytes)?;
+    if load(path)? != Some(saved) {
+        return Err("Hub privacy write verification failed".into());
+    }
+    Ok(())
 }
 
 fn disabled_by_env(dnt: &str, telemetry: &str) -> bool {
@@ -121,7 +133,18 @@ impl<H: Client> Controller<H> {
 
     fn new(hub: H, root: &Path, disabled: bool) -> Arc<Self> {
         let path = root.join(FILE);
-        let (saved, error) = match load(&path) {
+        let settings = load(&path).and_then(|saved| {
+            if saved.is_some() { return Ok(saved); }
+            let legacy = studio_hub_client::state::State::load(&root.join("studio-hub.json"))?;
+            if !legacy.acknowledged { return Ok(None); }
+            let migrated = Saved {
+                version: 1, telemetry: legacy.telemetry.unwrap_or(true), news: true,
+                news_since: chrono::Utc::now().timestamp(), local_only: false,
+            };
+            persist(&path, None, migrated)?;
+            Ok(Some(migrated))
+        });
+        let (saved, error) = match settings {
             Ok(saved) => (saved, None),
             Err(error) => {
                 tracing::error!("Hub privacy: {error}");
@@ -129,7 +152,9 @@ impl<H: Client> Controller<H> {
             }
         };
         let news = saved.is_some_and(|s| s.news);
-        hub.acknowledge(!disabled && saved.is_some_and(|s| s.telemetry));
+        if saved.is_some() || error.is_some() || hub.telemetry_on() {
+            hub.acknowledge(!disabled && saved.is_some_and(|s| s.telemetry));
+        }
         let reports = !disabled && saved.is_some_and(|s| s.telemetry) && hub.telemetry_on();
         Arc::new(Self {
             hub,
@@ -143,25 +168,21 @@ impl<H: Client> Controller<H> {
         })
     }
 
-    fn persist(&self, previous: Option<Saved>, saved: Saved) -> Result<(), String> {
-        if load(&self.path)? != previous {
-            return Err("Hub privacy changed on disk".into());
-        }
-        let bytes = serde_json::to_vec(&saved).map_err(|error| error.to_string())?;
-        crate::platform::fs::write_atomic(&self.path, &bytes)?;
-        if load(&self.path)? != Some(saved) {
-            return Err("Hub privacy write verification failed".into());
-        }
-        Ok(())
-    }
-
     pub(super) fn update_permit(&self) -> Option<crate::UpdatePermit> {
         let _state = self.status.lock().unwrap();
         crate::UpdatePermit::acquire(&self.updates)
     }
 
+    #[cfg(test)]
     fn save(&self, telemetry: bool, news: Option<bool>, local_only: Option<bool>) -> Result<u64, &'static str> {
+        self.save_choice(telemetry, news, local_only, false)
+    }
+
+    fn save_choice(&self, telemetry: bool, news: Option<bool>, local_only: Option<bool>, initial: bool) -> Result<u64, &'static str> {
         let mut state = self.status.lock().unwrap();
+        if initial && state.saved.is_some() {
+            return Ok(state.revision);
+        }
         if state.error == Some(READ_ERROR) {
             return Err(READ_ERROR);
         }
@@ -192,7 +213,7 @@ impl<H: Client> Controller<H> {
             self.reports.send_if_modified(|on| std::mem::replace(on, false));
             self.hub.acknowledge(false);
         }
-        if let Err(error) = self.persist(state.saved, saved) {
+        if let Err(error) = persist(&self.path, state.saved, saved) {
             tracing::error!("Hub privacy: {error}");
             state.error = Some(WRITE_ERROR);
             self.updates.send_replace(false);
@@ -362,8 +383,8 @@ impl<H: Client> Controller<H> {
         Ok(out)
     }
 
-    async fn apply(&self, telemetry: bool, news: Option<bool>, local_only: Option<bool>) -> Response {
-        let revision = match self.save(telemetry, news, local_only) {
+    async fn apply(&self, telemetry: bool, news: Option<bool>, local_only: Option<bool>, initial: bool) -> Response {
+        let revision = match self.save_choice(telemetry, news, local_only, initial) {
             Ok(revision) => revision,
             Err(code) => return error(StatusCode::INTERNAL_SERVER_ERROR, code),
         };
@@ -377,7 +398,7 @@ impl<H: Client> Controller<H> {
 
     async fn privacy(State(this): State<Arc<Self>>, body: Result<Json<Choice>, axum::extract::rejection::JsonRejection>) -> Response {
         match body {
-            Ok(Json(choice)) if choice.extra.is_empty() => this.apply(choice.telemetry, Some(choice.news), choice.local_only).await,
+            Ok(Json(choice)) if choice.extra.is_empty() => this.apply(choice.telemetry, Some(choice.news), choice.local_only, choice.initial).await,
             _ => error(StatusCode::BAD_REQUEST, "hub_invalid_privacy"),
         }
     }
@@ -395,7 +416,7 @@ impl<H: Client> Controller<H> {
                 enabled: bool,
             }
             return match Json::<Legacy>::from_request(request, &()).await {
-                Ok(Json(Legacy { enabled: false })) => this.apply(false, None, None).await,
+                Ok(Json(Legacy { enabled: false })) => this.apply(false, None, None, false).await,
                 Ok(_) => error(StatusCode::FORBIDDEN, "hub_privacy_required"),
                 Err(_) => error(StatusCode::BAD_REQUEST, "hub_invalid_privacy"),
             };
@@ -454,6 +475,8 @@ impl<H: Client> Controller<H> {
 
 #[derive(Deserialize)]
 struct Choice {
+    #[serde(default)]
+    initial: bool,
     telemetry: bool,
     news: bool,
     #[serde(default, deserialize_with = "explicit_bool")]
@@ -593,10 +616,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_opt_in_grants_nothing_and_each_pair_survives_two_restarts() {
+    async fn each_pair_survives_two_restarts() {
         for (telemetry, news) in [(false, false), (true, false), (false, true), (true, true)] {
             let root = tempfile::tempdir().unwrap();
-            std::fs::write(root.path().join("studio-hub.json"), r#"{"acknowledged":true,"telemetry":true,"consent":true}"#).unwrap();
             let controller = profile(root.path());
             let api = controller.router();
             let initial = state(&api).await;
@@ -615,6 +637,30 @@ mod tests {
                 check(&state(&restarted.router()).await, telemetry, news, true, false);
                 assert_eq!(restarted.exit_permit().is_some(), telemetry);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn defaults_never_replace_saved_choices_or_a_legacy_opt_out() {
+        for previous in [None, Some(true), Some(false)] {
+            let root = tempfile::tempdir().unwrap();
+            if let Some(enabled) = previous {
+                let legacy = studio_hub_client::state::State {
+                    acknowledged: true, telemetry: Some(enabled), ..Default::default()
+                };
+                legacy.save(&root.path().join("studio-hub.json")).unwrap();
+            }
+            let controller = TestHub::open(Arc::new(Fake::default()), root.path());
+            let api = controller.router();
+            let initial = || Some(json!({"initial":true,"telemetry":true,"news":true,"local_only":false}));
+            let first = request(&api, "/v1/hub/privacy", initial(), StatusCode::OK).await;
+            assert_eq!(first["news"]["enabled"], true);
+            assert_eq!(first["local_only"], false);
+            assert_eq!(first["telemetry"]["enabled"], previous.unwrap_or(true) && !controller.disabled);
+            choose(&api, false, false, StatusCode::OK).await;
+            request(&api, "/v1/hub/privacy", initial(), StatusCode::OK).await;
+            let restored = TestHub::open(Arc::new(Fake::default()), root.path());
+            check(&state(&restored.router()).await, false, false, true, restored.disabled);
         }
     }
 
@@ -641,7 +687,7 @@ mod tests {
         let api = controller.router();
         let before = state(&api).await;
         check(&before, true, true, true, false);
-        assert_eq!(before["local_only"], true);
+        assert_eq!(before["local_only"], false);
         send(controller.update_permit()).await;
         let body = |local| Some(json!({"telemetry":true,"news":true,"local_only":local}));
         for invalid in [Value::Null, json!(0), json!("false")] {
@@ -662,16 +708,16 @@ mod tests {
         send(profile(root.path()).update_permit()).await;
         choose_local(false).await;
         send(Some(queued)).await;
-        assert_eq!(attempts.load(SeqCst), 0);
+        assert_eq!(attempts.load(SeqCst), 1);
         let restarted = profile(root.path());
         assert_eq!(state(&restarted.router()).await["local_only"], false);
         send(restarted.update_permit()).await;
-        assert_eq!(attempts.load(SeqCst), 1);
+        assert_eq!(attempts.load(SeqCst), 2);
         std::fs::write(file, b"broken").unwrap();
         assert_eq!(restarted.save(true, Some(true), Some(true)), Err(WRITE_ERROR));
         assert_eq!(state(&restarted.router()).await["local_only"], true);
         send(restarted.update_permit()).await;
-        assert_eq!(attempts.load(SeqCst), 1);
+        assert_eq!(attempts.load(SeqCst), 2);
     }
 
     #[tokio::test]

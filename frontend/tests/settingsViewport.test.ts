@@ -19,7 +19,7 @@ vi.mock("../src/lib/masterVolume", () => ({ masterVolume: () => 0.75, MASTER_VOL
 vi.mock("../src/components/settings/QualitySection", () => ({ default: () => null }));
 vi.mock("../src/components/settings/VoiceGateSection", () => ({ default: () => null }));
 vi.mock("../src/components/settings/AboutSection", () => ({ default: () => null }));
-vi.mock("../src/components/settings/PrivacySection", () => ({ default: () => null }));
+vi.mock("../src/components/settings/PrivacySection", () => ({ default: () => null, HubPrivacyChoices: () => null }));
 vi.mock("../src/components/settings/ApiSection", () => ({ default: () => null }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

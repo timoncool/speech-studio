@@ -45,11 +45,15 @@ it("preserves independent choices and rejects a stale state response after revoc
   document.body.appendChild(container);
   const root = createRoot(container);
   try {
-    await act(async () => { root.render(createElement(HubPrivacyChoices)); });
+    await act(async () => { root.render(createElement(HubPrivacyChoices, { networkOnly: true })); });
+    expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
+    expect(container.textContent).toContain("fk071.localOnly");
     const local = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     expect(local.checked).toBe(true);
     await act(async () => { local.click(); });
     expect(local.checked).toBe(false);
+    expect(privacy.telemetry.enabled).toBe(false);
+    expect(privacy.news.enabled).toBe(false);
     delay = true;
     act(() => hub.hubChanged());
     delay = false;

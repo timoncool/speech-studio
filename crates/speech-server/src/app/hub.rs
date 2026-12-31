@@ -1,4 +1,4 @@
-//! Studio Hub in Speech Studio: independent opt-ins for anonymous statistics and external news.
+//! Studio Hub in Speech Studio: independent controls for anonymous statistics and external news.
 
 pub(crate) mod device;
 #[cfg(test)]
@@ -553,7 +553,7 @@ mod loopback_tests {
         let address = listener.local_addr().unwrap();
         let before = observe(listener, async |requests| {
             let controller = open(root, address);
-            check_state(&controller, disabled, false, false, 5).await;
+            check_state(&controller, disabled, !disabled, true, 5).await;
             choose(&controller, false, true).await;
             check_state(&controller, disabled, false, true, 5).await;
             check_days(root, None);

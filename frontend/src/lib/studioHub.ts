@@ -90,7 +90,7 @@ export function reportHubLink(id: string, target: EventTarget) {
 
 /** Состояние хаба для языка окна: один опрос на окно раз в минуту и после любого изменения выбора. */
 type Privacy = Pick<HubState, "telemetry" | "news" | "local_only">;
-type Choice = { telemetry: boolean; news: boolean; local_only: boolean };
+type Choice = { telemetry: boolean; news: boolean; local_only: boolean; initial?: boolean };
 type Snapshot = HubState & { saving?: boolean; failedChoice?: Choice };
 const listeners = new Set<() => void>();
 let state: Snapshot | null = null;
@@ -134,8 +134,14 @@ async function load() {
   }
 }
 
+export function initializeHubDefaults(snapshot: Snapshot) {
+  if (snapshot !== state || snapshot.telemetry.acknowledged || snapshot.failedChoice) return;
+  return savePrivacy({ initial: true, telemetry: !snapshot.telemetry.disabledByEnv, news: true, local_only: false });
+}
+
 export async function savePrivacy(choice: Choice) {
   if (!state || state.saving || state.privacyError !== null) return;
+  if (choice.initial && state.telemetry.acknowledged) return;
   const telemetry = choice.telemetry && !state.telemetry.disabledByEnv;
   const news = choice.news;
   const local_only = choice.local_only;
@@ -150,14 +156,14 @@ export async function savePrivacy(choice: Choice) {
   publish(pending);
   try {
     const applied = confirmed(await call<Privacy>("/v1/hub/privacy", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ telemetry, news, local_only }),
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...choice, telemetry }),
     }));
     if ((!news && applied.news.enabled) || (!telemetry && applied.telemetry.enabled) || (local_only && !applied.local_only)) throw new Error("hub_revocation_refused");
     publish({ ...state, ...applied, saving: false, ...(!applied.news.enabled ? emptyFeed : {}) });
     hubChanged();
   } catch (error) {
     console.warn("[hub]", error);
-    publish({ ...state, local_only: true, saving: false, failedChoice: { telemetry, news, local_only } });
+    publish({ ...state, local_only: true, saving: false, failedChoice: { ...choice, telemetry } });
   }
 }
 
