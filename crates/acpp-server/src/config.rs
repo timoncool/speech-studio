@@ -351,6 +351,13 @@ impl ModelEntry {
         ModelEntry::new(id, "nemotron_asr", gguf, "asr", Mode::Offline)
     }
 
+    pub fn tinyasr(id: &str, gguf: &Path) -> Self {
+        Self {
+            default_request_options: options(json!({ "return_timestamps": true })),
+            ..Self::new(id, "tinyasr", gguf, "asr", Mode::Offline)
+        }
+    }
+
     pub fn nemotron_asr_live(id: &str, gguf: &Path) -> ModelEntry {
         ModelEntry::new(id, "nemotron_asr", gguf, "asr", Mode::Streaming)
     }
@@ -494,6 +501,41 @@ impl ServerConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tinyasr_config_preserves_the_selected_package() {
+        let path = Path::new("модели/TinyASR-GGUF/tinyasr-fr-es-q4_0.gguf");
+        let entry = ModelEntry::tinyasr("tinyasr-fr-es", path);
+        assert_eq!(entry.id, "tinyasr-fr-es");
+        assert_eq!(entry.path, path);
+        assert_eq!(entry.family, "tinyasr");
+        assert_eq!(entry.task, "asr");
+        assert_eq!(entry.mode, Mode::Offline);
+        assert!(entry.load_options.is_empty());
+        assert!(entry.session_options.is_empty());
+        assert_eq!(entry.default_request_options, options(json!({ "return_timestamps": true })));
+
+        let cfg = ServerConfig {
+            exe: PathBuf::from("audiocpp_server.exe"),
+            backend: Backend::Vulkan,
+            device: 1,
+            threads: 4,
+            models: vec![entry],
+            data_dir: PathBuf::from("d"),
+            log: false,
+        };
+        let value = cfg.json(4321);
+        let models = value["models"].as_array().unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0], json!({
+            "id": "tinyasr-fr-es",
+            "family": "tinyasr",
+            "path": "модели/TinyASR-GGUF/tinyasr-fr-es-q4_0.gguf",
+            "task": "asr",
+            "mode": "offline",
+            "default_request_options": { "return_timestamps": true }
+        }));
+    }
 
     #[test]
     fn ultra_requires_the_native_head_only_on_its_own_entries() {
