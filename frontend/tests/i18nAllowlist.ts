@@ -2,6 +2,8 @@ import type { Allow } from "./scanHardcoded";
 
 export const ALLOW: Allow = {
   tokens: new Set<string>([
+    // Exact server sentinel, never a label. mat3_ui.test.tsx checks its localized replacement.
+    "Mat-TTS requires a verified server",
     "OpenRouter", "top-k", "top-p", "GitHub", "Telegram", "X", "Claude Code", "Nerual Dreming",
     "Parakeet-TDT", "Nemotron 3.5", "Higgs Audio v3", "Hugging Face", "HTTP", "HTTPS", "SOCKS5", "SOCKS4", "CrisperWhisper", "GigaAM", "GPU", "VRAM", "RAM", "VRAM ·",
     "v",

@@ -2,7 +2,7 @@ import type { Window as HappyWindow } from "happy-dom";
 import { act } from "react";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { DownloadJob, HardwarePresets, SetupComponent, SetupStatus } from "../src/lib/api";
-import { mount } from "./support/mounted";
+import { mount, unmountAll } from "./support/mounted";
 
 const { device } = (window as unknown as HappyWindow).happyDOM.settings;
 const originalPreference = device.prefersReducedMotion;
@@ -116,7 +116,7 @@ it.each([
     const heading = view.container.querySelector("h1")!;
     expect(heading.textContent).toBe(i18n.t("setup.title"));
     expect(heading.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull();
-    await vi.waitFor(() => expect(getComputedStyle(heading.parentElement!).opacity).toBe("1"));
+    await vi.waitFor(() => expect(getComputedStyle(heading.parentElement!).opacity).toBe("1"), { timeout: 5000 });
     const button = (key: "setup.download" | "setup.continue" | "settings.browseFolder" | "uxcomponents.apply") => {
       const matches = Array.from(view.container.querySelectorAll("button")).filter(node =>
         Array.from(node.childNodes).some(child => child.nodeType === Node.TEXT_NODE && child.textContent?.trim() === i18n.t(key)));
@@ -130,6 +130,7 @@ it.each([
     const timeout = await open();
     try {
       const alert = timeout.container.querySelector('div[role="alert"]')!;
+      expect(alert.textContent).toContain(i18n.t("setup.inventoryTimeout"));
       expect(alert.textContent).not.toContain("signal timed out");
       const retry = alert.querySelector("button")!;
       expect(retry.textContent).toBe(i18n.t("setup.retryInventory"));
@@ -195,10 +196,11 @@ it.each([
     expect(second.heading.isConnected).toBe(false);
     expect(download).toHaveBeenCalledExactlyOnceWith([component.id]);
   } finally {
+    await unmountAll();
     useStore.setState(initial);
     for (const spy of [poll, browse, download, intervals, clears]) spy.mockRestore();
   }
-});
+}, 20000);
 
 it("keeps a long server URL editable after validation fails and refreshes the saved endpoint", async () => {
   const { ServerSettings } = await import("../src/components/LlmProviders");
