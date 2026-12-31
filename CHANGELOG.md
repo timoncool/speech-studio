@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- The book editor now offers visible actions for adding a block and renaming a speaker across chapters. Renaming and undo preserve casting, recordings and performance evidence; the server rejects conflicting or forged updates.
+
 - Put the dictation control inside long text fields without obscuring the caret or the scrollbar. Keep field labels accessible and leave protected credentials alone.
 
 - Protect unsaved text when inserting, replacing or removing expression tags. Keep test traffic away from running studio instances.

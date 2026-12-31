@@ -1,0 +1,79 @@
+{
+  "en": {
+    "castActions": {
+      "addRole": "Add role",
+      "renameRole": "Rename {{role}}",
+      "chooseRole": "Choose existing role",
+      "addBlock": "Add block",
+      "invalidName": "Enter a unique, non-empty role name.",
+      "save": "Save",
+      "cancel": "Cancel"
+    }
+  },
+  "ru": {
+    "castActions": {
+      "addRole": "Добавить роль",
+      "renameRole": "Переименовать {{role}}",
+      "chooseRole": "Выбрать существующую роль",
+      "addBlock": "Добавить блок",
+      "invalidName": "Введите непустое имя, которого ещё нет в составе.",
+      "save": "Сохранить",
+      "cancel": "Отмена"
+    }
+  },
+  "zh": {
+    "castActions": {
+      "addRole": "添加角色",
+      "renameRole": "重命名 {{role}}",
+      "chooseRole": "选择现有角色",
+      "addBlock": "添加段落",
+      "invalidName": "请输入尚未使用的角色名称。",
+      "save": "保存",
+      "cancel": "取消"
+    }
+  },
+  "fr": {
+    "castActions": {
+      "addRole": "Ajouter un rôle",
+      "renameRole": "Renommer {{role}}",
+      "chooseRole": "Choisir un rôle existant",
+      "addBlock": "Ajouter un bloc",
+      "invalidName": "Saisissez un nom de rôle unique et non vide.",
+      "save": "Enregistrer",
+      "cancel": "Annuler"
+    }
+  },
+  "es": {
+    "castActions": {
+      "addRole": "Añadir personaje",
+      "renameRole": "Renombrar {{role}}",
+      "chooseRole": "Elegir personaje existente",
+      "addBlock": "Añadir bloque",
+      "invalidName": "Introduce un nombre de personaje único y no vacío.",
+      "save": "Guardar",
+      "cancel": "Cancelar"
+    }
+  },
+  "pt": {
+    "castActions": {
+      "addRole": "Adicionar personagem",
+      "renameRole": "Renomear {{role}}",
+      "chooseRole": "Escolher personagem existente",
+      "addBlock": "Adicionar bloco",
+      "invalidName": "Digite um nome de personagem único e não vazio.",
+      "save": "Salvar",
+      "cancel": "Cancelar"
+    }
+  },
+  "tr": {
+    "castActions": {
+      "addRole": "Rol ekle",
+      "renameRole": "{{role}} adını değiştir",
+      "chooseRole": "Mevcut rolü seç",
+      "addBlock": "Blok ekle",
+      "invalidName": "Benzersiz ve boş olmayan bir rol adı girin.",
+      "save": "Kaydet",
+      "cancel": "İptal"
+    }
+  }
+}

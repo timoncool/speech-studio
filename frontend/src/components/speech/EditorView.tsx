@@ -38,6 +38,7 @@ import RecastDialog from "./RecastDialog";
 import { MannerHost } from "../performance/ActingHelp";
 import EnsembleCast from "./EnsembleCast";
 import EditProposal from "./EditProposal";
+import CastActions from "./CastActions";
 import BlockRow, { ChapterVoicePicker } from "./BlockRow";
 import BlockTagMenu from "./BlockTagMenu";
 import BlockDictation from "./BlockDictation";
@@ -315,7 +316,7 @@ export function renderEditor(model: EditorModel) {
     searching, setSearching, found, setFound, onFound, timelineOpen, setTimelineOpen, musicOpen, setMusicOpen,
     history, setHistory, linting, setLinting, quality, setQuality, comparing, setComparing, fragment, setFragment,
     textDialog, setTextDialog, bookFile, bookDialog, currentBook, bookPreview, privatePreview, openEditedBook, closeBook, rememberApplyOutcome, beforeBookSubmit, bookCreated,
-    castOpen, setCastOpen, casting, castCharacters, picking, autoCast, speakers, tintOf, castVoice, setCharacter,
+    castOpen, setCastOpen, casting, castCharacters, picking, autoCast, speakers, tintOf, castVoice, setCharacter, addLastBlock,
     recast, setRecast, castBlocks, setCast, emotions, setEmotion, variantsFor,
     enriching, enrich, enriched, setEnriched, asking, setAsking, direct, splitting, splitSpeech,
     note, setNote, notes, stressMissing, setStressMissing, stressing, stressBlocks,
@@ -657,9 +658,11 @@ export function renderEditor(model: EditorModel) {
             </Tip>
             <EnsembleCast key={pid} pid={pid} project={project} engines={engines} edit={edit}
               flushStrict={flushStrict} isCurrent={model.isDiagnosticCurrent} onError={setJobError} />
+            <CastActions project={project} edit={edit} />
             {speakers.map((s) => (
             <div key={s} className={`block text-[11px] ${project.settings.one_voice ? "opacity-50" : ""}`}>
               <span className="flex items-baseline gap-1.5"><span className="font-semibold" style={{ color: tintOf(s) }}>{s}</span><span className="text-[10px] tabnum text-[var(--color-muted)]">{t("speech.castBlocks", { n: blocks.filter((b) => b.speaker === s && !b.hidden).length })}</span><Hint text={t("hint.castCard")} /></span>
+              <CastActions project={project} edit={edit} role={s} />
               <VoicePicker mannerSpeaker={s} engine={project.cast_engines?.[s] || project.settings.engine} value={project.cast[s] ?? null} onChange={(v) => castVoice(s, v)} inherit={t("speech.voiceAsProject")} label={t("speech.voiceFor", { speaker: s })}
                 className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]" />
               <EngineSelect value={project.cast_engines?.[s] ?? null} projectEngine={project.settings.engine} inheritEngine={project.settings.engine} voice={project.cast[s] || project.settings.voice || null} lang={project.settings.lang}
@@ -734,7 +737,9 @@ export function renderEditor(model: EditorModel) {
               </label>
             </div>
           )}
-          <datalist id="speech-speakers">{speakers.map((s) => <option key={s} value={s} />)}</datalist>
+          <div className="max-w-4xl mx-auto mb-2">
+            <button type="button" onClick={addLastBlock} className="min-h-9 rounded-lg border border-[var(--color-border)] px-3 py-1.5 text-[12px] hover:border-[var(--color-accent)]">+ {t("castActions.addBlock")}</button>
+          </div>
           <DndContext key={pid} sensors={sensors} collisionDetection={blockCollision}
             onDragPending={onDragPending} onDragAbort={clearDrag} onDragStart={onDragStart}
             onDragOver={onDragOver} onDragEnd={onDragEnd} onDragCancel={clearDrag}
@@ -759,7 +764,7 @@ export function renderEditor(model: EditorModel) {
                   const note = notes[b.id];
                   const state = stateOf(b);
                   const row = () => <Fragment key={b.id}>
-                    <BlockRow key={b.id} pid={pid} engine={engineOf(project, b)} projectEngine={project.settings.engine} projectLang={project.settings.lang} speakerEngine={project.cast_engines?.[b.speaker] || null} voice={voiceOf(project, b)} block={b} index={index} state={state} fit={project.status?.[b.id]?.fit} rendering={rendering} playing={playing === b.id} playingTake={playing === b.id ? playingTake : null} playhead={playing === b.id ? audio : undefined} simple={simple} variants={variantsFor(b)} inheritedParams={project.settings.one_voice || project.cast_params?.[b.speaker]?.inherit_sampling ? project.settings.params : project.cast_params?.[b.speaker] ?? project.settings.params}
+                    <BlockRow key={b.id} speakers={speakers} pid={pid} engine={engineOf(project, b)} projectEngine={project.settings.engine} projectLang={project.settings.lang} speakerEngine={project.cast_engines?.[b.speaker] || null} voice={voiceOf(project, b)} block={b} index={index} state={state} fit={project.status?.[b.id]?.fit} rendering={rendering} playing={playing === b.id} playingTake={playing === b.id ? playingTake : null} playhead={playing === b.id ? audio : undefined} simple={simple} variants={variantsFor(b)} inheritedParams={project.settings.one_voice || project.cast_params?.[b.speaker]?.inherit_sampling ? project.settings.params : project.cast_params?.[b.speaker] ?? project.settings.params}
                     oneVoice={project.settings.one_voice} adapterParent={voxParent(project.settings.params, project.cast_params?.[b.speaker])} tint={tintOf(b.speaker)}
                     dramaMode={project.settings.drama_ipa_mode}
                     dramaRevision={project.settings.drama_ipa_mode && model.isDiagnosticCurrent() ? snapshotRev(project) : undefined}

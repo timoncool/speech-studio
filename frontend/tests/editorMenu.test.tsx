@@ -318,3 +318,82 @@ it("applies a chapter choice once, excluding locked blocks and fully protected c
   await act(async () => finish());
   expect(model.blocks.map(x => x.voice)).toEqual([null, null, null, null]);
 });
+
+it.each([375, 1440])("adds a block from the main editor at width %i and undoes it", async width => {
+  vi.stubGlobal("innerWidth", width);
+  await open(project([block("a", "one", [take(1)], { speaker: "Reader" })]));
+  const before = structuredClone(model.project!);
+  const label = model.t("castActions.addBlock");
+  const button = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes(label))!;
+  expect(button).toBeTruthy();
+  await act(async () => button.click());
+  expect(model.project!.chapters[0].blocks).toHaveLength(2);
+  expect(model.project!.chapters[0].blocks[1]).toEqual(expect.objectContaining({ speaker: "Reader", text: "", takes: [] }));
+  expect(model.project!.chapters[0].blocks[0].takes).toEqual(before.chapters[0].blocks[0].takes);
+  await act(async () => model.undo());
+  expect(model.project!.chapters[0].blocks).toEqual(before.chapters[0].blocks);
+});
+
+it("adds the first block to a project without chapters", async () => {
+  await open(project([], { chapters: [], cast: { Solo: "voice" } }));
+  const label = model.t("castActions.addBlock");
+  const button = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes(label))!;
+  await act(async () => button.click());
+  expect(model.project!.chapters).toHaveLength(1);
+  expect(model.project!.chapters[0].blocks).toEqual([expect.objectContaining({ speaker: "Solo", text: "", takes: [] })]);
+  await act(async () => model.undo());
+  expect(model.project!.chapters).toEqual([]);
+});
+
+it("renames a cast role across chapters with real editor undo and preserves recordings", async () => {
+  const first = block("a", "one", [take(1)], { speaker: "Reader", active: 1 });
+  const second = block("b", "two", [take(2)], { speaker: "Reader" });
+  const original = project([], { chapters: [{ id: "c1", title: "one", blocks: [first] }, { id: "c2", title: "two", blocks: [second] }], cast: { Reader: "new", Other: "other" }, cast_fx: { Reader: "phone" }, characters: { Reader: {} } });
+  await open(original);
+  const renameLabel = model.t("castActions.renameRole", { role: "Reader" });
+  const button = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent === renameLabel)!;
+  expect(button).toBeTruthy();
+  await act(async () => button.click());
+  const input = document.querySelector<HTMLInputElement>(`input[value="Reader"]`)!;
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Narrator"); input.dispatchEvent(new Event("input", { bubbles: true })); });
+  const save = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent === model.t("castActions.save"))!;
+  await act(async () => save.click());
+  expect(model.project!.chapters.map(c => c.blocks[0].speaker)).toEqual(["Narrator", "Narrator"]);
+  expect(model.project!.cast).toEqual({ Narrator: "new", Other: "other" });
+  expect(model.project!.chapters[0].blocks[0].takes).toEqual(first.takes);
+  await act(async () => model.undo());
+  expect(model.project!.chapters.map(c => c.blocks[0].speaker)).toEqual(["Reader", "Reader"]);
+  expect(model.project!.cast).toEqual(original.cast);
+  expect(model.project!.cast_fx).toEqual(original.cast_fx);
+  expect(model.project!.chapters[0].blocks[0].takes).toEqual(first.takes);
+});
+
+it("uses the selected block's chapter and inserts immediately after it", async () => {
+  const book = project([], { chapters: [
+    { id: "first", title: "First", blocks: [block("a", "one"), block("b", "two", [], { speaker: "Reader" })] },
+    { id: "second", title: "Second", blocks: [block("c", "three")] },
+  ] });
+  await open(book);
+  await act(async () => model.setSelected(["b"]));
+  const label = model.t("castActions.addBlock");
+  const button = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes(label))!;
+  await act(async () => button.click());
+  expect(model.project!.chapters[0].blocks.map(b => b.id).slice(0, 2)).toEqual(["a", "b"]);
+  expect(model.project!.chapters[0].blocks[2]).toEqual(expect.objectContaining({ speaker: "Reader", text: "", takes: [] }));
+  expect(model.project!.chapters[1].blocks.map(b => b.id)).toEqual(["c"]);
+  await act(async () => model.undo());
+  expect(model.project!.chapters.map(c => c.blocks.map(b => b.id))).toEqual([["a", "b"], ["c"]]);
+});
+
+it("uses the last focused block when no block is selected", async () => {
+  const first = block("a", "one");
+  const last = block("b", "two", [], { speaker: "Second" });
+  const book = project([], { chapters: [{ id: "first", title: "", blocks: [first] }, { id: "second", title: "", blocks: [last] }] });
+  await open(book);
+  await act(async () => model.actions(last).focus());
+  expect(model.selected).toEqual([]);
+  const button = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent?.includes(model.t("castActions.addBlock")))!;
+  await act(async () => button.click());
+  expect(model.project!.chapters[0].blocks.map(b => b.id)).toEqual(["a"]);
+  expect(model.project!.chapters[1].blocks[1]).toEqual(expect.objectContaining({ speaker: "Second", text: "" }));
+});

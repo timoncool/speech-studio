@@ -98,6 +98,22 @@ describe("speaker and insertion in the block row", () => {
     expect(side.querySelector(addSelector)).toBeNull();
   });
 
+  it("offers the entire role list without clearing the current role and assigns a keyboard-selected role", async () => {
+    const a = actions();
+    const { container } = await mount(row(block("a", "text", [], { speaker: "Narrator" }), a,
+      { speakers: ["Narrator", "Anna", "Boris"] }));
+    const input = container.querySelector<HTMLInputElement>(speakerSelector)!;
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="castActions.chooseRole"]')!;
+    expect(input.value).toBe("Narrator");
+    expect(Array.from(select.options, option => option.value)).toEqual([""]);
+    await act(async () => select.focus());
+    expect(Array.from(select.options, option => option.value)).toEqual(["", "Narrator", "Anna", "Boris"]);
+    expect(document.activeElement).toBe(select);
+    await act(async () => { select.value = "Boris"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(a.patch).toHaveBeenCalledExactlyOnceWith({ speaker: "Boris" });
+    expect(input.value).toBe("Narrator"); // The controlled parent owns the edit.
+  });
+
   it("edits just the speaker on each inserted line, reusing or extending the shared suggestions", async () => {
     const first = block("a", "one", [take(1)], {
       speaker: "", direction: "Quietly", voice: "Solo", review: "approved",
@@ -117,7 +133,7 @@ describe("speaker and insertion in the block row", () => {
     const { container, rerender } = await mount(editor());
     async function assign(id: string, name: string) {
       const input = container.querySelector<HTMLInputElement>(`#block-${id} ${speakerSelector}`)!;
-      expect(input.getAttribute("list")).toBe("speech-speakers");
+      expect(input.hasAttribute("list")).toBe(false);
       await act(async () => {
         input.focus();
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, name);

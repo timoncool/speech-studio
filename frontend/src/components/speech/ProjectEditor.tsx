@@ -49,7 +49,7 @@ import { applyBlockDrop, currentPointerDrop } from "./blockDrop";
 import { createDragNeighborhood, dragNeighborhood } from "./dragNeighborhood";
 import { useRowRetention } from "../../lib/rowRetention";
 import { DEFAULT_STAGE_FACT, FACT_STAGE, summarizeBookStages, visibleBlocks, type BookStage, type BookStageFact, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
-import { cloneProject, duplicateBlocks, insertBlock, newStory, patchReviewedBlock, planSpeechSplit, projectSpeakers, removeBlocks, unvoicedCopy } from "../../lib/blockEdits";
+import { cloneProject, duplicateBlocks, emptyBlock, insertBlock, newStory, patchReviewedBlock, planSpeechSplit, projectSpeakers, removeBlocks, unvoicedCopy } from "../../lib/blockEdits";
 import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
 import { QUEUE_POLL_MS, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
 import { currentPlaybackTake, readContinuous, writeContinuous } from "../../lib/continuousPlayback";
@@ -578,6 +578,8 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   const selected = selectedIds.filter((id) => blockIndex.has(id));
   const [recast, setRecast] = useState<{ speaker: string; to: string | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
+  const activeBlock = useRef<string | null>(null);
+  useLayoutEffect(() => { activeBlock.current = null; }, [pid]);
   const [fragment, setFragment] = useState<string | null>(null);
   const { imports, rows: recordingRows } = useRecordingImports(session, {
     block: id => blocks[blockIndex.get(id) ?? -1],
@@ -2951,6 +2953,21 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       if (cloning.current === session) cloning.current = null;
     }
   };
+  const addLastBlock = () => {
+    if (!project || latestProject.current !== project) return;
+    let id: string | null = null;
+    edit(p => {
+      if (!p.chapters.length) p.chapters.push({ id: newId(), title: "", blocks: [] });
+      const target = (anchor && selected.includes(anchor) ? anchor : selected[0]) ?? activeBlock.current ?? panel;
+      const at = target ? locate(p, target) : null;
+      const chapter = at ? p.chapters[at[0]] : p.chapters[0];
+      const near = at ? chapter.blocks[at[1]] : chapter.blocks[chapter.blocks.length - 1];
+      if (near) id = insertBlock(p, near.id, "below", newId());
+      else { id = newId(); chapter.blocks.push(emptyBlock(id, projectSpeakers(p)[0] || t("speech.narrator"))); }
+      return p;
+    }, true);
+    if (id) { keepRow(id); setSelected([id]); setAnchor(id); showBlockRow(id, { focus: true }); }
+  };
   const addNear = (target: string, where: "above" | "below") => {
     if (!blockIndex.has(target) || latestProject.current !== project) return;
     let id: string | null = null;
@@ -3006,6 +3023,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     },
     panel: (open) => movePanel(open ? b.id : null),
     focus: () => {
+      activeBlock.current = b.id;
       if (wide && panel && panel !== b.id) movePanel(b.id);
       else keepRow(b.id);
     },
@@ -3277,7 +3295,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     searching, setSearching, found, setFound, onFound, timelineOpen, setTimelineOpen, musicOpen, setMusicOpen,
     history, setHistory, historyAccess, canAssign, unlinkDialog, linting, setLinting, quality, setQuality, comparing, setComparing, fragment, setFragment,
     textDialog, setTextDialog, bookFile, bookDialog, currentBook, bookPreview, privatePreview, openEditedBook, closeBook, rememberApplyOutcome, beforeBookSubmit, bookCreated,
-    castOpen, setCastOpen, casting: casting || splitting, castCharacters, picking, autoCast, speakers, tintOf, castVoice, setCharacter,
+    castOpen, setCastOpen, casting: casting || splitting, castCharacters, picking, autoCast, speakers, tintOf, castVoice, setCharacter, addLastBlock,
     recast, setRecast, castBlocks, setCast, emotions: [...emotions], setEmotion, variantsFor,
     enriching, enrich, enriched, setEnriched, asking, setAsking, direct, splitting: splitting || casting, splitSpeech,
     note, setNote, notes, stressMissing, setStressMissing, stressing, stressBlocks,

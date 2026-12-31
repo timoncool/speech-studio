@@ -170,6 +170,38 @@ export function projectSpeakers(project: SpeechProject | null): string[] {
   return [...roles];
 }
 
+/** Roles are keyed by their exact display name on the wire. Never merge two roles. */
+export function roleNameAvailable(project: SpeechProject, name: string, except?: string): boolean {
+  return !!name.trim() && name === name.trim() && !["__proto__", "prototype", "constructor"].includes(name)
+    && !projectSpeakers(project).some(role => role === name && role !== except)
+    && !(project.performance?.characters ?? []).some(role => role.speaker === name && role.speaker !== except);
+}
+
+export function addRole(project: SpeechProject, name: string): boolean {
+  if (!roleNameAvailable(project, name)) return false;
+  project.characters = { ...project.characters, [name]: {} };
+  return true;
+}
+
+export function renameRole(project: SpeechProject, from: string, to: string): boolean {
+  if (from === to || !projectSpeakers(project).includes(from) || !roleNameAvailable(project, to)) return false;
+  for (const map of [project.cast, project.cast_engines, project.cast_params, project.cast_fx, project.characters]) {
+    if (map && Object.hasOwn(map, from)) {
+      // Keep the original value and every other role intact; maps are already copied by cloneProject.
+      Object.defineProperty(map, to, { value: map[from], enumerable: true, writable: true, configurable: true });
+      delete map[from];
+    }
+  }
+  for (const chapter of project.chapters) for (const block of chapter.blocks) {
+    if (block.speaker === from) block.speaker = to;
+  }
+  if (project.performance?.characters?.some(role => role.speaker === from)) {
+    project.performance = { ...project.performance, characters: project.performance.characters.map(role =>
+      role.speaker === from ? { ...role, speaker: to } : role) };
+  }
+  return true;
+}
+
 export function newStory(project: SpeechProject, narrator: string, makeId: () => string): SpeechProject {
   const roles = projectSpeakers(project);
   const used = new Set<string>();

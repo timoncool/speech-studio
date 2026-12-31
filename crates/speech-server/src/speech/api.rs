@@ -509,6 +509,36 @@ pub(super) fn apply_put(p: &SpeechPaths, mut project: SpeechProject, was: &mut S
     Ok(())
 }
 
+// A window may rename one existing performance character, never author its evidence. Build the sole
+// permitted document from the authoritative snapshot and compare it in full before using it as the PUT baseline.
+fn rename_baseline(was: &SpeechProject, parsed: &SpeechProject, window: bool) -> Result<Option<SpeechProject>, String> {
+    if parsed.performance == was.performance { return Ok(None); }
+    let denied = || "performance and reading revisions are read-only".to_string();
+    if !window { return Err(denied()); }
+    let old = was.performance.as_ref().and_then(|doc| doc.characters.as_ref()).ok_or_else(denied)?;
+    let new = parsed.performance.as_ref().and_then(|doc| doc.characters.as_ref()).ok_or_else(denied)?;
+    if old.len() != new.len() { return Err(denied()); }
+    let mut changes = Vec::new();
+    for role in old {
+        let candidate = new.iter().find(|item| item.id == role.id).ok_or_else(denied)?;
+        if role.speaker != candidate.speaker { changes.push((&role.id, &candidate.speaker)); }
+    }
+    if changes.len() != 1 { return Err(denied()); }
+    let (id, to) = changes[0];
+    let mut baseline = was.clone();
+    baseline.rename_role(id, to).map_err(|_| denied())?;
+    let same_layout = baseline.chapters.len() == parsed.chapters.len()
+        && baseline.chapters.iter().zip(&parsed.chapters).all(|(a, b)| {
+            a.id == b.id && a.blocks.len() == b.blocks.len()
+                && a.blocks.iter().zip(&b.blocks).all(|(x, y)| x.id == y.id && x.speaker == y.speaker)
+        });
+    if baseline.performance != parsed.performance || baseline.cast != parsed.cast
+        || baseline.cast_engines != parsed.cast_engines || baseline.cast_params != parsed.cast_params
+        || baseline.cast_fx != parsed.cast_fx || baseline.characters != parsed.characters || !same_layout
+    { return Err(denied()); }
+    Ok(Some(baseline))
+}
+
 /// PUT /projects/{pid} — проект Speech целиком (окно, undo, агент). Состояние, снятое до чужого сохранения, — 409.
 pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
     if body.get("drama_ipa_mode").is_some() || body.pointer("/settings/drama_ipa_mode").is_some_and(Value::is_null) {
@@ -520,6 +550,8 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
     let p = paths(&st);
     let has_performance = body.get("performance").is_some();
     let has_revisions = body.get("reading_revisions").is_some();
+    // track() assigns agent first, even when it supplies a window header.
+    let rename_window = crate::app::current_actor().starts_with("window:");
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
         // То же критическое сечение, что и у правки проекта (включая PUT /projects/{pid}/dictionary): иначе
         // автосохранение окна, прочитавшее проект до записи словаря, вернуло бы старый словарь поверх нового.
@@ -536,11 +568,12 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
             {
                 return Err("drama_fixture_changed".into());
             }
-            if (has_performance && (parsed.performance.is_none() || parsed.performance != was.performance))
+            if (has_performance && parsed.performance.is_none())
                 || (has_revisions && parsed.reading_revisions != was.reading_revisions)
             {
                 return Err("performance and reading revisions are read-only".into());
             }
+            let renamed = if has_performance { rename_baseline(was, &parsed, rename_window)? } else { None };
             if !has_performance {
                 parsed.performance.clone_from(&was.performance);
             }
@@ -550,7 +583,13 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
             if was.performance.is_some() && !parsed.dictionary.is_empty() && parsed.dictionary != was.dictionary {
                 return Err("use the project dictionary route".into());
             }
-            apply_put(&p, parsed, was)
+            if let Some(mut baseline) = renamed {
+                apply_put(&p, parsed, &mut baseline)?;
+                *was = baseline;
+                Ok(())
+            } else {
+                apply_put(&p, parsed, was)
+            }
         }).map(|(_, project)| shown(&p, &pid, &project))
     }))
     .await);
@@ -1578,6 +1617,73 @@ mod route_tests {
         assert_eq!(fs::read(wav).unwrap(), b"RIFF-recorded");
         assert!(!fs::read_to_string(document).unwrap().contains("_managed_takes"));
         assert_eq!(changes(&mut events, &pid).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn window_role_rename_put_roundtrips_and_rejects_forged_or_agent_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let pid = sp::new_id();
+        let route = format!("/projects/{pid}");
+        let (mut book, _) = recorded_book(&pid, "Снова та же фраза.");
+        book.cast.insert("A".into(), "voice".into());
+        book.cast.insert("B".into(), "other".into());
+        book.cast_fx.insert("A".into(), "phone".into());
+        crate::speech::save(&state.workspace, &pid, &book).unwrap();
+        let app = crate::build_router(state.clone());
+        let (status, original) = send(&app, window_request("GET", &route, "one", Value::Null)).await;
+        assert_eq!(status, StatusCode::OK, "{original}");
+        let rename = |mut body: Value, from: &str, to: &str| {
+            body["performance"]["characters"][0]["speaker"] = json!(to);
+            for chapter in body["chapters"].as_array_mut().unwrap() {
+                for block in chapter["blocks"].as_array_mut().unwrap() {
+                    if block["speaker"] == from { block["speaker"] = json!(to); }
+                }
+            }
+            for key in ["cast", "cast_engines", "cast_params", "cast_fx", "characters"] {
+                if let Some(map) = body.get_mut(key).and_then(Value::as_object_mut) {
+                    if let Some(value) = map.remove(from) { map.insert(to.into(), value); }
+                }
+            }
+            body
+        };
+        let put = |revision, body| window_request("PUT", &format!("{route}?rev={revision}"), "one", body);
+        let renamed = rename(original.clone(), "A", "Narrator");
+        for (path, value) in [
+            ("/performance", Value::Null),
+            ("/performance/characters/0/id", json!("forged")),
+            ("/performance/characters/0/traits", json!(["forged"])),
+            ("/performance/bindings/0/sample/id", json!("forged")),
+            ("/performance/takes/0/recipeHash", json!("forged")),
+            ("/chapters/0/blocks/1/speaker", json!("A")),
+            ("/cast/Narrator", json!("different")),
+        ] {
+            let mut forged = renamed.clone();
+            *forged.pointer_mut(path).unwrap() = value;
+            let (status, body) = send(&app, put(1, forged)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        }
+        let collision = rename(original.clone(), "A", "B");
+        assert_eq!(send(&app, put(1, collision)).await.0, StatusCode::BAD_REQUEST);
+        let mut agent = put(1, renamed.clone());
+        agent.headers_mut().insert("x-speech-agent", "1".parse().unwrap());
+        assert_eq!(send(&app, agent).await.0, StatusCode::BAD_REQUEST);
+        let (status, saved) = send(&app, put(1, renamed)).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        let (status, reopened) = send(&app, window_request("GET", &route, "one", Value::Null)).await;
+        assert_eq!(status, StatusCode::OK, "{reopened}");
+        assert_eq!(reopened["performance"]["characters"][0]["id"], original["performance"]["characters"][0]["id"]);
+        assert_eq!(reopened["performance"]["characters"][0]["speaker"], "Narrator");
+        assert_eq!(reopened["performance"]["bindings"], original["performance"]["bindings"]);
+        assert_eq!(reopened["performance"]["takes"], original["performance"]["takes"]);
+        assert_eq!(reopened["chapters"][0]["blocks"][0]["takes"], original["chapters"][0]["blocks"][0]["takes"]);
+        assert_eq!(reopened["cast"]["B"], "other");
+        let undo = rename(reopened, "Narrator", "A");
+        let (status, restored) = send(&app, put(2, undo)).await;
+        assert_eq!(status, StatusCode::OK, "{restored}");
+        assert_eq!(restored["performance"], original["performance"]);
+        assert_eq!(restored["cast"], original["cast"]);
+        assert_eq!(restored["chapters"][0]["blocks"][0]["takes"], original["chapters"][0]["blocks"][0]["takes"]);
     }
 
     fn changes(page: &mut tokio::sync::broadcast::Receiver<String>, pid: &str) -> Vec<Value> {

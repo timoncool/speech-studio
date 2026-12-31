@@ -292,7 +292,7 @@ function RetakeNote({ take, busy, onRun }: { take: Take; busy: boolean; onRun: (
   );
 }
 
-export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projectEngine, projectLang, speakerEngine, voice, block, index, state, fit, rendering, playing, playingTake, playhead, simple, variants, inheritedParams, adapterParent, oneVoice, seed, changeEngine, tint, stressing, doubts, selected, selecting, open, side, a, found = null, foundHere = false }: {
+export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projectEngine, projectLang, speakerEngine, voice, block, index, state, fit, rendering, playing, playingTake, playhead, simple, variants, inheritedParams, adapterParent, oneVoice, seed, changeEngine, speakers = [], tint, stressing, doubts, selected, selecting, open, side, a, found = null, foundHere = false }: {
   dramaMode?: import("../../lib/speech").DramaMode;
   dramaRevision?: number;
   /** The project search's pattern, highlighted in the text; foundHere: the block the search last went to. */
@@ -305,6 +305,7 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
   /** The project's language: a block without its own speaks it. */
   projectLang: string;
   speakerEngine: string | null;
+  speakers?: string[];
   /** The voice this block speaks with, its own or inherited. */
   voice: string | null;
   selected: boolean;
@@ -339,6 +340,7 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
   a: BlockActions;
 }) {
   const { t } = useTranslation();
+  const [speakerListOpen, setSpeakerListOpen] = useState(false);
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: block.id });
   const [howRead, setHowRead] = useState(false);
   const acting = useContext(ActingContext);
@@ -671,11 +673,17 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
         <div className="min-w-0 pt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 @xl/row:block @xl/row:w-36 @xl/row:shrink-0 @xl/row:space-y-1">
           <div className="flex items-end gap-1.5 min-w-0">
             <span aria-hidden className="w-7 shrink-0 text-right text-[12px] mono tabnum text-[var(--color-muted)]">{index + 1}</span>
-            <label className="min-w-0 w-32 @xl/row:flex-1 wrap-anywhere text-[11px] text-[var(--color-muted)]">
-              {t("speech.speaker")}
-              <input list="speech-speakers" value={block.speaker} onChange={(e) => (changeEngine ?? a.patch)({ speaker: e.target.value })} aria-label={t("speech.speaker")}
-                className="block w-full min-w-0 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 py-1 text-[12px] font-semibold truncate hover:border-[var(--color-accent)] focus:outline-2 focus:outline-[var(--color-accent)]" style={{ color: tint }} />
-            </label>
+            <div className="min-w-0 w-32 @xl/row:flex-1 flex items-end">
+              <label className="min-w-0 flex-1 wrap-anywhere text-[11px] text-[var(--color-muted)]">{t("speech.speaker")}
+                <input value={block.speaker} onChange={(e) => (changeEngine ?? a.patch)({ speaker: e.target.value })} aria-label={t("speech.speaker")}
+                  className="block w-full min-w-0 rounded-l-md border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 py-1 text-[12px] font-semibold truncate hover:border-[var(--color-accent)] focus:outline-2 focus:outline-[var(--color-accent)]" style={{ color: tint }} />
+              </label>
+                <select value="" aria-label={t("castActions.chooseRole")} title={t("castActions.chooseRole")}
+                  onFocus={() => setSpeakerListOpen(true)} onPointerDown={() => setSpeakerListOpen(true)} onBlur={() => setSpeakerListOpen(false)} onChange={e => { if (e.target.value) (changeEngine ?? a.patch)({ speaker: e.target.value }); }}
+                  className="w-7 shrink-0 rounded-r-md border border-l-0 border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] focus:outline-2 focus:outline-[var(--color-accent)]">
+                  <option value="" />{speakerListOpen && speakers.map(name => <option key={name} value={name}>{name}</option>)}
+                </select>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 @xl/row:pl-[2.125rem] text-[10px] text-[var(--color-muted)]">
             <span className={`w-2 h-2 rounded-full shrink-0 ${STATE_DOT[shown]}`} title={t(`speech.state_${shown}`)} />
