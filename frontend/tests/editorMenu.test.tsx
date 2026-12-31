@@ -102,6 +102,20 @@ function mouse(target: Element, type = "contextmenu", options: MouseEventInit = 
   return event.defaultPrevented;
 }
 
+it("fits project actions below the wrapped toolbar at desktop zoom", async () => {
+  await open();
+  const trigger = document.querySelector<HTMLButtonElement>("[data-story-menu] button")!;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 225, 300, 800));
+  vi.stubGlobal("innerHeight", 800);
+  applyUiScale(150);
+  act(() => trigger.click());
+  expect(menu()!.style.maxHeight).toBe("375px");
+  expect(menu()!.classList.contains("overflow-y-auto")).toBe(true);
+  applyUiScale(100);
+  window.dispatchEvent(new Event(UI_SCALE_EVENT));
+  expect(menu()!.style.maxHeight).toBe("567px");
+});
+
 it("opens at the keyboard row, skips disabled commands and returns focus on the top Escape", async () => {
   const close = vi.fn();
   function Lower() {

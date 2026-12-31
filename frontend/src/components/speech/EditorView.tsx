@@ -436,14 +436,14 @@ export function renderEditor(model: EditorModel) {
     <main inert={!!currentBook?.preview || !!model.storyDialog}
       onChangeCapture={guardEditorInput}
       onClickCapture={guardEditorInput}
-      className="flex-1 min-h-0 flex flex-col" data-mcp-page={`Speech: ${project.name}`}>
+      className="flex-1 min-h-0 min-w-0 flex flex-col" data-mcp-page={`Speech: ${project.name}`}>
       <ActingRestartGuard model={model} />
-      <div className="flex flex-wrap lg:flex-nowrap items-center gap-x-2 gap-y-2 px-3 md:px-5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/60">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-2 px-3 md:px-5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/60">
         <button ref={editorBack} data-mcp-secret={privatePreview ? "book-navigation" : undefined}
           onClick={leaveProject} onKeyDown={event => { if (event.key === "Delete") event.stopPropagation(); }}
           className="grid place-items-center w-9 h-9 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.allProjects"))}><ArrowLeft size={16} /></button>
         <input value={project.name} onChange={(e) => edit((p) => ({ ...p, name: e.target.value }))} aria-label={t("speech.name")}
-          className="min-w-0 flex-1 md:flex-initial md:w-56 xl:w-72 lg:min-w-24 bg-transparent text-[15px] font-semibold focus:outline-none rounded px-1 focus:bg-[var(--color-surface-2)]" />
+          className="min-w-0 flex-1 md:min-w-40 truncate bg-transparent text-[15px] font-semibold focus:outline-none rounded px-1 focus:bg-[var(--color-surface-2)]" />
         <span className="hidden sm:inline lg:hidden xl:inline shrink-0 whitespace-nowrap text-[11px] text-[var(--color-muted)] tabnum">{t("speech.readyOf", { ready: counts.ready ?? 0, total: blocks.length - (counts.skipped ?? 0) })}{saving ? ` · ${t("speech.saving")}` : ""}</span>
         <QualityButton key={pid} pid={pid} version={project} onOpen={() => void afterSave("quality", () => setQuality(true))} />
         <SourceNotes key={`notes-${pid}`} pid={pid} project={project} flushStrict={flushStrict}
