@@ -1,0 +1,79 @@
+{
+  "en": {
+    "uxlanguage": {
+      "loading": "Loading language packs…",
+      "ready": "Ready for dictation: {{packs}}",
+      "switchPack": "Choose Automatic or a compatible installed pack.",
+      "need": "Install a pack for this language.",
+      "find": "Show packs for {{language}}",
+      "catalog": "Browse and install language packs",
+      "back": "Back to dictation"
+    }
+  },
+  "ru": {
+    "uxlanguage": {
+      "loading": "Загрузка каталога языковых пакетов…",
+      "ready": "Можно диктовать: {{packs}}",
+      "switchPack": "Выберите «Автоматически» или подходящий установленный пакет.",
+      "need": "Установите пакет для этого языка.",
+      "find": "Показать пакеты: {{language}}",
+      "catalog": "Поиск и установка языковых пакетов",
+      "back": "Вернуться к диктовке"
+    }
+  },
+  "zh": {
+    "uxlanguage": {
+      "loading": "正在加载语言包目录…",
+      "ready": "可以听写：{{packs}}",
+      "switchPack": "请选择“自动”或已安装的兼容语言包。",
+      "need": "请安装支持此语言的语言包。",
+      "find": "查看语言包：{{language}}",
+      "catalog": "浏览并安装语言包",
+      "back": "返回听写"
+    }
+  },
+  "es": {
+    "uxlanguage": {
+      "loading": "Cargando el catálogo de paquetes de idiomas…",
+      "ready": "Listo para dictar: {{packs}}",
+      "switchPack": "Elige Automático o un paquete compatible instalado.",
+      "need": "Instala un paquete para este idioma.",
+      "find": "Ver paquetes: {{language}}",
+      "catalog": "Buscar e instalar paquetes de idiomas",
+      "back": "Volver al dictado"
+    }
+  },
+  "pt": {
+    "uxlanguage": {
+      "loading": "Carregando o catálogo de pacotes de idiomas…",
+      "ready": "Pronto para ditar: {{packs}}",
+      "switchPack": "Escolha Automático ou um pacote compatível instalado.",
+      "need": "Instale um pacote para este idioma.",
+      "find": "Ver pacotes: {{language}}",
+      "catalog": "Buscar e instalar pacotes de idiomas",
+      "back": "Voltar ao ditado"
+    }
+  },
+  "fr": {
+    "uxlanguage": {
+      "loading": "Chargement du catalogue des packs de langues…",
+      "ready": "Dictée disponible : {{packs}}",
+      "switchPack": "Choisissez Automatique ou un pack compatible installé.",
+      "need": "Installez un pack pour cette langue.",
+      "find": "Voir les packs : {{language}}",
+      "catalog": "Rechercher et installer des packs de langues",
+      "back": "Retour à la dictée"
+    }
+  },
+  "tr": {
+    "uxlanguage": {
+      "loading": "Dil paketi kataloğu yükleniyor…",
+      "ready": "Dikteye hazır: {{packs}}",
+      "switchPack": "Otomatik seçeneğini veya yüklü uyumlu bir paketi seçin.",
+      "need": "Bu dil için bir paket yükleyin.",
+      "find": "Paketleri göster: {{language}}",
+      "catalog": "Dil paketlerini bul ve yükle",
+      "back": "Dikteye dön"
+    }
+  }
+}

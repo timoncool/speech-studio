@@ -23,7 +23,6 @@ vi.mock("../src/components/speech/VoicePicker", async () => {
 });
 vi.mock("../src/store", () => ({ useStore: { getState: () => ({ stage: "ready" }) } }));
 vi.mock("../src/lib/commands", () => ({ useCommands: vi.fn() }));
-vi.mock("../src/components/shell/CommandPalette", () => ({ default: () => null }));
 
 const observed = new Map<Element, IntersectionObserverCallback>();
 class Observer {

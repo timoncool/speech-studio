@@ -7,10 +7,11 @@ import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import FormFields from "../cloud/FormFields";
-import Hint, { Tip } from "../Hint";
+import Hint from "../Hint";
+import { umsDesktop, type UmsCommand } from "../../lib/umsDesktop";
 
-/** Music for the book or play from a music studio of this computer (YuE2, MiniMax Music3, ACE-Step): the studio's own
- * song form, the track it goes on and where; the song stays in the studio's library, its audio comes onto the track. */
+type Phase = "checking" | "ready" | "found" | "missing" | "starting" | "unavailable" | "timeout";
+
 export default function MusicDialog({ pid, tracks, flush, onClose, onDone }: {
   pid: string;
   tracks: { id: string; name: Track["name"] }[];
@@ -19,27 +20,88 @@ export default function MusicDialog({ pid, tracks, flush, onClose, onDone }: {
   onDone: () => void;
 }) {
   const { t } = useTranslation();
-  const [studios, setStudios] = useState<MusicStudio[] | null>(null);
-  const [studio, setStudio] = useState<string>("");
+  const [chosen, setChosen] = useState<MusicStudio>();
+  const [phase, setPhase] = useState<Phase>("checking");
+  const [request, setRequest] = useState<{ command: UmsCommand }>({ command: "ums_status" });
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [track, setTrack] = useState<string>("");
   const [at, setAt] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [round, setRound] = useState(0);
+  const check = (command: UmsCommand) => {
+    setError(null);
+    setPhase(command === "ums_open" ? "starting" : "checking");
+    setRequest({ command });
+  };
   useEscapeLayer(() => { if (!busy) onClose(); });
   useEffect(() => {
     let alive = true;
-    speechApi.musicStudios().then((r) => {
+    let retry: number | undefined;
+    let deadline: number | undefined;
+    const stop = () => {
+      alive = false;
+      window.clearTimeout(retry);
+      window.clearTimeout(deadline);
+    };
+    const waitForStartup = () => {
+      setPhase("starting");
+      deadline = window.setTimeout(() => {
+        stop();
+        setPhase("timeout");
+      }, 30000);
+    };
+    const probe = async () => {
+      const { studios } = await speechApi.musicStudios();
+      return studios.find(s => s.id === "yue2-studio");
+    };
+    const run = async () => {
+      const { command } = request;
+      if (command === "ums_open") waitForStartup();
+      // A live form never has to wait for desktop discovery.
+      const desktop = umsDesktop(command).catch((cause: unknown) => ({ cause }));
+      let studio = command === "ums_status" ? await probe() : undefined;
       if (!alive) return;
-      setStudios(r.studios);
-      setStudio((cur) => (r.studios.some((s) => s.id === cur && s.running) ? cur : r.studios.find((s) => s.running)?.id ?? ""));
-    }, (e: unknown) => { if (alive) setError(errorText(e)); });
-    return () => { alive = false; };
-  }, [round]);
-  const chosen = studios?.find((s) => s.id === studio);
+      if (!studio?.running) {
+        const state = await desktop;
+        if (!alive) return;
+        if (typeof state === "object") throw state.cause;
+        if (state === "starting") {
+          if (deadline === undefined) waitForStartup();
+          do {
+            await new Promise<void>(resolve => { retry = window.setTimeout(resolve, 1000); });
+            if (!alive) return;
+            studio = await probe();
+            if (!alive) return;
+          } while (!studio?.running);
+        } else if (command !== "ums_status") {
+          setPhase(state === "cancelled" ? (command === "ums_pick" ? "missing" : "found") : state);
+          stop();
+          return;
+        } else if (studio && studio.running === false) {
+          setChosen(studio);
+          setPhase(state === "cancelled" ? "unavailable" : state);
+          stop();
+          return;
+        }
+      }
+      if (studio?.running === true && Array.isArray(studio.fields)) {
+        setChosen(studio);
+        setPhase("ready");
+      } else {
+        setPhase("unavailable");
+      }
+      stop();
+    };
+    void run().catch((cause: unknown) => {
+      if (!alive) return;
+      stop();
+      setPhase("unavailable");
+      setError(errorText(cause));
+    });
+    return stop;
+  }, [request]);
   const make = async () => {
-    if (!chosen) return;
+    if (!chosen?.running || phase !== "ready" || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -56,29 +118,31 @@ export default function MusicDialog({ pid, tracks, flush, onClose, onDone }: {
         <div className="flex items-center gap-2">
           <Music size={15} className="text-[var(--color-accent)]" />
           <h2 className="text-[14px] font-semibold">{t("tracks.musicTitle")}</h2>
-          <button onClick={() => setRound((n) => n + 1)} disabled={busy} className="ml-auto p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("tracks.refresh"))}><RefreshCw size={13} /></button>
+          <button onClick={() => check("ums_status")} disabled={busy || phase === "starting" || (phase === "checking" && request.command === "ums_pick")} className="ml-auto p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("tracks.refresh"))}><RefreshCw size={13} /></button>
           <button onClick={onClose} disabled={busy} className="p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("a11y.close"))}><X size={14} /></button>
         </div>
-        <p className="text-[11px] text-[var(--color-muted)]">{t("tracks.musicIntro")}</p>
-        {!studios && !error && <Loader2 size={14} className="animate-spin text-[var(--color-muted)]" />}
-        {studios && (
-          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={t("tracks.studio")}>
-            {studios.map((s) => s.running ? (
-              <button key={s.id} role="radio" aria-checked={studio === s.id} disabled={busy} onClick={() => { setStudio(s.id); setValues({}); }}
-                className={`px-2.5 py-1 rounded-md border text-[12px] disabled:opacity-40 ${studio === s.id ? "border-[var(--color-accent)] text-[var(--color-accent)]" : "border-[var(--color-border)] hover:border-[var(--color-accent)]"}`}>
-                {s.name}
-              </button>
-            ) : (
-              <Tip key={s.id} text={t("tracks.downloadHint", { name: s.name })}><a href={s.page} target="_blank" rel="noreferrer"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] text-[var(--color-text)] hover:border-[var(--color-accent)]">
-                {s.name}<span className="text-[var(--color-muted)]">· {t("tracks.download")}</span><ExternalLink size={12} className="text-[var(--color-accent)]" aria-hidden />
-              </a></Tip>
-            ))}
-          </div>
-        )}
-        {studios && !studios.some((s) => s.running) && <p className="text-[11px] text-[var(--color-muted)]">{t("tracks.noneRunning")}</p>}
-        {chosen && (
-          <div className="space-y-2">
+        {phase !== "ready" && <div className="flex flex-wrap items-center gap-3 text-[13px]">
+          {(phase === "checking" || phase === "starting") && <p role="status" className="flex items-center gap-2">
+            <Loader2 size={14} className="animate-spin" />
+            {phase === "starting" ? t("uxumsui.starting") : t("uxumsui.checking")}
+          </p>}
+          {(phase === "found" || phase === "missing") && <>
+            <button className="rounded-lg px-3 py-2 bg-[var(--color-accent)] text-[var(--color-on-accent)]"
+              onClick={() => check(phase === "found" ? "ums_open" : "ums_pick")}>
+              {phase === "found" ? t("uxumsui.open") : t("uxumsui.pick")}
+            </button>
+            {phase === "missing" && chosen?.page && <a href={chosen.page} target="_blank" rel="noreferrer"
+              className="inline-flex items-center gap-1.5 text-[var(--color-accent)] underline">
+              {t("uxumsui.install")}<ExternalLink size={12} aria-hidden />
+            </a>}
+          </>}
+          {(phase === "timeout" || phase === "unavailable") && <>
+            <p role="status">{phase === "timeout" ? t("uxumsui.timeout") : t("uxumsui.unavailable")}</p>
+            <button className="text-[var(--color-accent)] underline" onClick={() => check("ums_status")}>{t("tracks.refresh")}</button>
+          </>}
+        </div>}
+        {chosen?.running && (
+          <div className="space-y-2 break-words">
             <FormFields fields={chosen.fields} values={values} onChange={setValues} />
             <label className="block space-y-0.5 text-[11px] text-[var(--color-muted)]">
               <span>{t("tracks.where")} <Hint text={t("hint.musicWhere")} /></span>
@@ -94,11 +158,11 @@ export default function MusicDialog({ pid, tracks, flush, onClose, onDone }: {
           </div>
         )}
         {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
-        <div className="flex justify-end">
-          <button onClick={make} disabled={!chosen || busy} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+        {chosen?.running && <div className="flex justify-end">
+          <button onClick={make} disabled={phase !== "ready" || busy} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
             {busy ? <Loader2 size={14} className="animate-spin" /> : <Music size={14} />}{t("tracks.make")}
           </button>
-        </div>
+        </div>}
       </div>
     </div>
   );

@@ -1,0 +1,58 @@
+{
+  "en": {
+    "uxreport": {
+      "contents": "Message, app version and system details",
+      "external": "Alternatively, open the GitHub form without the log. Publish it yourself on the site.",
+      "check": "Preview checks the content without publishing it.",
+      "retry": "Preview again"
+    }
+  },
+  "ru": {
+    "uxreport": {
+      "contents": "Текст обращения, версия приложения и сведения о системе",
+      "external": "Другой способ — открыть форму GitHub без журнала. Опубликовать обращение нужно будет на сайте.",
+      "check": "Предпросмотр покажет содержимое без публикации.",
+      "retry": "Повторить предпросмотр"
+    }
+  },
+  "zh": {
+    "uxreport": {
+      "contents": "消息正文、应用版本和系统信息",
+      "external": "也可以打开不含日志的 GitHub 表单，然后自行在网站上发布。",
+      "check": "预览仅供核对内容，不会发布。",
+      "retry": "重新预览"
+    }
+  },
+  "es": {
+    "uxreport": {
+      "contents": "Mensaje, versión de la aplicación y datos del sistema",
+      "external": "También puedes abrir el formulario de GitHub sin el registro y publicarlo desde el sitio web.",
+      "check": "La vista previa permite revisar el contenido sin publicarlo.",
+      "retry": "Volver a previsualizar"
+    }
+  },
+  "pt": {
+    "uxreport": {
+      "contents": "Mensagem, versão do aplicativo e dados do sistema",
+      "external": "Você também pode abrir o formulário do GitHub sem o registro e publicar pelo site.",
+      "check": "A prévia permite conferir o conteúdo sem publicar.",
+      "retry": "Ver prévia novamente"
+    }
+  },
+  "fr": {
+    "uxreport": {
+      "contents": "Message, version de l’application et informations système",
+      "external": "Vous pouvez aussi ouvrir le formulaire GitHub sans le journal et publier sur le site.",
+      "check": "L’aperçu permet de vérifier le contenu sans le publier.",
+      "retry": "Revoir l’aperçu"
+    }
+  },
+  "tr": {
+    "uxreport": {
+      "contents": "Mesaj, uygulama sürümü ve sistem bilgileri",
+      "external": "Alternatif olarak GitHub formunu günlük olmadan açıp sitede kendiniz yayımlayabilirsiniz.",
+      "check": "Önizleme, içeriği yayımlamadan kontrol etmenizi sağlar.",
+      "retry": "Yeniden önizle"
+    }
+  }
+}

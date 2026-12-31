@@ -112,7 +112,8 @@ export default function ProjectTextDialog({ hasBlocks, onClose, onReplace, block
   return (
     <div inert={blocked} className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={close}>
       <div role="dialog" aria-modal="true" aria-label={t("speech.textReplace")} inert={!!confirming} className="w-[min(94vw,640px)] max-h-[94vh] overflow-y-auto rounded-xl glass-panel anim-pop p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
-        <h2 className="font-semibold">{t("speech.textReplace")}</h2>
+        <h2 className="font-semibold">{t("uxfind.script")}</h2>
+        {hasBlocks && <p className="text-[12px] text-[var(--color-warn)]">{t("uxfind.warning")}</p>}
         {!fromFiles && <p className="text-[12px] leading-5 text-[var(--color-muted)]">{t("speech.markupHint")}</p>}
         {error && !blocked && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
         <input value={name} onChange={(e) => setName(e.target.value)} disabled={busy}
@@ -180,9 +181,9 @@ export default function ProjectTextDialog({ hasBlocks, onClose, onReplace, block
       {!blocked && confirming && (
         <ConfirmDialog
           title={t(confirming === "clear" ? "speech.clearProjectTitle" : "speech.textReplaceTitle")}
-          message={t(confirming === "clear" ? "speech.clearProjectMessage" : "speech.textReplaceMessage")}
+          message={t(confirming === "clear" ? "speech.clearProjectMessage" : "uxfind.warning")}
           confirmLabel={t(confirming === "clear" ? "speech.clearProject" : "speech.textReplaceDo")}
-          danger={confirming === "clear"}
+          danger={confirming === "clear" || hasBlocks}
           onCancel={() => setConfirming(null)}
           onConfirm={() => run(confirming === "clear")} />
       )}

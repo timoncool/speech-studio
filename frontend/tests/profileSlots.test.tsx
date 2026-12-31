@@ -50,7 +50,7 @@ function fixture() {
   async function open(modules?: typeof registry) {
     const view = await mount(screen(modules));
     const choose = async (id: string) => act(async () => {
-      const selector = view.container.querySelectorAll("select")[3];
+      const selector = view.container.querySelector<HTMLSelectElement>(`select[aria-label="${i18n.t("modelSettings.title")}"]`)!;
       selector.value = id;
       selector.dispatchEvent(new Event("change", { bubbles: true }));
     });

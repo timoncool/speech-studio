@@ -37,7 +37,7 @@
   },
   "es": {
     "uxexport": {
-      "audio": "Audio",
+      "audio": "Archivo de audio",
       "epub": "Libro EPUB",
       "pack": "Archivo del proyecto",
       "text": "Texto completo",
@@ -61,7 +61,7 @@
   },
   "fr": {
     "uxexport": {
-      "audio": "Audio",
+      "audio": "Fichier audio",
       "epub": "Livre EPUB",
       "pack": "Fichier du projet",
       "text": "Texte intégral",

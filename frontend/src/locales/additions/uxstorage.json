@@ -1,0 +1,86 @@
+{
+  "en": {
+    "uxstorage": {
+      "ready": "Use an existing folder",
+      "import": "Import ready-to-use models into the current folder without moving it.",
+      "move": "Move models",
+      "moving": "Moving models…",
+      "used": "Models folder: {{size}}",
+      "unknown": "Models folder size unknown",
+      "confirm": "Move installed models to this location? {{path}}",
+      "short": "You need {{size}} more for this download. Choose another location."
+    }
+  },
+  "ru": {
+    "uxstorage": {
+      "ready": "Использовать готовую папку",
+      "import": "Импортируйте готовые модели в текущую папку, не меняя её расположения.",
+      "move": "Перенести модели",
+      "moving": "Перенос моделей…",
+      "used": "Занято папкой моделей: {{size}}",
+      "unknown": "Размер папки моделей неизвестен",
+      "confirm": "Перенести установленные модели в указанное место? {{path}}",
+      "short": "Для загрузки не хватает {{size}}. Выберите другое место."
+    }
+  },
+  "zh": {
+    "uxstorage": {
+      "ready": "使用已有文件夹",
+      "import": "将现有模型导入当前文件夹，不更改存储位置。",
+      "move": "移动模型",
+      "moving": "正在移动模型…",
+      "used": "模型文件夹占用：{{size}}",
+      "unknown": "模型文件夹大小未知",
+      "confirm": "要将已安装的模型移至此位置吗？{{path}}",
+      "short": "下载还需要 {{size}} 空间。请选择其他位置。"
+    }
+  },
+  "es": {
+    "uxstorage": {
+      "ready": "Usar una carpeta existente",
+      "import": "Importa modelos listos para usar a la carpeta actual sin cambiar su ubicación.",
+      "move": "Mover modelos",
+      "moving": "Moviendo modelos…",
+      "used": "Carpeta de modelos: {{size}}",
+      "unknown": "Se desconoce el tamaño de la carpeta de modelos",
+      "confirm": "¿Mover los modelos instalados a esta ubicación? {{path}}",
+      "short": "Faltan {{size}} para la descarga. Elige otra ubicación."
+    }
+  },
+  "pt": {
+    "uxstorage": {
+      "ready": "Usar uma pasta existente",
+      "import": "Importe modelos prontos para a pasta atual sem mudar sua localização.",
+      "move": "Mover modelos",
+      "moving": "Movendo modelos…",
+      "used": "Pasta de modelos: {{size}}",
+      "unknown": "Tamanho da pasta de modelos desconhecido",
+      "confirm": "Mover os modelos instalados para este local? {{path}}",
+      "short": "Faltam {{size}} para o download. Escolha outro local."
+    }
+  },
+  "fr": {
+    "uxstorage": {
+      "ready": "Utiliser un dossier existant",
+      "import": "Importez les modèles prêts à l’emploi dans le dossier actuel sans le déplacer.",
+      "move": "Déplacer les modèles",
+      "moving": "Déplacement des modèles…",
+      "used": "Dossier des modèles : {{size}}",
+      "unknown": "Taille du dossier des modèles inconnue",
+      "confirm": "Déplacer les modèles installés vers cet emplacement ? {{path}}",
+      "short": "Il manque {{size}} pour le téléchargement. Choisissez un autre emplacement."
+    }
+  },
+  "tr": {
+    "uxstorage": {
+      "ready": "Mevcut klasörü kullan",
+      "import": "Hazır modelleri konumunu değiştirmeden geçerli klasöre aktarın.",
+      "move": "Modelleri taşı",
+      "moving": "Modeller taşınıyor…",
+      "used": "Model klasörü: {{size}}",
+      "unknown": "Model klasörünün boyutu bilinmiyor",
+      "confirm": "Yüklü modeller bu konuma taşınsın mı? {{path}}",
+      "short": "İndirme için {{size}} daha gerekiyor. Başka bir konum seçin."
+    }
+  }
+}

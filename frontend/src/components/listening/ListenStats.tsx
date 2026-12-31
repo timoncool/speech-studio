@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Loader2, Pencil, X } from "lucide-react";
-import { clock, listenApi, type SpeakerStats } from "../../lib/listen";
+import { Loader2, Pencil, Play, Square, X } from "lucide-react";
+import { clock, listenApi, type ListenLine, type SpeakerStats } from "../../lib/listen";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
@@ -50,9 +50,12 @@ export function SpeakerName({ speaker, name, onRename }: { speaker: string; name
 
 /** Who speaks how much in the recording, over the lines shown: talk time and share, lines, words, pace, longest stretch. */
 /** `refresh` changes when the saved project changes; `undefined` while a save is on its way. */
-export default function ListenStats({ pid, refresh, speakers, onRename, saveError, onClose }: {
+export default function ListenStats({ pid, refresh, speakers, onRename, saveError, onClose,
+  sampleFor, previewSpeaker, onPreview, audioError }: {
   pid: string; refresh: unknown; speakers: Record<string, string>; onRename: Rename;
   saveError: string | null; onClose: () => void;
+  sampleFor: (speaker: string) => ListenLine | undefined;
+  previewSpeaker: string | null; onPreview: (line: ListenLine) => void; audioError: boolean;
 }) {
   const { t } = useTranslation();
   const dialog = useRef<HTMLDivElement>(null);
@@ -73,6 +76,7 @@ export default function ListenStats({ pid, refresh, speakers, onRename, saveErro
           <button onClick={onClose} className="text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
         {saveError && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{saveError}</p>}
+        {audioError && <p role="alert" className="text-xs text-warn">{t("listenProcess.audioError")}</p>}
         {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
         {!stats && !error && <Loader2 size={14} className="animate-spin text-[var(--color-muted)]" />}
         {stats && (
@@ -92,10 +96,23 @@ export default function ListenStats({ pid, refresh, speakers, onRename, saveErro
                   </tr>
                 </thead>
                 <tbody>
-                  {stats.speakers.map((s) => (
+                  {stats.speakers.map((s) => {
+                    const name = speakers[s.speaker] ?? s.name;
+                    const sample = sampleFor(s.speaker);
+                    const active = previewSpeaker === s.speaker;
+                    return (
                     <tr key={s.speaker} className="border-t border-[var(--color-border)]">
                       <td className="py-1.5 pr-3 font-semibold">
-                        <SpeakerName speaker={s.speaker} name={speakers[s.speaker] ?? s.name} onRename={onRename} />
+                        <div className="flex items-center gap-1">
+                          <SpeakerName speaker={s.speaker} name={name} onRename={onRename} />
+                          {sample ? (
+                            <button type="button" className="shrink-0 rounded p-1 text-muted hover:text-accent focus-visible:outline-accent"
+                              {...named(`${t(active ? "uxspeakerpreview.stop" : "uxspeakerpreview.play")}: ${name} (${s.speaker})`)}
+                              onClick={() => onPreview(sample)}>
+                              {active ? <Square size={13} /> : <Play size={13} />}
+                            </button>
+                          ) : <span className="text-muted text-[11px] font-normal">{t("uxspeakerpreview.missing")}</span>}
+                        </div>
                       </td>
                       <td className="py-1.5 pr-3">
                         <span className="inline-flex items-center gap-2">
@@ -109,7 +126,8 @@ export default function ListenStats({ pid, refresh, speakers, onRename, saveErro
                       <td className="py-1.5 pr-3">{s.wpm}</td>
                       <td className="py-1.5">{clock(s.longest)}</td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

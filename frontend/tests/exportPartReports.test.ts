@@ -101,12 +101,13 @@ it.each([
   await act(async () => finishCheck(pending()));
   expect(request).toHaveBeenCalledTimes(1);
   const permission = container.querySelector<HTMLInputElement>('[role="alert"] input[type="checkbox"]')!;
-  await click(permission);
   const clips = setting === "clip_name";
   if (clips) {
     const label = [...container.querySelectorAll("label")].find((l) => l.textContent?.includes("Each block as a separate file"))!;
     await click(label.querySelector("input")!);
   }
+  await click(permission);
+  expect(permission.checked).toBe(true);
   const editor = () => container.querySelector<HTMLInputElement>(`input[name="${setting}"]`)!;
   const input = editor();
   const change = async (value: string) => {

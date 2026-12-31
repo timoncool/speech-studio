@@ -1,0 +1,58 @@
+{
+  "en": {
+    "uxreference": {
+      "preview": "Preview timings (s)",
+      "apply": "Apply text and timings",
+      "intervals": "Times in seconds. Replacements use the original interval; inserted words use the new times.",
+      "bounds": "Only accepted timings change in the copy of {{file}}. The original stays intact."
+    }
+  },
+  "ru": {
+    "uxreference": {
+      "preview": "Предпросмотр таймингов (с)",
+      "apply": "Применить текст и тайминги",
+      "intervals": "Время в секундах. При замене сохраняется исходный интервал, при вставке используются новые метки.",
+      "bounds": "В копии {{file}} изменятся только принятые границы. Оригинал останется без изменений."
+    }
+  },
+  "zh": {
+    "uxreference": {
+      "preview": "预览时间（秒）",
+      "apply": "应用文本和时间",
+      "intervals": "时间以秒为单位。替换时保留原时间区间，插入的词使用新时间。",
+      "bounds": "{{file}} 的副本只会更改已接受的时间边界。原文件保持不变。"
+    }
+  },
+  "es": {
+    "uxreference": {
+      "preview": "Vista previa de tiempos (s)",
+      "apply": "Aplicar texto y tiempos",
+      "intervals": "Tiempos en segundos. Las sustituciones conservan el intervalo original y las inserciones usan los tiempos nuevos.",
+      "bounds": "En la copia de {{file}} solo cambiarán los límites aceptados. El original quedará intacto."
+    }
+  },
+  "pt": {
+    "uxreference": {
+      "preview": "Prévia dos tempos (s)",
+      "apply": "Aplicar texto e tempos",
+      "intervals": "Tempos em segundos. As substituições mantêm o intervalo original e as inserções usam os novos tempos.",
+      "bounds": "Na cópia de {{file}}, só os limites aceitos serão alterados. O original ficará intacto."
+    }
+  },
+  "fr": {
+    "uxreference": {
+      "preview": "Aperçu des horaires (s)",
+      "apply": "Appliquer le texte et le minutage",
+      "intervals": "Temps en secondes. Les remplacements conservent l’intervalle initial et les ajouts utilisent les nouveaux temps.",
+      "bounds": "Seules les limites acceptées changeront dans la copie de {{file}}. L’original restera intact."
+    }
+  },
+  "tr": {
+    "uxreference": {
+      "preview": "Zamanlamayı önizle (sn)",
+      "apply": "Metni ve zamanlamayı uygula",
+      "intervals": "Süreler saniye cinsindendir. Değiştirilen sözcüklerde özgün aralık korunur, eklenenlerde yeni zamanlar kullanılır.",
+      "bounds": "{{file}} kopyasında yalnızca kabul edilen sınırlar değişir. Özgün dosya korunur."
+    }
+  }
+}

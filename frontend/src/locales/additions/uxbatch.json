@@ -1,0 +1,72 @@
+{
+  "en": {
+    "uxbatch": {
+      "chapters": "One project with chapters",
+      "separate": "Separate projects",
+      "chooseTxt": "Choose TXT files",
+      "voiceFiles": "Choose and voice TXT or MD files",
+      "retry": "Retry unfinished files",
+      "stop": "Stop after this file"
+    }
+  },
+  "ru": {
+    "uxbatch": {
+      "chapters": "Один проект с главами",
+      "separate": "Отдельные проекты",
+      "chooseTxt": "Выбрать файлы TXT",
+      "voiceFiles": "Выбрать и озвучить TXT или MD",
+      "retry": "Повторить незавершённые",
+      "stop": "Остановить после этого файла"
+    }
+  },
+  "zh": {
+    "uxbatch": {
+      "chapters": "一个分章项目",
+      "separate": "多个独立项目",
+      "chooseTxt": "选择 TXT 文件",
+      "voiceFiles": "选择并朗读 TXT 或 MD 文件",
+      "retry": "重试未完成的文件",
+      "stop": "处理完当前文件后停止"
+    }
+  },
+  "es": {
+    "uxbatch": {
+      "chapters": "Un proyecto con capítulos",
+      "separate": "Proyectos separados",
+      "chooseTxt": "Elegir archivos TXT",
+      "voiceFiles": "Elegir y narrar archivos TXT o MD",
+      "retry": "Reintentar archivos pendientes",
+      "stop": "Detener después de este archivo"
+    }
+  },
+  "pt": {
+    "uxbatch": {
+      "chapters": "Um projeto com capítulos",
+      "separate": "Projetos separados",
+      "chooseTxt": "Selecionar arquivos TXT",
+      "voiceFiles": "Selecionar e narrar arquivos TXT ou MD",
+      "retry": "Tentar novamente os arquivos pendentes",
+      "stop": "Parar após este arquivo"
+    }
+  },
+  "fr": {
+    "uxbatch": {
+      "chapters": "Un projet avec des chapitres",
+      "separate": "Projets distincts",
+      "chooseTxt": "Choisir des fichiers TXT",
+      "voiceFiles": "Choisir et lire à voix haute des fichiers TXT ou MD",
+      "retry": "Réessayer les fichiers inachevés",
+      "stop": "Arrêter après ce fichier"
+    }
+  },
+  "tr": {
+    "uxbatch": {
+      "chapters": "Bölümler içeren tek proje",
+      "separate": "Ayrı projeler",
+      "chooseTxt": "TXT dosyalarını seç",
+      "voiceFiles": "TXT veya MD dosyalarını seç ve seslendir",
+      "retry": "Tamamlanmayan dosyaları yeniden dene",
+      "stop": "Bu dosyadan sonra dur"
+    }
+  }
+}

@@ -1,42 +1,52 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { hubChanged, initializeHubDefaults, refreshHub, resetInstall, savePrivacy, useHubState } from "../../lib/studioHub";
-import HubTelemetryPreview from "../HubTelemetryPreview";
 import PrivacyRoutes from "./PrivacyRoutes";
 
-export function HubPrivacyChoices({ busy = false, networkOnly = false }: { busy?: boolean; networkOnly?: boolean }) {
+export function HubPrivacyChoices({ busy = false, networkOnly = false, firstRun = !networkOnly }: {
+  busy?: boolean; networkOnly?: boolean; firstRun?: boolean;
+}) {
   const { t, i18n } = useTranslation();
   const hub = useHubState(i18n.language);
-  const initial = !!hub && hub.privacyError === null && !hub.failedChoice && !hub.telemetry.acknowledged;
+  const id = useId();
+  const [savedLocalOnly, setSavedLocalOnly] = useState<boolean | null>(null);
+  const initial = firstRun && !!hub && hub.privacyError === null && !hub.failedChoice && !hub.telemetry.acknowledged;
   const telemetry = initial ? !hub.telemetry.disabledByEnv : Boolean(hub?.telemetry.enabled);
   const news = initial || Boolean(hub?.news.enabled);
   const localOnly = !initial && (hub?.local_only ?? true);
   useEffect(() => {
     if (initial) void initializeHubDefaults(hub);
   }, [initial, hub]);
-  const disabled = busy || !hub || hub.saving || hub.privacyError !== null;
+  const disabled = busy || !hub || hub.saving || hub.privacyError !== null || !!hub.failedChoice;
+  const status = !hub ? t("uxprivacy.loading") : hub.privacyError ? t("hub.consentUnavailable")
+    : hub.saving ? t("uxprivacy.saving") : hub.failedChoice ? t("uxprivacy.unsaved") : null;
+  const choices = networkOnly ? [
+    { key: "local_only", label: t("fk071.localOnly"),
+      checked: (hub?.saving || hub?.failedChoice) && savedLocalOnly !== null ? savedLocalOnly : localOnly,
+      hint: t(localOnly ? "uxprivacy.local" : "uxprivacy.online") },
+  ] : [
+    { key: "telemetry", label: t("hub.checkbox"), checked: telemetry,
+      hint: hub?.telemetry.disabledByEnv ? t("hub.byEnv") : t(telemetry ? "uxprivacy.statsOn" : "uxprivacy.statsOff") },
+    { key: "news", label: t("hub.newsCheckbox"), checked: news,
+      hint: t(news ? "uxprivacy.newsOn" : "uxprivacy.newsOff") },
+  ];
   return (
     <div className="space-y-2">
-      {networkOnly ? (
-        <label className="flex items-center gap-2.5 cursor-pointer" title={t("fk071.explanation")}>
-          <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={localOnly}
-            disabled={disabled} onChange={(e) => savePrivacy({ telemetry, news, local_only: e.target.checked })} />
-          <span>{t("fk071.localOnly")}</span>
-        </label>
-      ) : <>
-        <label className="flex items-center gap-2.5 cursor-pointer">
-          <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={telemetry}
-            disabled={disabled || hub?.telemetry.disabledByEnv}
-            onChange={(e) => savePrivacy({ telemetry: e.target.checked, news, local_only: localOnly })} />
-          <span>{t("hub.checkbox")}</span>
-        </label>
-        {hub?.telemetry.disabledByEnv && <p className="text-[var(--color-warn)]">{t("hub.byEnv")}</p>}
-        <label className="flex items-center gap-2.5 cursor-pointer">
-          <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={news} disabled={disabled}
-            onChange={(e) => savePrivacy({ telemetry, news: e.target.checked, local_only: localOnly })} />
-          <span>{t("hub.newsCheckbox")}</span>
-        </label>
-      </>}
+      {choices.map(({ key, label, checked, hint }) => (
+        <div key={key} className="[overflow-wrap:anywhere]">
+          <label className="flex items-start gap-2.5 cursor-pointer">
+            <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-accent)]" checked={checked}
+              aria-describedby={id + key} disabled={disabled || (key === "telemetry" && hub?.telemetry.disabledByEnv)}
+              onChange={(e) => {
+                if (networkOnly) setSavedLocalOnly(localOnly);
+                void savePrivacy({ telemetry, news, local_only: localOnly, [key]: e.target.checked });
+              }} />
+            <span className="font-medium">{label}</span>
+          </label>
+          <p id={id + key} className="ms-6.5 text-[12px] text-[var(--color-muted)]">{status ?? hint}</p>
+        </div>
+      ))}
+      {networkOnly && <p className="text-[12px] text-[var(--color-muted)]">{t("fk071.explanation")}</p>}
       {(hub?.privacyError || hub?.failedChoice) && (
         <p role="alert" className="text-[var(--color-warn)]">
           {t(hub.failedChoice ? "hub.saveFailed" : "hub.consentUnavailable")}{" "}
@@ -51,7 +61,6 @@ export function HubPrivacyChoices({ busy = false, networkOnly = false }: { busy?
 export default function PrivacySection() {
   const { t, i18n } = useTranslation();
   const hub = useHubState(i18n.language);
-  const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const tel = hub?.telemetry;
@@ -62,13 +71,16 @@ export default function PrivacySection() {
   };
   const btn = "px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[13px] hover:border-[var(--color-accent)] disabled:opacity-40";
   return (
-    <div className="space-y-5 text-[13px]">
-      <PrivacyRoutes />
+    <div className="space-y-5 text-[13px] [overflow-wrap:anywhere]">
       <section className="space-y-3">
-        <p className="leading-relaxed text-[var(--color-muted)]">{t("hub.why")}</p>
-        <HubPrivacyChoices busy={busy} />
+        <HubPrivacyChoices busy={busy} firstRun={false} />
+        <details className="rounded-lg border border-[var(--color-border)] p-3">
+          <summary className="cursor-pointer font-medium">{t("hub.what")}</summary>
+          <p className="mt-2 leading-relaxed text-[var(--color-muted)]">{t("hub.why")}</p>
+          <p className="mt-2 font-medium">{t("uxprivacy.example")}</p>
+          <p className="mono mt-1 rounded-lg bg-[var(--color-surface-2)] p-2">{t("uxprivacy.sample")}</p>
+        </details>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className={btn} onClick={() => setPreview(true)}>{t("hub.what")}</button>
           <button type="button" className={btn} onClick={() => window.open("https://timoncool.github.io/speech-studio/stats.html", "_blank", "noreferrer")}>{t("hub.stats")}</button>
           {tel?.install && <button type="button" className={btn} disabled={busy} onClick={() => run(resetInstall)}>{t("hub.reset")}</button>}
         </div>
@@ -77,10 +89,10 @@ export default function PrivacySection() {
         <p className="text-[var(--color-muted)]">
           {hub?.source ? `${t("hub.feedSource")} ${hub.source} · ${new Date((hub.fetchedAt ?? 0) * 1000).toLocaleString(i18n.language)}` : t("hub.feedNever")}
         </p>
-        <button type="button" className={btn} disabled={busy || !hub?.news.enabled || hub.saving} onClick={() => run(refreshHub)}>{t("hub.refresh")}</button>
+        <button type="button" className={btn} disabled={busy || !hub?.news.enabled || hub.saving || !!hub.failedChoice} onClick={() => run(refreshHub)}>{t("hub.refresh")}</button>
       </section>
       {error && <p role="alert" className="text-[12px] text-[var(--color-warn)]">{error}</p>}
-      {preview && <HubTelemetryPreview onClose={() => setPreview(false)} />}
+      <PrivacyRoutes />
     </div>
   );
 }

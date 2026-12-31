@@ -11,7 +11,7 @@ import { VAD_DEFAULTS, type ListenProject } from "../src/lib/listen";
 import * as person from "../src/lib/person";
 
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "ru" } }) }));
 
 afterEach(() => {
   vi.restoreAllMocks();

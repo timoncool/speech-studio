@@ -2,7 +2,7 @@ import { useId, useRef, useState } from "react";
 import FieldDictation from "../FieldDictation";
 import { textareaText } from "../../lib/textareaSource";
 import { useTranslation } from "react-i18next";
-import { BookOpen, ChevronDown, Loader2, X } from "lucide-react";
+import { BookOpen, ChevronRight, Loader2, X } from "lucide-react";
 import { speechApi, type BookPreview, type BookRemoval, type RebuildStats } from "../../lib/speech";
 import { ApiError } from "../../lib/api";
 import { useBookOperation } from "../../lib/bookOperation";
@@ -12,7 +12,7 @@ import { useEscapeLayer } from "../../lib/escape";
 import VoicePicker from "./VoicePicker";
 import BookRemovals from "./BookRemovals";
 import { renderRemovals } from "../../lib/bookRemovals";
-import { Tip } from "../Hint";
+import Hint, { Tip } from "../Hint";
 
 
 export function FileBlockField({ source, limit, onChange }: {
@@ -21,6 +21,9 @@ export function FileBlockField({ source, limit, onChange }: {
   const { t, i18n } = useTranslation();
   const hint = useId();
   const options = blockOptions(limit);
+  const target = (options?.block_chars ?? 400).toLocaleString(i18n.language);
+  const description = options ? t("speech.blockTargetHint", { n: target })
+    : t("speech.blockTargetInvalid", { max: Number.MAX_SAFE_INTEGER.toLocaleString(i18n.language) });
   return (
     <div className="space-y-1 text-[12px]">
       <div className="flex flex-wrap items-center gap-2">
@@ -29,16 +32,15 @@ export function FileBlockField({ source, limit, onChange }: {
             onChange={(e) => onChange(saveBlockLimit(source, { ...limit, enabled: e.target.checked }))} />
           {t("speech.blockTargetCustom")}
         </label>
-        {limit.enabled && <input inputMode="numeric" value={limit.value} aria-label={t("speech.blockTargetChars")}
+        {limit.enabled ? <input inputMode="numeric" value={limit.value} aria-label={t("speech.blockTargetChars")}
           aria-invalid={!options} aria-describedby={hint}
           className="w-32 rounded-md border border-[var(--color-border)] aria-invalid:border-[var(--color-warn)] bg-[var(--color-surface-2)] px-2 py-1"
-          onChange={(e) => onChange(saveBlockLimit(source, { ...limit, value: e.target.value }))} />}
+          onChange={(e) => onChange(saveBlockLimit(source, { ...limit, value: e.target.value }))} />
+          : <span className="tabnum text-[var(--color-muted)]">{target}</span>}
+        {options && <Hint text={description} />}
       </div>
-      <div id={hint} className="text-[11px] text-[var(--color-muted)]">
-        {options ? t("speech.blockTargetHint", { n: (options.block_chars ?? 400).toLocaleString(i18n.language) })
-          : <span role="alert" className="text-[var(--color-warn)]">{t("speech.blockTargetInvalid", { max: Number.MAX_SAFE_INTEGER.toLocaleString(i18n.language) })}</span>}
-        {limit.storageError && <p role="alert">{t("speech.blockTargetStorage")}</p>}
-      </div>
+      <div id={hint} role={options ? undefined : "alert"} className={options ? "sr-only" : "text-[var(--color-warn)]"}>{description}</div>
+      {limit.storageError && <p role="alert">{t("speech.blockTargetStorage")}</p>}
     </div>
   );
 }
@@ -59,7 +61,8 @@ export default function BookImport(props: BookImportProps) {
 }
 
 function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImportProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const panel = useId();
   const { run, cancel, discard, phase, kind, error } = useBookOperation();
   const close = () => {
     discard();
@@ -85,7 +88,9 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
   const options = blockOptions(draft.limit);
   const { picked, titles, texts, removals, name, voice, names, namesToDict, dialogue } = draft;
   const change = (patch: Partial<typeof draft>) => setDraft((previous) => ({ ...previous, ...patch }));
-  const [open, setOpen] = useState<number | null>(null);
+  const [open, setOpen] = useState(preview.chapters[0]?.index);
+  const active = preview.chapters.find(c => c.index === open);
+  const chapter = removals[open];
   const chapterArea = useRef<HTMLTextAreaElement>(null);
   const editText = (index: number, text: string) => setDraft(previous => ({
     ...previous, texts: { ...previous.texts, [index]: text },
@@ -97,7 +102,6 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
   const busy = phase !== null && phase !== "cancelled";
   const reading = busy && kind === "chapter";
   const locked = created || (busy && kind === "apply");
-  const expanded = open !== null && (reading || texts[open] !== undefined) ? open : null;
   const chosen = preview.chapters.filter((c) => picked[c.index]);
   const total = chosen.reduce((s, c) => s + c.est_secs, 0);
   const restored = chosen.flatMap((c) => removals[c.index]?.items.filter((item) => removals[c.index].selected.includes(item.id)) || []);
@@ -115,11 +119,15 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
       removals: { ...previous.removals, [index]: chapter },
     });
   };
-  const edit = async (index: number) => {
-    if (reading) void cancel();
-    if (expanded === index) { setOpen(null); return; }
+  const edit = (index: number, showDetails = false) => {
+    if (reading) {
+      void cancel();
+      if (open === index) return;
+    }
+    if (showDetails) setDetails(details === index && removals[index] ? null : index);
+    else if (open !== index) setDetails(null);
     setOpen(index);
-    await load(index);
+    void load(index);
   };
   const create = async (apply: boolean) => {
     if (!options || busy || created || !chosen.length || (into && apply && !counted)) return;
@@ -146,7 +154,7 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
   const field = "bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] focus:border-[var(--color-accent)] focus:outline-none";
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={() => { if (!busy || reading) close(); }}>
-      <div role="dialog" aria-modal="true" aria-labelledby="book-title" className="w-[min(96vw,860px)] h-[min(90vh,780px)] flex flex-col rounded-xl glass-panel anim-pop" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-labelledby="book-title" className="w-[min(96vw,1180px)] h-[min(94vh,940px)] flex flex-col overflow-y-auto rounded-xl glass-panel anim-pop" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-3 px-5 pt-4 pb-3 border-b border-[var(--color-border)]">
           <BookOpen size={16} className="text-[var(--color-accent)]" />
           <h2 id="book-title" className="font-semibold">{t("book.title")}</h2>
@@ -161,42 +169,52 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
           <button onClick={() => change({ picked: Object.fromEntries(preview.chapters.map((c) => [c.index, true])) })} className="px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)]">{t("book.all")}</button>
           <button onClick={() => change({ picked: Object.fromEntries(preview.chapters.map((c) => [c.index, !c.skip])) })} className="px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)]">{t("book.suggested")}</button>
         </div>
-        <ol className="flex-1 min-h-0 overflow-y-auto px-5 pb-3 space-y-1">
+        <div className="grid flex-1 min-h-48 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] grid-rows-1 gap-4 px-5 pb-3">
+        <ol aria-label={t("book.title")} className="overflow-y-auto space-y-1 pr-1">
           {preview.chapters.map((c) => (
-            <li key={c.index} className={`rounded-lg border ${picked[c.index] ? "border-[var(--color-border)]" : "border-dashed border-[var(--color-border)] opacity-60"}`}>
+            <li key={c.index} className={`rounded-lg border ${open === c.index ? "border-[var(--color-accent)] bg-[var(--color-surface-2)]" : "border-[var(--color-border)]"} ${picked[c.index] ? "" : "border-dashed"}`}>
               <div className="flex items-center gap-2 px-2 py-1.5">
-                <input type="checkbox" checked={!!picked[c.index]} onChange={(e) => change({ picked: { ...picked, [c.index]: e.target.checked } })} {...named(t("book.voiceIt"))} className="w-4 h-4 accent-[var(--color-accent)]" />
-                <input value={titles[c.index] ?? ""} onChange={(e) => change({ titles: { ...titles, [c.index]: e.target.value } })} placeholder={t("book.untitled")} aria-label={t("book.chapterTitle")} className={`${field} flex-1 min-w-0`} />
-                {c.skip && <Tip text={t("book.skipHint")}><span className="text-[10px] text-[var(--color-warn)]">{t(`book.skip_${c.skip}`)}</span></Tip>}
-                <span className="w-24 text-right text-[11px] tabnum text-[var(--color-muted)]">{duration(c.est_secs)}</span>
-                <button disabled={busy && !reading} onClick={() => void edit(c.index)} aria-expanded={expanded === c.index} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("book.editText"))}><ChevronDown size={13} className={expanded === c.index ? "rotate-180" : ""} /></button>
+                <input type="checkbox" checked={!!picked[c.index]} onChange={(e) => change({ picked: { ...picked, [c.index]: e.target.checked } })} {...named(`${t("book.voiceIt")}: ${titles[c.index] || t("book.untitled")}`)} className="w-4 h-4 shrink-0 accent-[var(--color-accent)]" />
+                <button disabled={busy && !reading} onClick={() => edit(c.index)} aria-expanded={open === c.index && (reading || !!chapter)}
+                  aria-current={open === c.index} aria-controls={panel} aria-describedby={`${panel}-${c.index}`}
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left text-[12px] hover:text-[var(--color-accent)]" {...named(t("book.editText"))}>
+                  <span id={`${panel}-${c.index}`} className={`flex-1 truncate ${picked[c.index] ? "" : "text-[var(--color-muted)] line-through"}`}>{titles[c.index] || t("book.untitled")}</span>
+                  <span className="text-[11px] tabnum text-[var(--color-muted)]">{duration(c.est_secs)}</span>
+                  <ChevronRight size={14} className={open === c.index ? "text-[var(--color-accent)]" : ""} />
+                </button>
               </div>
-              {(preview.removed.notes > 0 || preview.removed.links > 0) && <button type="button" disabled={busy} aria-expanded={details === c.index} className="mx-2 mb-1 text-[12px] underline disabled:opacity-50" onClick={() => {
-                if (details === c.index) { setDetails(null); return; }
-                setDetails(c.index);
-                void load(c.index);
-              }}>{t("idea04.details")}</button>}
-              {details === c.index && removals[c.index] && <BookRemovals removals={removals[c.index].items} selected={removals[c.index].selected}
-                blocked={texts[c.index] !== renderRemovals(removals[c.index].clean, removals[c.index].items, removals[c.index].selected)}
-                onChange={(selected) => {
-                  const chapter = removals[c.index];
-                  change({ removals: { ...removals, [c.index]: { ...chapter, selected } }, texts: { ...texts, [c.index]: renderRemovals(chapter.clean, chapter.items, selected) } });
-                }} />}
-              {expanded === c.index ? (
-                texts[c.index] === undefined ? <Loader2 size={13} className="m-2 animate-spin text-[var(--color-muted)]" /> : (
-                  <div className="dictation-field mx-2 mb-2">
-                    <textarea ref={chapterArea} value={textareaText(texts[c.index])} onChange={(e) => editText(c.index, e.target.value)} rows={10} aria-label={t("book.chapterText")}
-                      className={`${field} resize-y leading-relaxed text-[12px]`} />
-                    <FieldDictation inset area={chapterArea} value={texts[c.index]} onChange={text => editText(c.index, text)}
-                      targetKey={`${preview.id}:${c.index}`} disabled={locked} />
-                  </div>
-                )
-              ) : (
-                <p className="px-9 pb-1.5 text-[11px] text-[var(--color-muted)] line-clamp-2">{c.head}</p>
-              )}
+              {c.skip && <Tip text={t("book.skipHint")}><span className="mx-2 text-[11px] text-[var(--color-warn)]">{t(`book.skip_${c.skip}`)}</span></Tip>}
+              {(preview.removed.notes > 0 || preview.removed.links > 0) && <button type="button" disabled={busy} aria-expanded={details === c.index && !!removals[c.index]}
+                aria-describedby={`${panel}-${c.index}`} aria-controls={panel} className="mx-2 mb-1 text-[12px] underline disabled:opacity-50"
+                onClick={() => edit(c.index, true)}>{t("idea04.details")}</button>}
             </li>
           ))}
         </ol>
+        <div id={panel} className="flex min-h-0 flex-col gap-2">
+          {active && <>
+            <input value={titles[open] ?? ""} onChange={(e) => change({ titles: { ...titles, [open]: e.target.value } })}
+              placeholder={t("book.untitled")} aria-label={t("book.chapterTitle")} className={`${field} font-semibold`} />
+            {chapter ? (
+              <div key={open} className="dictation-field min-h-0 flex-1">
+                <textarea ref={chapterArea} value={textareaText(texts[open])} onChange={(e) => editText(open, e.target.value)} aria-label={t("book.chapterText")}
+                  className={`${field} h-full resize-none overflow-y-auto leading-relaxed`} />
+                <FieldDictation inset area={chapterArea} value={texts[open]} onChange={text => editText(open, text)}
+                  targetKey={`${preview.id}:${open}`} disabled={locked} />
+              </div>
+            ) : <>
+              <button disabled={busy} onClick={() => edit(open)} className="self-start text-[12px] text-[var(--color-accent)] underline">
+                {reading ? <Loader2 size={14} className="animate-spin" aria-label={t("book.loadingChapter")} /> : t("book.editText")}
+              </button>
+              <p className="overflow-y-auto whitespace-pre-wrap break-words text-[13px]">{active.head}</p>
+            </>}
+            {details === open && chapter && <BookRemovals removals={chapter.items} selected={chapter.selected}
+              blocked={texts[open] !== renderRemovals(chapter.clean, chapter.items, chapter.selected)}
+              onChange={(selected) => {
+                change({ removals: { ...removals, [open]: { ...chapter, selected } }, texts: { ...texts, [open]: renderRemovals(chapter.clean, chapter.items, selected) } });
+              }} />}
+          </>}
+        </div>
+        </div>
         {preview.names.length > 0 && (
           <div className="px-5 py-2 border-t border-[var(--color-border)] space-y-1.5">
             <label className="flex items-center gap-2 text-[12px] cursor-pointer">
@@ -229,7 +247,7 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
         </div>
         </fieldset>
         <div className="flex flex-wrap items-center gap-3 px-5 py-3 border-t border-[var(--color-border)]">
-          <span className="text-[12px] text-[var(--color-muted)]">{t("book.summary", { n: chosen.length, of: preview.chapters.length, time: duration(total) })}</span>
+          <span aria-live="polite" className="text-[12px] font-semibold">{t("book.summary", { n: chosen.length.toLocaleString(i18n.language), of: preview.chapters.length.toLocaleString(i18n.language), time: duration(total) })}</span>
           {phase && (
             <>
               <span role="status" className="text-[12px]">

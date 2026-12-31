@@ -1,0 +1,107 @@
+{
+  "en": {
+    "uxsources": {
+      "timing": "Keep original cue times · SRT, VTT, ASS, SSA",
+      "invalid": "Select a non-empty subtitle file.",
+      "dialogue": "I have a dialogue",
+      "topic": "I have a topic",
+      "roles": "One line per turn: Name: text. A shared voice applies to all roles.",
+      "voices": "Assign a voice to each role in the editor before synthesis.",
+      "distinct": "Give each speaker a different name.",
+      "practice": "Pronunciation exercises and control sets",
+      "install": "Install or update Drama in Models",
+      "runtime": "the required Drama version could not be verified",
+      "ipa": "this version lacks Russian IPA support"
+    }
+  },
+  "ru": {
+    "uxsources": {
+      "timing": "Сохранить исходные интервалы · SRT, VTT, ASS, SSA",
+      "invalid": "Выберите непустой файл субтитров.",
+      "dialogue": "Есть диалог",
+      "topic": "Есть тема",
+      "roles": "Каждая реплика с новой строки: Имя: текст. Общий голос применяется ко всем ролям.",
+      "voices": "Перед озвучкой назначьте каждой роли голос в редакторе.",
+      "distinct": "Укажите разные имена участников.",
+      "practice": "Упражнения и контрольные наборы для проверки произношения",
+      "install": "Установить или обновить Drama в разделе «Модели»",
+      "runtime": "нужная версия Drama не подтверждена",
+      "ipa": "в этой версии нет поддержки русского МФА"
+    }
+  },
+  "zh": {
+    "uxsources": {
+      "timing": "保留原始字幕时间段 · SRT, VTT, ASS, SSA",
+      "invalid": "请选择非空的字幕文件。",
+      "dialogue": "已有对话",
+      "topic": "已有主题",
+      "roles": "每行一句，格式为“姓名: 台词”。通用声音会用于所有角色。",
+      "voices": "合成前，请在编辑器中为每个角色指定声音。",
+      "distinct": "请为每位参与者设置不同的名字。",
+      "practice": "发音练习和对照测试集",
+      "install": "在“模型”中安装或更新 Drama",
+      "runtime": "无法验证所需的 Drama 版本",
+      "ipa": "此版本不支持俄语国际音标"
+    }
+  },
+  "es": {
+    "uxsources": {
+      "timing": "Conservar los intervalos originales · SRT, VTT, ASS, SSA",
+      "invalid": "Elige un archivo de subtítulos que no esté vacío.",
+      "dialogue": "Tengo un diálogo",
+      "topic": "Tengo un tema",
+      "roles": "Una intervención por línea: Nombre: texto. La voz común se aplica a todos los personajes.",
+      "voices": "Asigna una voz a cada personaje en el editor antes de sintetizar.",
+      "distinct": "Usa un nombre distinto para cada participante.",
+      "practice": "Ejercicios de pronunciación y conjuntos de control",
+      "install": "Instalar o actualizar Drama en Modelos",
+      "runtime": "no se pudo verificar la versión necesaria de Drama",
+      "ipa": "esta versión no admite el AFI para ruso"
+    }
+  },
+  "pt": {
+    "uxsources": {
+      "timing": "Manter os intervalos originais · SRT, VTT, ASS, SSA",
+      "invalid": "Selecione um arquivo de legendas que não esteja vazio.",
+      "dialogue": "Tenho um diálogo",
+      "topic": "Tenho um tema",
+      "roles": "Uma fala por linha: Nome: texto. A voz comum vale para todos os personagens.",
+      "voices": "Atribua uma voz a cada personagem no editor antes da síntese.",
+      "distinct": "Use um nome diferente para cada participante.",
+      "practice": "Exercícios de pronúncia e conjuntos de controle",
+      "install": "Instalar ou atualizar o Drama em Modelos",
+      "runtime": "não foi possível verificar a versão necessária do Drama",
+      "ipa": "esta versão não oferece suporte ao AFI para russo"
+    }
+  },
+  "fr": {
+    "uxsources": {
+      "timing": "Conserver les intervalles d’origine · SRT, VTT, ASS, SSA",
+      "invalid": "Choisissez un fichier de sous-titres non vide.",
+      "dialogue": "J’ai un dialogue",
+      "topic": "J’ai un sujet",
+      "roles": "Une réplique par ligne : Nom: texte. La voix commune s’applique à tous les rôles.",
+      "voices": "Attribuez une voix à chaque rôle dans l’éditeur avant la synthèse.",
+      "distinct": "Donnez un nom différent à chaque participant.",
+      "practice": "Exercices de prononciation et jeux de contrôle",
+      "install": "Installer ou mettre à jour Drama dans Modèles",
+      "runtime": "la version requise de Drama n’a pas pu être vérifiée",
+      "ipa": "cette version ne prend pas en charge l’API pour le russe"
+    }
+  },
+  "tr": {
+    "uxsources": {
+      "timing": "Özgün zaman aralıklarını koru · SRT, VTT, ASS, SSA",
+      "invalid": "Boş olmayan bir altyazı dosyası seçin.",
+      "dialogue": "Diyaloğum var",
+      "topic": "Konum var",
+      "roles": "Her replik ayrı satırda: Ad: metin. Ortak ses tüm rollere uygulanır.",
+      "voices": "Sentezden önce düzenleyicide her role bir ses atayın.",
+      "distinct": "Her katılımcıya farklı bir ad verin.",
+      "practice": "Telaffuz alıştırmaları ve kontrol kümeleri",
+      "install": "Modeller bölümünde Drama’yı yükle veya güncelle",
+      "runtime": "gerekli Drama sürümü doğrulanamadı",
+      "ipa": "bu sürüm Rusça IPA desteği sunmuyor"
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import { appVersion } from "../../lib/appVersion";
 import { useTranslation } from "react-i18next";
-import { AtSign, CodeXml, ExternalLink, Send, type LucideIcon } from "lucide-react";
+import { AtSign, CodeXml, ExternalLink, Send, Tag, type LucideIcon } from "lucide-react";
+import { AboutNews } from "../WhatsNew";
 import { AUTHOR_LINKS, DONATE, LINKS } from "../../lib/links";
 import ProblemReportButton from "../settings/ProblemReportButton";
 
@@ -10,7 +11,6 @@ const button = "inline-flex min-h-9 max-w-full items-center gap-1.5 text-left fo
 const heading = "flex flex-wrap items-baseline gap-2 text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)]";
 const block = "space-y-2 border-t border-[var(--color-border)] pt-4 first:border-t-0 first:pt-0";
 
-// The studio, the author and the support of the author: the same three blocks in the help window and in Settings.
 export default function AboutBlocks({ prefix = "" }: { prefix?: string } = {}) {
   const { t, i18n } = useTranslation();
   const supportPage = new URL(DONATE.page);
@@ -27,9 +27,17 @@ export default function AboutBlocks({ prefix = "" }: { prefix?: string } = {}) {
         </h4>
         <p className="text-[13px] leading-5 text-[var(--color-muted)]">{t("app.tagline")}</p>
         <div className="flex flex-wrap gap-2">
+          <a href={LINKS.releases} target="_blank" rel="noopener noreferrer" className={button}>
+            <Tag size={13} aria-hidden="true" className="shrink-0" />{t("uxnews.updates")}
+          </a>
           <ProblemReportButton label={t("prefs.reportProblem")} className={button} />
           <a href={LINKS.repo} target="_blank" rel="noopener noreferrer" className={button}><CodeXml size={13} aria-hidden="true" className="shrink-0" />GitHub</a>
         </div>
+      </section>
+
+      <section aria-labelledby={prefix + "about-news"} className={block}>
+        <h4 id={prefix + "about-news"} className={heading}>{t("news.title")}</h4>
+        <AboutNews />
       </section>
 
       <section aria-labelledby={prefix + "about-author"} className={block}>

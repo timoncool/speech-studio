@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, Boxes, Cloud, Gauge, Globe, Info, Keyboard, Languages, Plug, Terminal, X, type LucideIcon, BarChart3, Fingerprint } from "lucide-react";
-import { parseSettingsTarget, type SettingsSection } from "../../lib/settingsNav";
+import { ModelFocusContext, parseSettingsTarget, type SettingsSection } from "../../lib/settingsNav";
 import { topDialog, useEscapeLayer } from "../../lib/escape";
 import { pageZoom, UI_SCALE_EVENT } from "../../lib/uiScale";
 import QualitySection from "./QualitySection";
@@ -44,6 +44,8 @@ const LABEL = {
   about: ["prefs.sections.about", "prefs.sections.aboutHint"],
 } as const satisfies Record<SettingsSection, readonly [string, string]>;
 
+const scrollStyle = "settings-scroll [scrollbar-color:color-mix(in_srgb,var(--color-muted)_45%,transparent)_transparent]! hover:[scrollbar-color:var(--color-muted)_transparent]! focus-within:[scrollbar-color:var(--color-muted)_transparent]! forced-colors:[scrollbar-color:auto]!";
+
 // Настройки разделами: навигация слева (на узком окне — выбор в шапке), Escape и клик
 // по подложке закрывают. target — «раздел» или «раздел:часть»; часть — блок с data-settings-part, к нему
 // окно прокручивает и ставит фокус. request меняется с каждым новым запросом открыть цель, даже ту же самую.
@@ -63,6 +65,8 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
   const body = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
   const titleId = useId();
+  const hintId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
 
   if (request !== seenRequest) {
     setSeenRequest(request);
@@ -74,7 +78,12 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
   useEscapeLayer(() => { if (listOpen) closeList(); else onClose(); }, true, true, dialog);
 
   // A new deep link takes precedence over pending navigation within the previous section.
-  useLayoutEffect(() => { focusNext.current = null; }, [seenRequest]);
+  useLayoutEffect(() => {
+    focusNext.current = null;
+    if (document.activeElement === document.body && dialog.current === topDialog()) {
+      heading.current?.focus({ preventScroll: true });
+    }
+  }, [seenRequest]);
 
   useLayoutEffect(() => {
     if (focusNext.current === "list" && listOpen) compactList.current?.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus();
@@ -143,7 +152,8 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
     const root = body.current;
     if (!focus || !root) return;
     const reveal = () => {
-      const el = root.querySelector<HTMLElement>(`[data-settings-part="${focus.part}"]`);
+      const el = Array.from(root.querySelectorAll<HTMLElement>("[data-settings-part]"))
+        .find(element => element.dataset.settingsPart === focus.part);
       if (!el) return false;
       el.scrollIntoView({ block: "center" });
       el.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
@@ -158,8 +168,8 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
   const choose = (id: SettingsSection, fromList = false) => { setSection(id); setFocus(null); if (fromList) closeList(); };
   const [label, hint] = LABEL[section];
   const navigation = (compact: boolean) => available.map(({ id, icon: Icon }) => (
-    <button key={id} type="button" onClick={() => choose(id, compact)} aria-current={section === id ? "page" : undefined}
-      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--color-accent)] ${section === id ? "bg-[var(--color-surface-2)] text-[var(--color-text)] shadow-[inset_2px_0_0_var(--color-accent)]" : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]/60 hover:text-[var(--color-text)]"}`}>
+    <button key={id} type="button" onClick={event => { if (!compact) event.currentTarget.focus(); choose(id, compact); }} aria-current={section === id ? "page" : undefined}
+      className={`flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] leading-5 font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--color-accent)] ${section === id ? "bg-[var(--color-surface-2)] text-[var(--color-text)] shadow-[inset_2px_0_0_var(--color-accent)]" : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]/60 hover:text-[var(--color-text)]"}`}>
       <Icon size={15} className={`shrink-0 ${section === id ? "text-[var(--color-accent)]" : ""}`} />
       <span className="min-w-0 wrap-anywhere">{t(LABEL[id][0])}</span>
     </button>
@@ -167,34 +177,34 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
 
   return (
     <div className="fixed inset-0 z-[68] flex items-center justify-center glass-scrim anim-fade" onClick={onClose}>
-      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId}
+      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={listOpen ? undefined : hintId}
         className="[container-type:size] min-w-0 min-h-0 w-[94%] max-w-[900px] h-[88%] max-h-[760px] flex rounded-xl glass-panel anim-pop overflow-hidden" onClick={(e) => e.stopPropagation()}>
         <nav aria-label={t("prefs.title")} className="hidden @[680px]:flex w-56 shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface-2)]/40 p-3 wrap-anywhere">
           <h2 className="shrink-0 px-2 pt-1 pb-3 font-semibold">{t("prefs.title")}</h2>
-          <div ref={sidebar} className="min-h-0 flex-1 space-y-0.5 settings-scroll overflow-y-auto overscroll-contain">
+          <div ref={sidebar} className={`${scrollStyle} min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain`}>
             {navigation(false)}
           </div>
         </nav>
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col settings-scroll overflow-y-auto overscroll-contain">
+        <div className={`${scrollStyle} flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-[var(--color-surface)]`}>
           <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--color-border)] px-3 py-2 @[420px]:px-5 @[420px]:py-3.5 [@container(max-height:360px)]:py-2 wrap-anywhere">
             <div className="flex min-w-0 flex-1 items-start gap-2">
               <button ref={back} type="button" aria-label={t("prefs.title")} title={t("prefs.title")}
                 aria-expanded={listOpen} onClick={() => { if (listOpen) closeList(); else { focusNext.current = "list"; setListOpen(true); } }}
                 className="@[680px]:hidden shrink-0 rounded-md p-1.5 text-[var(--color-muted)] hover:text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"><ArrowLeft size={16} /></button>
               <div className="min-w-0">
-                <h3 id={titleId} className="font-semibold">{listOpen ? t("prefs.title") : t(label)}</h3>
-                {!listOpen && <p className="text-[12px] leading-snug text-[var(--color-muted)]">{t(hint)}</p>}
+                <h3 ref={heading} tabIndex={-1} id={titleId} className="font-semibold">{listOpen ? t("prefs.title") : t(label)}</h3>
+                {!listOpen && <p id={hintId} className={section === "interface" || section === "about" ? "sr-only" : "text-[12px] leading-snug text-[var(--color-muted)]"}>{t(hint)}</p>}
               </div>
             </div>
             <button type="button" onClick={onClose} aria-label={t("prefs.close")} title={t("prefs.close")}
               className="shrink-0 p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors"><X size={16} /></button>
           </div>
 
-          {listOpen && <nav ref={compactList} aria-label={t("prefs.title")} className="@[680px]:hidden min-h-0 flex-1 space-y-0.5 settings-scroll overflow-y-auto overscroll-contain px-3 py-2">
+          {listOpen && <nav ref={compactList} aria-label={t("prefs.title")} className={`${scrollStyle} @[680px]:hidden min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain px-3 py-2`}>
             {navigation(true)}
           </nav>}
-          <div ref={body} inert={listOpen || undefined} aria-hidden={listOpen || undefined} className={`${listOpen ? "hidden @[680px]:block" : ""} min-h-0 min-w-0 flex-1 settings-scroll overflow-y-auto scroll-py-3 [@container(max-height:250px)]:flex-none px-2 py-3 @[420px]:px-5 @[420px]:pt-4 @[420px]:pb-5`}>
-            {section === "models" && panes.models}
+          <div ref={body} inert={listOpen || undefined} aria-hidden={listOpen || undefined} className={`${scrollStyle} ${listOpen ? "hidden @[680px]:block" : ""} min-h-0 min-w-0 flex-1 overflow-y-auto scroll-py-3 [@container(max-height:250px)]:flex-none px-2 pt-3 pb-5 @[420px]:px-5 @[420px]:pt-4`}>
+            {section === "models" && <ModelFocusContext.Provider value={focus?.part}>{panes.models}</ModelFocusContext.Provider>}
             {section === "cloud" && (typeof panes.cloud === "function" ? panes.cloud(focus?.part === "key" ? request : undefined) : panes.cloud)}
             {section === "quality" && <QualitySection />}
             {section === "network" && <div className="space-y-4">

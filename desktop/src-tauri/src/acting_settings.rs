@@ -62,7 +62,7 @@ fn allow_command(authority: &mut tauri::ipc::RuntimeAuthority, port: u16) {
     let url: tauri::utils::url::UrlPattern = format!("http://127.0.0.1:{port}/")
         .parse()
         .expect("фиксированная область IPC должна быть корректным URL pattern");
-    for command in COMMANDS {
+    for command in COMMANDS.into_iter().chain(super::ums::COMMANDS) {
         authority.__allow_command(
             command.to_owned(),
             tauri::utils::acl::ExecutionContext::Remote { url: url.clone() },
@@ -90,7 +90,7 @@ fn is_main_editor(url: &tauri::Url, port: u16) -> bool {
         && url.fragment().is_none()
 }
 
-fn check_editor(label: &str, current_url: Result<tauri::Url, String>, port: u16) -> Result<(), String> {
+pub(super) fn check_editor(label: &str, current_url: Result<tauri::Url, String>, port: u16) -> Result<(), String> {
     if label != MAIN_WINDOW {
         return Err(WINDOW_ONLY.to_owned());
     }
@@ -101,7 +101,7 @@ fn check_editor(label: &str, current_url: Result<tauri::Url, String>, port: u16)
     Ok(())
 }
 
-fn check_window(window: &WebviewWindow, shell: &Shell) -> Result<(), String> {
+pub(super) fn check_window(window: &WebviewWindow, shell: &Shell) -> Result<(), String> {
     check_editor(window.label(), window.url().map_err(|e| e.to_string()), shell.port.load(Ordering::SeqCst))
 }
 
@@ -125,6 +125,10 @@ fn claim_script(command: &str, call_id: &str) -> Result<String, String> {
 
 async fn editor_claim(window: &WebviewWindow, shell: &Shell, command: &str, call_id: &str) -> Result<String, String> {
     let script = claim_script(command, call_id)?;
+    evaluate_claim(window, shell, script).await
+}
+
+pub(super) async fn evaluate_claim(window: &WebviewWindow, shell: &Shell, script: String) -> Result<String, String> {
     let (send, receive) = std::sync::mpsc::channel();
     window.eval_with_callback(script, move |answer| {
         if send.send(answer).is_err() {
@@ -577,6 +581,27 @@ pub(super) fn main_bridge_script(port: u16) -> String {
     throw new Error("acting settings require Tauri IPC");
   }
   const send = internals.invoke;
+  const umsPending = new Set();
+  Object.defineProperty(window, "__SPEECH_UMS_CLAIM__", {
+    value: command => window.length === 0 && umsPending.delete(command)
+  });
+  const ums = async command => {
+    if (window.length || umsPending.has(command) ||
+        (command !== "ums_status" && !navigator.userActivation.isActive)) return { state: "unavailable" };
+    umsPending.add(command);
+    try {
+      return await send(command, {});
+    } finally {
+      umsPending.delete(command);
+    }
+  };
+  Object.defineProperty(window, "__SPEECH_UMS__", {
+    value: Object.freeze({
+      status: () => ums("ums_status"),
+      pick: () => ums("ums_pick"),
+      open: () => ums("ums_open")
+    })
+  });
   const newId = crypto.randomUUID.bind(crypto);
   session = newId();
   liveSession = newId();
@@ -1278,7 +1303,7 @@ mod tests {
         );
         allow_command(&mut authority, 8797);
         let remote = |address: &str| Origin::Remote { url: url(address) };
-        for command in COMMANDS {
+        for command in COMMANDS.into_iter().chain(super::super::ums::COMMANDS) {
             assert!(authority
                 .resolve_access(command, MAIN_WINDOW, MAIN_WINDOW, &remote("http://127.0.0.1:8797/"))
                 .is_some());
@@ -1385,6 +1410,7 @@ mod tests {
             "acting_settings::author_ipa", "acting_settings::acting_restart",
             "acting_settings::author_dictionary", "acting_settings::author_transfer",
             "acting_settings::duplex::live_duplex", "acting_settings::duplex::live_depart",
+            "ums::ums_status", "ums::ums_pick", "ums::ums_open",
         ]);
 
         let (_, widget_fn) = before_run.split_once("fn open_talk_widget(").unwrap();

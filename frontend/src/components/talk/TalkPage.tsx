@@ -114,21 +114,25 @@ export default function TalkPage() {
 
           <div className="shrink-0 my-auto w-full max-w-3xl flex flex-col items-center gap-4">
             <TalkVisual look={look} state={state} level={loudness} bands={talk.bands} token={state === "thinking" ? "--color-accent-2" : "--color-accent"} className={look === "wave" || look === "bars" || look === "matrix" ? "shrink-0 h-[clamp(7rem,26vh,14rem)] w-full max-w-2xl" : "shrink-0 w-[clamp(8rem,34vh,20rem)] max-w-full aspect-square"} />
-            <p role="status" aria-live="polite" className="text-[15px] font-medium">{t(`talk.state_${state}`)}</p>
             <div className="w-full space-y-2 text-center">
-              <p className="text-[13px] text-[var(--color-muted)]">{partial || lastPerson?.text || (running ? t("talk.saySomething") : "")}</p>
+              <p className="text-[13px] text-[var(--color-muted)]">{(state === "hearing" && partial) || lastPerson?.text || (!error && state === "listening" ? t("talk.saySomething") : "")}</p>
               {(saying || lastAgent) && <p className="text-[11px] text-[var(--color-muted)]">{t("idea13.written")}</p>}
               <p className="text-[18px] md:text-[20px] leading-snug">{saying ?? lastAgent?.text ?? ""}</p>
             </div>
             {!agent?.agent_connected ? <ConnectAgent key={address} address={address} /> :
-              !running && <p className="text-[13px]">{t("talkConnect.start", { action: t("talk.micOn") })}</p>}
-            {voiceLoading && <p role="status" className="text-[13px] text-[var(--color-muted)] text-center">{t("talk.voiceLoading")}</p>}
-            {fetching && <p role="status" className="text-[13px] text-[var(--color-muted)] text-center">{fetching}</p>}
-            {error && <p role="alert" className="text-[13px] text-[var(--color-warn)] text-center">{error}</p>}
+              !running && !error && <p className="text-[13px]">{t("talkConnect.start", { action: t("talk.micOn") })}</p>}
             {copyError && <p role="alert" className="text-[13px] text-[var(--color-warn)] text-center">{t("idea13.copyError")}</p>}
           </div>
         </div>
 
+        <div className="shrink-0 max-h-24 overflow-y-auto max-w-full text-center wrap-anywhere text-[15px] font-medium">
+          {error ? <p role="alert" className="text-[var(--color-warn)]">{t("uxliveflow.error")}: {error}</p> :
+            <p role="status">
+              {state === "off" || state === "muted" ? t(`uxliveflow.${state}`) : t(`talk.state_${state}`)}
+              {voiceLoading && <span className="block text-[13px]">{t("talk.voiceLoading")}</span>}
+              {fetching && <span className="block text-[13px]">{fetching}</span>}
+            </p>}
+        </div>
         <TalkControls talk={talk}>
           <Tip text={t("talk.widgetHint")}>
             <button onClick={openTalkWidget} className={side} {...named(t("talk.widget"))}><AppWindow size={16} /></button>
@@ -150,7 +154,7 @@ export default function TalkPage() {
         <aside key={panel} aria-label={t(`talkArchive.${panel}`)} className="fixed inset-0 z-40 lg:static lg:w-96 flex min-h-0 shrink-0 flex-col border-l border-[var(--color-border)] bg-[var(--color-surface)] wrap-anywhere">
           <div className="flex items-center justify-between px-4 border-b border-[var(--color-border)]">
             <h2 className="font-semibold">{t(`talkArchive.${panel}`)}</h2>
-            <button autoFocus onClick={close} className="p-3" {...named(t("a11y.close"))}><X size={18} /></button>
+            <button autoFocus onClick={close} className="flex items-center gap-1 p-3 text-[13px]"><X size={18} />{t("uxliveflow.back")}</button>
           </div>
           {panel === "archive" ? <TalkArchive /> : <>
           <ol className="flex-1 overflow-y-auto p-3 space-y-2 text-[13px]">

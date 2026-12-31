@@ -1,0 +1,65 @@
+{
+  "en": {
+    "uxmodels": {
+      "presets": "Built-in voices",
+      "sample": "Voice sample required",
+      "transcript": "Voice sample and transcript required",
+      "versions": "Other versions",
+      "filters": "Filters"
+    }
+  },
+  "ru": {
+    "uxmodels": {
+      "presets": "Встроенные голоса",
+      "sample": "Нужен образец голоса",
+      "transcript": "Нужны образец голоса и его расшифровка",
+      "versions": "Другие версии",
+      "filters": "Фильтры"
+    }
+  },
+  "zh": {
+    "uxmodels": {
+      "presets": "内置音色",
+      "sample": "需要声音样本",
+      "transcript": "需要声音样本及对应文本",
+      "versions": "其他版本",
+      "filters": "筛选条件"
+    }
+  },
+  "es": {
+    "uxmodels": {
+      "presets": "Voces integradas",
+      "sample": "Se necesita una muestra de voz",
+      "transcript": "Se necesitan una muestra de voz y su transcripción",
+      "versions": "Otras versiones",
+      "filters": "Filtros"
+    }
+  },
+  "pt": {
+    "uxmodels": {
+      "presets": "Vozes integradas",
+      "sample": "É necessária uma amostra de voz",
+      "transcript": "São necessárias uma amostra de voz e sua transcrição",
+      "versions": "Outras versões",
+      "filters": "Filtros"
+    }
+  },
+  "fr": {
+    "uxmodels": {
+      "presets": "Voix intégrées",
+      "sample": "Échantillon de voix requis",
+      "transcript": "Échantillon de voix et transcription requis",
+      "versions": "Autres versions",
+      "filters": "Filtres"
+    }
+  },
+  "tr": {
+    "uxmodels": {
+      "presets": "Yerleşik sesler",
+      "sample": "Ses örneği gerekli",
+      "transcript": "Ses örneği ve yazılı dökümü gerekli",
+      "versions": "Diğer sürümler",
+      "filters": "Filtreler"
+    }
+  }
+}

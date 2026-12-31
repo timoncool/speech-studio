@@ -1,0 +1,58 @@
+{
+  "en": {
+    "uxvoiceedit": {
+      "replace": "Choose a replacement sample",
+      "copy": "Draft: enter an unused name to save the audio as a new voice. The original will stay unchanged.",
+      "cancel": "Discard sample",
+      "more": "More properties and tools"
+    }
+  },
+  "ru": {
+    "uxvoiceedit": {
+      "replace": "Выбрать другой образец",
+      "copy": "Черновик: укажите свободное имя, чтобы сохранить звук как новый голос. Оригинал останется без изменений.",
+      "cancel": "Отменить замену",
+      "more": "Дополнительные свойства и инструменты"
+    }
+  },
+  "zh": {
+    "uxvoiceedit": {
+      "replace": "选择替换样本",
+      "copy": "草稿：请输入未使用的名称，将音频保存为新声音。原声音保持不变。",
+      "cancel": "放弃替换",
+      "more": "更多属性和工具"
+    }
+  },
+  "es": {
+    "uxvoiceedit": {
+      "replace": "Elegir otra muestra",
+      "copy": "Borrador: escribe un nombre disponible para guardar el audio como una voz nueva. El original no cambiará.",
+      "cancel": "Descartar muestra",
+      "more": "Más propiedades y herramientas"
+    }
+  },
+  "pt": {
+    "uxvoiceedit": {
+      "replace": "Escolher outra amostra",
+      "copy": "Rascunho: digite um nome disponível para salvar o áudio como uma nova voz. O original não será alterado.",
+      "cancel": "Descartar amostra",
+      "more": "Mais propriedades e ferramentas"
+    }
+  },
+  "fr": {
+    "uxvoiceedit": {
+      "replace": "Choisir un autre échantillon",
+      "copy": "Brouillon : saisissez un nom disponible pour enregistrer le son comme nouvelle voix. L’original restera intact.",
+      "cancel": "Annuler le remplacement",
+      "more": "Autres propriétés et outils"
+    }
+  },
+  "tr": {
+    "uxvoiceedit": {
+      "replace": "Başka bir örnek seç",
+      "copy": "Taslak: Sesi yeni bir ses olarak kaydetmek için kullanılmayan bir ad girin. Özgün ses değişmeyecek.",
+      "cancel": "Örneği iptal et",
+      "more": "Diğer özellikler ve araçlar"
+    }
+  }
+}

@@ -218,6 +218,7 @@ it("stops the active transcription and waits for cancellation without replacing 
   await act(async () => root!.render(createElement(ListenEditor, { pid: "p", onBack: vi.fn(), onOpen: vi.fn() })));
   const button = (label: string) => Array.from(container.querySelectorAll("button")).find(b => b.textContent === label)!;
   await act(async () => button(i18n.t("listen.retranscribe")).click());
+  await act(async () => button(i18n.t("uxtranscript.replace")).click());
   await act(async () => button(i18n.t("voices.asrCancel")).click());
   expect(stop).toHaveBeenCalledWith("asr1");
   expect(button(i18n.t("jobs.cancelling")).disabled).toBe(true);
@@ -245,11 +246,17 @@ it("keeps the editor open and blocks dependent actions when a draft cannot save"
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "draft");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  for (const label of [i18n.t("listen.retranscribe"), i18n.t("listen.toSpeech"), i18n.t("listen.applyCut"), i18n.t("listen.back")]) {
-    const button = Array.from(container.querySelectorAll("button")).find(b => b.textContent?.includes(label) || b.getAttribute("aria-label") === label);
-    expect(button?.disabled).toBe(false);
-    await act(async () => button!.click());
-    expect(button?.disabled).toBe(false);
+  const button = (label: string) => Array.from(container.querySelectorAll("button"))
+    .find(b => b.textContent === label || b.getAttribute("aria-label") === label)!;
+  const toggleMenu = () => act(async () => button(i18n.t("nav.editorMore")).click());
+  for (const key of ["listen.retranscribe", "listen.toSpeech", "listen.applyCut", "listen.back"] as const) {
+    if (key === "listen.toSpeech") await toggleMenu();
+    expect(button(i18n.t(key)).disabled).toBe(false);
+    await act(async () => button(i18n.t(key)).click());
+    if (key === "listen.retranscribe") await act(async () => button(i18n.t("uxtranscript.replace")).click());
+    if (key === "listen.toSpeech") await toggleMenu();
+    expect(button(i18n.t(key)).disabled).toBe(false);
+    if (key === "listen.toSpeech") await toggleMenu();
   }
   expect(leave).not.toHaveBeenCalled();
   expect(writes().map(write => write.body.name)).toEqual(["draft", "draft", "draft", "draft"]);

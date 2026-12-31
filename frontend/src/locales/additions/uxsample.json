@@ -1,0 +1,79 @@
+{
+  "en": {
+    "uxsample": {
+      "title": "Record a performance",
+      "style": "Voice style sample",
+      "line": "Take for this line",
+      "review": "The take is saved for review, not made active.",
+      "retry": "Discard and record again",
+      "save": "Confirm: {{target}}",
+      "saved": "Confirmed: {{target}}"
+    }
+  },
+  "ru": {
+    "uxsample": {
+      "title": "Записать исполнение",
+      "style": "Образец манеры голоса",
+      "line": "Дубль этой реплики",
+      "review": "Дубль сохранится для проверки, но не станет активным.",
+      "retry": "Удалить черновик и записать заново",
+      "save": "Подтвердить: {{target}}",
+      "saved": "Подтверждено: {{target}}"
+    }
+  },
+  "zh": {
+    "uxsample": {
+      "title": "录制表演",
+      "style": "声音风格样本",
+      "line": "本句的录音版本",
+      "review": "此版本将保存以供审核，不会自动启用。",
+      "retry": "丢弃草稿并重新录制",
+      "save": "确认：{{target}}",
+      "saved": "已确认：{{target}}"
+    }
+  },
+  "es": {
+    "uxsample": {
+      "title": "Grabar interpretación",
+      "style": "Muestra de estilo vocal",
+      "line": "Toma de esta frase",
+      "review": "La toma se guardará para su revisión sin activarse.",
+      "retry": "Descartar el borrador y volver a grabar",
+      "save": "Confirmar: {{target}}",
+      "saved": "Se ha confirmado: {{target}}"
+    }
+  },
+  "pt": {
+    "uxsample": {
+      "title": "Gravar interpretação",
+      "style": "Amostra de estilo vocal",
+      "line": "Tomada desta fala",
+      "review": "A tomada será salva para revisão sem ser ativada.",
+      "retry": "Descartar rascunho e gravar novamente",
+      "save": "Confirmar: {{target}}",
+      "saved": "Confirmação: {{target}}"
+    }
+  },
+  "fr": {
+    "uxsample": {
+      "title": "Enregistrer une interprétation",
+      "style": "Échantillon de style vocal",
+      "line": "Prise de cette réplique",
+      "review": "La prise sera conservée pour vérification sans être activée.",
+      "retry": "Supprimer le brouillon et réenregistrer",
+      "save": "Confirmer : {{target}}",
+      "saved": "Confirmation : {{target}}"
+    }
+  },
+  "tr": {
+    "uxsample": {
+      "title": "Performans kaydet",
+      "style": "Ses tarzı örneği",
+      "line": "Bu repliğin kaydı",
+      "review": "Kayıt inceleme için saklanır, etkinleştirilmez.",
+      "retry": "Taslağı sil ve yeniden kaydet",
+      "save": "Onayla: {{target}}",
+      "saved": "Onaylandı: {{target}}"
+    }
+  }
+}

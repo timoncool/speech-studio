@@ -5,7 +5,7 @@ export default function BookRemovals({ removals, selected, blocked, onChange }: 
   removals: BookRemoval[]; selected: string[]; blocked: boolean; onChange: (ids: string[]) => void;
 }) {
   const { t } = useTranslation();
-  return <section className="mx-2 mb-2 space-y-2 rounded-md border border-[var(--color-border)] p-2 text-[12px]">
+  return <section className="max-h-[45%] overflow-y-auto space-y-2 rounded-md border border-[var(--color-border)] p-2 text-[12px]">
     {blocked && <p role="alert" className="text-[var(--color-warn)]">{t("idea04.edited")}</p>}
     {removals.length === 0 && <p>{t("idea04.empty")}</p>}
     {(["note", "link"] as const).map((kind) => {

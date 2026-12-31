@@ -2,12 +2,13 @@ import "./support/initialLanguage";
 import { act, createElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mount, unmountAll } from "./support/mounted";
+import ListenEditor from "../src/components/listening/ListenEditor";
 import i18n from "../src/lib/i18n";
 import { api, resetProjectRevisions } from "../src/lib/api";
 import { PROJECT_CHANGED } from "../src/lib/mcpBridge";
 import { applyTerms, compareTerms } from "../src/lib/compareAsr";
 import type { useListenProject } from "../src/lib/useSpeechProject";
-import { listenApi, tokensOf, VAD_DEFAULTS, type ListenLine, type ListenProject } from "../src/lib/listen";
+import { clock, listenApi, tokensOf, VAD_DEFAULTS, type ListenLine, type ListenProject } from "../src/lib/listen";
 
 function line(id: string, start: number, words: string[], speaker = "0"): ListenLine {
   return { id, start, end: start + words.length, words: words.map((text, i) => ({
@@ -69,7 +70,6 @@ const click = async (node: HTMLElement) => act(async () => node.click());
 const posts = () => transport.mock.calls.filter(([url]) => url.endsWith("/transcribe"));
 
 async function open() {
-  const { default: ListenEditor } = await import("../src/components/listening/ListenEditor");
   const view = (pid: string) => createElement(ListenEditor, { pid, onOpen: vi.fn(), onBack: vi.fn() });
   const mounted = await mount(view("p"));
   const root = mounted.container;
@@ -193,8 +193,9 @@ it("uses the acknowledged revision and keeps a later local correction visible be
   vi.mocked(api.watchJob).mockReturnValueOnce(new Promise<typeof answer>(resolve => { finish = resolve; }));
   const { root, run, dialog } = await open();
   async function correct(text: string) {
-    await click(button(root, i18n.t("listen.editLine")));
-    const field = root.querySelector("textarea")!;
+    const row = root.querySelector<HTMLElement>('[data-line="0"]')!;
+    await click(button(row, `${i18n.t("listen.editLine")}: Anna · ${clock(0)}`));
+    const field = row.querySelector("textarea")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
       field.dispatchEvent(new Event("input", { bubbles: true }));

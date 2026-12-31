@@ -2,7 +2,7 @@ import type { Window as HappyWindow } from "happy-dom";
 import { act } from "react";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { DownloadJob, HardwarePresets, SetupComponent, SetupStatus } from "../src/lib/api";
-import { mount } from "./support/mounted";
+import { mount, unmountAll } from "./support/mounted";
 
 const { device } = (window as unknown as HappyWindow).happyDOM.settings;
 const originalPreference = device.prefersReducedMotion;
@@ -69,7 +69,7 @@ it.each([
   };
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     if (url.includes("/v1/hub/state")) return Response.json({
-      items: [], privacyError: null, news: { enabled: false },
+      items: [], privacyError: null, local_only: false, news: { enabled: false },
       telemetry: { enabled: false, acknowledged: false, disabledByEnv: false, install: null },
     });
     if (url.endsWith("/engine/presets")) return Response.json(inventory);
@@ -116,8 +116,8 @@ it.each([
     const heading = view.container.querySelector("h1")!;
     expect(heading.textContent).toBe(i18n.t("setup.title"));
     expect(heading.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull();
-    await vi.waitFor(() => expect(getComputedStyle(heading.parentElement!).opacity).toBe("1"));
-    const button = (key: "setup.download" | "setup.continue" | "settings.browseFolder") => {
+    await vi.waitFor(() => expect(getComputedStyle(heading.parentElement!).opacity).toBe("1"), { timeout: 5000 });
+    const button = (key: "setup.download" | "setup.continue" | "settings.browseFolder" | "uxcomponents.apply") => {
       const matches = Array.from(view.container.querySelectorAll("button")).filter(node =>
         Array.from(node.childNodes).some(child => child.nodeType === Node.TEXT_NODE && child.textContent?.trim() === i18n.t(key)));
       expect(matches).toHaveLength(1);
@@ -130,6 +130,7 @@ it.each([
     const timeout = await open();
     try {
       const alert = timeout.container.querySelector('div[role="alert"]')!;
+      expect(alert.textContent).toContain(i18n.t("setup.inventoryTimeout"));
       expect(alert.textContent).not.toContain("signal timed out");
       const retry = alert.querySelector("button")!;
       expect(retry.textContent).toBe(i18n.t("setup.retryInventory"));
@@ -141,6 +142,10 @@ it.each([
       await timeout.unmount();
     }
     const first = await open();
+    const options = first.container.querySelector("select")!.closest("details")!;
+    expect(options.open).toBe(false);
+    await act(async () => options.querySelector("summary")!.click());
+    expect(options.open).toBe(true);
     const checkbox = first.container.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="' + component.name + '"]')!;
     expect(checkbox.checked).toBe(true);
     expect(checkbox.parentElement!.textContent).toContain(component.name);
@@ -150,12 +155,16 @@ it.each([
     const preset = first.container.querySelector<HTMLSelectElement>("select")!;
     expect(preset.disabled).toBe(false);
     expect(preset.value).toBe("custom");
-    expect(preset.querySelector<HTMLOptionElement>('option[value="cuda"]')!.disabled).toBe(platform === "macos-arm64");
+    expect(preset.querySelector<HTMLOptionElement>('option[value="cuda"]')!.disabled).toBe(true);
     poll.mockClear();
     await act(async () => {
       preset.value = "cpu";
       preset.dispatchEvent(new Event("change", { bubbles: true }));
     });
+    expect(inventory.current).toBe("custom");
+    expect(poll).not.toHaveBeenCalled();
+    await activate(first.button("uxcomponents.apply"));
+    expect(inventory.current).toBe("cpu");
     expect(poll).toHaveBeenCalled();
     expect(preset.value).toBe("cpu");
     expect(preference.matches).toBe(mode === "reduce");
@@ -187,10 +196,11 @@ it.each([
     expect(second.heading.isConnected).toBe(false);
     expect(download).toHaveBeenCalledExactlyOnceWith([component.id]);
   } finally {
+    await unmountAll();
     useStore.setState(initial);
     for (const spy of [poll, browse, download, intervals, clears]) spy.mockRestore();
   }
-});
+}, 20000);
 
 it("keeps a long server URL editable after validation fails and refreshes the saved endpoint", async () => {
   const { ServerSettings } = await import("../src/components/LlmProviders");

@@ -5,7 +5,7 @@ import ConfirmDialog from "../ConfirmDialog";
 import FieldDictation from "../FieldDictation";
 import { readDraft, writeDraft, type ClipDraft, type DraftMode, type TransferDraft, type TransferDrafts, type Trial } from "./transferDraft";
 import { useTranslation } from "react-i18next";
-import { Languages, Loader2, Save, X } from "lucide-react";
+import { AudioLines, Languages, Loader2, Save, X } from "lucide-react";
 import samples from "../../data/voiceTransferSamples.json";
 import { named } from "../../lib/a11y";
 import { api, ApiError, JobCancelledError, jobFailure, journalApi, type TransferChoice, type VoiceEntry } from "../../lib/api";
@@ -73,6 +73,31 @@ function suggestedName(voice: string, lang: TransferLanguage) {
 
 type Props = { source: VoiceEntry; onClose: () => void; onKept: (name: string) => void; drafts?: TransferDrafts };
 
+function pauseOthers(player: HTMLAudioElement) {
+  const dialog = player.closest('[role="dialog"]');
+  if (!dialog) return player.pause();
+  for (const other of dialog.querySelectorAll("audio")) {
+    if (other !== player) other.pause();
+  }
+}
+
+function Recording({ name, revision, label }: { name: string; revision: string; label: string }) {
+  const { t } = useTranslation();
+  const [failed, setFailed] = useState(false);
+  const ref = useRef<HTMLAudioElement>(null);
+  useLayoutEffect(() => {
+    const player = ref.current!;
+    return () => player.pause();
+  }, []);
+  return <div className="space-y-1 text-[13px] [overflow-wrap:anywhere]">
+    <p className="font-semibold">{label}</p>
+    <audio ref={ref} controls preload="none" className="block w-full" aria-label={label}
+      src={api.voiceSampleUrl(name, false, revision)} onPlay={event => pauseOthers(event.currentTarget)}
+      onError={() => setFailed(true)} onPlaying={() => setFailed(false)} />
+    {failed && <p role="alert">{t("uxtransfer.playback")}</p>}
+  </div>;
+}
+
 function Player({ audio, id, positions, label, onError, onEnded }: {
   onEnded?: () => void;
   audio: Blob; id: string; positions: Map<string, number>; label: string; onError: () => void;
@@ -96,11 +121,7 @@ function Player({ audio, id, positions, label, onError, onEnded }: {
     };
   }, [audio, id, positions]);
   return <audio ref={ref} controls preload="metadata" aria-label={label} className="block w-full"
-    onEnded={onEnded} onError={onError} onPlay={e => {
-      for (const player of e.currentTarget.closest('[role="dialog"]')!.querySelectorAll("audio")) {
-        if (player !== e.currentTarget) player.pause();
-      }
-    }} />;
+    onEnded={onEnded} onError={onError} onPlay={e => pauseOthers(e.currentTarget)} />;
 }
 
 export default function VoiceTransfer(props: Props) {
@@ -116,14 +137,19 @@ type WindowProps = Props & { identity: string; drafts: TransferDrafts; restoreFo
 
 function TransferWindow(props: WindowProps) {
   const [generation, setGeneration] = useState(0);
-  const [conversion, setConversion] = useState(false);
-  return <TransferSession key={generation + String(conversion)} {...props}
-    conversion={conversion} switchMode={() => setConversion(value => !value)}
-    reset={() => setGeneration(n => n + 1)} />;
+  const [mode, setMode] = useState<"initial" | "text" | "conversion">("initial");
+  const conversion = mode === "conversion";
+  const reset = () => setGeneration(n => n + 1);
+  return <>
+    {!conversion && <TransferSession key={generation} {...props} active conversion={false}
+      switchMode={() => setMode("conversion")} reset={reset} />}
+    {mode !== "initial" && <TransferSession {...props} active={conversion} conversion
+      switchMode={() => setMode("text")} reset={reset} />}
+  </>;
 }
 
-function TransferSession({ source, onClose, onKept, drafts, identity, reset, conversion, switchMode, restoreFocus }: WindowProps & {
-  conversion: boolean; switchMode: () => void;
+function TransferSession({ source, onClose, onKept, drafts, identity, reset, conversion, active, switchMode, restoreFocus }: WindowProps & {
+  conversion: boolean; active: boolean; switchMode: () => void;
   reset: () => void;
 }) {
   const sampleId = useId();
@@ -229,7 +255,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
     setComparing(false);
     onClose();
   };
-  useEscapeLayer(close, true, true, dialog);
+  useEscapeLayer(close, active, true, dialog);
 
   const returning = useRef(false);
   useLayoutEffect(() => {
@@ -237,14 +263,18 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
     returning.current = confirm;
   }, [confirm]);
   useLayoutEffect(() => {
+    if (!active) {
+      dialog.current?.querySelectorAll("audio").forEach(player => player.pause());
+      return;
+    }
     restoreFocus.current ??= rememberDialogSource();
     if (!overlayOpen()) dialog.current?.querySelector("button")?.focus();
-  }, [restoreFocus]);
+  }, [active, restoreFocus]);
   useLayoutEffect(() => {
-    if (!confirm && !overlayOpen() && document.activeElement === document.body) {
+    if (active && !confirm && !overlayOpen() && document.activeElement === document.body) {
       dialog.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
     }
-  }, [busy, confirm, blind, restoring, comparing]);
+  }, [active, busy, confirm, blind, restoring, comparing]);
   const initialLang = source.card.lang === "zh" ? "en" : "zh";
   const edited = !!fragment || !!chosenMode || automatic || lang !== initialLang || Object.keys(texts).length > 0 ||
     name !== suggestedName(label, lang) || linked || !!variant;
@@ -405,7 +435,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
         if (!signal.aborted) {
           setStatus("");
           const unavailable = conversion && e instanceof ApiError && ["missing_contract", "missing_release", "unavailable"].includes(e.code);
-          setError({ detail: unavailable ? t("conversion.unavailable") : errorText(e),
+          setError({ detail: unavailable ? t(request?.rvc ? "uxtransfer.rvc" : "conversion.unavailable") : errorText(e),
             missingModel: unavailable || (e instanceof ApiError && e.code === "transfer_model_missing") });
         }
       }
@@ -516,16 +546,21 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
   };
 
   return (
-    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade"
+    <div hidden={!active} inert={!active} className={active ? "fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" : "hidden"}
         onMouseDown={e => { if (e.target === e.currentTarget) e.preventDefault(); }}
         onClick={e => e.stopPropagation()}>
-      <div ref={dialog} inert={confirm} role="dialog" aria-modal="true" aria-labelledby="voice-transfer-title" className="w-[min(94vw,500px)] max-h-[90vh] space-y-4 overflow-y-auto rounded-xl glass-panel anim-pop p-5" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialog} inert={confirm} role={active ? "dialog" : undefined} aria-modal={active} aria-labelledby={active ? "voice-transfer-title" : undefined} className="w-[min(94vw,500px)] max-h-[90vh] space-y-4 overflow-y-auto rounded-xl glass-panel anim-pop p-5 [overflow-wrap:anywhere]" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between gap-3">
-          <h2 id="voice-transfer-title" className="flex items-center gap-2 font-semibold"><Languages size={17} className="text-[var(--color-accent)]" />{t("voices.transfer")}</h2>
+          <h2 id={active ? "voice-transfer-title" : undefined} className="flex items-center gap-2 font-semibold"><Languages size={17} className="text-[var(--color-accent)]" />{t("voices.transfer")}</h2>
           <button type="button" onClick={close} disabled={busy === "save"} {...named(t("a11y.close"))} className="p-1 text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40"><X size={16} /></button>
         </div>
-        {!blind && !comparing && !restoring && <button type="button" disabled={!!busy} className={secondary}
-          onClick={switchMode}>{t(conversion ? "conversion.read" : "conversion.convert")}</button>}
+        {active && !blind && !comparing && !restoring && <div role="group" aria-label={t("voices.transfer")} className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--color-surface-2)] p-1">
+          {[false, true].map(replace => <button key={String(replace)} type="button" disabled={!!busy}
+            aria-pressed={replace === conversion} onClick={replace === conversion ? undefined : switchMode}
+            className={`${secondary} justify-center aria-pressed:border-[var(--color-accent)] aria-pressed:text-[var(--color-accent)] aria-pressed:font-semibold`}>
+            {t(replace ? "uxtransfer.replace" : "uxtransfer.text")}
+          </button>)}
+        </div>}
         {!conversion && dirty && <div className="flex items-center gap-2 text-[12px]">
           <span>{t("voices.draftWindow")}</span>
           <button ref={resetButton} type="button" disabled={!!busy} className={secondary} onClick={() => setConfirm(true)}>{t("voices.resetTransfer")}</button>
@@ -541,8 +576,18 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
             setComparing(false);
           }} />}
         {!restoring && !blind && !comparing && <>
-        {conversion ? <ConversionProfile source={source} field={field} secondary={secondary} busy={!!busy}
-          change={changeConversion} onClose={close} /> : <>
+        {conversion ? <>
+          {source.audio_revision ? <Recording name={source.name} revision={source.audio_revision}
+            label={t("uxtransfer.source", { name: label })} /> : <p>{t("uxtransfer.source", { name: label })}</p>}
+          <section className="space-y-2 border-t border-[var(--color-border)] pt-3">
+            <h3 className="text-[13px] font-semibold">{t("uxtransfer.target")}</h3>
+            <ConversionProfile source={source} field={field} secondary={secondary} busy={!!busy}
+              change={changeConversion} onClose={close} />
+            {request && !request.rvc && <Recording key={JSON.stringify([request.target, request.target_revision])} name={request.target}
+              revision={request.target_revision} label={t("uxtransfer.targetSample", { name: request.target })} />}
+            {!request && <p className="text-[12px] text-[var(--color-muted)]">{t("uxtransfer.rvcHelp")}</p>}
+          </section>
+        </> : <>
         <p className="text-[12px] text-[var(--color-muted)]">{t("voices.transferHint", { name: label })}</p>
         <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
           <span>{t("voices.transferTargetLanguage")}</span>
@@ -607,7 +652,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
         </>}
         {!editingClip && <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => void generate()} disabled={!!busy || (conversion ? !request : !text.trim() || (!!fragment && !mode))} className={preview ? secondary : primary}>
-            {busy === "generate" ? <Loader2 size={14} className="animate-spin" /> : <Languages size={14} />}{t(preview ? "voices.designAgain" : "voices.transferGenerate")}
+            {busy === "generate" ? <Loader2 size={14} className="animate-spin" /> : conversion ? <AudioLines size={14} /> : <Languages size={14} />}{t(preview ? "voices.designAgain" : "voices.transferGenerate")}
           </button>
           {jobId && <button type="button" onClick={() => void stop()} disabled={stopping} className={secondary}>{t(stopping ? "jobs.cancelling" : "jobs.cancel")}</button>}
           {(!preview || busy === "generate") && <span role="status" className="text-[12px] text-[var(--color-muted)]">{stopping ? t("jobs.cancelling") : status || (busy === "generate" ? t("voices.transferWorking") : "")}</span>}

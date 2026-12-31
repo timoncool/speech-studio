@@ -47,6 +47,34 @@ function AnswerText({ text }: { text: string }) {
   );
 }
 
+function NoteProposal({ text }: { text: string }) {
+  const { t } = useTranslation();
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) return <p role="status">{t("uxassist.dismissed")}</p>;
+  let proposal;
+  try {
+    proposal = JSON.parse(text);
+  } catch {
+    return <><AnswerText text={text} /><p role="alert">{t("idea12.invalid")}</p></>;
+  }
+  const scope = proposal?.sourceNote;
+  if (typeof proposal?.title !== "string" || typeof scope?.quote !== "string" ||
+    typeof scope.id !== "string" || typeof scope.pid !== "string" ||
+    !Number.isInteger(scope.from) || !Number.isInteger(scope.to)) {
+    return <><AnswerText text={text} /><p role="alert">{t("idea12.invalid")}</p></>;
+  }
+  return <section data-mcp-secret="" className="space-y-2 rounded-md border border-[var(--color-border)] p-2 text-[12px]">
+    <strong>{t("uxassist.proposal")}</strong>
+    <p className="whitespace-pre-wrap">{proposal.title}</p>
+    <p>{t("uxassist.scope", { project: scope.pid, item: scope.id, from: scope.from, to: scope.to })}</p>
+    <blockquote className="whitespace-pre-wrap border-l-2 border-[var(--color-accent)] pl-2">{scope.quote}</blockquote>
+    <div className="flex flex-wrap items-center gap-3">
+      <ReviewNote text={text} />
+      <button type="button" className="rounded-md border border-[var(--color-border)] px-3 py-2" onClick={() => setDismissed(true)}>{t("common.cancel")}</button>
+    </div>
+  </section>;
+}
+
 function ToolChip({ tool }: { tool: ChatEntry["tools"][number] }) {
   const { t } = useTranslation();
   return (
@@ -157,6 +185,7 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
   const [actionState, setActionState] = useState<"saveFailed" | "changed" | "sendFailed" | null>(null);
   const [pending, setPending] = useState(false);
   const current = useRef<Catalog | null>(null);
+  const switching = useRef<Provider | null>(null);
   const retry = useRef<() => void>(() => {});
   const [draft, setDraft] = useState("");
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -241,7 +270,11 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
           serverModel = after.model || confirmed.default || "";
         }
         const key = recipientKey(answer);
-        if (previous !== key) setDraft("");
+        if (previous !== key) {
+          switching.current = null;
+          setPending(false);
+          setDraft("");
+        }
         previous = key;
         openConversation(answer, serverModel);
         current.current = { ...answer, address };
@@ -278,6 +311,7 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
     };
     const changed = (event: Event) => {
       stopChat();
+      switching.current = null;
       source = "unknown";
       setPending(false);
       setActionState(event instanceof CustomEvent && event.detail?.conflict ? "changed" : null);
@@ -290,6 +324,7 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
     window.addEventListener(ASSISTANT_CHANGED, changed);
     return () => {
       current.current = null;
+      switching.current = null;
       request?.abort();
       window.clearTimeout(timer);
       window.removeEventListener(ASSISTANT_CHANGED, changed);
@@ -302,6 +337,31 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
   const byServer = who?.assistant === "server";
   const byCloud = who?.assistant === "openrouter";
   const available = who && !problem && !pending && !busy && (byAgent || who.models.some(m => m.id === model));
+  const chooseProvider = async (value: string) => {
+    if (!who || busy || pending || switching.current || value === who.assistant ||
+      (value !== "agent" && value !== "server" && value !== "openrouter")) return;
+    switching.current = value;
+    setPending(true);
+    try {
+      await api.setSelection("assistant", value);
+    } catch {
+      if (switching.current === value) {
+        switching.current = null;
+        setPending(false);
+        setActionState("saveFailed");
+      }
+      return;
+    }
+    assistantChanged();
+  };
+  const cancelAnswer = () => {
+    stopChat();
+    useChatStore.setState(state => ({
+      entries: state.entries.map(entry => entry === state.entries.at(-1) && entry.role === "assistant" && !entry.error
+        ? { ...entry, error: t("uxassist.stopped") } : entry),
+    }));
+    composer.current?.focus();
+  };
   const chooseModel = async (value: string) => {
     if (!who || who !== current.current || !who.models.some(m => m.id === value)) return;
     if (byServer) {
@@ -361,7 +421,7 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
     if (!who.has_key && byCloud) return (
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-3 overflow-y-auto p-4 text-center text-[12px] text-[var(--color-muted)]">
         <Bot size={28} className="shrink-0 text-[var(--color-accent)]" aria-hidden />
-        <p className="leading-relaxed">{t("chat.needsKey")}</p>
+        <p className="leading-relaxed">{t("uxassist.noKey")}</p>
         <div className="flex max-w-full flex-wrap justify-center gap-2">
           <button onClick={() => openSettings("cloud:key")} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] font-semibold"><KeyRound size={13} />{t("chat.openKeys")}</button>
           <button onClick={() => openSettings("agent")} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--color-border)] hover:border-[var(--color-accent)]"><Bot size={13} />{t("chat.useAgent")}</button>
@@ -416,10 +476,12 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
           ) : (
             <div key={entry.id} className="space-y-1.5">
               {entry.tools.length > 0 && <ul className="space-y-1" aria-label={t("chat.tools")}>{entry.tools.map((tool) => <ToolChip key={tool.id} tool={tool} />)}</ul>}
-              {entry.text && <AnswerText text={entry.text} />}
-              {entry.role === "assistant" && entry.text.trim() && entry.error === null &&
-                !(busy && entry === entries.at(-1)) && !entry.tools.some(tool => tool.state === "running") &&
-                <><AnswerReading entry={entry} /><ReviewNote text={entry.text} /></>}
+              {entry.text.trim() && entry.error === null && !(busy && entry === entries.at(-1)) &&
+                !entry.tools.some(tool => tool.state === "running")
+                ? entry.text.trim().startsWith("{") && entry.text.includes('"sourceNote"')
+                  ? <NoteProposal text={entry.text} />
+                  : <><AnswerText text={entry.text} /><AnswerReading entry={entry} /></>
+                : entry.text && <AnswerText text={entry.text} />}
               {!entry.text && !entry.error && busy && entry === entries[entries.length - 1] && entry.tools.every((tool) => tool.state !== "running") && <Loader2 size={14} className="animate-spin text-[var(--color-accent)]" aria-label={t("chat.thinking")} />}
               {entry.error && <p role="alert" className="flex gap-1 text-[11px] text-[var(--color-warn)]"><CircleAlert size={12} className="mt-px shrink-0" />{entry.error}</p>}
             </div>
@@ -438,7 +500,7 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
             </span>
             </div>
             {busy
-              ? <button type="button" onClick={stopChat} {...named(t("chat.stop"))} className="h-9 w-9 shrink-0 grid place-items-center rounded-md border border-[var(--color-border)] hover:border-[var(--color-warn)]"><Square size={14} /></button>
+              ? <button key="stop" type="button" onClick={cancelAnswer} {...named(t("chat.stop"))} className="flex min-h-9 max-w-full items-center gap-1 rounded-md border border-[var(--color-warn)] px-2 text-[12px]"><Square size={14} />{t("chat.stop")}</button>
               : <button type="submit" disabled={!draft.trim() || !available} {...named(t("chat.send"))} className="h-9 w-9 shrink-0 grid place-items-center rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] disabled:opacity-40"><Send size={14} /></button>}
           </div>
           <p className="mt-1 text-[11px] text-[var(--color-muted)]">{t(byServer ? "assistantProvider.serverNote" : byAgent ? "assistantProvider.agentNote" : "chat.footnote")}</p>
@@ -453,8 +515,20 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
         <button onClick={onClose} {...named(t("a11y.close"))} className="grid size-9 shrink-0 place-items-center rounded text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={15} /></button>
       </div>
       {actionState && <p role="alert" className="shrink-0 p-2 text-[11px] text-[var(--color-warn)]">{t(`assistantProvider.${actionState}`)}</p>}
+      {who && <div className="flex shrink-0 flex-wrap items-end gap-2 px-3 pt-2 text-[12px]">
+        <label className="min-w-0 grow basis-40">{t("chat.who")}
+          <select name="assistant" value={who.assistant} disabled={busy || pending}
+            className={`${box} block w-full`} onChange={event => void chooseProvider(event.target.value)}>
+            <option value="openrouter">{t("chat.whoModel")}</option>
+            <option value="server">{t("assistantProvider.server")}</option>
+            <option value="agent">{t("uxassist.agent")}</option>
+          </select>
+        </label>
+        {!byServer && <button type="button" className="py-1 underline" onClick={() => openSettings("agent")}>{t("assistantProvider.settings")}</button>}
+      </div>}
       {body()}
-      <div className="shrink-0 space-y-1 border-t border-[var(--color-border)] p-3 text-[12px]">
+      <details className="shrink-0 space-y-1 border-t border-[var(--color-border)] p-3 text-[12px]">
+        <summary className="cursor-pointer">{t("uxassist.live")}</summary>
         <label className="block">{t("amphion.profile")}
           <select name="liveProfile" className={`${box} w-full`} value={profile ?? ""}
             onChange={e => {
@@ -479,7 +553,7 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
             <p key={key}>{t(`amphion.${key}`)} {t(support[key] === true ? "amphion.yes" : support[key] === false ? "amphion.no" : "amphion.unknown")}</p>)}
           {t(ready ? "amphion.start" : "amphion.blocked")}
         </div>}
-      </div>
+      </details>
     </aside>
   );
 }

@@ -26,6 +26,10 @@ async function open() {
     ? { components: [], gpu: { cards: [] }, active: null, queue: { revision: 1, items: [] } }
     : { selection: {} })));
   const view = await mount(createElement(ModelsSection));
+  const textTab = [...view.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    .find(tab => tab.textContent === i18n.t("settings.roleText"))!;
+  await act(async () => textTab.click());
+  expect(textTab.getAttribute("aria-selected")).toBe("true");
   await act(async () => {
     if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
     else await new Promise(resolve => setTimeout(resolve, 0));

@@ -66,7 +66,8 @@ it("keeps choices local until start and shows the server snapshot after refusal 
     await act(async () => { await vi.advanceTimersByTimeAsync(260); });
     await change("half_duplex");
     expect(requests).toEqual([{ generation: 7, live_profile: { input: "half_duplex" } }]);
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain("backend_conflict");
+    expect([...document.querySelectorAll('[role="dialog"] [role="alert"]')].map(el => el.textContent))
+      .toContainEqual(expect.stringContaining("backend_conflict"));
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
     expect(document.activeElement).toBe(trigger);
     await act(async () => trigger.click());

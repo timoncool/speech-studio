@@ -1,0 +1,44 @@
+{
+  "en": {
+    "uxtranscript": {
+      "scope": "Recognition covers the entire recording, including hidden lines and filtered speakers. It will replace the current transcript (lines: {{n}}), including manual text edits and speaker assignments.",
+      "replace": "Replace transcript"
+    }
+  },
+  "ru": {
+    "uxtranscript": {
+      "scope": "Распознавание затронет всю запись, включая скрытые фразы и отфильтрованных говорящих. Новая расшифровка заменит текущую (фраз: {{n}}), включая ручные правки текста и распределение фраз по говорящим.",
+      "replace": "Заменить расшифровку"
+    }
+  },
+  "zh": {
+    "uxtranscript": {
+      "scope": "将重新识别整段录音，包括隐藏的语句和被筛选掉的说话人。新转写将替换当前转写（共 {{n}} 句），包括手动修改的文本和说话人分配。",
+      "replace": "替换转写"
+    }
+  },
+  "es": {
+    "uxtranscript": {
+      "scope": "Se reconocerá toda la grabación, incluidas las frases ocultas y las voces excluidas por el filtro. Se sustituirá la transcripción actual (frases: {{n}}), incluidas las correcciones manuales y la asignación de hablantes.",
+      "replace": "Sustituir transcripción"
+    }
+  },
+  "pt": {
+    "uxtranscript": {
+      "scope": "O reconhecimento abrangerá toda a gravação, incluindo as frases ocultas e os falantes excluídos pelo filtro. A transcrição atual (frases: {{n}}) será substituída, incluindo as correções manuais e a atribuição de falantes.",
+      "replace": "Substituir transcrição"
+    }
+  },
+  "fr": {
+    "uxtranscript": {
+      "scope": "La reconnaissance portera sur tout l’enregistrement, y compris les phrases masquées et les intervenants exclus par le filtre. La transcription actuelle (nombre de phrases : {{n}}) sera remplacée, y compris les corrections manuelles et l’attribution des phrases aux intervenants.",
+      "replace": "Remplacer la transcription"
+    }
+  },
+  "tr": {
+    "uxtranscript": {
+      "scope": "Gizli ifadeler ve filtreyle dışlanan konuşmacılar dahil tüm kayıt yeniden tanınacak. Elle yapılan metin düzeltmeleri ve konuşmacı atamaları dahil mevcut döküm (ifade sayısı: {{n}}) değiştirilecek.",
+      "replace": "Dökümü değiştir"
+    }
+  }
+}

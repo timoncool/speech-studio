@@ -1,0 +1,51 @@
+{
+  "en": {
+    "uxhistory": {
+      "current": "Current text",
+      "active": "Active take",
+      "risk": "Restoring replaces the current text of this line, including unsaved edits."
+    }
+  },
+  "ru": {
+    "uxhistory": {
+      "current": "Текущий текст",
+      "active": "Активный дубль",
+      "risk": "Восстановление заменит текущий текст этой реплики, включая несохранённые правки."
+    }
+  },
+  "zh": {
+    "uxhistory": {
+      "current": "当前文本",
+      "active": "当前使用的录音",
+      "risk": "恢复将替换这句台词的当前文本，包括尚未保存的修改。"
+    }
+  },
+  "es": {
+    "uxhistory": {
+      "current": "Texto actual",
+      "active": "Toma activa",
+      "risk": "Al restaurar se sustituirá el texto de esta línea, incluidos los cambios sin guardar."
+    }
+  },
+  "pt": {
+    "uxhistory": {
+      "current": "Texto atual",
+      "active": "Tomada ativa",
+      "risk": "A restauração substituirá o texto desta fala, incluindo alterações não salvas."
+    }
+  },
+  "fr": {
+    "uxhistory": {
+      "current": "Texte actuel",
+      "active": "Prise active",
+      "risk": "La restauration remplacera le texte de cette réplique, y compris les modifications non enregistrées."
+    }
+  },
+  "tr": {
+    "uxhistory": {
+      "current": "Güncel metin",
+      "active": "Etkin kayıt",
+      "risk": "Geri yükleme, kaydedilmemiş değişiklikler dahil bu repliğin mevcut metnini değiştirir."
+    }
+  }
+}

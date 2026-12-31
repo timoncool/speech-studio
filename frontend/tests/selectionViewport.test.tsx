@@ -171,7 +171,8 @@ it("discloses actions by keyboard or touch without covering playback", async () 
   key("Enter");
   expect(source.getAttribute("aria-expanded")).toBe("true");
   const panel = document.getElementById(source.getAttribute("aria-controls")!)!;
-  expect(panel.querySelectorAll("button")).toHaveLength(6);
+  expect(panel.querySelectorAll("button")).toHaveLength(7);
+  expect(panel.contains(button(i18n.t("speech.spellNumerals")))).toBe(true);
   key("Tab");
   expect(document.activeElement).toBe(panel.querySelector("select"));
   key("Tab");

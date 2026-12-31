@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useTranslation } from "react-i18next";
 
 const FLOOR_DB = -60;
 /** OBS's zones: speech sits around -20 dBFS, -9 dBFS is the most it should reach. */
@@ -15,6 +16,7 @@ const at = (db: number) => (db - FLOOR_DB) / -FLOOR_DB;
  * loudest moment held for two seconds as a mark, and its value in dB. `peak` is read every frame, linear 0..1. */
 export default function LevelMeter({ peak, label }: { peak: () => number; label: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const { i18n } = useTranslation();
   const readout = useRef<HTMLSpanElement>(null);
   const peakRef = useRef(peak);
   useEffect(() => {
@@ -36,6 +38,7 @@ export default function LevelMeter({ peak, label }: { peak: () => number; label:
     const yellow = colour("--color-cue-rate");
     const red = colour("--color-bad");
     const track = colour("--color-surface-2");
+    const format = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 0 });
     const draw = (now: number) => {
       const dt = (now - last) / 1000;
       last = now;
@@ -62,15 +65,21 @@ export default function LevelMeter({ peak, label }: { peak: () => number; label:
         c.fillStyle = held < ALIGN_DB ? green : held < LIMIT_DB ? yellow : red;
         c.fillRect(Math.min(w - 2 * ratio, at(held) * w), 0, 2 * ratio, h);
       }
-      if (readout.current) readout.current.textContent = held > FLOOR_DB ? `${held.toFixed(0)} dB` : "-∞ dB";
+      const value = Math.min(0, Math.round(held));
+      const text = `${format.format(held > FLOOR_DB ? value : -Infinity)} dB`;
+      if (readout.current && readout.current.textContent !== text) {
+        readout.current.textContent = text;
+        el.parentElement?.setAttribute("aria-valuenow", String(value));
+        el.parentElement?.setAttribute("aria-valuetext", text);
+      }
       frame = requestAnimationFrame(draw);
     };
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);
-  }, []);
+  }, [i18n.language]);
 
   return (
-    <div className="flex items-center gap-2" role="meter" aria-label={label} aria-valuemin={FLOOR_DB} aria-valuemax={0}>
+    <div className="flex items-center gap-2" role="meter" aria-label={label} aria-valuemin={FLOOR_DB} aria-valuemax={0} aria-valuenow={FLOOR_DB}>
       <canvas ref={canvas} className="h-2.5 flex-1 rounded-sm" />
       <span ref={readout} className="mono w-12 shrink-0 text-right text-[10px] text-[var(--color-muted)]" />
     </div>

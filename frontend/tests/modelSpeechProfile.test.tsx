@@ -178,6 +178,7 @@ it.each(["vote", "invalidate"])("compares distinct session/request values: %s", 
   document.body.append(opener);
   opener.focus();
   const dialog = await mount(pair(reload));
+  await change(find(`select[aria-label="${i18n.t("ab.engineN", { n: "2" })}"]`), "audio8");
   await change(seed("[role=dialog]"), "28");
   await change(find("[role=dialog] fieldset fieldset fieldset select"), "true");
   let sides: AbSide[] = [];
@@ -232,6 +233,8 @@ it.each(["vote", "invalidate"])("compares distinct session/request values: %s", 
 it("ignores an old job after a generation change", async () => {
   const reload = vi.fn();
   await mount(pair(reload));
+  await change(find(`select[aria-label="${i18n.t("ab.engineN", { n: "2" })}"]`), "audio8");
+  await change(seed("[role=dialog]"), "28");
   let finish!: (result: unknown) => void;
   vi.spyOn(speechApi, "ab").mockResolvedValue({ job_id: "pending" });
   vi.spyOn(api, "watchJob").mockImplementation(() => new Promise(resolve => { finish = resolve; }));

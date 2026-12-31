@@ -76,8 +76,12 @@ export default function DramaIpaCorpus({ busy, setBusy, onOpen }: {
           <option key={value} value={value}>{t(`fk054.${value}`)}</option>)}
       </select>
     </label>
-    <p id={hint}>{t("fk054.platform")} <button type="button" className="underline" onClick={() => openSettings("models")}>{t("speech.openModels")}</button></p>
-    {!checking && reason && <p role="status">{t("fk054.unavailable", { reason })}</p>}
+    <p id={hint}>{t("fk054.platform")} <button type="button" className="underline" onClick={() => openSettings("models:drama3")}>
+      {!checking && reason ? t("uxsources.install") : t("speech.openModels")}
+    </button></p>
+    {!checking && reason && !error && <p role="status" className="wrap-anywhere">
+      {t("fk054.unavailable", { reason: t(reason === "drama_ipa_symbol_missing" ? "uxsources.ipa" : "uxsources.runtime") })}
+    </p>}
     {error && <p role="alert">{error}</p>}
     <button type="button" disabled={busy || checking} className="underline mr-3"
       onClick={() => { setRuntime(null); setChecking(true); setError(""); setRefresh(n => n + 1); }}>{t("url.retry")}</button>

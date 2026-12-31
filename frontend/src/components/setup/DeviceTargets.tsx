@@ -51,7 +51,7 @@ function reasonKey(code: string) {
 function Feedback({ error }: { error?: string }) {
   const { t } = useTranslation();
   if (!error) return null;
-  return <p role="alert" className="text-warn">{t("up08.failed")} · {t(reasonKey(error))}{" "}
+  return <p role="alert" className="text-warn">{t(reasonKey(error))}{" "}
     <button type="button" className={button} onClick={() => window.dispatchEvent(new Event(SELECTION_CHANGED))}>
       {t("url.retry")}
     </button>
@@ -66,7 +66,8 @@ export function LegacyDevice({ gpu, saved, disabled }: { gpu: GpuReport; saved: 
   const options = [{ id: "auto", label: t("settings.auto") }, ...gpu.cards.map(card => ({
     id: String(card.index),
     label: [card.index.toLocaleString(i18n.language),
-      safeName(card.name) || t("queue84.unknown"), fmtBytes(card.memoryMb * 1024 * 1024)].join(" · "),
+      safeName(card.name) || t("queue84.unknown"), Number.isFinite(card.memoryMb) && card.memoryMb > 0
+        ? fmtBytes(card.memoryMb * 1024 * 1024) : t("queue84.unknown")].join(" · "),
   }))];
   const selected = options.find(option => option.id === saved);
   const choice = draft?.from === saved && options.some(option => option.id === draft.to) ? draft.to : saved;
@@ -98,7 +99,7 @@ export default function DeviceTargets({ route, pkg, disabled }: {
   const name = useId();
   const { state, run } = useDeviceState(route.route_id);
   const action = useRef<HTMLButtonElement>(null);
-  const [draft, setDraft] = useState<{ revision: string; id: string; snapshot: typeof state }>();
+  const [draft, setDraft] = useState<{ route: string; revision: string; id: string; snapshot: typeof state }>();
   const targets = route.targets;
   if (!targets?.length) return null;
   const bytes = (size?: number | null) => size == null || !Number.isSafeInteger(size) || size < 0
@@ -122,7 +123,7 @@ export default function DeviceTargets({ route, pkg, disabled }: {
   };
   const plan = state.plan;
   const reviewed = plan && pkg && currentPreview(route, pkg, plan) ? plan : undefined;
-  const selected = draft && draft.snapshot === state && draft.revision === route.revision
+  const selected = draft && draft.route === route.route_id && (draft.snapshot === state || state.error) && draft.revision === route.revision
     ? draft.id : reviewed?.targetId ?? route.requestedTargetId;
   const ready = reviewed && reviewed.targetId === selected;
   const allowed = (id?: string | null) => !disabled && !state.busy && !!pkg && canChoose(route, pkg, id);
@@ -143,10 +144,12 @@ export default function DeviceTargets({ route, pkg, disabled }: {
       {(route.restartRequired || (ready && reviewed.restartRequired)) && <p>{t("up08.restart")}</p>}
     </div>
     {targets.map((item, index) => {
-      const issue = conflict ? "target_conflict" : targetIssue(route, item);
+      const issue = conflict ? "target_conflict" : targetIssue(route, item) ||
+        (item.kind === "auto" && !targets.some(target => target.kind !== "auto" && !targetIssue(route, target))
+          ? "device_missing" : null);
       return <label className="flex items-center gap-2" key={conflict ? index : item.targetId}>
       {switchable && <input type="radio" className={radio} name={name} checked={item.targetId === selected}
-        disabled={!allowed(item.targetId)} onChange={() => setDraft({ revision: route.revision!, id: item.targetId, snapshot: state })} />}
+        disabled={!allowed(item.targetId)} onChange={() => setDraft({ route: route.route_id, revision: route.revision!, id: item.targetId, snapshot: state })} />}
       <span>{describe(item)} · {t(issue ? reasonKey(issue) : "deviceTargets.ready")}
         {item.kind !== "auto" && <> · {t(item.kind === "cpu" ? "deviceTargets.ram" : "deviceTargets.vram")}{" "}
           {t("modelSettings.memory", { need: bytes(item.requiredBytes), free: bytes(item.availableBytes) })}</>}
@@ -154,7 +157,7 @@ export default function DeviceTargets({ route, pkg, disabled }: {
     </label>;
     })}
     {pkg && <p>{t(pkg.installed ? "up08.installed" : pkg.downloadBytes ? "up08.missing" : "deviceTargets.local")}
-      {" · "}{t("up08.size", { size: bytes(pkg.downloadBytes) })} ({pkg.downloadBytes.toLocaleString(i18n.language)})
+      {" · "}{t("up08.size", { size: bytes(pkg.downloadBytes) })}
       {pkg.files.filter(file => file.missing).map(file =>
         <span key={file.fileId}> · {/^[a-z0-9_.-]{1,64}$/i.test(file.fileId) ? file.fileId : t("up08.missing")}: {bytes(file.bytes)}</span>)}
     </p>}
@@ -171,7 +174,7 @@ export default function DeviceTargets({ route, pkg, disabled }: {
       {plan && !ready && <p>{t("up08.changed")}</p>}
       <button ref={action} type="button" className={button} aria-disabled={!allowed(selected)} onClick={() => {
         if (!allowed(selected)) return;
-        setDraft(undefined);
+        setDraft({ route: route.route_id, revision: route.revision!, id: selected!, snapshot: state });
         void run(() => chooseDevice(route, pkg, selected!, ready ? reviewed : undefined));
       }}>{t(ready ? "up08.confirm" : "deviceTargets.plan")}</button>
     </>}

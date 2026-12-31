@@ -1,0 +1,72 @@
+{
+  "en": {
+    "uxnetwork": {
+      "checking": "Checking…",
+      "retry": "Try again",
+      "success": "Both services reachable",
+      "failed": "Some services unreachable",
+      "invalid": "Check the proxy address format",
+      "requestFailed": "Request failed"
+    }
+  },
+  "ru": {
+    "uxnetwork": {
+      "checking": "Проверяем…",
+      "retry": "Повторить",
+      "success": "Оба сервиса доступны",
+      "failed": "Не все сервисы доступны",
+      "invalid": "Проверьте формат адреса прокси",
+      "requestFailed": "Ошибка запроса"
+    }
+  },
+  "zh": {
+    "uxnetwork": {
+      "checking": "正在检查…",
+      "retry": "重试",
+      "success": "两个服务均可访问",
+      "failed": "部分服务无法访问",
+      "invalid": "请检查代理地址格式",
+      "requestFailed": "请求失败"
+    }
+  },
+  "es": {
+    "uxnetwork": {
+      "checking": "Comprobando…",
+      "retry": "Reintentar",
+      "success": "Ambos servicios accesibles",
+      "failed": "No todos los servicios son accesibles",
+      "invalid": "Revisa el formato de la dirección del proxy",
+      "requestFailed": "Error de solicitud"
+    }
+  },
+  "pt": {
+    "uxnetwork": {
+      "checking": "Verificando…",
+      "retry": "Tentar novamente",
+      "success": "Ambos os serviços acessíveis",
+      "failed": "Nem todos os serviços estão acessíveis",
+      "invalid": "Verifique o formato do endereço do proxy",
+      "requestFailed": "Falha na solicitação"
+    }
+  },
+  "fr": {
+    "uxnetwork": {
+      "checking": "Vérification…",
+      "retry": "Réessayer",
+      "success": "Les deux services sont accessibles",
+      "failed": "Certains services sont inaccessibles",
+      "invalid": "Vérifiez le format de l’adresse du proxy",
+      "requestFailed": "Échec de la requête"
+    }
+  },
+  "tr": {
+    "uxnetwork": {
+      "checking": "Kontrol ediliyor…",
+      "retry": "Yeniden dene",
+      "success": "İki hizmete de erişilebiliyor",
+      "failed": "Bazı hizmetlere erişilemiyor",
+      "invalid": "Proxy adresinin biçimini kontrol edin",
+      "requestFailed": "İstek başarısız oldu"
+    }
+  }
+}

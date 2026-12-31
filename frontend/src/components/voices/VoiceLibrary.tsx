@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Archive, Check, Cloud, FileAudio, FolderInput, Languages, Loader2, Mic, Package, ScanText, Sparkles, Star, Trash2, Wand2, X } from "lucide-react";
+import { Archive, Check, FileAudio, FolderInput, Languages, Loader2, Mic, Package, ScanText, Sparkles, Star, Trash2, X } from "lucide-react";
 import VoicePairs from "./VoicePairs";
 import CloneWalkthrough from "./CloneWalkthrough";
 import VoxTraining from "./VoxTraining";
@@ -34,6 +34,8 @@ const chip = "inline-flex items-center px-1.5 py-0.5 rounded text-[10px] upperca
 const tool = "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] text-[var(--color-text)] hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors";
 
 const SOURCES = ["pack", "file", "mic", "russia_voices", "speaker", "transfer"] as const;
+const modes = ["library", "sample", "design", "training", "cloud"] as const;
+type Mode = typeof modes[number];
 
 
 /** The voice library: every voice of the studio as a persona card, with search, filters and every way to add voices. */
@@ -59,10 +61,15 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const [editing, setEditing] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [recording, setRecording] = useState(false);
-  const [catalog, setCatalog] = useState(false);
-  const [designing, setDesigning] = useState(false);
-  const [training, setTraining] = useState(false);
-  const trainingButton = useRef<HTMLButtonElement>(null);
+  const workspace = useRef<HTMLDivElement>(null);
+  const tabs = useRef<HTMLDivElement>(null);
+  const training = useRef<{ leave: (action: () => void) => void }>(null);
+  const [mode, setMode] = useState<Mode>("library");
+  const [visited, setVisited] = useState(new Set<Mode>(["library"]));
+  const [locked, setLocked] = useState(false);
+  const [sampleDirty, setSampleDirty] = useState(false);
+  const [designDirty, setDesignDirty] = useState(false);
+  const [pending, setPending] = useState<(() => void) | null>(null);
   const [transferName, setTransfer] = useState<string | null>(null);
   const transferButton = useRef<HTMLButtonElement>(null);
   const [transferDrafts] = useState<TransferDrafts>(() => new Map());
@@ -86,10 +93,31 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   useEffect(loadSel, []);
   useChanged(SETTINGS_CHANGED, loadSel);
   const closeCopies = useRef<HTMLButtonElement>(null);
+  function navigate(next: Mode) {
+    if (locked || mode === next) return;
+    stopPreview();
+    setSource("");
+    setVisited(previous => new Set(previous).add(next));
+    setMode(next);
+  }
+  useLayoutEffect(() => {
+    tabs.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
+  }, [mode]);
+  function leave(action: () => void) {
+    if (locked || pending) return;
+    const finish = () => {
+      if (training.current) training.current.leave(action);
+      else action();
+    };
+    if (sampleDirty || designDirty) setPending(() => finish);
+    else finish();
+  }
   useEscapeLayer(() => {
-    if (closeCopies.current) closeCopies.current.click();
-    else onClose();
-  }, !training && !editing && !recording && !catalog && !designing && !transfer && !cleanBlocked);
+    if (mode !== "library") navigate("library");
+    else if (cleanBlocked) setCleanBlocked(null);
+    else if (closeCopies.current) closeCopies.current.click();
+    else leave(onClose);
+  }, !editing && !recording && !transfer, true, workspace);
   const cleanOn = (slot(sel ?? undefined, "voice_clean") ?? "1") !== "0";
   const setCleanOn = (on: boolean) => { api.setSelection("voice_clean", on ? "1" : "0").then(setSel, (e: unknown) => setError(errorText(e))); };
 
@@ -214,21 +242,38 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   };
 
   return (
-    <div className="fixed inset-0 z-[55] grid place-items-center glass-scrim anim-fade" onClick={transfer ? undefined : onClose}>
-      <div role="dialog" aria-modal="true" aria-labelledby="voices-title" className="w-[min(96vw,1100px)] max-w-full h-[min(92vh,860px)] max-h-full flex flex-col rounded-xl glass-panel anim-pop overflow-y-auto" onClick={(e) => e.stopPropagation()}>
-        <div className="flex flex-wrap items-center gap-3 px-3 py-3.5 border-b border-[var(--color-border)]">
+    <div className="fixed inset-0 z-[55] grid place-items-center glass-scrim anim-fade" onClick={event => {
+      if (onPick && !transfer && event.target === event.currentTarget) leave(onClose);
+    }}>
+      <div ref={workspace} role="dialog" aria-modal="true" aria-labelledby="voices-title"
+        className={`flex flex-col overflow-hidden bg-[var(--color-surface)] ${onPick ? "w-[min(96vw,1100px)] h-[min(92vh,860px)] rounded-xl glass-panel" : "w-full h-dvh"}`}>
+        <header className="flex flex-wrap items-center gap-3 border-b border-[var(--color-border)] px-4 py-3">
           <h2 id="voices-title" className="font-semibold">{t("voices.title")}</h2>
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
-            <CloneWalkthrough onSaved={reload} disabled={!!busy} />
+          <div role="tablist" ref={tabs} aria-labelledby="voices-title" className="flex flex-wrap gap-1">
+            {modes.map((item, index) => (
+              <button key={item} id={`tab-${item}`} type="button" role="tab" aria-selected={mode === item}
+                aria-controls={`voices-${item}`} tabIndex={mode === item ? 0 : -1}
+                aria-label={item === "training" ? t("voxdata.title") : undefined}
+                disabled={locked && mode !== item} onClick={() => navigate(item)}
+                onKeyDown={event => {
+                  const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: modes.length - 1 }[event.key];
+                  if (next === undefined) return;
+                  event.preventDefault();
+                  navigate(modes[(next + modes.length) % modes.length]);
+                }}
+                className={`rounded-lg px-3 py-2 text-sm disabled:opacity-40 ${mode === item ? "bg-[var(--color-accent)] text-[var(--color-on-accent)]" : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]"}`}>
+                {t(`uxvoices.${item}`)}
+              </button>
+            ))}
+          </div>
+          <button disabled={locked} onClick={() => leave(onClose)} {...named(t("a11y.close"))} className="ml-auto p-2 disabled:opacity-40"><X size={16} /></button>
+        </header>
+        <div hidden={mode !== "library"} id="voices-library" role="tabpanel" aria-labelledby="tab-library"
+          className="flex flex-col min-h-0 flex-1 overflow-y-auto">
+        <div className="flex flex-wrap items-center gap-3 px-3 py-3.5 border-b border-[var(--color-border)]">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button onClick={() => setRecording(true)} className={tool}><Mic size={13} />{t("voices.record")}</button>
-            <button ref={trainingButton} type="button" className={tool} onClick={() => {
-              stopPreview();
-              setSource("");
-              setTraining(true);
-            }}>{t("voxdata.title")}</button>
             <button onClick={() => fileInput.current?.click()} disabled={!!busy} className={tool}>{busy === "import" ? <Loader2 size={13} className="animate-spin" /> : <FileAudio size={13} />}{t("voices.importFiles")}</button>
-            <Tip text={t("hint.voiceCatalog")}><button onClick={() => setCatalog(true)} className={tool}><Cloud size={13} />{t("voices.catalog")}</button></Tip>
-            <Tip text={t("voices.designHint")}><button onClick={() => setDesigning(true)} className={tool}><Wand2 size={13} />{t("voices.design")}</button></Tip>
             <Tip text={t("hint.voicePack")}><button onClick={pack} disabled={!!busy} className={tool}>{busy === "pack" ? <Loader2 size={13} className="animate-spin" /> : <Package size={13} />}{t("voices.pack")}</button></Tip>
             <Tip text={t("hint.voiceZipIn")}><button onClick={() => zipInput.current?.click()} disabled={!!busy} className={tool}>{busy === "zip" ? <Loader2 size={13} className="animate-spin" /> : <FolderInput size={13} />}{t("voices.importZip")}</button></Tip>
             <Tip text={t("hint.voiceZipOut")}><button onClick={exportZip} disabled={!current.size || !!busy} className={tool}>{busy === "export" ? <Loader2 size={13} className="animate-spin" /> : <Archive size={13} />}{t("voices.exportPicked", { n: count(current.size) })}</button></Tip>
@@ -237,7 +282,6 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
                 <Trash2 size={13} />{t("voices.deleteSelected", { n: count(current.size) })}
               </button>
             )}
-            <button onClick={onClose} {...named(t("a11y.close"))} className="ml-1 p-1.5 text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
           </div>
           <input ref={fileInput} type="file" multiple accept={AUDIO_ACCEPT} className="hidden" onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ""; if (f.length) importFiles(f, cleanOn); }} />
           <input ref={zipInput} type="file" accept=".zip,application/zip" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) importZip(f); }} />
@@ -339,15 +383,37 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
                   <button onClick={() => api.voiceSetCard(v.name, { favorite: !v.card.favorite }).then((r) => patch(r.voice), (e: unknown) => setError(errorText(e)))}
                     aria-pressed={v.card.favorite} {...named(t("voices.favorite"))}
                     className={`p-1 rounded-md ${v.card.favorite ? "text-[var(--color-warn)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}><Star size={14} fill={v.card.favorite ? "currentColor" : "none"} /></button>
-                  {onPick && <button onClick={() => onPick(v.name)} className="px-2 py-1 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[11px] font-semibold">{t("voices.pick")}</button>}
+                  {onPick && <button onClick={() => leave(() => onPick(v.name))} className="px-2 py-1 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[11px] font-semibold">{t("voices.pick")}</button>}
                 </div>
               </li>
             ))}
           </ul>
         </div>
+        </div>
+        <div hidden={mode !== "sample"} id="voices-sample" role="tabpanel" aria-labelledby="tab-sample" className="flex-1 overflow-y-auto">
+          {visited.has("sample") && <CloneWalkthrough active={mode === "sample"} onBusy={setLocked} onDirty={setSampleDirty}
+            onSaved={() => { reload(); setMode("library"); }} />}
+        </div>
+        <div hidden={mode !== "design"} id="voices-design" role="tabpanel" aria-labelledby="tab-design" className="flex-1 overflow-y-auto">
+          {visited.has("design") && <VoiceDesigner active={mode === "design"} onBusy={setLocked} onDirty={setDesignDirty}
+            onKept={() => {
+              reload();
+              setMode("library");
+              setDesignDirty(false);
+              setLocked(false);
+              setVisited(previous => { const next = new Set(previous); next.delete("design"); return next; });
+            }} />}
+        </div>
+        {visited.has("training") ? <VoxTraining ref={training} active={mode === "training"} onBusy={setLocked} />
+          : <div hidden role="tabpanel" id="voices-training" aria-labelledby="tab-training" />}
+        <div hidden={mode !== "cloud"} id="voices-cloud" role="tabpanel" aria-labelledby="tab-cloud" className="flex-1 overflow-y-auto">
+          {visited.has("cloud") && <VoiceCatalog have={names} active={mode === "cloud"} onBusy={setLocked} onGot={reload} />}
+        </div>
       </div>
 
-      {training && <VoxTraining onClose={() => { setTraining(false); trainingButton.current?.focus({ preventScroll: true }); }} />}
+      {pending && <ConfirmDialog danger title={t("uxvoices.discard")} message={t("voxdata.unsaved")}
+        confirmLabel={t("voxdata.discard")} onCancel={() => setPending(null)}
+        onConfirm={() => { setPending(null); pending(); }} />}
       {editingVoice && (
         <div onClick={event => event.stopPropagation()}>
           <VoiceEditor key={editingVoice.name} voice={editingVoice} all={voices} onClose={() => setEditing(null)} onChanged={patch}
@@ -363,8 +429,6 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
         </div>
       )}
       {recording && <VoiceRecorder clean={cleanOn} onClose={() => setRecording(false)} onRecorded={() => reload()} />}
-      {catalog && <VoiceCatalog have={names} onClose={() => setCatalog(false)} onGot={reload} />}
-      {designing && <VoiceDesigner onClose={() => setDesigning(false)} onKept={(name) => { setDesigning(false); reload(); setEditing(name); }} />}
       {transfer && <VoiceTransfer drafts={transferDrafts} source={transfer} onClose={closeTransfer} onKept={(name) => { setTransfer(null); reload(); setEditing(name); }} />}
     </div>
   );

@@ -25,6 +25,46 @@ const CLOSE_MARGIN = 0.08;
 const METER_LOW = 0.2;
 const METER_HIGH = 0.9;
 
+function Sensitivity({ label, value, standard, min, max, disabled, onSave }: {
+  label: string; value: number; standard: number; min: number; max: number;
+  disabled: boolean; onSave: (value: number) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const [manual, setManual] = useState<number | null>(null);
+  const [draft, setDraft] = useState<number | null>(null);
+  const auto = value === Math.fround(standard) || value === standard;
+  const percent = (draft ?? value).toLocaleString(i18n.language, { style: "percent", maximumFractionDigits: 2 });
+  const commit = () => {
+    if (draft !== null && draft !== value) onSave(draft);
+    setDraft(null);
+  };
+  return (
+    <details className="text-[12px]">
+      <summary className="cursor-pointer">{t("voiceGate.sensitivity")} · {t(auto ? "uxresources.auto" : "uxresources.manual")} · {percent}</summary>
+      <p className="my-1 text-[11px] text-[var(--color-muted)]">{t("voiceGate.sensitivityHint")}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <input type="range" min={min} max={max} step={0.01} value={draft ?? value} disabled={disabled}
+          aria-label={label + ": " + t("voiceGate.sensitivity")} aria-valuetext={percent}
+          onChange={(e) => setDraft(Number(e.target.value))}
+          onPointerUp={commit} onKeyUp={commit} onBlur={commit}
+          className="w-32 accent-[var(--color-accent)]" />
+        {(!auto || manual !== null) && (
+          <button type="button" disabled={disabled} className="rounded-md border border-[var(--color-border)] px-2 py-1 disabled:opacity-50"
+            onClick={() => {
+              if (auto && manual !== null) onSave(manual);
+              else {
+                setManual(value);
+                onSave(standard);
+              }
+            }}>
+            {t(auto ? "uxresources.restore" : "uxresources.useAuto")}
+          </button>
+        )}
+      </div>
+    </details>
+  );
+}
+
 /// The voice gate: Live starts a conversation hands-free. Two independent ways to start it — on the owner's own voice
 /// and/or on a wake phrase — that can be used alone or together. Everything is off by default; the voice print and the
 /// wake model stay on the device.
@@ -32,6 +72,8 @@ export default function VoiceGateSection() {
   const { t, i18n } = useTranslation();
   const [state, setState] = useState<VoiceGate | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [reload, setReload] = useState(0);
   const [recording, setRecording] = useState(false);
   const [busy, setBusy] = useState(false);
   const [heard, setHeard] = useState<string | null>(null);
@@ -50,7 +92,7 @@ export default function VoiceGateSection() {
 
   useEffect(() => {
     voiceGateApi.get().then(setState, (e: unknown) => setProblem(errorText(e)));
-  }, []);
+  }, [reload]);
 
   // While enrolling: show the level and auto-finish once the studio has heard enough clean speech — no manual button.
   useEffect(() => {
@@ -82,35 +124,57 @@ export default function VoiceGateSection() {
       return;
     }
     let scoring = false;
+    let active = true;
     const id = window.setInterval(() => {
-      talkApi.level().then((l) => { level.current = l.level; }, () => { level.current = 0; });
+      talkApi.level().then((l) => { if (active) level.current = l.level; }, (e: unknown) => {
+        if (active) setProblem(errorText(e));
+      });
       if (!scoring) {
         scoring = true;
-        voiceGateApi.score().then((s) => setMatch(s.ready ? s.score : null)).catch(() => {}).finally(() => { scoring = false; });
+        voiceGateApi.score().then((s) => {
+          if (active) setMatch(s.ready ? s.score : null);
+        }, (e: unknown) => {
+          if (!active) return;
+          setMatch(null);
+          setProblem(errorText(e));
+        }).finally(() => { scoring = false; });
       }
     }, POLL_MS);
-    return () => window.clearInterval(id);
+    return () => { active = false; window.clearInterval(id); };
   }, [testing]);
 
   // While checking the wake phrase: poll how strongly it is heard and the level, so the person says it and sees it fire.
   useEffect(() => {
     if (!wakeTesting) return;
     let scoring = false;
+    let active = true;
     const id = window.setInterval(() => {
-      talkApi.level().then((l) => { level.current = l.level; }, () => { level.current = 0; });
+      talkApi.level().then((l) => { if (active) level.current = l.level; }, (e: unknown) => {
+        if (active) setProblem(errorText(e));
+      });
       if (!scoring) {
         scoring = true;
-        voiceGateApi.wakeScore().then((s) => setWakeMatch(s.ready ? s.score : null)).catch(() => {}).finally(() => { scoring = false; });
+        voiceGateApi.wakeScore().then((s) => {
+          if (active) setWakeMatch(s.ready ? s.score : null);
+        }, (e: unknown) => {
+          if (!active) return;
+          setWakeMatch(null);
+          setProblem(errorText(e));
+        }).finally(() => { scoring = false; });
       }
     }, POLL_MS);
-    return () => window.clearInterval(id);
+    return () => { active = false; window.clearInterval(id); };
   }, [wakeTesting]);
 
   // Merge the save's reply into the current state: the POST reply carries the saved fields but not `wake_words` /
   // `enrolled`, so replacing state outright would drop them and crash the render.
   const patch = (p: Partial<Pick<VoiceGate, "enabled" | "threshold" | "wake_word" | "wake_lang" | "wake_threshold">>) => {
     setProblem(null);
-    voiceGateApi.set(p).then((r) => setState((s) => (s ? { ...s, ...r } : s)), (e: unknown) => setProblem(errorText(e)));
+    setSaving(true);
+    voiceGateApi.set(p).then((r) => setState((s) => (s ? { ...s, ...r } : s)), (e: unknown) => {
+      setProblem(errorText(e));
+      if ("wake_word" in p) setWakeOn(null);
+    }).finally(() => setSaving(false));
   };
 
   const startEnroll = async () => {
@@ -200,24 +264,20 @@ export default function VoiceGateSection() {
   // toggle and cut the tap out from under the other check
   useEffect(() => () => { if (testingRef.current || wakeTestingRef.current) void voiceGateApi.test(false).catch(() => {}); }, []);
 
-  // the phrase's language is chosen in the dropdown, pre-filled from the interface language; persist that choice when a
-  // phrase exists but no language was saved, so the backend always reads the phrase in the right language instead of
-  // falling back — a wrong language yields the wrong phones and the phrase never matches.
-  useEffect(() => {
-    if (state?.wake_word?.trim() && (state.wake_lang == null || state.wake_lang === "")) {
-      const ui = i18n.language.slice(0, 2);
-      voiceGateApi.set({ wake_lang: ui === "zh" ? "cmn" : ui }).then((r) => setState((s) => (s ? { ...s, ...r } : s)), (e: unknown) => setProblem(errorText(e)));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state?.wake_word, state?.wake_lang]);
-
-  if (!state) return <p className="text-[11px] text-[var(--color-muted)]">…</p>;
+  if (!state) return problem ? (
+    <div role="alert" className="text-[12px] break-words text-[var(--color-warn)]">
+      {problem}
+      <button type="button" className="mx-2 underline" onClick={() => { setProblem(null); setReload((n) => n + 1); }}>
+        {t("uxresources.retry")}
+      </button>
+    </div>
+  ) : <p role="status" className="text-[11px] text-[var(--color-muted)]">{t("uxresources.loading")}</p>;
 
   // the phrase's language for grapheme-to-phoneme: [eSpeak-ng voice code, BCP-47 code for the display name]; the name
   // itself comes localized from the browser, so nothing is hardcoded. Default to the interface language.
   const uiLang = i18n.language.slice(0, 2);
   const wakeLangOf = (ui: string) => (ui === "zh" ? "cmn" : ui);
-  const wakeLang = state.wake_lang ?? wakeLangOf(uiLang);
+  const wakeLang = state.wake_lang || (state.wake_word?.trim() ? "en" : wakeLangOf(uiLang));
   const langNames = new Intl.DisplayNames([i18n.language], { type: "language" });
   const WAKE_LANGS: [string, string][] = [
     ["en", "en"], ["ru", "ru"], ["cmn", "zh"], ["es", "es"], ["pt", "pt"], ["fr", "fr"], ["de", "de"], ["it", "it"],
@@ -247,15 +307,19 @@ export default function VoiceGateSection() {
 
   return (
     <div className="space-y-4">
-      <p className="max-w-2xl text-[12px] leading-snug text-[var(--color-muted)]">{t("voiceGate.intro")}</p>
+      {problem && <p role="alert" className="max-w-2xl break-words text-[12px] text-[var(--color-warn)]">{problem}</p>}
+      <p role="status" className="max-w-2xl text-[12px] leading-snug">
+        {state.enabled && state.enrolled ? t("voiceGate.byVoiceHint") : t("uxresources.unchecked")}
+      </p>
 
       {/* 1 — start on the owner's own voice */}
       <div className={card}>
         <SettingSwitch
           icon={Fingerprint}
           label={t("voiceGate.byVoice")}
-          hint={t("voiceGate.byVoiceHint")}
+          hint={t("voiceGate.intro")}
           on={state.enabled}
+          disabled={saving || recording || testing}
           onToggle={() => patch({ enabled: !state.enabled })}
         />
         {state.enabled && (
@@ -314,19 +378,9 @@ export default function VoiceGateSection() {
                     {testing ? <X size={13} /> : <AudioLines size={13} />}{testing ? t("voiceGate.testStop") : t("voiceGate.testStart")}
                   </button>
                 </div>
-                <div className="flex items-center gap-3">
-                  <div className="min-w-0 flex-1">
-                    <span className="block text-[13px] font-medium">{t("voiceGate.sensitivity")}</span>
-                    <span className="block text-[11px] leading-snug text-[var(--color-muted)]">{t("voiceGate.sensitivityHint")}</span>
-                  </div>
-                  <input
-                    type="range" min={0.3} max={0.8} step={0.01} value={state.threshold}
-                    onChange={(e) => setState((s) => (s ? { ...s, threshold: Number(e.target.value) } : s))}
-                    onPointerUp={(e) => patch({ threshold: Number((e.target as HTMLInputElement).value) })}
-                    className="shrink-0 w-32 accent-[var(--color-accent)]" aria-label={t("voiceGate.sensitivity")}
-                  />
-                  <span className="w-9 text-right mono text-[11px] tabular-nums text-[var(--color-muted)]">{state.threshold.toFixed(2)}</span>
-                </div>
+                <Sensitivity label={t("voiceGate.testVoice")} value={state.threshold}
+                  standard={0.5} min={0.3} max={0.8} disabled={saving}
+                  onSave={(threshold) => patch({ threshold })} />
                 {testing && (
                   <div className="space-y-2">
                     <LevelMeter peak={() => level.current} label={t("talk.inputLevel")} />
@@ -356,6 +410,7 @@ export default function VoiceGateSection() {
           label={t("voiceGate.byWord")}
           hint={state.enabled ? t("voiceGate.byWordHintVoice") : t("voiceGate.byWordHint")}
           on={wakeActive}
+          disabled={saving || wakeTesting}
           onToggle={toggleWake}
         />
         {wakeActive && (
@@ -398,19 +453,9 @@ export default function VoiceGateSection() {
                     {wakeTesting ? <X size={13} /> : <AudioLines size={13} />}{wakeTesting ? t("voiceGate.testStop") : t("voiceGate.testStart")}
                   </button>
                 </div>
-                <div className="flex items-center gap-3">
-                  <div className="min-w-0 flex-1">
-                    <span className="block text-[13px] font-medium">{t("voiceGate.sensitivity")}</span>
-                    <span className="block text-[11px] leading-snug text-[var(--color-muted)]">{t("voiceGate.sensitivityHint")}</span>
-                  </div>
-                  <input
-                    type="range" min={0.2} max={0.9} step={0.01} value={state.wake_threshold}
-                    onChange={(e) => setState((s) => (s ? { ...s, wake_threshold: Number(e.target.value) } : s))}
-                    onPointerUp={(e) => patch({ wake_threshold: Number((e.target as HTMLInputElement).value) })}
-                    className="shrink-0 w-32 accent-[var(--color-accent)]" aria-label={t("voiceGate.sensitivity")}
-                  />
-                  <span className="w-9 text-right mono text-[11px] tabular-nums text-[var(--color-muted)]">{state.wake_threshold.toFixed(2)}</span>
-                </div>
+                <Sensitivity label={t("voiceGate.testWake")} value={state.wake_threshold}
+                  standard={0.6} min={0.2} max={0.9} disabled={saving}
+                  onSave={(wake_threshold) => patch({ wake_threshold })} />
                 {wakeTesting && (
                   <div className="space-y-2">
                     <LevelMeter peak={() => level.current} label={t("talk.inputLevel")} />
@@ -433,7 +478,6 @@ export default function VoiceGateSection() {
       </div>
 
       <p className="max-w-2xl text-[11px] leading-snug text-[var(--color-muted)]">{t("voiceGate.privacy")}</p>
-      {problem && <p role="alert" className="text-[11px] text-[var(--color-warn)]">{problem}</p>}
     </div>
   );
 }

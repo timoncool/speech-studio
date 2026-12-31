@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import FieldDictation from "../FieldDictation";
-import { AudioLines, Captions, Files, FlaskConical, FolderDown, FolderOpen, Library, Loader2, Mic2, MoreHorizontal, Plus, Sparkles, Trash2, Type } from "lucide-react";
+import { AudioLines, Captions, Files, FlaskConical, FolderDown, FolderOpen, Library, Loader2, Mic2, MoreHorizontal, SquarePen, Trash2, Type } from "lucide-react";
 import BookImport, { FileBlockField } from "./BookImport";
 import { blockOptions, readBlockLimit } from "../../lib/fileBlockLimit";
 import PodcastWriter from "./PodcastWriter";
@@ -40,6 +40,16 @@ const WAYS: { id: Way; icon: typeof Type }[] = [
   { id: "more", icon: MoreHorizontal },
 ];
 const WAY = "speech.start.way";
+
+function batchSettingsTarget(error: unknown, engine: string, unavailable?: string | null) {
+  const message = errorText(error);
+  const code = error instanceof ApiError ? error.code : message;
+  if (code === "no_key") return "cloud:key";
+  if (message !== unavailable && !/^(?:no_device|unknown_engine|(?:engine|model|tts)_(?:missing|unavailable|not_ready|not_installed))\b/i.test(code)
+    && !/(?:engine|model|движок|модель).{0,60}(?:unavailable|not available|not installed|not found|missing|недоступ|не установлен|не найден)/i.test(message)) return undefined;
+  if (CLOUD_ENGINE_NAMES[engine]) return "cloud";
+  return `models:${engine === "supertonic" ? "supertonic3" : engine}`;
+}
 
 function savedWay(): Way {
   try {
@@ -102,11 +112,18 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const importing = useRef(false);
   const txtFiles = useRef<HTMLInputElement>(null);
   const batchFiles = useRef<HTMLInputElement>(null);
+  const batchDescription = useId();
   const [batch, setBatch] = useState<BatchItem[] | null>(null);
   const [batchRunning, setBatchRunning] = useState(false);
+  const [batchSource, setBatchSource] = useState<{
+    files: File[]; engine: string; voice: string | null; lang: string;
+    split: typeof filesSplit; block_chars?: number;
+  } | null>(null);
+  const stopBatch = useRef(false);
+  const [stopping, setStopping] = useState(false);
   const [batchIssues, setBatchIssues] = useState<Record<string, { name: string; message: string }>>({});
   // Only a partial copy is resumable. "Save all" after success starts a new export.
-  const retryCopy = useRef<{ folder: string; saved: Set<string> } | null>(null);
+  const [retryCopy, setRetryCopy] = useState<{ folder: string; saved: Set<string> } | null>(null);
   const [batchNumber, setBatchNumber] = useState(0);
   const [batchSaving, setBatchSaving] = useState(false);
   const batchSavingRef = useRef(false);
@@ -145,9 +162,11 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const packFile = useRef<HTMLInputElement>(null);
   const [imported, setImported] = useState<{ project_id: string; voices_added: string[] } | null>(null);
   const subsFile = useRef<HTMLInputElement>(null);
+  const [subtitle, setSubtitle] = useState<{ filename: string; error?: string } | null>(null);
   const [book, setBook] = useState<BookPreview | null>(null);
-  const [podcast, setPodcast] = useState(false);
+  const [podcast, setPodcast] = useState<boolean | null>(null);
   const [quickBusy, setQuickBusy] = useState(false);
+  const createDescription = useId();
   const focusText = useRef(false);
   const [corpus, setCorpus] = useState<Corpus>("ru_hard");
   const holdout = corpus === "zh_acting_holdout";
@@ -165,8 +184,14 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
       area.current?.focus();
     }
   }, [way]);
+  const engineName = choice.engines?.find(item => item.id === engine)?.name || engine || t("appleSetup.choose");
+  const splitLabel = {
+    paragraphs: t("speech.splitParagraphs"), blank: t("speech.splitBlank"),
+    lines: t("speech.splitLines"), markers: t("speech.splitMarkers"),
+  }[split];
   const pickWay = (next: Way) => {
     if (batchSavingRef.current) return;
+    if (next === "text") focusText.current = true;
     if (way === "more" && next !== way) {
       if (corpus === "ru_drama_ipa") setCorpus("ru_hard");
       corpusRequest.current = null;
@@ -177,10 +202,26 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     try { localStorage.setItem(WAY, next); } catch { /* the pick holds for this screen only */ }
   };
   const openSubs = async (f: File) => {
-    if (batchSavingRef.current) return;
+    if (busy || importing.current || batchSavingRef.current) return;
+    const filename = f.name;
+    if (!/\.(srt|vtt|ass|ssa)$/i.test(filename) || !f.size) {
+      setSubtitle({ filename, error: t("uxsources.invalid") });
+      return;
+    }
+    importing.current = true;
+    setSubtitle({ filename });
     setBusy(true);
     setError(null);
-    try { onOpen((await speechApi.fromSubtitles(f, name.trim() || undefined)).project_id); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    try {
+      const result = await speechApi.fromSubtitles(f, name.trim() || undefined);
+      if (!result?.project_id?.trim()) throw new Error(t("uxsources.invalid"));
+      onOpen(result.project_id);
+    } catch (e) {
+      setSubtitle({ filename, error: errorText(e) });
+    } finally {
+      importing.current = false;
+      setBusy(false);
+    }
   };
   const openPack = async (f: File) => {
     if (busy || importing.current || batchSavingRef.current) return;
@@ -225,50 +266,75 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     }
   };
   /** Every text file becomes its own project with the settings above and is voiced, one after another. */
-  const runBatch = async (list: FileList) => {
-    if (blocked || !options || importing.current || busy || batchSavingRef.current || !list.length) return;
-    const files = [...list];
+  const runBatch = async (list?: FileList) => {
+    if (importing.current || busy || batchSavingRef.current) return;
+    if (list && (blocked || !options || !list.length)) return;
+    const source = list ? { files: [...list], engine, voice, lang, split: filesSplit, ...options } : batchSource;
+    if (!source) return;
+    const { files, ...settings } = source;
+    const previous = list ? null : batch;
     importing.current = true;
+    stopBatch.current = false;
+    setStopping(false);
     setError(null);
     setBatchRunning(true);
     try {
-      const provider = CLOUD_ENGINE_NAMES[engine];
+      const provider = CLOUD_ENGINE_NAMES[settings.engine];
       if (provider && !(await askCloud("speech", provider))) return;
-      setBatch(files.map((f) => ({ name: f.name, status: "queued", pct: 0, pid: null, files: [] })));
-      setBatchIssues({});
-      retryCopy.current = null;
+      if (!previous) {
+        setBatchSource(source);
+        setBatchIssues({});
+        setRetryCopy(null);
+      }
+      const queue: BatchItem[] = files.map((f, i) => {
+        const item = previous?.[i];
+        return item?.status === "done" ? item : { name: f.name, status: "queued", pct: 0, pid: item?.pid ?? null, files: [] };
+      });
+      setBatch(queue);
       setBatchNumber((n) => n + 1);
-      await voiceFiles(files, options);
+      await voiceFiles(files, settings, queue);
       void load();
     } catch (e) { setError(errorText(e)); } finally {
       importing.current = false;
       setBatchRunning(false);
     }
   };
-  const voiceFiles = async (files: File[], target: { block_chars?: number }) => {
+  const voiceFiles = async (files: File[], settings: Omit<NonNullable<typeof batchSource>, "files">, queue: BatchItem[]) => {
+    const unavailable = choice.engines?.find(item => item.id === settings.engine)?.unavailable;
     for (const [i, f] of files.entries()) {
+      if (stopBatch.current) break;
+      if (queue[i].status === "done") continue;
       const upd = (patch: Partial<BatchItem>) => setBatch((xs) => xs && xs.map((x, j) => (j === i ? { ...x, ...patch } : x)));
       try {
         upd({ status: "working", pct: 0 });
-        const pid = await createFileProject({ name: f.name.replace(/\.[^.]+$/, ""), text: await readText(f), voice, lang, split: filesSplit, engine, ...target });
+        const pid = queue[i].pid ?? await createFileProject({ name: f.name.replace(/\.[^.]+$/, ""), text: await readText(f), ...settings });
         upd({ pid });
         const { job_id } = await speechApi.synth(pid, {});
         const result = (await api.watchJob(job_id, (e) => { if (e.type === "progress") upd({ pct: e.pct ?? 0, detail: e.msg || undefined }); })) as { failed?: { error: string }[] };
-        if (result.failed?.length) upd({ status: "error", error: t("batch.blocksFailed", { n: result.failed.length, error: result.failed[0].error }) });
+        if (result.failed?.length) {
+          const reason = result.failed[0].error;
+          const settingsTarget = result.failed.every(block => block.error === reason)
+            ? batchSettingsTarget(reason, settings.engine, unavailable) : undefined;
+          upd({ status: "error", settingsTarget, error: settingsTarget ? reason : t("batch.blocksFailed", { n: result.failed.length, error: reason }) });
+        }
         else upd({ status: "done", pct: 100, detail: undefined });
       } catch (e) {
-        upd({ status: "error", error: errorText(e) });
+        if (e instanceof Error && e.name === "JobCancelledError") {
+          upd({ status: "error", error: t("jobs.state.cancelled") });
+          break;
+        }
+        upd({ status: "error", error: errorText(e), settingsTarget: batchSettingsTarget(e, settings.engine, unavailable) });
       }
     }
   };
   /** Exports every voiced project of the batch in one format and copies the files into one folder. */
   const saveBatch = async () => {
-    if (batchSavingRef.current) return null;
+    if (batchSavingRef.current || importing.current) return null;
     batchSavingRef.current = true;
     setBatchSaving(true);
     const savingFormat = format;
-    let folder = retryCopy.current?.folder;
-    const saved = retryCopy.current?.saved ?? new Set<string>();
+    let folder = retryCopy?.folder;
+    const saved = new Set(retryCopy?.saved);
     let copied = 0;
     try {
       for (const [i, it] of (batch ?? []).entries()) {
@@ -310,8 +376,8 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           setBatch((xs) => xs && xs.map((x, j) => (j === i ? { ...x, status: "done", pct: 100, detail: undefined } : x)));
         }
       }
-      const outstanding = batch?.some((item) => item.status === "done" && item.pid && !saved.has(item.pid));
-      retryCopy.current = outstanding && folder && saved.size ? { folder, saved } : null;
+      const outstanding = batch?.some((item) => !item.pid || !saved.has(item.pid));
+      setRetryCopy(outstanding && folder && saved.size ? { folder, saved } : null);
       return folder && copied ? { folder, copied } : null;
     } finally {
       batchSavingRef.current = false;
@@ -324,8 +390,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     setBusy(true);
     setError(null);
     try {
-      const r = await speechApi.create(draft);
-      onOpen(r.project_id);
+      onOpen(await createFileProject(draft));
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const createCorpus = async () => {
@@ -357,12 +422,11 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     <main className="flex-1 min-h-0 overflow-y-auto">
       <div className="max-w-5xl mx-auto px-6 py-8 grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <fieldset disabled={batchSaving} className="contents">
-        <section aria-labelledby="new-title" className="space-y-3">
-          <h1 id="new-title" className="text-xl font-bold tracking-tight flex items-center gap-2"><AudioLines size={20} className="text-[var(--color-accent)]" />{t("speech.newTitle")}</h1>
-          <p className="text-[13px] text-[var(--color-muted)] leading-relaxed">{t("speech.newHint")}</p>
+        <section aria-labelledby="new-title" className="min-w-0 space-y-3">
+          <h1 id="new-title" className="text-xl font-bold tracking-tight flex items-center gap-2"><AudioLines size={20} className="text-[var(--color-accent)]" />{t("uxhome.title")}</h1>
           <div role="tablist" aria-label={t("speech.ways")} className="flex flex-wrap gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
             {WAYS.map(({ id, icon: Icon }) => (
-              <button key={id} role="tab" id={`speech-way-${id}`} aria-selected={way === id} aria-controls="speech-way-panel" disabled={batchSaving || quickBusy} onClick={() => pickWay(id)}
+              <button key={id} role="tab" id={`speech-way-${id}`} aria-selected={way === id} aria-controls="speech-way-panel" disabled={batchSaving || quickBusy || (way === "subs" && busy)} onClick={() => pickWay(id)}
                 className={`flex-1 min-w-[5.5rem] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors ${way === id ? "bg-[var(--color-accent)] text-[var(--color-on-accent)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"}`}>
                 <Icon size={14} />{t(`speech.way_${id}`)}
               </button>
@@ -376,20 +440,27 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
             )}
             {way === "text" && (
               <>
-              <input value={name} disabled={batchSaving} onChange={(e) => setName(e.target.value)} placeholder={t("speech.namePlaceholder")} aria-label={t("speech.name")} className={field} maxLength={120} />
+              <div className="flex items-center gap-1 text-[12px]">
+                {t("speech.text")} <Hint text={t("speech.markupHint")} />
+                {!text.trim() && (
+                  <button onClick={() => { setText(t("speech.sample")); setSplit("paragraphs"); area.current?.focus(); }} className="ml-auto text-[var(--color-accent)] hover:underline">{t("speech.sampleInsert")}</button>
+                )}
+              </div>
               <div className="dictation-field">
-                <textarea ref={area} value={text} disabled={batchSaving} onChange={(e) => setText(e.target.value)} rows={8} placeholder={t("speech.textPlaceholder")} aria-label={t("speech.text")}
-                  className={`${field} resize-y leading-relaxed min-h-[160px]`} />
+                <textarea ref={area} value={text} disabled={batchSaving} onChange={(e) => setText(e.target.value)} rows={9} placeholder={t("speech.textPlaceholder")} aria-label={t("speech.text")}
+                  className={`${field} resize-y leading-relaxed min-h-[190px] text-sm`} />
                 <FieldDictation inset area={area} value={text} onChange={setText} targetKey="new-project" lang={lang} disabled={busy || quickBusy || batchSaving} />
               </div>
-              {!text.trim() && (
-                <button onClick={() => { setText(t("speech.sample")); setSplit("paragraphs"); }} className="-mt-1 text-[12px] text-[var(--color-accent)] hover:underline">{t("speech.sampleInsert")}</button>
-              )}
-              <div className="grid gap-2 grid-cols-2">
-                <label className="text-[11px] text-[var(--color-muted)] space-y-1">
+                <label className="block min-w-0 text-[12px] text-[var(--color-muted)] space-y-1">
                   <span className="block">{t("speech.voice")} <Hint text={t("hint.newVoice")} /></span>
                   {choice.data && engine && <VoicePicker value={voice} onChange={setVoice} label={t("speech.voice")} engine={engine} className={pick} />}
                 </label>
+              {split === "lines" && <p className="text-[12px] text-[var(--color-muted)]">{t("uxsources.roles")}</p>}
+              <details className="rounded-lg border border-[var(--color-border)] p-2" open={!textOptions || !!choice.error || !!choice.storageError || (choice.mac && blocked)}>
+                <summary className="cursor-pointer text-[12px] wrap-anywhere">
+                  {t("speech.engine")}: {engineName} · {t("speech.lang")}: {lang === "auto" ? t("speech.langAuto") : lang.toUpperCase()} · {splitLabel}
+                </summary>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
                 <label className="text-[11px] text-[var(--color-muted)] space-y-1">
                   <span className="block">{t("speech.engine")} <Hint text={t("hint.engine")} /></span>
                   <SpeechEngineSelect choice={choice} className={pick} resetVoice={() => setVoice(null)} />
@@ -409,19 +480,22 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                     {LANG_CHOICES.map((l) => <option key={l} value={l}>{l === "auto" ? t("speech.langAuto") : l.toUpperCase()}</option>)}
                   </select>
                 </label>
+                <label className="text-[11px] text-[var(--color-muted)] space-y-1">
+                  <span className="block">{t("speech.name")}</span>
+                  <input value={name} disabled={batchSaving} onChange={(e) => setName(e.target.value)} placeholder={t("speech.namePlaceholder")} aria-label={t("speech.name")} className={pick} maxLength={120} />
+                </label>
               </div>
               {split === "paragraphs" && <FileBlockField source="text" limit={textLimit} onChange={setTextLimit} />}
-              <div className="flex items-center gap-1 text-[12px] text-[var(--color-muted)]">
-                {t("oneInput.hint")} <Hint text={t("speech.markupHint")} />
-              </div>
-              <QuickSpeak draft={draft} onOpen={onOpen} blocked={blocked || !textOptions || busy || batchRunning || batchSaving}
-                busy={quickBusy} setBusy={setQuickBusy}>
-                <button onClick={create} disabled={busy || quickBusy || batchSaving || blocked || !textOptions} className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[var(--color-border)] text-[13px] font-semibold disabled:opacity-40">
-                  {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}{t("speech.create")}
-                </button>
-              </QuickSpeak>
+              </details>
               </>
             )}
+              <QuickSpeak active={way === "text"} draft={draft} onOpen={onOpen} blocked={blocked || !textOptions || busy || batchRunning || batchSaving}
+                busy={quickBusy} setBusy={setQuickBusy}>
+                <button onClick={create} aria-label={t("uxhome.editor")} aria-describedby={createDescription} disabled={busy || quickBusy || batchSaving || blocked || !textOptions} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[var(--color-border)] text-[13px] font-semibold disabled:opacity-40">
+                  <span id={createDescription} className="sr-only">{t("speech.create")}: {t("speech.newTitle")}</span>
+                  {busy ? <Loader2 size={14} className="animate-spin" /> : <SquarePen size={14} />}{t("uxhome.editor")}
+                </button>
+              </QuickSpeak>
             {way === "files" && (
               <div className="space-y-3">
                 <label className="block text-[11px] text-[var(--color-muted)] space-y-1">
@@ -436,19 +510,51 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                   ? <FileBlockField source="files" limit={limit} onChange={setLimit} />
                   : <p className="text-[11px] text-[var(--color-muted)]">{filesSplit === "lines" ? t("speech.blockWholeLines") : t("speech.blockWholeBlank")}</p>}
                 <div className="grid gap-2 sm:grid-cols-2">
-                  <button onClick={() => txtFiles.current?.click()} disabled={blocked || !options || busy || batchRunning || batchSaving} className={start}><Files size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.fromFiles")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("speech.fromFilesHint")}</span></span></button>
-                  <button onClick={() => batchFiles.current?.click()} disabled={blocked || !options || busy || batchRunning || batchSaving} className={start}><FolderDown size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("batch.speechOpen")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("batch.speechHint")}</span></span></button>
+                  <button onClick={() => txtFiles.current?.click()} disabled={blocked || !options || busy || batchRunning || batchSaving} className={start}><Files size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span className="text-[13px] font-medium">{t("uxbatch.chapters")}<span className="block text-[11px] text-[var(--color-muted)]">{t("uxbatch.chooseTxt")}</span></span></button>
+                  <button onClick={() => batchFiles.current?.click()} disabled={blocked || !options || busy || batchRunning || batchSaving}
+                    aria-label={t("uxbatch.separate")} aria-describedby={batchDescription} className={start}>
+                    <FolderDown size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />
+                    <span className="text-[13px] font-medium">{t("uxbatch.separate")}
+                      <span id={batchDescription} className="block text-[11px] text-[var(--color-muted)]">
+                        <span className="sr-only">{t("batch.speechOpen")}: </span>{t("uxbatch.voiceFiles")}
+                      </span>
+                    </span>
+                  </button>
                 </div>
               </div>
             )}
             {way === "book" && <BookStart onPreview={setBook} />}
-            {way === "subs" && <div className="grid gap-2"><button onClick={() => subsFile.current?.click()} disabled={busy} className={start}><Captions size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.fromSubs")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("speech.fromSubsHint")}</span></span></button></div>}
-            {way === "podcast" && <div className="grid gap-2"><button onClick={() => setPodcast(true)} disabled={busy} className={start}><Mic2 size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("podcast.open")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("podcast.openHint")}</span></span></button></div>}
+            {way === "subs" && <div className="grid gap-2">
+              <button onClick={() => subsFile.current?.click()} disabled={busy || batchRunning} className={start}>
+                <Captions size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />
+                <span className="text-[13px] font-medium">{t("speech.fromSubs")}
+                  <span className="block text-[12px] text-[var(--color-muted)]">{t("uxsources.timing")}</span>
+                </span>
+              </button>
+              {subtitle && <p role={subtitle.error ? "alert" : "status"} className="min-w-0 wrap-anywhere text-[12px]">
+                {subtitle.filename}
+                {subtitle.error && <span className="block text-[var(--color-warn)]">{subtitle.error}</span>}
+              </p>}
+            </div>}
+            {way === "podcast" && <div className="grid gap-2 sm:grid-cols-2">
+              <button onClick={() => { setSplit("lines"); setVoice(null); pickWay("text"); }} disabled={busy} className={start}>
+                <SquarePen size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />
+                <span className="text-[13px] font-medium">{t("uxsources.dialogue")}
+                  <span className="block text-[12px] text-[var(--color-muted)]">{t("uxsources.roles")}</span>
+                </span>
+              </button>
+              <button onClick={() => setPodcast(true)} disabled={busy} aria-haspopup="dialog" className={start}>
+                <Mic2 size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />
+                <span className="text-[13px] font-medium">{t("uxsources.topic")}
+                  <span className="block text-[12px] text-[var(--color-muted)]">{t("podcast.openHint")}</span>
+                </span>
+              </button>
+            </div>}
             {way === "more" && (
               <div className="grid gap-2 sm:grid-cols-2">
-                <button onClick={() => { focusText.current = true; pickWay("text"); }} disabled={busy || corpusBusy || batchSaving} className={start}><Sparkles size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("quick.title")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("oneInput.hint")}</span></span></button>
                 <button onClick={() => packFile.current?.click()} disabled={busy || corpusBusy} className={start}><FolderOpen size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.openPack")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("fk017.importHint")}</span></span></button>
-                <div className="col-span-full min-w-0 space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-[12px] leading-relaxed break-words">
+                <fieldset className="col-span-full mt-2 min-w-0 space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-[12px] leading-relaxed break-words">
+                  <legend className="px-1 text-[13px] font-semibold">{t("uxsources.practice")}</legend>
                   <label className="block space-y-1">
                     <span className="block text-[13px] font-medium">{t("speech.corpusSet")}</span>
                     <select className={pick} value={corpusSet} disabled={busy || corpusBusy} aria-describedby={corpusHintId}
@@ -486,7 +592,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                     {t("speech.corpus")}
                   </button>}
                   {corpusError && <p role="alert" className="text-[var(--color-warn)]">{corpusError}</p>}
-                </div>
+                </fieldset>
               </div>
             )}
           </div>
@@ -498,10 +604,12 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
           {batch && (
             <>
-            <BatchList key={batchNumber} title={t("batch.speechTitle")} saveLabel={Object.keys(batchIssues).length ? t("projectExportGuard.retry") : undefined} items={batch} running={batchRunning} locked={batchSaving} onOpen={onOpen} onSaveAll={saveBatch} onClose={() => setBatch(null)}
+            <BatchList key={batchNumber} title={t("batch.speechTitle")} saveLabel={Object.keys(batchIssues).length ? t("projectExportGuard.retry") : undefined} items={batch} running={batchRunning} locked={batchSaving} onOpen={onOpen} onSaveAll={saveBatch} onClose={() => { setBatch(null); setBatchSource(null); }}
+              savedIds={retryCopy?.saved}
+              onRetry={() => void runBatch()} stopping={stopping} onStop={() => { stopBatch.current = true; setStopping(true); }}
               options={
                 <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--color-muted)]">{t("speech.format")}
-                  <select value={format} disabled={batchSaving} onChange={(e) => { setFormat(e.target.value as ExportFormat); setBatchIssues({}); retryCopy.current = null; }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] text-[var(--color-text)]">
+                  <select value={format} disabled={batchSaving} onChange={(e) => { setFormat(e.target.value as ExportFormat); setBatchIssues({}); setRetryCopy(null); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] text-[var(--color-text)]">
                     {FORMATS.map((f) => <option key={f} value={f}>{f.toUpperCase()}</option>)}
                   </select>
                 </label>
@@ -562,7 +670,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
         </fieldset>
       </div>
       {removed && <UndoToast key={removed.pid} text={t("undo.deleted", { name: removed.name || t("speech.untitled") })} onUndo={async () => { await speechApi.restore(removed.pid); void load(); }} onClose={() => setRemoved(null)} />}
-      {podcast && <PodcastWriter onClose={() => setPodcast(false)} onCreated={(pid) => { setPodcast(false); onOpen(pid); }} />}
+      {podcast !== null && <PodcastWriter active={podcast} onClose={() => setPodcast(false)} onCreated={(pid) => { setPodcast(false); onOpen(pid); }} />}
       {book && <BookImport preview={book} onClose={() => setBook(null)} onCreated={(pid) => { setBook(null); onOpen(pid); }} />}
     </main>
   );

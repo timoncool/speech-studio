@@ -1,0 +1,65 @@
+{
+  "en": {
+    "uxdownloads": {
+      "more": "{{n}} more",
+      "diagnostics": "Diagnostics",
+      "offline": "Queue status unavailable. Last known progress:",
+      "refresh": "Refresh status",
+      "less": "Show fewer"
+    }
+  },
+  "ru": {
+    "uxdownloads": {
+      "more": "Ещё {{n}}",
+      "diagnostics": "Диагностика",
+      "offline": "Статус очереди недоступен. Последние данные:",
+      "refresh": "Обновить статус",
+      "less": "Свернуть"
+    }
+  },
+  "zh": {
+    "uxdownloads": {
+      "more": "另有 {{n}} 项",
+      "diagnostics": "诊断信息",
+      "offline": "无法获取队列状态。上次进度：",
+      "refresh": "刷新状态",
+      "less": "收起"
+    }
+  },
+  "es": {
+    "uxdownloads": {
+      "more": "{{n}} más",
+      "diagnostics": "Diagnóstico",
+      "offline": "Estado de la cola no disponible. Último progreso conocido:",
+      "refresh": "Actualizar estado",
+      "less": "Mostrar menos"
+    }
+  },
+  "pt": {
+    "uxdownloads": {
+      "more": "Mais {{n}}",
+      "diagnostics": "Diagnóstico",
+      "offline": "Estado da fila indisponível. Último progresso conhecido:",
+      "refresh": "Atualizar estado",
+      "less": "Mostrar menos"
+    }
+  },
+  "fr": {
+    "uxdownloads": {
+      "more": "{{n}} de plus",
+      "diagnostics": "Diagnostic",
+      "offline": "État de la file indisponible. Dernière progression connue :",
+      "refresh": "Actualiser l’état",
+      "less": "Réduire"
+    }
+  },
+  "tr": {
+    "uxdownloads": {
+      "more": "{{n}} öğe daha",
+      "diagnostics": "Tanılama",
+      "offline": "Kuyruk durumuna erişilemiyor. Bilinen son ilerleme:",
+      "refresh": "Durumu yenile",
+      "less": "Daralt"
+    }
+  }
+}

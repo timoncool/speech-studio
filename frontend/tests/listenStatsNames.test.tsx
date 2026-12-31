@@ -20,6 +20,7 @@ async function openStats() {
   const onClose = vi.fn();
   const ui = (refresh: number, name: string, saveError: string | null = null) =>
     <ListenStats pid="p" refresh={refresh} speakers={{ "2": name, "7": "Alex" }}
+      sampleFor={() => undefined} previewSpeaker={null} onPreview={vi.fn()} audioError={false}
       onRename={onRename} onClose={onClose} saveError={saveError} />;
   const { container, rerender } = await mount(ui(1, "Alex"));
   const fields = () => [...container.querySelectorAll<HTMLInputElement>("tbody input")];
