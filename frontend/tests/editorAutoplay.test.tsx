@@ -533,7 +533,7 @@ it("Live cancel", async () => {
   const off = live.onLiveEvents(e => { peer.handle(e); aloud.handle(e); }, true);
   try {
     const stream = Stream.all.at(-1)!;
-    expect(stream.url).toMatch(/\/speech\/live\?aloud=1$/);
+    expect(stream.url.endsWith(`/speech/live?aloud=1&window=${WINDOW_ID}`)).toBe(true);
     const job = deferred<void>();
     vi.mocked(followJob).mockReturnValue(job.promise);
     vi.spyOn(api, "cancelJob").mockResolvedValue({ id: "job", status: "cancelling" });

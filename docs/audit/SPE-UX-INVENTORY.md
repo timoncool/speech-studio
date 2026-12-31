@@ -91,3 +91,4 @@ Live | Начать разговор | через MCP в профиле с те�
 Live MCP | say_start | Supertonic F3 ru | получить id для say_text | liveSayStart-21.txt содержит только engine | 13
 
 13. Фильтр приватных полей убрал из результата say_start и публичный ID проекта озвучки. Без него нельзя продолжить собственную фразу.
+14. Live → ответ агента → подтверждение проигрывания: sayResult-22.txt, afterStopState-22.txt — три фразы said, но 0 кадров unknown, на экране техническое «no confirmed Live session» (liveFHD-22.jpg). Превью 1920×1080 100%, 2560×1440 DPR 1,25, 3840×2160 DPR 1,5 (liveFHD/QHD/4K-22), не тест системного микшера.

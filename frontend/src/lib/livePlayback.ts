@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo } from "react";
 import { onTalkPrefs, talkPrefs, type TalkPrefs } from "./talkPrefs";
-import { ApiError, BASE } from "./api";
+import { ApiError, BASE, WINDOW_ID } from "./api";
 import { acquireArchive, talkApi, type Played } from "./talk";
 
 const KEY = "speech-live-playback";
@@ -35,7 +35,9 @@ function reconnect(): void {
   liveSource?.close();
   liveSource = null;
   if (!liveListeners.size) return;
-  const source = new EventSource(`${BASE}/speech/live${livePlayers > 0 ? "?aloud=1" : ""}`);
+  // The archive accepts frame receipts only from the window owning this stream.
+  const query = livePlayers > 0 ? `?aloud=1&window=${encodeURIComponent(WINDOW_ID)}` : "";
+  const source = new EventSource(`${BASE}/speech/live${query}`);
   liveSource = source;
   source.onmessage = (msg: MessageEvent<string>) => {
     if (source !== liveSource) return;
