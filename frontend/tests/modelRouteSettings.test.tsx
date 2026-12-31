@@ -55,7 +55,7 @@ function fixture() {
 async function open() {
   const view = await mount(<ModelsSection />);
   const panel = () => view.container.querySelector<HTMLElement>(`section[aria-label="${i18n.t("modelSettings.title")}"]`)!;
-  const choose = () => panel().querySelectorAll("select")[3];
+  const choose = () => panel().querySelector<HTMLSelectElement>(`select[aria-label="${i18n.t("modelSettings.title")}"]`)!;
   const button = (text: string, parent = panel()) => [...parent.querySelectorAll("button")].find(b => b.textContent === text)!;
   const confirm = () => click(button(i18n.t("up08.confirm"), view.container));
   const apply = () => button(i18n.t("modelSettings.apply"));
@@ -87,7 +87,8 @@ it("filters the same model and reopens both typed scopes without targets", async
   const { posts } = fixture();
   const view = await open();
   const filters = view.panel().querySelectorAll("select");
-  await change(filters[0], "tts");
+  expect(view.container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(i18n.t("settings.roleTts"));
+  expect([...view.choose().options].map(option => option.value)).toEqual(["", "cpu-route", "gpu-route"]);
   await change(filters[1], "en");
   expect(view.choose().options).toHaveLength(2);
   await change(view.choose(), "cpu-route");

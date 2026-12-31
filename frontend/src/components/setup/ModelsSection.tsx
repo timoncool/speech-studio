@@ -10,7 +10,7 @@ import { api, llmProviderOf, requestSetupDetails, SELECTION_CHANGED, slot, Setup
 import { OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
 import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
 import { useSetupStatus, cachedStatus } from "../../lib/useSetupStatus";
-import { refreshEngines, subscribeEngines, useEngines } from "../../lib/engines";
+import { isCloudEngine, refreshEngines, subscribeEngines, useEngines } from "../../lib/engines";
 import { MAT3, MAT_CAM } from "../../lib/speech";
 import { useDownloadErrorText, useGpuReasonText } from "../../lib/setupText";
 import { fmtBytes } from "../../lib/format";
@@ -25,6 +25,8 @@ import EngineTable from "../shell/EngineTable";
 import DownloadQueuePanel from "./DownloadQueuePanel";
 import IpaDictionaryDownload from "./IpaDictionaryDownload";
 import ModelRouteSettings from "./ModelRouteSettings";
+import ComponentUpdates from "./ComponentUpdates";
+import { trainingModel, voxRunner } from "../../lib/componentUpdates";
 import MatTts from "./MatTts";
 import { LegacyDevice } from "./DeviceTargets";
 import { modelRoutes } from "../../lib/modelRoutes";
@@ -163,6 +165,34 @@ function VoxCpmStatus({ refreshAfterInstall }: { refreshAfterInstall: boolean })
   );
 }
 
+function VoiceRequirements() {
+  const { t } = useTranslation();
+  const engines = useEngines();
+  if (!engines) return null;
+  const local = engines.filter(engine => !isCloudEngine(engine.id));
+  const groups = [
+    { label: t("uxmodels.presets"), items: local.filter(engine => engine.presets?.length) },
+    { label: t("uxmodels.sample"), items: local.filter(engine => engine.needs_voice && engine.presets?.length === 0 && !engine.ref_text_required) },
+    { label: t("uxmodels.transcript"), items: local.filter(engine => engine.needs_voice && engine.presets?.length === 0 && engine.ref_text_required) },
+  ];
+  return groups.map(({ label, items }) => items.length > 0 && <p className="text-xs wrap-anywhere" key={label}>
+    <span className="text-muted">{label}: </span>{items.map(engine => engine.name).join(", ")}
+  </p>);
+}
+
+const engineIds = ["higgs-engine", "audiocpp-cuda13", "audiocpp-cuda12", "audiocpp-vulkan", "audiocpp-cpu", "qwen3-tts-engine", "qwen3-tts-vulkan", "qwen3-tts-cuda", "bsroformer-engine", "bsroformer-engine-cpu", "bsroformer-engine-vulkan", "bsroformer-engine-cuda12", "llama"];
+const runtimeIds = ["onnxruntime", "onnxruntime-gpu", "cudnn", "ffmpeg", "cuda-runtime", "cuda12-runtime", "vcruntime"];
+
+function sectionFor(id: string) {
+  if (engineIds.includes(id) || runtimeIds.includes(id) || ["ytdlp", voxRunner, trainingModel].includes(id)) return "engines";
+  if (/^(tinyasr|parakeet|asr-|crisperwhisper|silero-vad|langid)/.test(id)) return "asr";
+  if (/^(ruaccent|ipa-)/.test(id)) return "text";
+  if (/^(roformer|dpdfnet)/.test(id)) return "sep";
+  if (id === "sortformer") return "diar";
+  if (id.startsWith("gemma")) return "mt";
+  return "tts";
+}
+
 export default function ModelsSection({ part = "models", focus, keyRequest }: { part?: "models" | "cloud"; focus?: string; keyRequest?: number }) {
   const { t, i18n } = useTranslation();
   const errText = useDownloadErrorText();
@@ -176,13 +206,23 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
   const [dramaVram, setDramaVram] = useState<string>("0");
   // Сохранения по очереди: при быстрой смене (стрелками) последним на сервер приходит последнее значение.
   const dramaSaves = useRef<Promise<unknown>>(Promise.resolve());
-  // Единая страница «Модели и движки»: вкладки «Модели по задачам», «Движки», «Хранилище».
-  const [tab, setTab] = useState<"models" | "engines" | "storage">("models");
+  const [tab, setTab] = useState<string>(() => sectionFor(focus || ""));
+  const [routeChoices, setRouteChoices] = useState<Record<string, { language: string; backend: string; pick: string }>>({});
   const [focusId, setFocusId] = useState(focus || "");
+  const [previousFocus, setPreviousFocus] = useState(focus);
+  if (previousFocus !== focus) {
+    setPreviousFocus(focus);
+    setFocusId(focus || "");
+    setTab(sectionFor(focus || ""));
+  }
   useEffect(() => {
     const open = (e: Event) => {
       const [section, part] = String((e as CustomEvent<string>).detail ?? "").split(":");
-      if (section === "models") { setFocusId(part || ""); setTab("models"); }
+      if (section === "models") {
+        scrolledFor.current = null;
+        setFocusId(part || "");
+        setTab(sectionFor(part || ""));
+      }
     };
     window.addEventListener(OPEN_SETTINGS_EVENT, open);
     return () => window.removeEventListener(OPEN_SETTINGS_EVENT, open);
@@ -235,14 +275,16 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
     if (!focusId) scrolledFor.current = null;
   }, [focusId]);
   useLayoutEffect(() => {
-    if (part !== "models" || !focusId || tab !== "models") return;
+    if (part !== "models" || !focusId || tab !== sectionFor(focusId)) return;
     if (scrolledFor.current === focusId) return;
     if (!settingsPanel.current) return;
     const target = Array.from(settingsPanel.current.querySelectorAll<HTMLElement>("[data-model]"))
       .find(el => el.dataset.model === (tinyLanguage ? "tinyasr" : focusId));
     if (!target) return;
+    const disclosure = target.closest("details");
+    if (disclosure) disclosure.open = true;
     target.scrollIntoView({ block: "nearest" });
-    if (focusId === "drama3" || target.dataset.model === "tinyasr") target.focus({ preventScroll: true });
+    target.focus({ preventScroll: true });
     scrolledFor.current = focusId;
   });
 
@@ -368,7 +410,7 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
     const stale = asking.group && picks[asking.group] && picks[asking.group] !== asking.ids[0];
     const comps = asking.ids.map((id) => status.components.find((c) => c.id === id)).filter((c): c is SetupComponent => !!c);
     if (legacyBusy || stale || comps.length !== asking.ids.length || (statusErr !== null && asking.ids.includes("voxcpm2"))
-        || (asking.training && (statusErr !== null || downloading || live.length || tab !== "models"))) {
+        || (asking.training && (statusErr !== null || downloading || live.length || tab !== "tts"))) {
       setAsking(null);
       return null;
     }
@@ -424,14 +466,42 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
     </CloudKeyTabs>
   );
 
-  if (!status) return statusErr ? <div role="alert">{t("setup.catalogError")}{" "}
+  const audio = status && audioSetup(status, t, statusErr || capError);
+  const routes = audio && modelRoutes(audio.status);
+  const tabs = new Map([
+    ["tts", t("settings.roleTts")], ["asr", t("settings.roleAsr")],
+    ["text", t("settings.roleText")], ["mt", t("settings.roleMt")],
+    ["sep", t("settings.roleSep")], ["diar", t("settings.roleDiar")],
+  ]);
+  if (routes) for (const route of routes) {
+    if (!tabs.has(route.task)) tabs.set(route.task, route.task);
+  }
+  tabs.set("engines", t("engineTable.engines"));
+  tabs.set("storage", t("engineTable.storage"));
+  const navigation = <div role="tablist" aria-label={t("engineTable.pageTitle")} className="mb-3 flex flex-wrap gap-1">
+    {[...tabs].map(([id, label]) => <button type="button" key={id} role="tab" aria-selected={tab === id}
+      onClick={() => setTab(id)}
+      className="min-w-0 max-w-full flex-auto rounded-md border border-border px-2 py-1.5 text-xs font-medium wrap-anywhere text-muted hover:text-text focus-visible:outline-accent aria-selected:border-accent aria-selected:bg-accent/10 aria-selected:text-text">
+      {label}
+    </button>)}
+  </div>;
+  if (!status || !audio) return <>{navigation}{statusErr ? <div role="alert">{t("setup.catalogError")}{" "}
     <button type="button" onClick={() => refreshStatus().catch(setupErr)}>{t("url.retry")}</button>
-  </div> : <div className="mono text-[11px] text-[var(--color-muted)]">…</div>;
+  </div> : <div role="status" className="text-xs text-muted">{t("engineTable.loading")}</div>}</>;
   const byId = Object.fromEntries(status.components.map((c) => [c.id, c]));
   const get = (id: string) => byId[id] as SetupComponent | undefined;
 
   // строка одного компонента (кнопка скачать/докачать + прогресс)
   const visible = new Set<string>();
+  const progress = (c: SetupComponent, pct: number) => (
+    <div className="w-24 shrink-0">
+      <div role="progressbar" aria-label={c.name} aria-valuenow={Math.round(pct)}
+        className="h-1.5 rounded-full bg-[var(--color-border)] overflow-hidden">
+        <div className="h-full bg-[var(--color-accent)] transition-[width] motion-reduce:transition-none" style={{ width: `${pct}%` }} />
+      </div>
+      <div className="mono text-[10px] text-[var(--color-muted)] text-right mt-0.5">{Math.round(pct).toLocaleString(i18n.language)}%</div>
+    </div>
+  );
   const rowView = (c: SetupComponent, training?: string) => {
     const pct = partPct(c.id);
     const active = pct != null;
@@ -461,15 +531,7 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
             refresh={refreshStatus} start={startDownload} />}
           {c.takenFrom && <div className="text-[10px] text-[var(--color-accent)]">{takenFromLabel(t, c.takenFrom)}</div>}
         </div>
-        {active ? (
-          <div className="w-24 shrink-0">
-            <div role="progressbar" aria-label={c.name} aria-valuenow={Math.round(pct)}
-              className="h-1.5 rounded-full bg-[var(--color-border)] overflow-hidden">
-              <div className="h-full bg-[var(--color-accent)] transition-[width] motion-reduce:transition-none" style={{ width: `${pct}%` }} />
-            </div>
-            <div className="mono text-[10px] text-[var(--color-muted)] text-right mt-0.5">{Math.round(pct).toLocaleString(i18n.language)}%</div>
-          </div>
-        ) : (
+        {active ? progress(c, pct) : (
           <div role="group" aria-label={c.name} className="flex flex-wrap items-center gap-1.5">
             <RemoveComponent c={c} disabled={runtimeBusy || !!prog || !!waiting(c.id)} onDone={(s) => { adopt(s); loadCap(); }} onError={setErr} />
             {!training && !runtimeBusy && !repairId && browseBtn(c.id)}
@@ -594,8 +656,7 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
   // аналогии с провайдерами. Независимый ключ на стадию (tts_backend / sep_backend / diar_backend / asr_backend).
   // Озвучка, распознавание, сепарация и диаризация идут на audio.cpp и BSRoformer, у которых
   // есть сборки Vulkan и CUDA 12.9.
-  const audio = audioSetup(status, t, statusErr || capError);
-  const deviceRoutes = modelRoutes(audio.status)?.some(route => route.targets !== undefined);
+  const deviceRoutes = routes?.some(route => route.targets !== undefined);
   const backendTabs = (k: string) => {
     if (deviceRoutes) return null;
     const cur = selv(k) || "auto";
@@ -629,43 +690,46 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
   const fish = get("fish-audio");
   const hasMat = get(MAT3) || get(MAT_CAM) || ("packages" in status && Array.isArray(status.packages)
     && status.packages.some(row => row?.unitId === MAT3 || row?.unitId === MAT_CAM));
+  const updateProps = { setup, status, loadCap, selection: JSON.stringify([cap?.selection, picks, tab]),
+    disabled: requirementsDisabled || !!capError || !cap || !!asking };
 
   return (
     <div ref={settingsPanel}>
+      {navigation}
       {confirmDownload()}
       <div ref={queuePanel}>
         <DownloadQueuePanel status={status} refresh={refreshStatus} onResume={startDownload} onResumeRequirement={startDownload} />
+        {legacyBusy && status.components.map(component => {
+          const pct = partPct(component.id);
+          if (pct === null || sectionFor(component.id) === tab) return null;
+          return <div key={component.id} data-model={component.id} className="mb-2 flex flex-wrap items-center gap-2 text-xs wrap-anywhere">
+            {component.name}{progress(component, pct)}
+          </div>;
+        })}
       </div>
-      {audio.notice && <p role="status" className="mb-2 text-xs text-muted">{audio.notice}</p>}
-      {tab === "models" && <ModelRouteSettings status={audio.status} setup={setup} queuePanel={queuePanel}
-        disabled={requirementsDisabled || !!capError || !cap || !!asking} />}
-      {statusErr && (!get("voxcpm2") || ttsProvider !== "local") && <div role="alert" className="text-[var(--color-warn)]">{t("setup.catalogError")}{" "}
+      {tab === "asr" && audio.notice && <p role="status" className="mb-2 text-xs text-muted">{audio.notice}</p>}
+      {statusErr && (tab !== "tts" || !get("voxcpm2") || ttsProvider !== "local") && <div role="alert" className="text-[var(--color-warn)]">{t("setup.catalogError")}{" "}
         <button type="button" onClick={() => refreshStatus().catch(setupErr)}>{t("url.retry")}</button>
       </div>}
-      <TinyAsrLanguages key={tinyLanguage} initialLanguage={tinyLanguage} setup={setup} status={status} loadCap={loadCap}
-        selection={JSON.stringify([cap?.selection, picks, tab])} preferredPack={slot(cap?.selection, "tinyasr_pack") ?? "auto"}
-        dictationLanguage={slot(cap?.selection, "tinyasr_dictation_lang") ?? "auto"}
-        disabled={requirementsDisabled || !!capError || !cap || !!asking} />
-      <div role="tablist" aria-label={t("engineTable.pageTitle")} className="flex gap-1 mb-3">
-        {([["models", t("engineTable.modelsByTask")], ["engines", t("engineTable.engines")], ["storage", t("engineTable.storage")]] as const).map(([id, label]) => (
-          <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
-            className={`flex-1 px-2 py-1.5 rounded-md text-[12px] font-medium border transition-colors ${tab === id ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] text-[var(--color-text)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>{label}</button>
-        ))}
-      </div>
       {tab === "engines" && (
         <div className="space-y-3">
+          <details open={focusId === voxRunner || focusId === trainingModel}>
+            <summary className="cursor-pointer text-xs font-medium">{t("up08.title")}</summary>
+            <ComponentUpdates {...updateProps} />
+          </details>
           <p className="text-[11px] leading-relaxed text-[var(--color-muted)]">{t("engineTable.hint")}</p>
-          <EngineTable onDownload={() => setTab("models")} />
+          <VoiceRequirements />
+          <EngineTable onDownload={id => { setFocusId(id); setTab(sectionFor(id)); }} />
           <div>
             <div className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] mb-1.5">{t("engineTable.engineComponents")}</div>
             <div className="space-y-1.5">
-              {["higgs-engine", "audiocpp-cuda13", "audiocpp-cuda12", "audiocpp-vulkan", "audiocpp-cpu", "qwen3-tts-engine", "qwen3-tts-vulkan", "qwen3-tts-cuda", "bsroformer-engine", "bsroformer-engine-cpu", "bsroformer-engine-vulkan", "bsroformer-engine-cuda12", "llama"].filter((id) => get(id)).map((id) => rowOf(id))}
+              {engineIds.map(rowOf)}
             </div>
           </div>
           <div>
             <div className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] mb-1.5">{t("engineTable.runtimeLibraries")}</div>
             <div className="space-y-1.5">
-              {["onnxruntime", "onnxruntime-gpu", "cudnn", "ffmpeg", "cuda-runtime", "cuda12-runtime", "vcruntime"].filter((id) => get(id)).map((id) => rowOf(id))}
+              {runtimeIds.map(rowOf)}
               <YtDlpTool installed={!!get("ytdlp")?.installed} row={rowOf("ytdlp")} />
             </div>
           </div>
@@ -681,7 +745,11 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
           </button>
         </div>
       )}
-      {tab === "models" && (<div ref={modelPanel}>
+      {tab !== "storage" && tab !== "engines" && (<div ref={modelPanel}>
+      {!tabs.has(tab) && <p role="alert">{t("up08.changed")}</p>}
+      <ModelRouteSettings key={tab} status={audio.status} setup={setup} queuePanel={queuePanel}
+        task={tab} choice={routeChoices[tab]} onChoice={choice => setRouteChoices(previous => ({ ...previous, [tab]: choice }))}
+        disabled={updateProps.disabled} />
       <div className="mb-3 space-y-2">
         <GpuNotice gpu={status.gpu} driverUrl={driverUrl} />
         {!deviceRoutes && (status.gpu.cards.length > 0 || status.gpu.reason === "gpu_missing" || !!selv("gpu_index")) &&
@@ -697,7 +765,7 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
           <button onClick={() => setErr(null)} className="shrink-0 text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={12} /></button>
         </div>
       )}
-      {group(t("settings.roleTts"), <>
+      {tab === "tts" && group(t("settings.roleTts"), <>
         <div className="flex gap-1 mb-2">
           {(["local", "openrouter", "google"] as const).map(provider => <button key={provider} onClick={() => api.setSelection("tts_provider",provider).then(loadCap).catch(e=>setErr(String(e)))}
             className={`flex-1 px-2 py-1.5 rounded-md border text-[12px] ${ttsProvider === provider ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"}`}>{t(`google.provider_${provider}`)}</button>)}
@@ -721,6 +789,7 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
         ) : (
           <>
             {backendTabs("tts_backend")}
+            {status !== initialStatus && (hasMat || (!statusErr && voxInstalled)) && <VoiceRequirements />}
             {variantPicker("Higgs Audio v3", ["higgs", "higgs-q6_k", "higgs-q4_k_m"])}
             <HiggsModel capabilities={cap} loadError={capError} onReload={loadCap}
               onConfirmed={(selection) => {
@@ -770,11 +839,11 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
           </>
         )}
       </>)}
-      {fish && <div className="mb-3 space-y-1.5">
+      {tab === "tts" && fish && <div className="mb-3 space-y-1.5">
         {rowOf("fish-audio")}
         <FishBatchTool installed={fish.installed} cudaBuild={status.gpu.cudaBuild} capabilities={cap} loadError={capError} />
       </div>}
-      {group(t("settings.roleText"), <>
+      {tab === "text" && group(t("settings.roleText"), <>
         {status.components.some(c => c.id.startsWith("ruaccent2-")) && <RuAccentV2 selection={cap?.selection} components={status.components}
           download={dl} canDownload={id => !waiting(id) && get(id)?.delivery === "download"}
           disabled={requirementsDisabled || !cap || !!capError || !!asking} reload={loadCap} />}
@@ -782,8 +851,8 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
         {rowOf("ruaccent2-small")}{rowOf("ruaccent2-stress-small")}{rowOf("ruaccent2-patch")}
         {rowOf("ruaccent2-dictionary")}{rowOf("ruaccent2-medium")}{rowOf("ruaccent2-large")}{rowOf("ruaccent2-stress-big")}
       </>)}
-      {window.__SPEECH_DICTIONARIES__ && <IpaDictionaryDownload focus={focusId} />}
-      {group(t("settings.roleAsr"), <>
+      {tab === "text" && window.__SPEECH_DICTIONARIES__ && <IpaDictionaryDownload focus={focusId} />}
+      {tab === "asr" && group(t("settings.roleAsr"), <>
         {/* Модель ASR — одна кнопка на модель: Parakeet-TDT и Nemotron 3.5 на audio.cpp, CrisperWhisper в audiocpp_server, OpenRouter (облако). */}
         <div className="flex flex-wrap gap-1 mb-1.5">
           {[
@@ -833,7 +902,13 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
         {rowOf("silero-vad")}
         {rowOf("langid")}
       </>)}
-      {group(t("settings.roleMt"), <>
+      {tab === "asr" && <details key={tinyLanguage} open={focusId.startsWith("tinyasr") || asrEngine === "tinyasr"}>
+        <summary className="cursor-pointer text-xs">{t("tinyAsrLanguages.title")}</summary>
+        <TinyAsrLanguages initialLanguage={tinyLanguage} {...updateProps}
+          preferredPack={slot(cap?.selection, "tinyasr_pack") ?? "auto"}
+          dictationLanguage={slot(cap?.selection, "tinyasr_dictation_lang") ?? "auto"} />
+      </details>}
+      {tab === "mt" && group(t("settings.roleMt"), <>
         {/* Перевод и vision — каждый своим провайдером: своя Gemma, локальный сервер или OpenRouter. */}
         <LlmProviders selection={cap?.selection} hasOrKey={hasOrKey} onChanged={loadCap} />
         {needsGemma && (
@@ -844,24 +919,25 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
           </>
         )}
       </>)}
-      {group(t("settings.roleSep"), <>
+      {tab === "sep" && group(t("settings.roleSep"), <>
         {/* На чём считать сепарацию — свои табы (GPU CUDA-сборка / CPU-сборка BSRoformer). */}
         {backendTabs("sep_backend")}
         {variantPicker("Mel-Band Roformer voc_fv6", ["roformer", "roformer-q5", "roformer-q4"])}
         {rowOf(selv("sep_backend") === "cpu" ? "bsroformer-engine-cpu" : selv("sep_backend") === "vulkan" ? "bsroformer-engine-vulkan" : get("bsroformer-engine-cuda12") ? "bsroformer-engine-cuda12" : "bsroformer-engine")}
         {rowOf("dpdfnet")}
       </>)}
-      {group(t("settings.roleDiar"), <>
+      {tab === "diar" && group(t("settings.roleDiar"), <>
         {/* На чём считать диаризацию — свои табы (Nemotron 3 Diarization на сервере audio.cpp). */}
         {backendTabs("diar_backend")}
         {rowOf("sortformer")}
       </>)}
       {/* Производительность / экономия RAM — ВИДИМЫЕ контролы (не авто-магия): против OOM на слабой памяти. */}
-      {group(t("settings.perfTitle"), <>
+      {(tab === "tts" || tab === "mt") && <details className="mb-3 text-xs">
+        <summary className="cursor-pointer">{t("settings.perfTitle")}</summary>
         {[
           { key: "llama_ubatch", label: t("settings.llamaUbatch"), hint: t("settings.llamaUbatchHint"), opts: cap?.llama_ubatches ?? ["0", "512", "256", "128"], def: "0", fmt: (v: string) => (v === "0" ? t("settings.auto") : v) },
           { key: "higgs_ref_secs", label: t("settings.higgsRef"), hint: t("settings.higgsRefHint"), opts: cap?.higgs_ref_secs_opts ?? ["12", "8", "6", "4"], def: "12", fmt: (v: string) => `${v}${t("settings.sec")}` },
-        ].map((row) => {
+        ].filter(row => row.key === (tab === "tts" ? "higgs_ref_secs" : "llama_ubatch")).map((row) => {
           const cur = slot(cap?.selection, row.key) ?? row.def;
           return (
             <div key={row.key} className="px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]">
@@ -878,8 +954,8 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
             </div>
           );
         })}
-      </>)}
-      {status !== initialStatus && !statusErr && <VoxTrainingComponents revision={profileRevision} setup={status} visible={visible}
+      </details>}
+      {tab === "tts" && status !== initialStatus && !statusErr && <VoxTrainingComponents revision={profileRevision} setup={status} visible={visible}
         row={rowView} focus={focusId} refresh={() => { refreshStatus().catch(setupErr); }} />}
       </div>)}
     </div>

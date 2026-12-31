@@ -14,7 +14,11 @@ import Hint from "../Hint";
 import ProfileSlot from "../ProfileSlot";
 import DeviceTargets from "./DeviceTargets";
 
+type Choice = { pick: string; language: string; backend: string };
 type Props = {
+  task?: string;
+  choice?: Choice;
+  onChoice?: (choice: Choice) => void;
   registry?: typeof profileRegistry;
   setup: ReturnType<typeof useSetupStatus>; status: SetupStatus; disabled: boolean;
   queuePanel: RefObject<HTMLDivElement | null>;
@@ -38,39 +42,59 @@ export default function ModelRouteSettings(props: Props) {
   const { t, i18n } = useTranslation();
   const { status, setup } = props;
   const routes = modelRoutes(status);
-  const [filter, setFilter] = useState({ task: "", language: "", backend: "" });
-  const [pick, setPick] = useState("");
+  const [local, setLocal] = useState<Choice>({ language: "", backend: "", pick: "" });
+  const filter = props.choice ?? local;
+  const { pick } = filter;
+  const setChoice = props.onChoice ?? setLocal;
   const selector = useRef<HTMLSelectElement>(null);
   const [returning, setReturning] = useState(false);
   useLayoutEffect(() => {
     if (returning) selector.current?.focus();
   }, [returning, pick]);
   if (!routes?.length) return null;
+  const taskRoutes = routes.filter(r => !props.task || r.task === props.task);
+  if (!taskRoutes.length) return null;
   const catalog = setup.catalogue;
   const groups = catalog && !setup.catalogueErr && catalog.status !== "error" && catalog.check_status
     && checks.includes(catalog.check_status) && (!catalog.candidate || validCandidate(catalog.candidate))
     ? packagesFor(status, catalog.digest) : null;
   const jobs = queueItems(status);
-  const tracked = [...transfers.values()].filter(item => jobs.some(job => item.id === job.id));
-  const visible = routes.filter(r => (!filter.task || r.task === filter.task)
-    && (!filter.language || r.languages?.includes(filter.language))
+  const tracked = [...transfers.values()].filter(item => jobs.some(job => item.id === job.id)
+    && taskRoutes.some(r => r.route_id === item.route));
+  const visible = taskRoutes.filter(r => (!filter.language || r.languages?.includes(filter.language))
     && (!filter.backend || r.planned_backend === filter.backend));
-  const route = visible.find(r => r.route_id === pick);
+  const rank = (r: ModelRoute) => {
+    if (targetProblem(r)) return 5;
+    if (r.usable && !r.reason && !r.packageReason && !r.restartRequired) {
+      if (r.packages.some(p => p.selected && p.installed && !p.restartRequired)) return 0;
+      return 1;
+    }
+    if (r.packages.some(p => p.installed)) return 2;
+    if (r.packages.some(p => matchRelease(r, p, groups?.get(p.unitId))?.actions.includes("install"))) return 3;
+    return 4;
+  };
+  visible.sort((a, b) => rank(a) - rank(b));
+  const route = pick ? visible.find(r => r.route_id === pick) : visible[0];
+  const preferred = route && (route.packages.find(p => p.selected) ?? route.packages.find(p => p.unitSelected)
+    ?? route.packages.find(p => p.installed)
+    ?? route.packages.find(p => matchRelease(route, p, groups?.get(p.unitId))?.actions.includes("install"))
+    ?? route.packages[0]);
+  const voices = route?.task === "tts" && route.profile_params?.request?.voice_id;
   const custom = route && (route.profile_slug !== undefined || route.profile_stage !== undefined || route.task === "duplex");
   const notice = route && unavailableProfile(route, props.registry);
   const filters = {
-    task: routes.map(r => r.task),
-    language: routes.flatMap(r => r.languages ? r.languages : []),
-    backend: routes.flatMap(r => r.planned_backend ? [r.planned_backend] : []),
+    language: taskRoutes.flatMap(r => r.languages ? r.languages : []),
+    backend: taskRoutes.flatMap(r => r.planned_backend ? [r.planned_backend] : []),
   };
   const names = new Intl.DisplayNames(i18n.language, { type: "language" });
+  const languageName = (code: string) => /^[a-z]{2,3}$/i.test(code) ? names.of(code) : code;
   const draft = route && neuDraft(route);
   const pendingActivation = route && (route.analysisProfile === true || coldIndex(route)) && route.canActivate === true && route.running === false && route.reason === "not_running";
   const problem = route && !pendingActivation && !draft && (isVoxtream(route) ? route.selection_reason
     : targetProblem(route) || route.packageReason || route.selection_reason || route.reason);
   const loaded = route?.runningReleaseId ?? (route?.running && !route.identity_reason ? route.release_id : null);
   return <section aria-label={t("modelSettings.title")} className="mb-3 space-y-2 rounded-lg border border-border bg-surface-2 p-3 text-xs wrap-anywhere">
-    <h3 className="font-semibold">{t("modelSettings.title")} <Hint text={t("modelSettings.hint")} /></h3>
+    <h3 className="font-semibold">{t("up08.model")}</h3>
     {tracked.map(item => {
       const job = jobs.find(j => j.id === item.id)!;
       const label = job.status === "queued" ? t("queue84.position", { n: job.position!.toLocaleString(i18n.language) })
@@ -79,37 +103,44 @@ export default function ModelRouteSettings(props: Props) {
       return <div key={item.id} className="flex flex-wrap items-center gap-2">
         <span role="status">{job.id} · {label}</span>
         <button type="button" className={button} onClick={() => {
-          setFilter({ task: "", language: "", backend: "" });
-          setPick(item.route);
+          setChoice({ language: "", backend: "", pick: item.route });
           setReturning(true);
           selector.current?.focus();
         }}>{t("modelSettings.back")}</button>
       </div>;
     })}
+    <select ref={selector} className={field + " w-full"} aria-label={t("modelSettings.title")} value={route?.route_id || ""}
+      onChange={e => { setReturning(false); setChoice({ ...filter, pick: e.target.value }); }}>
+      <option value="">{t(visible.length ? "modelSettings.choose" : "modelSettings.empty")}</option>
+      {visible.map(r => <option key={r.route_id} value={r.route_id}>
+        {[r.model, r.engine, r.mode, r.planned_backend, targetProblem(r)].filter(Boolean).join(" · ")}
+      </option>)}
+    </select>
+    {route && <p>{route.model} · {route.languages?.map(languageName).join(", ") || t("queue84.unknown")}</p>}
+    <details>
+    <summary className="cursor-pointer">{[t("uxmodels.filters"), filter.language && languageName(filter.language), filter.backend].filter(Boolean).join(" · ")}</summary>
     <div className="flex flex-wrap gap-2">
-      {(["task", "language", "backend"] as const).map(key => <label key={key} className="grid min-w-0 flex-1 basis-28 gap-1">
+      {(["language", "backend"] as const).map(key => <label key={key} className="grid min-w-0 flex-1 basis-28 gap-1">
         {t(`modelSettings.${key}`)}
         <select className={field} value={filter[key]} onChange={e => {
-          setFilter({ ...filter, [key]: e.target.value });
+          setChoice({ ...filter, [key]: e.target.value, pick: "" });
           setReturning(false);
-          setPick("");
         }}>
           <option value="">{t("modelSettings.all")}</option>
+          {filter[key] && !filters[key].includes(filter[key]) && <option disabled value={filter[key]}>{filter[key]}</option>}
           {[...new Set(filters[key])].sort().map(v => <option key={v} value={v}>
-            {key === "language" && /^[a-z]{2,3}$/i.test(v) ? names.of(v) : v}
+            {key === "language" ? languageName(v) : v}
           </option>)}
         </select>
       </label>)}
     </div>
-    <select ref={selector} className={field + " w-full"} aria-label={t("modelSettings.title")} value={route?.route_id || ""}
-      onChange={e => { setReturning(false); setPick(e.target.value); }}>
-      <option value="">{t(visible.length ? "modelSettings.choose" : "modelSettings.empty")}</option>
-      {visible.map(r => <option key={r.route_id} value={r.route_id}>
-        {[r.model, r.engine, r.task, r.mode, r.planned_backend].filter(Boolean).join(" · ")}
-      </option>)}
-    </select>
+    </details>
     {pick && !route && <p role="alert">{t("up08.changed")}</p>}
     {route && <>
+      {voices && voices.type === "string" && voices.enum?.length > 0 &&
+        <p>{t("uxmodels.presets")}: {voices.enum.join(", ")}</p>}
+      <details>
+      <summary className="cursor-pointer">{t("modelSettings.title")} <Hint text={t("modelSettings.hint")} /></summary>
       <p className="mono text-muted">{route.route_id}</p>
       {route.family === "deformer" && problem === "missing_release" &&
         <p role="status" className="text-warn">{t("deformer.missing")}</p>}
@@ -119,15 +150,18 @@ export default function ModelRouteSettings(props: Props) {
       <p>{t("up08.running")}: {[route.backend, route.actual_device,
         loaded || route.runningReason || route.identity_reason].filter(x => x != null).join(" · ") || t("queue84.unknown")}</p>
       </>}
+      </details>
       {route.targets && !route.packages.length && <DeviceTargets route={route} disabled />}
       {(!notice || !isVoxtream(route)) && problem && problem !== "not_running" && <p className="text-warn">{t("up08.blocked")} · {problem}</p>}
       {(problem || !groups || setup.error) && <button type="button" className={button} onClick={() => {
         void setup.loadCatalogue();
         window.dispatchEvent(new Event(SELECTION_CHANGED));
       }}>{t("url.retry")}</button>}
-      {(isVoxtream(route) || (custom && !route.packages.length)) && <ProfileSlot binding={draft ?? null} allowed={false}
-        unavailable={notice}
-        values={{ route_id: route.route_id, session: {}, request: {} }} onChange={null} />}
+      {(isVoxtream(route) || (custom && !route.packages.length)) && <details>
+        <summary className="cursor-pointer">{t("modelSettings.title")}</summary>
+        <ProfileSlot binding={draft ?? null} allowed={false} unavailable={notice}
+          values={{ route_id: route.route_id, session: {}, request: {} }} onChange={null} />
+      </details>}
       {!isVoxtream(route) && route.packages.map(p => {
         const key = JSON.stringify([route.route_id, p.unitId, p.release_id, p.variant]);
         const row = matchRelease(route, p, groups?.get(p.unitId));
@@ -138,7 +172,7 @@ export default function ModelRouteSettings(props: Props) {
         const changed = job && (transfer.revision !== route.revision || transfer.target !== route.plannedTargetId);
         const waiting = job && !["completed", "cancelled"].includes(job.status);
         const binding = custom ? resolveProfile(routes, route, p, route.profile_stage, props.registry) : undefined;
-        return <div key={key}>
+        const content = <div key={key}>
           {changed && <p role="alert">{t("up08.changed")}</p>}
           {waiting && <button type="button" className={button} onClick={() => props.queuePanel.current?.querySelector("section")?.focus()}>
             {t("queue84.title")} · {job.id}
@@ -149,6 +183,10 @@ export default function ModelRouteSettings(props: Props) {
             p.generation, p.session, p.request, custom, route.profile_slug, route.profile_stage, binding?.rules])}
             disabled={!!waiting || props.disabled || !!setup.catalogueBusy} route={route} pkg={p} row={row} transferKey={key} />
         </div>;
+        return p === preferred || waiting ? content : <details key={key}>
+          <summary className="cursor-pointer">{t("uxmodels.versions")} · {row.version} · {row.variant}</summary>
+          {content}
+        </details>;
       })}
     </>}
   </section>;
@@ -255,7 +293,22 @@ function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey
     rollback: row.held, hold: false, unhold: false,
   };
 
+  const actionButton = (action: Action) => <button type="button" key={action} className={button} disabled={busy || blocked[action]}
+    onClick={e => {
+      opener.current = e.currentTarget;
+      setError("");
+      setShowQueue(false);
+      if (action === "profile" && route.targets) void run(action, true);
+      else setReview({ action, snapshot });
+    }}>{actionLabel(action)}</button>;
   return <div ref={root} tabIndex={-1} className="space-y-2 border-t border-border pt-2">
+    <div className="flex flex-wrap items-center gap-2">
+      <span>{row.label[i18n.language] || row.label.en} · {row.variant} · {pkg.installed ? t("modelSettings.verified") : size}
+        {pkg.selected && " · " + t("modelSettings.active")}</span>
+      {actions.includes("install") && actionButton("install")}
+    </div>
+    <details className="space-y-2">
+    <summary className="cursor-pointer">{t("modelSettings.title")} · {t("up08.versions")}</summary>
     <p className="font-medium">{name}</p>
     {row.dependencies.length > 0 && <p>{t("up08.deps")}: {row.dependencies.map(d => [d.unitId, d.releaseId, d.variant].join(" · ")).join(", ")}</p>}
     <p>{size} · {row.installedReleaseId ? t("up08.installed") : t("up08.missing")}
@@ -300,15 +353,9 @@ function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey
       </fieldset>;
     })}
     <div className="flex flex-wrap gap-2">
-      {actions.map(action => <button type="button" key={action} className={button} disabled={busy || blocked[action]}
-        onClick={e => {
-          opener.current = e.currentTarget;
-          setError("");
-          setShowQueue(false);
-          if (action === "profile" && route.targets) void run(action, true);
-          else setReview({ action, snapshot });
-        }}>{actionLabel(action)}</button>)}
+      {actions.filter(action => action !== "install").map(actionButton)}
     </div>
+    </details>
     {error && <p role="alert" className="text-warn">{t("up08.failed")} · {error}</p>}
     {review && <ConfirmDialog title={actionLabel(review.action)} confirmLabel={t("up08.confirm")}
       disabled={busy || snapshot !== review.snapshot} onCancel={() => setReview(null)} onConfirm={() => run(review.action)}
