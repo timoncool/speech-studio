@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import FieldDictation from "../FieldDictation";
 import { Loader2, Mic2, Plus, Trash2, X } from "lucide-react";
@@ -14,7 +14,7 @@ import Hint from "../Hint";
 const MAX_SPEAKERS = 6;
 
 /** The director model writes a podcast on a topic for named speakers with their manner; the script opens as a project. */
-export default function PodcastWriter({ onClose, onCreated }: { onClose: () => void; onCreated: (pid: string) => void }) {
+export default function PodcastWriter({ active = true, onClose, onCreated }: { active?: boolean; onClose: () => void; onCreated: (pid: string) => void }) {
   const { t } = useTranslation();
   const [topic, setTopic] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
@@ -23,28 +23,37 @@ export default function PodcastWriter({ onClose, onCreated }: { onClose: () => v
   const [lang, setLang] = useState("auto");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEscapeLayer(() => { if (!busy) onClose(); });
-  const ready = topic.trim() && speakers.length >= 2 && speakers.every((s) => s.name.trim());
+  const dialog = useRef<HTMLDivElement>(null);
+  const pending = useRef(false);
+  useEscapeLayer(() => { if (!pending.current) onClose(); }, active, true, dialog);
+  useLayoutEffect(() => { if (active) area.current?.focus(); }, [active]);
+  if (!active) return null;
+  const participants = speakers.map(s => ({ ...s, name: s.name.trim() }));
+  const duplicate = new Set(participants.map(s => s.name)).size !== speakers.length;
+  const ready = topic.trim() && !duplicate && participants.every(s => s.name);
   const write = async () => {
+    if (!ready || pending.current) return;
+    pending.current = true;
     setBusy(true);
     setError(null);
     try {
       if (!(await askDirector())) return;
-      const { job_id } = await speechApi.podcast({ topic: topic.trim(), speakers, minutes, lang });
+      const { job_id } = await speechApi.podcast({ topic: topic.trim(), speakers: participants, minutes, lang });
       const r = (await followJob(job_id, "write")) as { project_id: string };
       onCreated(r.project_id);
-    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    } catch (e) { setError(errorText(e)); } finally { pending.current = false; setBusy(false); }
   };
   const box = "bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[13px] focus:border-[var(--color-accent)] focus:outline-none";
   const field = `w-full ${box}`;
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={() => { if (!busy) onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-labelledby="pw-title" className="w-[min(94vw,600px)] max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl glass-panel anim-pop p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="pw-title" className="w-[min(94vw,600px)] max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl glass-panel anim-pop p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 id="pw-title" className="font-semibold flex items-center gap-2"><Mic2 size={16} className="text-[var(--color-accent)]" />{t("podcast.title")}</h2>
           <button onClick={onClose} disabled={busy} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
         <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">{t("podcast.hint")}</p>
+        <fieldset disabled={busy} className="min-w-0 space-y-3">
         <div className="dictation-field">
           <textarea ref={area} value={topic} onChange={(e) => setTopic(e.target.value)} rows={4} placeholder={t("podcast.topicPlaceholder")} aria-label={t("podcast.topic")} className={`${field} resize-y leading-relaxed`} />
           <FieldDictation inset area={area} value={topic} onChange={setTopic} targetKey="podcast" lang={lang} disabled={busy} />
@@ -60,6 +69,8 @@ export default function PodcastWriter({ onClose, onCreated }: { onClose: () => v
           ))}
           <button onClick={() => setSpeakers((x) => [...x, { name: t("podcast.speakerN", { n: x.length + 1 }), manner: "" }])} disabled={speakers.length >= MAX_SPEAKERS} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-30"><Plus size={12} />{t("podcast.addSpeaker")}</button>
         </fieldset>
+        {duplicate && <p role="alert" className="text-[12px] text-[var(--color-warn)]">{t("uxsources.distinct")}</p>}
+        <p className="text-[12px] text-[var(--color-muted)]">{t("uxsources.voices")}</p>
         <div className="flex flex-wrap items-end gap-3">
           <label className="text-[12px] text-[var(--color-muted)] space-y-1">{t("podcast.minutes")} <Hint text={t("hint.podcastMinutes")} />
             <input type="number" min={1} max={20} value={minutes} onChange={(e) => setMinutes(Math.min(20, Math.max(1, Math.round(Number(e.target.value) || 1))))} className={`${field} w-20 block`} />
@@ -73,6 +84,7 @@ export default function PodcastWriter({ onClose, onCreated }: { onClose: () => v
             {busy && <Loader2 size={14} className="animate-spin" />}{t("podcast.write")}
           </button>
         </div>
+        </fieldset>
         <p className="text-[11px] text-[var(--color-muted)]">{t("podcast.modelNote")}</p>
         {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
       </div>

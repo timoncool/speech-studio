@@ -162,8 +162,9 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const packFile = useRef<HTMLInputElement>(null);
   const [imported, setImported] = useState<{ project_id: string; voices_added: string[] } | null>(null);
   const subsFile = useRef<HTMLInputElement>(null);
+  const [subtitle, setSubtitle] = useState<{ filename: string; error?: string } | null>(null);
   const [book, setBook] = useState<BookPreview | null>(null);
-  const [podcast, setPodcast] = useState(false);
+  const [podcast, setPodcast] = useState<boolean | null>(null);
   const [quickBusy, setQuickBusy] = useState(false);
   const createDescription = useId();
   const focusText = useRef(false);
@@ -201,10 +202,26 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     try { localStorage.setItem(WAY, next); } catch { /* the pick holds for this screen only */ }
   };
   const openSubs = async (f: File) => {
-    if (batchSavingRef.current) return;
+    if (busy || importing.current || batchSavingRef.current) return;
+    const filename = f.name;
+    if (!/\.(srt|vtt|ass|ssa)$/i.test(filename) || !f.size) {
+      setSubtitle({ filename, error: t("uxsources.invalid") });
+      return;
+    }
+    importing.current = true;
+    setSubtitle({ filename });
     setBusy(true);
     setError(null);
-    try { onOpen((await speechApi.fromSubtitles(f, name.trim() || undefined)).project_id); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    try {
+      const result = await speechApi.fromSubtitles(f, name.trim() || undefined);
+      if (!result?.project_id?.trim()) throw new Error(t("uxsources.invalid"));
+      onOpen(result.project_id);
+    } catch (e) {
+      setSubtitle({ filename, error: errorText(e) });
+    } finally {
+      importing.current = false;
+      setBusy(false);
+    }
   };
   const openPack = async (f: File) => {
     if (busy || importing.current || batchSavingRef.current) return;
@@ -409,7 +426,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           <h1 id="new-title" className="text-xl font-bold tracking-tight flex items-center gap-2"><AudioLines size={20} className="text-[var(--color-accent)]" />{t("uxhome.title")}</h1>
           <div role="tablist" aria-label={t("speech.ways")} className="flex flex-wrap gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
             {WAYS.map(({ id, icon: Icon }) => (
-              <button key={id} role="tab" id={`speech-way-${id}`} aria-selected={way === id} aria-controls="speech-way-panel" disabled={batchSaving || quickBusy} onClick={() => pickWay(id)}
+              <button key={id} role="tab" id={`speech-way-${id}`} aria-selected={way === id} aria-controls="speech-way-panel" disabled={batchSaving || quickBusy || (way === "subs" && busy)} onClick={() => pickWay(id)}
                 className={`flex-1 min-w-[5.5rem] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors ${way === id ? "bg-[var(--color-accent)] text-[var(--color-on-accent)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"}`}>
                 <Icon size={14} />{t(`speech.way_${id}`)}
               </button>
@@ -438,6 +455,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                   <span className="block">{t("speech.voice")} <Hint text={t("hint.newVoice")} /></span>
                   {choice.data && engine && <VoicePicker value={voice} onChange={setVoice} label={t("speech.voice")} engine={engine} className={pick} />}
                 </label>
+              {split === "lines" && <p className="text-[12px] text-[var(--color-muted)]">{t("uxsources.roles")}</p>}
               <details className="rounded-lg border border-[var(--color-border)] p-2" open={!textOptions || !!choice.error || !!choice.storageError || (choice.mac && blocked)}>
                 <summary className="cursor-pointer text-[12px] wrap-anywhere">
                   {t("speech.engine")}: {engineName} · {t("speech.lang")}: {lang === "auto" ? t("speech.langAuto") : lang.toUpperCase()} · {splitLabel}
@@ -506,12 +524,37 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
               </div>
             )}
             {way === "book" && <BookStart onPreview={setBook} />}
-            {way === "subs" && <div className="grid gap-2"><button onClick={() => subsFile.current?.click()} disabled={busy} className={start}><Captions size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.fromSubs")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("speech.fromSubsHint")}</span></span></button></div>}
-            {way === "podcast" && <div className="grid gap-2"><button onClick={() => setPodcast(true)} disabled={busy} className={start}><Mic2 size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("podcast.open")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("podcast.openHint")}</span></span></button></div>}
+            {way === "subs" && <div className="grid gap-2">
+              <button onClick={() => subsFile.current?.click()} disabled={busy || batchRunning} className={start}>
+                <Captions size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />
+                <span className="text-[13px] font-medium">{t("speech.fromSubs")}
+                  <span className="block text-[12px] text-[var(--color-muted)]">{t("uxsources.timing")}</span>
+                </span>
+              </button>
+              {subtitle && <p role={subtitle.error ? "alert" : "status"} className="min-w-0 wrap-anywhere text-[12px]">
+                {subtitle.filename}
+                {subtitle.error && <span className="block text-[var(--color-warn)]">{subtitle.error}</span>}
+              </p>}
+            </div>}
+            {way === "podcast" && <div className="grid gap-2 sm:grid-cols-2">
+              <button onClick={() => { setSplit("lines"); setVoice(null); pickWay("text"); }} disabled={busy} className={start}>
+                <SquarePen size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />
+                <span className="text-[13px] font-medium">{t("uxsources.dialogue")}
+                  <span className="block text-[12px] text-[var(--color-muted)]">{t("uxsources.roles")}</span>
+                </span>
+              </button>
+              <button onClick={() => setPodcast(true)} disabled={busy} aria-haspopup="dialog" className={start}>
+                <Mic2 size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />
+                <span className="text-[13px] font-medium">{t("uxsources.topic")}
+                  <span className="block text-[12px] text-[var(--color-muted)]">{t("podcast.openHint")}</span>
+                </span>
+              </button>
+            </div>}
             {way === "more" && (
               <div className="grid gap-2 sm:grid-cols-2">
                 <button onClick={() => packFile.current?.click()} disabled={busy || corpusBusy} className={start}><FolderOpen size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.openPack")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("fk017.importHint")}</span></span></button>
-                <div className="col-span-full min-w-0 space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-[12px] leading-relaxed break-words">
+                <fieldset className="col-span-full mt-2 min-w-0 space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-[12px] leading-relaxed break-words">
+                  <legend className="px-1 text-[13px] font-semibold">{t("uxsources.practice")}</legend>
                   <label className="block space-y-1">
                     <span className="block text-[13px] font-medium">{t("speech.corpusSet")}</span>
                     <select className={pick} value={corpusSet} disabled={busy || corpusBusy} aria-describedby={corpusHintId}
@@ -549,7 +592,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                     {t("speech.corpus")}
                   </button>}
                   {corpusError && <p role="alert" className="text-[var(--color-warn)]">{corpusError}</p>}
-                </div>
+                </fieldset>
               </div>
             )}
           </div>
@@ -627,7 +670,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
         </fieldset>
       </div>
       {removed && <UndoToast key={removed.pid} text={t("undo.deleted", { name: removed.name || t("speech.untitled") })} onUndo={async () => { await speechApi.restore(removed.pid); void load(); }} onClose={() => setRemoved(null)} />}
-      {podcast && <PodcastWriter onClose={() => setPodcast(false)} onCreated={(pid) => { setPodcast(false); onOpen(pid); }} />}
+      {podcast !== null && <PodcastWriter active={podcast} onClose={() => setPodcast(false)} onCreated={(pid) => { setPodcast(false); onOpen(pid); }} />}
       {book && <BookImport preview={book} onClose={() => setBook(null)} onCreated={(pid) => { setBook(null); onOpen(pid); }} />}
     </main>
   );
