@@ -195,7 +195,11 @@ pub fn setup_failed(code: &str, ids: &[String], detail: &str) {
 pub fn note_backend() {}
 
 fn setup_failure(code: &str, ids: &[String], detail: &str) -> String {
-    let host = detail.split("://").nth(1).map(|rest| rest.split(['/', ':', ' ', ')']).next().unwrap_or("")).unwrap_or("");
+    let url = detail.split_whitespace()
+        .map(|word| word.trim_matches(['(', ')', '"', '\'', ',']))
+        .find(|word| word.starts_with("https://") || word.starts_with("http://"))
+        .and_then(|word| reqwest::Url::parse(word).ok());
+    let host = url.as_ref().and_then(reqwest::Url::host_str).unwrap_or("");
     [code, &ids.join(","), host].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ")
 }
 
