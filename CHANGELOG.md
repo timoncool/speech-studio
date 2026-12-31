@@ -24,7 +24,7 @@ release notes on GitHub are taken from the release's section.
 
 - Respect deployment targets for Apple Silicon component downloads and managed ONNX Runtime loading. Metal users can use a compatible CPU runtime without changing their selected compute backend.
 
-- Validate TinyASR catalogue inputs against the pinned upstream Git tree and both generated tables. Verify compressed and decoded data, language tags in tokenizer order, the header and licenses without loading the recognizer.
+- **TinyASR recognition.** Use the selected shared audio.cpp server for files, dictation and Live. Choose a language pack from 12 separately verified GGUF models; dictation previews revisable text and offers language choices when a pack is missing.
 
 - Pinned Microsoft ONNX Runtime 1.31.1 for Apple Silicon in the component source catalogue, including the macOS 14 minimum, license files and verified library aliases.
 
@@ -41,8 +41,6 @@ release notes on GitHub are taken from the release's section.
 - Quick Speak and batch saving now check the latest takes before exporting. Retry unsaved files without voicing or copying successful items again; changing the format or starting a new export includes every ready project.
 
 - Move keyboard shortcuts to their own Settings page, keep the edited shortcut and conflicts in view, and match the footer to the window in both themes.
-
-- TinyASR build receipts now include verified copies of the original Apache and Silero VAD notices. Preflight rejects missing or altered license files before invoking the toolchain.
 
 - The book editor now offers visible actions for adding a block and renaming a speaker across chapters. Renaming and undo preserve casting, recordings and performance evidence; the server rejects conflicting or forged updates.
 
@@ -62,15 +60,9 @@ release notes on GitHub are taken from the release's section.
 
 - Help and Settings share the author links, direct one-time and monthly support options and a localized guide. Issues, ideas and questions can be reviewed and sent from either screen, diagnostics or an error. Drafts are separate, logs are opt-in, and a receipt must point to this project's issue. Narrow settings windows now use a labelled section picker with keyboard focus restoration.
 
-- Offer the verified native recognition profile in both files and Live. Report an idle CPU package as ready on demand, not as a running server.
-
-- Stream dictation through the selected TinyASR language pack, keep provisional text editable until the final result, and link missing languages to Settings. Use the same selection for Quick, listening projects and Live without overriding earlier choices. Verify the CPU library, Silero and language pack together against signed package metadata.
-
 - Component updates reuse verified local payloads instead of transferring unchanged files. Qwen can share the same base across compatible CPU and GPU builds and roll back one model without affecting other quantizations.
 
 - Dictation now previews evolving words without rewriting your text. Added microphone controls to transcript review, alternate readings, ASR vocabulary, voice cloning, Vox training comparisons and the focused dataset caption.
-
-- Connect Speech’s existing TinyASR file and Live profiles to API 10. Decode timed words, separate delayed commits at voice gates, and finish the stream only once. For missing dictation packages return matching language choices without silently starting downloads. These routes still require a verified CPU package.
 
 - Use the selected BS-Roformer CLI and matching CUDA runtime for the whole separation job, including every window of a long recording. Keep the legacy installation when no package is selected.
 - Resolve CustomVoice and VoiceDesign against a verified Qwen ABI 7 library and its device module. Isolate CUDA 12 and 13 in separate generations, verify archive layouts and the shared codec, and keep library lookup local instead of modifying the process PATH.
