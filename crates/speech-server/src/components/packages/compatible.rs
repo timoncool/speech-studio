@@ -166,3 +166,47 @@ pub(crate) fn binding(choice: &Choice, build: Build) -> Option<Binding> {
         member: format!("{root}/modules/{}/{}/{platform}{suffix}", choice.unit_id, choice.release_id),
     })
 }
+
+#[test]
+fn routed_audio_servers_match_the_original_launch_slots_across_hosts() {
+    let mut source: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../distribution/components-src/audio.json"
+    )).unwrap();
+    source.as_object_mut().unwrap().retain(|key, _| matches!(key.as_str(), "format" | "units" | "files"));
+    let catalogue = pkg::parse(&serde_json::to_vec(&source).unwrap()).unwrap();
+    for (os, arch) in [("windows", "x86_64"), ("linux", "x86_64"), ("macos", "aarch64")] {
+        for (backend, build) in [("cpu", Build::Cpu), ("vulkan", Build::Vulkan),
+            ("cuda12", Build::Cuda12), ("cuda13", Build::Cuda13), ("metal", Build::Metal)] {
+            if (build == Build::Metal) != (os == "macos") { continue; }
+            let mut registry = Registry::new(build, &[]);
+            registry.host.os = os.into();
+            registry.host.arch = arch.into();
+            registry.host.libc = Some(vec![2, 35]);
+            registry.host.driver = Some(vec![580]);
+            registry.host.features.clear();
+            registry.host.features.insert("macos-13.3".into());
+            register(&mut registry, &catalogue, build);
+            let ids = [format!("timoncool-audiocpp-{backend}")];
+            let selection = catalogue.resolve_scoped(&registry.host, &ids, &Default::default(),
+                |i, unit| registry.accepts(i, unit));
+            if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some() {
+                assert!(selection.is_err(), "explicit developer override wins");
+                continue;
+            }
+            let plan = selection.unwrap_or_else(|e| panic!("{os}/{backend}: {e}"));
+            check(&plan, &registry.host, build).unwrap();
+            let file = plan.files[0];
+            let marker = format!("modules/{}/{}/{os}-{arch}/{}/{}",
+                ids[0], plan.units[0].release_id, build.folder(), program(os));
+            assert_eq!(file.marker.as_deref(), Some(marker.as_str()));
+            assert!(file.marker_bytes().is_some_and(|n| n > 0));
+            let selected = super::Selection::from_plan(plan, [0; 32]);
+            let resolved = binding(&selected.choices()[0], build).unwrap();
+            assert_eq!(resolved.slot, acpp::server_unit(build));
+            if (os, arch) == (std::env::consts::OS, std::env::consts::ARCH) {
+                assert_eq!(resolved.member, format!("tools/{marker}"));
+                assert_eq!(resolved.logical, format!("tools/{}/{}", build.folder(), program(os)));
+            }
+        }
+    }
+}

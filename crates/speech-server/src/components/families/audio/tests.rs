@@ -11,16 +11,36 @@ pub(super) fn catalogue() -> Value {
     )).unwrap();
     let bindings = source.as_object_mut().unwrap().remove("bindings").unwrap();
     let proofs = source.as_object_mut().unwrap().remove("proofs").unwrap();
+    let extensions = source.as_object_mut().unwrap().remove("extensions").unwrap();
+    let mut external = std::collections::BTreeSet::new();
+    for id in extensions.as_array().unwrap() {
+        let unit = source["units"].as_array().unwrap().iter().find(|u| u["unit_id"] == *id).unwrap();
+        for release in unit["releases"].as_array().unwrap() {
+            for build in release["builds"].as_array().unwrap() {
+                for role in build["roles"].as_array().unwrap() {
+                    external.insert(role["file_id"].as_str().unwrap());
+                }
+            }
+        }
+    }
     let files = source["files"].as_array().unwrap();
-    assert_eq!(bindings.as_array().unwrap().len(), files.len());
+    assert_eq!(proofs.as_array().unwrap().len(), files.len());
+    assert_eq!(bindings.as_array().unwrap().len(), 38, "retain all original model bindings");
+    assert_eq!(bindings.as_array().unwrap().len() + external.len(), files.len());
     for file in files {
         let proof = proofs.as_array().unwrap().iter().find(|p| p["file_id"] == file["file_id"]).unwrap();
         for field in ["url", "bytes", "sha256", "marker", "contents"] {
             assert_eq!(proof[field], file[field]);
         }
-        let binding = bindings.as_array().unwrap().iter().find(|b| b["file_id"] == file["file_id"]).unwrap();
+        let binding = bindings.as_array().unwrap().iter().find(|b| b["file_id"] == file["file_id"]);
+        if external.remove(file["file_id"].as_str().unwrap()) {
+            assert!(binding.is_none(), "a new module cannot replace a legacy file");
+            continue;
+        }
+        let binding = binding.unwrap();
         assert_eq!(binding["dest_rel"], format!("models/{}", file["path"].as_str().unwrap()));
     }
+    assert!(external.is_empty(), "every extension role must point to a verified file");
     source
 }
 
@@ -51,6 +71,28 @@ fn eng_remove_source_has_only_shared_weights_for_server_asr() {
         let file = &selection.files()[0];
         assert_eq!(file.sha256, model.download.sha256);
         assert_eq!(file.path, format!("{}/{}", model.dir, model.file));
+    }
+}
+
+#[test]
+fn a_compatible_new_provider_cannot_take_a_retired_engine_id() {
+    let doc = catalogue();
+    let provider = doc["units"].as_array().unwrap().iter()
+        .find(|u| u["unit_id"] == "timoncool-audiocpp-cpu").unwrap();
+    let mut registry = Registry::new(Build::Cpu, &[]);
+    registry.register(None, Kind::Engine, "audio", "audiocpp", "v1", "bundle-cpu",
+        file("server", Root::Tools, "modules/{unit_id}/{release_id}/windows-x86_64/audiocpp-cpu/_server.zip",
+            Extract::Flat, &[("audiocpp_server.exe", "program")]));
+    let allowed = |id: &str| {
+        let mut unit: Unit = serde_json::from_value(provider.clone()).unwrap();
+        unit.unit_id = id.into();
+        registry.host.adapters.iter().enumerate().any(|(i, adapter)|
+            adapter.protocol == "audiocpp" && adapter.variant == "bundle-cpu" && registry.accepts(i, &unit))
+    };
+    assert!(allowed("another-audio-provider"));
+    for id in release_transcribe::RETIRED {
+        assert!(!allowed(id));
+        assert!(!allowed(&id.to_ascii_uppercase()));
     }
 }
 

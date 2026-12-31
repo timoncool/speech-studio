@@ -54,7 +54,7 @@ mod tests {
 
     fn document() -> Value {
         let mut doc = source();
-        for field in ["proofs", "bindings"] {
+        for field in ["proofs", "bindings", "extensions"] {
             doc.as_object_mut().unwrap().remove(field).unwrap();
         }
         doc["units"].as_array_mut().unwrap().retain(|u| MODELS.iter().any(|&(id, _)| u["unit_id"] == id));

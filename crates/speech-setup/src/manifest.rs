@@ -1007,7 +1007,8 @@ pub fn manifest() -> Vec<Component> {
     components
 }
 
-fn retired_engine(id: &str) -> bool {
+/// Retired engine IDs cannot be reassigned to a generic catalogue provider.
+pub fn retired_engine(id: &str) -> bool {
     ["transcribe-engine", "transcribe-engine-cuda12", "transcribe-engine-vulkan", "transcribe-engine-cpu"]
         .iter().any(|name| id.eq_ignore_ascii_case(name))
 }

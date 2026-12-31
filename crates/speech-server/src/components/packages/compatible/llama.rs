@@ -90,23 +90,35 @@ fn actual_providers_resolve_the_server_and_all_its_libraries_on_each_host() {
     )).unwrap();
     src.as_object_mut().unwrap().retain(|k, _| matches!(k.as_str(), "format" | "units" | "files"));
     let catalogue = pkg::parse(&serde_json::to_vec(&src).unwrap()).unwrap();
-    for os in ["linux", "windows"] {
+    for (os, arch) in [("linux", "x86_64"), ("windows", "x86_64"), ("macos", "aarch64")] {
         for (backend, build) in [("cpu", Build::Cpu), ("cuda12", Build::Cuda12),
-                                  ("cuda13", Build::Cuda13), ("vulkan", Build::Vulkan)] {
+                                  ("cuda13", Build::Cuda13), ("vulkan", Build::Vulkan),
+                                  ("metal", Build::Metal)] {
+            if (os == "macos") != (backend == "metal") { continue; }
             let mut registry = Registry::new(build, &[]);
             registry.host.os = os.into();
-            registry.host.arch = "x86_64".into();
+            registry.host.arch = arch.into();
+            registry.host.features.clear();
             registry.host.driver = Some(vec![580]);
             registry.host.libc = Some(vec![2, 38]);
             register(&mut registry, &catalogue, build);
             let ids = [format!("ggml-llama-{backend}")];
+            if build == Build::Metal {
+                assert_eq!(catalogue.resolve(&registry.host, &ids).unwrap_err().code, "missing_feature");
+                registry.host.features.insert("macos-13.3".into());
+            }
             let select = || catalogue.resolve_scoped(&registry.host, &ids, &Default::default(),
                 |i, unit| registry.accepts(i, unit));
             let plan = select().unwrap_or_else(|e| panic!("{os}/{backend}: {e}"));
             check(&plan, &registry.host, build).unwrap();
             let f = plan.files[0];
             assert_eq!(plan.files.len(), 1);
-            assert!(f.contents.len() > 45);
+            if build == Build::Metal {
+                assert_eq!(f.contents.len(), 61, "include the 18 required library aliases");
+                assert!(f.path.ends_with("/macos-aarch64/llama-cpu/_server.tar.gz"));
+            } else {
+                assert!(f.contents.len() > 45);
+            }
             assert!(f.marker_bytes().is_some_and(|n| n > 0));
             assert_eq!(f.contents.iter().find(|m| m.role == "program").unwrap().path, program(os));
         }

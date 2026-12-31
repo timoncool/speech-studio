@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Routed the nine official audio.cpp server packages to their versioned launch slots, protected retired component identifiers from reuse and included llama.cpp Metal with its verified dynamic library aliases.
+
 - Connected IndexTTS2’s optional `trim_tail_noise` to the audio.cpp offline speech request. Verify the selected weights, server features and output sample rate, and reject a stale selection before rendering.
 
 - Verified the original Apple Silicon BS-Roformer archive and its loader aliases. Restrict that build to macOS 15 and later, including legacy installations.

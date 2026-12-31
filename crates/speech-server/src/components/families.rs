@@ -82,6 +82,7 @@ impl Registry {
     }
 
     pub fn accepts(&self, index: usize, unit: &Unit) -> bool {
+        if speech_setup::retired_engine(&unit.unit_id) { return false; }
         match self.owners[index] {
             Some(owner) => owner == unit.unit_id,
             None => unit.unit_id != speech_setup::voxcpm_runner::RUNNER

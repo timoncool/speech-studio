@@ -9,7 +9,7 @@ fn audio() -> Value {
     let mut source: Value = serde_json::from_str(include_str!(
         "../../../../../distribution/components-src/audio.json"
     )).unwrap();
-    for key in ["proofs", "bindings"] {
+    for key in ["proofs", "bindings", "extensions"] {
         source.as_object_mut().unwrap().remove(key).unwrap();
     }
     source
