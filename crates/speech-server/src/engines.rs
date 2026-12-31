@@ -90,6 +90,23 @@ pub(crate) struct Binding {
 static RESIDENT: std::sync::Mutex<std::sync::Weak<Binding>> = std::sync::Mutex::new(std::sync::Weak::new());
 
 type ServerGenerations = std::collections::HashMap<std::path::PathBuf, (speech_setup::FileIdentity, Option<String>)>;
+static GENERATIONS: std::sync::LazyLock<std::sync::Mutex<ServerGenerations>>
+    = std::sync::LazyLock::new(Default::default);
+
+// Listening can start the shared server before any synthesis plan exists.
+// Only the spawn callback can supply this proof; never infer it from a reused PID.
+fn remember_server_spawn(
+    generations: &mut ServerGenerations, exe: &std::path::Path,
+    before: speech_setup::FileIdentity, pid: u32,
+) -> Result<(), String> {
+    let after = std::fs::File::open(exe).and_then(|file| speech_setup::opened_identity(&file))
+        .map_err(|e| e.to_string())?;
+    if before != after {
+        return Err("audio.cpp executable changed; restart Speech Studio before synthesis".into());
+    }
+    generations.insert(exe.to_owned(), (before, Some(pid.to_string())));
+    Ok(())
+}
 
 fn record_server_generation(
     generations: &mut ServerGenerations,
@@ -130,10 +147,8 @@ impl Binding {
             return Err(t!("render-model-changed"));
         }
         // The audio.cpp registry outlives the TTS slot and keys processes by path, not file ID.
-        static GENERATIONS: std::sync::LazyLock<std::sync::Mutex<ServerGenerations>>
-            = std::sync::LazyLock::new(Default::default);
         let running = acpp_server::SERVERS.running(build.backend())
-            .filter(|server| server.config().exe == exe).map(|server| server.pid().to_string());
+            .filter(|server| server.config().exe == exe && server.alive()).map(|server| server.pid().to_string());
         let mut generations = GENERATIONS.lock().unwrap_or_else(|e| e.into_inner());
         record_server_generation(&mut generations, exe, generation, running, opened)
     }
@@ -583,6 +598,22 @@ pub fn recommended_sampling(id: &str, params: &tts_host::Params) -> tts_host::Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listening_spawn_can_precede_synthesis_but_not_survive_a_file_swap() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("server");
+        std::fs::write(&path, b"old").unwrap();
+        let identity = || speech_setup::opened_identity(&std::fs::File::open(&path).unwrap()).unwrap();
+        let before = identity();
+        let mut generations = ServerGenerations::new();
+        remember_server_spawn(&mut generations, &path, before.clone(), 42).unwrap();
+        record_server_generation(&mut generations, path.clone(), identity(), Some("42".into()), false).unwrap();
+        std::fs::rename(&path, root.path().join("old")).unwrap();
+        std::fs::write(&path, b"new").unwrap();
+        assert!(remember_server_spawn(&mut generations, &path, before, 43).is_err());
+        assert!(record_server_generation(&mut generations, path.clone(), identity(), Some("43".into()), false).is_err());
+    }
 
     #[test]
     fn a_live_server_cannot_adopt_a_replaced_executable() {

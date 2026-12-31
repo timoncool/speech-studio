@@ -980,15 +980,22 @@ fn configured_server(repo_root: &Path, config: ServerConfig, build: Build, model
     let ready = tts_host::remaining(READY_WITHIN)?;
     let attempt = std::cell::RefCell::new(None);
     let prepare = |command: &mut std::process::Command| {
-        *attempt.borrow_mut() = Some(placement::instance_path(command));
+        let identity = std::fs::File::open(&config.exe)
+            .and_then(|file| speech_setup::opened_identity(&file));
+        *attempt.borrow_mut() = Some((placement::instance_path(command), identity));
     };
     let server = if detector_config(&config) {
         acpp_server::SERVERS.get_turn(&config, ready, &prepare)
     } else {
         acpp_server::SERVERS.get(&config, ready, &prepare)
     }.map_err(|e| localize(&e))?;
-    if let Some(path) = attempt.into_inner() {
+    if let Some((path, identity)) = attempt.into_inner() {
         placement::record_instance(&server, path?)?;
+        if !detector_config(&config) {
+            let mut generations = super::GENERATIONS.lock().unwrap_or_else(|e| e.into_inner());
+            super::remember_server_spawn(&mut generations, &config.exe,
+                identity.map_err(|e| e.to_string())?, server.pid())?;
+        }
     }
     tracing::info!("audiocpp_server {} ({build:?}) carries {:?}", server.pid(), config.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
     Ok(server)
