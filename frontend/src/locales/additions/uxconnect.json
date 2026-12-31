@@ -1,0 +1,65 @@
+{
+  "en": {
+    "uxconnect": {
+      "mcp": "Connect an MCP client",
+      "http": "HTTP API for apps",
+      "service": "MCP service available",
+      "connected": "Agent connected",
+      "disconnected": "No agent connected"
+    }
+  },
+  "ru": {
+    "uxconnect": {
+      "mcp": "Подключение MCP-клиента",
+      "http": "HTTP API для приложений",
+      "service": "Служба MCP доступна",
+      "connected": "Агент подключён",
+      "disconnected": "Агент не подключён"
+    }
+  },
+  "zh": {
+    "uxconnect": {
+      "mcp": "连接 MCP 客户端",
+      "http": "应用程序的 HTTP API",
+      "service": "MCP 服务可用",
+      "connected": "智能体已连接",
+      "disconnected": "没有智能体连接"
+    }
+  },
+  "es": {
+    "uxconnect": {
+      "mcp": "Conectar un cliente MCP",
+      "http": "API HTTP para aplicaciones",
+      "service": "Servicio MCP disponible",
+      "connected": "Agente conectado",
+      "disconnected": "Ningún agente conectado"
+    }
+  },
+  "pt": {
+    "uxconnect": {
+      "mcp": "Conectar um cliente MCP",
+      "http": "API HTTP para aplicativos",
+      "service": "Serviço MCP disponível",
+      "connected": "Agente conectado",
+      "disconnected": "Nenhum agente conectado"
+    }
+  },
+  "fr": {
+    "uxconnect": {
+      "mcp": "Connecter un client MCP",
+      "http": "API HTTP pour les applications",
+      "service": "Service MCP disponible",
+      "connected": "Agent connecté",
+      "disconnected": "Aucun agent connecté"
+    }
+  },
+  "tr": {
+    "uxconnect": {
+      "mcp": "MCP istemcisi bağla",
+      "http": "Uygulamalar için HTTP API",
+      "service": "MCP hizmeti kullanılabilir",
+      "connected": "Ajan bağlı",
+      "disconnected": "Bağlı ajan yok"
+    }
+  }
+}
