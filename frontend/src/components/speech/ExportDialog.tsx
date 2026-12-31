@@ -116,6 +116,11 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   onDone: (file: string) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const [outputKind, setOutputKind] = useState<"audio" | "epub" | "pack">(
+    project.chapters.length ? "audio" : "pack");
+  const transfer = outputKind === "pack";
+  const isBook = !!project.book || project.chapters.length > 1;
+  const epub = outputKind === "epub" && isBook;
   const [chapter, setChapter] = useState<string>();
   const chapterIndex = project.chapters.findIndex((c) => c.id === chapter);
   const missingChapter = chapter !== undefined && chapterIndex < 0;
@@ -129,7 +134,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   const addressed = mode !== "book";
   const invalidFolder = addressed && !!subfolder && !validFolder(subfolder);
   const blocks = useMemo(() => project.chapters.flatMap((c, ci) => c.blocks.flatMap((b, bi) => b.hidden ? [] : [{
-    id: b.id, label: [ (ci + 1).toLocaleString(i18n.language), c.title, (bi + 1).toLocaleString(i18n.language), b.speaker, b.text?.slice(0, 90) ].join(" · "),
+    id: b.id, chapter: c.id, label: [ (ci + 1).toLocaleString(i18n.language), c.title, (bi + 1).toLocaleString(i18n.language), b.speaker, b.text?.slice(0, 90) ].join(" · "),
   }])), [project.chapters, i18n.language]);
   const selected = new Set(ids);
   const orderedIds = blocks.filter(b => selected.has(b.id)).map(b => b.id);
@@ -137,11 +142,16 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   const end = blocks.findIndex(b => b.id === last);
   const target: string | ExportScope | undefined = mode === "book" ? chapter : mode === "blocks" ? { kind: mode, ids: orderedIds }
     : mode === "range" ? { kind: mode, first, last } : { kind: mode };
-  const targetKey = JSON.stringify(target);
-  const empty = mode === "blocks" ? !ids.length || ids.length !== orderedIds.length
-    : mode === "range" ? start < 0 || end < start
-    : !project.chapters.some((c) => (chapter === undefined || chapter === c.id) && c.blocks.some((b) => !b.hidden));
-  const [epub, setEpub] = useState(false);
+  const targetKey = JSON.stringify([outputKind, target]);
+  const scoped = mode === "blocks" ? orderedIds
+    : mode === "range" ? blocks.slice(start, end + 1).map(b => b.id)
+    : blocks.filter(b => chapter === undefined || chapter === b.chapter).map(b => b.id);
+  const empty = transfer || !scoped.length || (mode === "blocks" && ids.length !== orderedIds.length)
+    || (mode === "range" && (start < 0 || end < start));
+  function voicedCount(issues: ExportProblem[]) {
+    const unavailable = new Set(issues.filter(p => p.state !== "duration").map(p => p.block));
+    return scoped.filter(id => !unavailable.has(id)).length;
+  }
   const generation = useRef(0);
   const launching = useRef<number | null>(null);
   const exportName = project.settings.export_name ?? "";
@@ -326,17 +336,18 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     return () => { active = false; };
   }, [checkId, empty]);
 
+  const voiced = problems ? voicedCount(problems) : 0;
   const counts: Record<string, number> = {};
-  const unvoiced: string[] = [];
+  const unvoiced = new Set<string>();
   const repair: string[] = [];
   let blocking = 0;
   if (problems) {
     for (const p of problems) {
       counts[p.state] = (counts[p.state] ?? 0) + 1;
       const canSkip = p.state === "pending" || p.state === "missing" || p.state === "failed" || p.state === "stale";
-      if (canSkip) unvoiced.push(p.block);
+      if (canSkip) unvoiced.add(p.block);
       if (canSkip || p.state === "modified") repair.push(p.block);
-      if (!(allowDuration && p.state === "duration") && !(!epub && allowUnvoiced && canSkip)) blocking++;
+      if (!(allowDuration && p.state === "duration") && !(!epub && voiced > 0 && allowUnvoiced && canSkip)) blocking++;
     }
   }
   const tooLong = counts.duration > 0;
@@ -354,7 +365,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     }
   };
   const run = async (index?: number) => {
-    if (launching.current !== null || busy || !problems || blocking || empty || invalidFolder || (addressed && epub)) return;
+    if (launching.current !== null || busy || !problems || !voiced || blocking || empty || invalidFolder || (addressed && epub)) return;
     const partRetry = index && plan ? { export_id: plan.id, part_index: index } : undefined;
     if (index !== undefined && !partRetry) return;
     let live = partRetry ? plan : null;
@@ -371,7 +382,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
         "voice_kind", "reference_id", "restriction", "state", "kept", "count"];
       const changed = JSON.stringify(checked.sources, fields) !== JSON.stringify(check?.sources, fields);
       setPreflightResult({ id: checkId, check: checked, sourcesChanged: changed, error: null });
-      if (changed || checked.problems.length !== problems.length || checked.problems.some((p, i) =>
+      if (!voicedCount(checked.problems) || changed || checked.problems.length !== problems.length || checked.problems.some((p, i) =>
         p.block !== problems[i].block || p.state !== problems[i].state)) {
         setAllowDuration(false);
         setAllowUnvoiced(false);
@@ -382,7 +393,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
         ? await speechApi.export(pid, "epub", chapter, false, 0, tooLong && allowDuration)
         : await speechApi.export(pid, format, target, perBlock, perBlock ? 0 : Math.max(split, 0),
           tooLong && allowDuration, { sample_rate: rate || undefined, bits: bits || undefined, kbps: kbps || undefined },
-          !perBlock && chapter === undefined && split === -1, !perBlock && withStems, unvoiced.length > 0 && allowUnvoiced,
+          !perBlock && chapter === undefined && split === -1, !perBlock && withStems, unvoiced.size > 0 && allowUnvoiced,
           { template: addressed && template || undefined, subfolder: addressed && subfolder || undefined, retry: partRetry });
       if (current === generation.current) setProgress({ source: previous, job: job_id, stopping: false });
       // The server owns the project slot until this job finishes, even if its output is no longer wanted.
@@ -427,6 +438,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
       if (checked) {
         setError(e instanceof JobCancelledError ? t("fk070.stopped") : errorText(e));
       } else {
+        setAllowUnvoiced(false);
         setPreflightResult({ id: checkId, check: null, sourcesChanged: false, error: errorText(e) });
       }
     } finally {
@@ -527,22 +539,39 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
           <h2 id="ex-title" className="font-semibold">{t("speech.exportTitle")}</h2>
           <button ref={closeButton} onClick={onClose} disabled={busy} {...named(t("a11y.close"))} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30"><X size={16} /></button>
         </div>
+        <div role="group" aria-label={t("speech.epubModeGroup")} className="flex flex-wrap gap-2">
+          {(["audio", "epub", "pack"] as const).map(kind => kind === "epub" && !isBook ? null : (
+            <button key={kind} type="button" disabled={busy || packing}
+              aria-pressed={kind === (transfer ? "pack" : epub ? "epub" : "audio")}
+              className={`${pickClass} grow font-semibold aria-pressed:border-[var(--color-accent)] aria-pressed:text-[var(--color-accent)] disabled:opacity-50`}
+              onClick={() => {
+                if (kind === "epub") setMode("book");
+                if (kind !== "pack") {
+                  setPersonal(false);
+                  setAudioChoice(null);
+                  setPack(null);
+                }
+                setOutputKind(kind);
+              }}>{t(`uxexport.${kind}`)}</button>
+          ))}
+        </div>
+        {!transfer && <>
+        {epub ? <p className="text-[12px] text-[var(--color-muted)]">{t("speech.epubModeHint")}</p> :
         <div role="group" aria-label={t("speech.exportScope")} className="flex flex-wrap gap-1">
-          {(["book", "project", "blocks", "range"] as const).map(kind => (
+          {(["book", "blocks", "range"] as const).map(kind => (
             <button key={kind} className={`${pickClass} aria-pressed:text-[var(--color-accent)]`}
-              aria-pressed={mode === kind} onClick={() => {
+              aria-pressed={mode === kind || (kind === "book" && mode === "project")} onClick={() => {
                 if (mode === kind) return;
                 setChapter(undefined);
                 setMode(kind);
-                setEpub(false);
-              }}>{t(`fk070.${kind}`)}</button>
+              }}>{t(kind === "book" ? isBook ? "uxexport.chapters" : "uxexport.text" : `fk070.${kind}`)}</button>
           ))}
-        </div>
+        </div>}
         {!addressed && <label className="flex items-center gap-2 text-[12px]">
           {t("speech.exportScope")}
           <select value={chapter ?? ""} onChange={(e) => setChapter(e.target.value || undefined)}
             className={`${pickClass} min-w-0 flex-1`}>
-            <option value="">{t("speech.exportWholeBook")}</option>
+            <option value="">{t(isBook ? "speech.exportWholeBook" : "uxexport.text")}</option>
             {missingChapter && <option value={chapter} disabled>{t("speech.exportChapterGone")}</option>}
             {project.chapters.map((c, i) => (
               <option key={c.id} value={c.id}>{t("speech.exportChapterOption", { n: (i + 1).toLocaleString(i18n.language), title: c.title })}</option>
@@ -581,17 +610,20 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
               <button className={pickClass} disabled={busy} onClick={() => setRetry((n) => n + 1)}>{t("speech.exportCheckAgain")}</button>
             </>
           ) : <Loader2 size={16} className="animate-spin text-[var(--color-muted)]" />)}
+        {problems && <p role="status" className="text-[13px] font-semibold">{t("uxexport.ready", {
+          n: voiced.toLocaleString(i18n.language), total: scoped.length.toLocaleString(i18n.language),
+        })}</p>}
         {currentCheck?.check && !result && !busy && <ExportSources sources={currentCheck.check.sources} changed={currentCheck.sourcesChanged} />}
         {problems && problems.length > 0 && (
           <div role="alert" className="rounded-lg border border-[var(--color-warn)]/40 bg-[color-mix(in_oklab,var(--color-warn)_8%,transparent)] p-3 space-y-2">
-            <p className="text-[13px]">{blocking ? t("speech.exportBlocked", { n: blocking }) : !epub && allowUnvoiced ? t("speech.allowUnvoiced", { n: unvoiced.length }) : t("speech.exportDurationAllowed")}</p>
+            <p className="text-[13px]">{blocking ? t("speech.exportBlocked", { n: blocking.toLocaleString(i18n.language) }) : !epub && allowUnvoiced ? t("speech.allowUnvoiced", { n: unvoiced.size.toLocaleString(i18n.language) }) : t("speech.exportDurationAllowed")}</p>
             <ul className="text-[12px] text-[var(--color-muted)] space-y-0.5">
               {Object.entries(counts).map(([state, n]) => <li key={state}>{t(`speech.state_${state as ExportProblem["state"]}`)}: {n}</li>)}
             </ul>
             {problems.length === 1 && (
               <p className="text-[12px] break-words">{blocks.find(b => b.id === problems[0].block)?.label ?? problems[0].block}</p>
             )}
-            {epub && unvoiced.length > 0 && <p className="text-[12px] text-[var(--color-muted)]">{t("speech.epubNeedsVoiced")}</p>}
+            {epub && unvoiced.size > 0 && <p className="text-[12px] text-[var(--color-muted)]">{t("speech.epubNeedsVoiced")}</p>}
             {repair.length > 0 && <button disabled={busy} onClick={() => onVoiceMissing(repair)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold"><Sparkles size={13} />{t("speech.voiceTheMissing")}</button>}
             {counts.failed > 0 && <p className="text-[12px] text-[var(--color-muted)]">{t("speech.exportApproveHint")}</p>}
             {tooLong && (
@@ -599,37 +631,30 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
                 <input type="checkbox" checked={allowDuration} onChange={(e) => { resetOutput(); setAllowDuration(e.target.checked); }} className="w-4 h-4 accent-[var(--color-accent)]" />{t("speech.allowDuration")} <Hint text={t("hint.allowDuration")} />
               </label>
             )}
-            {!epub && unvoiced.length > 0 && (
+            {!epub && voiced > 0 && unvoiced.size > 0 && (
               <label className="flex items-center gap-2 text-[12px] cursor-pointer">
-                <input type="checkbox" checked={allowUnvoiced} onChange={(e) => { resetOutput(); setAllowUnvoiced(e.target.checked); }} className="w-4 h-4 accent-[var(--color-accent)]" />{t("speech.allowUnvoiced", { n: unvoiced.length })} <Hint text={t("hint.allowUnvoiced")} />
+                <input name="skipUnvoiced" type="checkbox" checked={allowUnvoiced} onChange={(e) => { resetOutput(); setAllowUnvoiced(e.target.checked); }} className="w-4 h-4 accent-[var(--color-accent)]" />{t("speech.allowUnvoiced", { n: unvoiced.size.toLocaleString(i18n.language) })} <Hint text={t("hint.allowUnvoiced")} />
               </label>
             )}
           </div>
         )}
-        {problems && (
-          <div role="group" aria-label={t("speech.epubModeGroup")} className="flex flex-wrap items-center gap-1.5">
-            <button type="button" aria-pressed={!epub} onClick={() => { if (epub) { resetOutput(); setEpub(false); } }}
-              className={`px-3 py-1.5 rounded-lg border text-[12px] font-semibold ${!epub ? "border-[var(--color-accent)] text-[var(--color-accent)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>{t("speech.epubAudioMode")}</button>
-            <button type="button" disabled={addressed} aria-pressed={epub} onClick={() => { if (!epub) { resetOutput(); setEpub(true); } }}
-              className={`px-3 py-1.5 rounded-lg border text-[12px] font-semibold ${epub ? "border-[var(--color-accent)] text-[var(--color-accent)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>{t("speech.epubBookMode")}</button>
-            <Hint text={t("speech.epubModeHint")} />
-          </div>
-        )}
-        {problems && blocking === 0 && (
+        {problems && voiced > 0 && !epub && (
           <>
             <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label={t("speech.format")}>
               {EXPORT_FORMATS.map((f) => (
-                <button key={f} role="radio" aria-checked={format === f} disabled={epub} onClick={() => { if (epub) return; resetOutput(); setFormat(f); setRate(0); setBits(0); setKbps(0); }}
+                <button key={f} role="radio" aria-checked={format === f} onClick={() => { if (format === f) return; resetOutput(); setAllowUnvoiced(false); setFormat(f); setRate(0); setBits(0); setKbps(0); }}
                   className={`px-3 py-1.5 rounded-lg border text-[12px] font-semibold uppercase disabled:opacity-50 ${format === f ? "border-[var(--color-accent)] text-[var(--color-accent)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>{f}</button>
               ))}
               <Hint text={t("hint.exportFormat")} />
             </div>
-            <fieldset disabled={epub} className={`flex flex-wrap items-center gap-2 text-[12px] ${epub ? "opacity-50" : ""}`}>
+            <details open={addressed} className="space-y-3 text-[12px]">
+            <summary className="cursor-pointer font-semibold">{t("uxexport.advanced")}</summary>
+            <fieldset className="flex flex-wrap items-center gap-2 text-[12px]">
               <legend className="sr-only">{t("speech.quality")}</legend>
               <label className="inline-flex items-center gap-1.5">{t("speech.rate")}
                 <select value={rate} disabled={epub} onChange={(e) => { resetOutput(); setRate(Number(e.target.value)); }} className={pickClass}>
                   <option value={0}>{t("speech.qualityAuto")}</option>
-                  {(format === "mp3" ? [32000, 44100, 48000] : [16000, 22050, 24000, 32000, 44100, 48000]).map((r) => <option key={r} value={r}>{t("speech.rateKhz", { v: (r / 1000).toLocaleString() })}</option>)}
+                  {(format === "mp3" ? [32000, 44100, 48000] : [16000, 22050, 24000, 32000, 44100, 48000]).map((r) => <option key={r} value={r}>{t("speech.rateKhz", { v: (r / 1000).toLocaleString(i18n.language) })}</option>)}
                 </select>
               </label>
               {(format === "wav" || format === "flac") && (
@@ -651,7 +676,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
               <Hint text={t("hint.exportQuality")} />
             </fieldset>
             <label className="flex items-center gap-2 text-[12px] cursor-pointer">
-              <input type="checkbox" checked={perBlock} disabled={epub} onChange={(e) => { resetOutput(); setPerBlock(e.target.checked); }} className="w-4 h-4 accent-[var(--color-accent)] disabled:opacity-50" />{t("speech.perBlock")} <Hint text={t("hint.perBlock")} />
+              <input type="checkbox" checked={perBlock} onChange={(e) => { resetOutput(); setAllowUnvoiced(false); setPerBlock(e.target.checked); }} className="w-4 h-4 accent-[var(--color-accent)] disabled:opacity-50" />{t("speech.perBlock")} <Hint text={t("hint.perBlock")} />
             </label>
             {!perBlock && (
               <label className="flex flex-wrap items-center gap-2 text-[12px]">{t("speech.parts")}
@@ -661,6 +686,12 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
                 <Hint text={t("speech.partsHint")} />
               </label>
             )}
+            {chapter === undefined && (mode === "book" || mode === "project") &&
+              <label className="flex items-center gap-2">
+                <input type="checkbox" name="customFolder" checked={mode === "project"}
+                  onChange={e => setMode(e.target.checked ? "project" : "book")} />
+                {t("uxexport.custom")}
+              </label>}
             {addressed ? <div className="space-y-2 text-[12px]">
               <label className="block">{t(perBlock ? "speech.clipName" : "speech.exportName")}
                 <Hint text={t(perBlock ? "speech.clipNameHint" : "speech.exportNameHint")} />
@@ -671,7 +702,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
                 <input name="subfolder" className={`${pickClass} w-full`} value={subfolder}
                   aria-invalid={invalidFolder} onChange={e => setSubfolder(e.target.value)} />
               </label>
-              <p role={invalidFolder ? "alert" : undefined} className={invalidFolder ? "text-[var(--color-warn)]" : ""}>{t("fk070.rules")}</p>
+              {!invalidFolder && <p>{t("fk070.rules")}</p>}
             </div> : nameEditor(perBlock)}
             {!perBlock && (
               <label className="flex items-start gap-2 text-[12px] cursor-pointer">
@@ -679,6 +710,12 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
                 <span>{t("speech.stems")} <Hint text={t("speech.stemsHint")} /></span>
               </label>
             )}
+            </details>
+            {invalidFolder && <p role="alert" className="text-[12px] text-[var(--color-warn)]">{t("fk070.rules")}</p>}
+          </>
+        )}
+        {problems && voiced > 0 && blocking === 0 && (
+          <>
             {book && (
               <div className="rounded-lg border border-[var(--color-accent)]/40 p-3 space-y-2">
                 <div role="status" className="space-y-1">
@@ -761,7 +798,8 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
             {shown("export")}
           </>
         )}
-        <div className="pt-3 border-t border-[var(--color-border)] space-y-2">
+        </>}
+        <div hidden={!transfer} className="pt-3 border-t border-[var(--color-border)] space-y-2">
           <h3 className="text-[12px] font-semibold">{t("speech.packTitle")}</h3>
           <div className="flex flex-wrap gap-2">
             <button className={pickClass} aria-pressed={!personal} disabled={packing}
@@ -781,9 +819,9 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
               {packing ? <Loader2 size={13} className="animate-spin" /> : <Package size={13} />}{t("speech.packRun")}
             </button>
           )}
-          {shown("pack")}
           </>}
         </div>
+        {shown("pack")}
         <details key={JSON.stringify([pid, chapter])} onToggle={(e) => {
           const details = e.currentTarget;
           const ticket = ++fileListGeneration.current;

@@ -1,0 +1,86 @@
+{
+  "en": {
+    "uxexport": {
+      "audio": "Audio",
+      "epub": "EPUB book",
+      "pack": "Project file",
+      "text": "Full text",
+      "chapters": "Chapters",
+      "ready": "Voiced: {{n}} of {{total}}",
+      "advanced": "Advanced audio and file settings",
+      "custom": "Choose names and folder for this export only"
+    }
+  },
+  "ru": {
+    "uxexport": {
+      "audio": "Аудио",
+      "epub": "Книга EPUB",
+      "pack": "Файл проекта",
+      "text": "Весь текст",
+      "chapters": "Главы",
+      "ready": "Озвучено: {{n}} из {{total}}",
+      "advanced": "Настройки звука и файлов",
+      "custom": "Задать имена и папку только для этого экспорта"
+    }
+  },
+  "zh": {
+    "uxexport": {
+      "audio": "音频",
+      "epub": "EPUB 电子书",
+      "pack": "项目文件",
+      "text": "全文",
+      "chapters": "章节",
+      "ready": "已配音：{{n}} / {{total}}",
+      "advanced": "音频和文件高级设置",
+      "custom": "仅为本次导出指定名称和文件夹"
+    }
+  },
+  "es": {
+    "uxexport": {
+      "audio": "Audio",
+      "epub": "Libro EPUB",
+      "pack": "Archivo del proyecto",
+      "text": "Texto completo",
+      "chapters": "Capítulos",
+      "ready": "Con voz: {{n}} de {{total}}",
+      "advanced": "Ajustes avanzados de audio y archivos",
+      "custom": "Elegir nombres y carpeta solo para esta exportación"
+    }
+  },
+  "pt": {
+    "uxexport": {
+      "audio": "Áudio",
+      "epub": "Livro EPUB",
+      "pack": "Arquivo do projeto",
+      "text": "Texto completo",
+      "chapters": "Capítulos",
+      "ready": "Com voz: {{n}} de {{total}}",
+      "advanced": "Configurações avançadas de áudio e arquivos",
+      "custom": "Escolher nomes e pasta apenas para esta exportação"
+    }
+  },
+  "fr": {
+    "uxexport": {
+      "audio": "Audio",
+      "epub": "Livre EPUB",
+      "pack": "Fichier du projet",
+      "text": "Texte intégral",
+      "chapters": "Chapitres",
+      "ready": "Blocs vocalisés : {{n}} sur {{total}}",
+      "advanced": "Réglages avancés du son et des fichiers",
+      "custom": "Choisir les noms et le dossier pour cet export uniquement"
+    }
+  },
+  "tr": {
+    "uxexport": {
+      "audio": "Ses",
+      "epub": "EPUB kitabı",
+      "pack": "Proje dosyası",
+      "text": "Tüm metin",
+      "chapters": "Bölümler",
+      "ready": "Seslendirilen: {{n}} / {{total}}",
+      "advanced": "Gelişmiş ses ve dosya ayarları",
+      "custom": "Yalnızca bu dışa aktarma için adları ve klasörü seç"
+    }
+  }
+}

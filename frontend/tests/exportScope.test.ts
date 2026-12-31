@@ -108,7 +108,9 @@ it("checks inclusive endpoints and sends run-specific names only for a safe fold
 });
 
 it.each([false, true])("keeps published parts and retries only the missing index (stop: %s)", async stop => {
-  await click("Project");
+  const custom = host.querySelector<HTMLInputElement>('[name="customFolder"]')!;
+  await act(async () => { custom.closest("details")!.open = true; custom.click(); });
+  expect(host.querySelector('[name="subfolder"]')).not.toBeNull();
   await input('select:has(option[value="-1"])', "-1");
   const cancel = vi.spyOn(api, "cancelJob").mockResolvedValue({ id: "job", status: "cancelling" });
   let fail!: (e: Error) => void;
