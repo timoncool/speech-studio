@@ -122,6 +122,109 @@ it("binds the second target, never the first, and confirms the exact plan", asyn
     targetId: "opaque-B", revision: "fresh", planId: "token" });
 });
 
+function coldIndexFixture() {
+  const { gpu, row, posts, io } = fixture();
+  const pkg = gpu.packages[0];
+  Object.assign(row, { unitId: "index_tts2_q8_0", variant: "q8_0", actions: [] });
+  Object.assign(pkg, { unitId: row.unitId, variant: "q8_0", unitSelected: true });
+  Object.assign(gpu, { model: "index_tts2", family: "index_tts2", engine: "audio.cpp", task: "tts",
+    mode: "offline", profile_slug: "index_tail", profile_stage: "tts", identity_reason: "identity_unknown",
+    selection_reason: "probe_required",
+    generation: pkg.generation, release_id: pkg.release_id, canActivate: true, running: false,
+    reason: "not_running", selectable: false, profile_params: { session: {}, request: {} } });
+  return { gpu, row, pkg, posts, io };
+}
+
+it("requires explicit confirmation to activate a verified cold IndexTTS2 and refreshes the status", async () => {
+  const { gpu, pkg, posts, io } = coldIndexFixture();
+  gpu.packages.push({ ...pkg, release_id: "old", unitSelected: false } as typeof pkg);
+  const changed = vi.fn();
+  window.addEventListener(SELECTION_CHANGED, changed);
+  onTestFinished(() => window.removeEventListener(SELECTION_CHANGED, changed));
+  io.post = async body => {
+    if (body.mode !== "plan") {
+      Object.assign(pkg, { selected: true });
+      Object.assign(gpu, { running: true, usable: true, selectable: true, reason: null, identity_reason: null,
+        selection_reason: null, backend: "cuda", runningReleaseId: pkg.release_id, runningTargetId: "opaque-B" });
+    }
+    return Response.json({ ...pkg, ...body, selected: true, planId: "token", plannedTargetId: gpu.plannedTargetId });
+  };
+  const view = await open();
+  await change(view.choose(), "gpu-route");
+  expect(posts).toEqual([]);
+  await click(view.apply());
+  expect(posts[0]).toMatchObject({ mode: "plan", targetId: "opaque-B", session: {}, request: {} });
+  await view.confirm();
+  expect(posts[1]).toMatchObject({ planId: "token", revision: "fresh", targetId: "opaque-B", session: {}, request: {} });
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(view.panel().textContent).toContain(i18n.t("modelSettings.active"));
+});
+
+it.each(["permission", "model", "mode", "variant", "generation", "revision", "selected", "multiple",
+  "fields", "identity", "held", "restart", "selection error"])("blocks cold IndexTTS2 on %s", async scenario => {
+  const { gpu, row, pkg, posts } = coldIndexFixture();
+  if (scenario === "permission") Object.assign(gpu, { canActivate: false });
+  if (scenario === "model") gpu.model = "other";
+  if (scenario === "mode") gpu.mode = "streaming";
+  if (scenario === "variant") { pkg.variant = "q4"; row.variant = "q4"; }
+  if (scenario === "generation") Object.assign(gpu, { generation: "stale" });
+  if (scenario === "revision") pkg.revision = "stale";
+  if (scenario === "selected") Object.assign(pkg, { unitSelected: false });
+  if (scenario === "multiple") gpu.packages.push({ ...pkg, release_id: "old", unitSelected: true } as typeof pkg);
+  if (scenario === "fields") Object.assign(pkg, { session: {}, request: { seed: 1 } });
+  if (scenario === "identity") Object.assign(gpu, { identity_reason: "generation_changed" });
+  if (scenario === "held") row.held = true;
+  if (scenario === "restart") Object.assign(pkg, { restartRequired: true });
+  if (scenario === "selection error") Object.assign(gpu, { selection_reason: "target_conflict" });
+  const view = await open();
+  await change(view.choose(), "gpu-route");
+  expect([...view.panel().querySelectorAll("button")].every(button =>
+    button.textContent !== i18n.t("modelSettings.apply") || button.disabled)).toBe(true);
+  expect(posts).toEqual([]);
+});
+
+it("surfaces a rejected cold activation plan without confirmation", async () => {
+  const { posts, io } = coldIndexFixture();
+  io.post = async () => Response.json({ reason: "target_conflict" });
+  const view = await open();
+  await change(view.choose(), "gpu-route");
+  await click(view.apply());
+  expect(posts).toHaveLength(1);
+  expect(view.container.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(view.panel().querySelector('[role="alert"]')?.textContent).toContain("target_conflict");
+});
+
+it("discards a cold plan when the target changes while it is pending", async () => {
+  const { gpu, pkg, posts, io } = coldIndexFixture();
+  let finish!: () => void;
+  io.post = body => new Promise(resolve => { finish = () => resolve(Response.json({ ...pkg, ...body,
+    planId: "token", plannedTargetId: "opaque-B" })); });
+  const view = await open();
+  await change(view.choose(), "gpu-route");
+  await click(view.apply());
+  gpu.plannedTargetId = gpu.requestedTargetId = pkg.targetId = "opaque-A";
+  gpu.revision = pkg.revision = "new";
+  await refresh();
+  await act(async () => finish());
+  expect(view.container.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(posts).toHaveLength(1);
+});
+
+it("does not confirm a cold plan after the selected target changes", async () => {
+  const { gpu, pkg, posts, io } = coldIndexFixture();
+  io.post = async body => Response.json({ ...pkg, ...body, planId: "token", plannedTargetId: "opaque-B" });
+  const view = await open();
+  await change(view.choose(), "gpu-route");
+  await click(view.apply());
+  expect(view.container.querySelector('[role="alertdialog"]')).not.toBeNull();
+  gpu.plannedTargetId = gpu.requestedTargetId = pkg.targetId = "opaque-A";
+  gpu.revision = pkg.revision = "new";
+  await refresh();
+  const confirm = [...view.container.querySelectorAll("button")].find(button => button.textContent === i18n.t("up08.confirm"));
+  expect(!confirm || confirm.disabled).toBe(true);
+  expect(posts).toHaveLength(1);
+});
+
 it("rejects a missing target and insufficient memory", async () => {
   const { gpu, posts } = fixture();
   gpu.targets[1].availableBytes = 1;

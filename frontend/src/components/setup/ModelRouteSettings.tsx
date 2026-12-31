@@ -28,6 +28,12 @@ const scopes = ["session", "request"] as const;
 // Queue ids are opaque. A component name cannot identify the originating route or release.
 const transfers = new Map<string, { id: string; route: string; revision?: string | null; target?: string | null }>();
 
+function coldIndex(route: ModelRoute) {
+  return route.model === "index_tts2" && route.family === "index_tts2" && route.engine === "audio.cpp"
+    && route.task === "tts" && route.mode === "offline" && route.profile_slug === "index_tail"
+    && route.profile_stage === "tts" && route.canActivate === true && route.running === false && route.reason === "not_running";
+}
+
 export default function ModelRouteSettings(props: Props) {
   const { t, i18n } = useTranslation();
   const { status, setup } = props;
@@ -59,7 +65,7 @@ export default function ModelRouteSettings(props: Props) {
   };
   const names = new Intl.DisplayNames(i18n.language, { type: "language" });
   const draft = route && neuDraft(route);
-  const pendingActivation = route?.analysisProfile === true && route.canActivate === true && route.running === false && route.reason === "not_running";
+  const pendingActivation = route && (route.analysisProfile === true || coldIndex(route)) && route.canActivate === true && route.running === false && route.reason === "not_running";
   const problem = route && !pendingActivation && !draft && (isVoxtream(route) ? route.selection_reason
     : targetProblem(route) || route.packageReason || route.selection_reason || route.reason);
   const loaded = route?.runningReleaseId ?? (route?.running && !route.identity_reason ? route.release_id : null);
@@ -229,7 +235,13 @@ function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey
   // A selected, verified unit may not have an active probe yet (including after restart).
   // Only an empty activation goes through this gate. The server rechecks the generation,
   // target and ABI before it exposes the profile and accepts any parameters.
-  const canProbe = route.analysisProfile === true && route.canActivate === true
+  const canProbe = (route.analysisProfile === true || (coldIndex(route)
+    && route.packages.filter(p => p.unitSelected === true).length === 1
+    && pkg.unitId === "index_tts2_q8_0" && pkg.variant === "q8_0" && pkg.installed
+    && row.installedReleaseId === pkg.release_id && row.selectedReleaseId === pkg.release_id
+    && !row.held && !row.restartRequired && (!route.selection_reason || route.selection_reason === "probe_required")
+    && (!route.identity_reason || route.identity_reason === "identity_unknown") && !route.pendingTargetId
+    && !!pkg.generation && !!route.revision && !targetProblem(route))) && route.canActivate === true
     && (route.reason === "not_running" || (!route.profile_slug && !route.reason))
     && !route.packageReason && !route.restartRequired && !pkg.restartRequired && pkg.unitSelected === true
     && pkg.generation === route.generation && pkg.release_id === route.release_id
