@@ -106,6 +106,10 @@ async fn legacy_0_6_0_slots_and_components_keep_independent_stages() {
 
 #[tokio::test]
 async fn legacy_profile_plan_confirm_reread_and_rollback() {
+    crate::engines::hw::with_cpu_inventory(legacy_profile_plan_confirm_reread_and_rollback_on_cpu()).await;
+}
+
+async fn legacy_profile_plan_confirm_reread_and_rollback_on_cpu() {
     for (backend, live) in [("auto", false), ("cpu", false), ("auto", true), ("cpu", true)] {
         let root = tempfile::tempdir().unwrap();
         let state = AppState::new(root.path());

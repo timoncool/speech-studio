@@ -73,7 +73,8 @@ fn registered_turn_changes_do_not_reopen_recognition_or_change_access() {
         "turn", acpp_server::Mode::Offline, false);
     row["installed"] = true.into();
     row["available"] = true.into();
-    row["planned_backend"] = "cpu".into();
+    let backend = acpp::build_for("cpu").unwrap().backend();
+    row["planned_backend"] = acpp::backend_key(backend).into();
     row["reason"] = "not_running".into();
     row["route_id"] = profiles::route_id(&row).into();
     let select = LiveProfile { turn: Some(row["route_id"].as_str().unwrap().into()), ..Default::default() };
@@ -91,7 +92,7 @@ fn registered_turn_changes_do_not_reopen_recognition_or_change_access() {
     let old = with(|l| l.worker.as_ref().unwrap().binding.detector.clone().unwrap()).unwrap();
     let decision = old.process(LiveFrame::Turn {
         pcm16k: vec![0.0; 160], root: root.into(), models: models.clone(),
-        threshold: TURN_THRESHOLD, held: Some(acpp_server::Backend::Cpu),
+        threshold: TURN_THRESHOLD, held: Some(backend),
         stop: Arc::new(AtomicBool::new(false)),
     }, &original.0).unwrap();
     assert!(matches!(decision, LiveResult::Turn(Err(error)) if error.contains("Live ASR")));

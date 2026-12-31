@@ -1776,7 +1776,7 @@ mod repair {
             } else {
                 assert_eq!(b.takes.len(), 1);
                 assert_eq!(b.active, Some(1));
-                assert_eq!(b.text, if change == "edit" { "User edit." } else { &old.text });
+                assert_eq!(b.text, if change == "edit" { "User edit." } else { &old.text }, "{change}: {:?}", result.as_ref().err());
                 assert_eq!(b.approved_take_inferred, change != "approve");
                 assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
             }

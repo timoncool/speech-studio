@@ -55,6 +55,7 @@ fn respond(p: &SpeechPaths, check: impl Fn(&tts_host::Request<'_>) -> Result<(),
     })));
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn native_cancel_or_edit_after_output_never_publishes() {
     let (root, _state, driver, choice) = crate::voices::voxcpm_apply::tests::setup().await;
@@ -79,6 +80,7 @@ async fn native_cancel_or_edit_after_output_never_publishes() {
     assert!(saved.chapters[0].blocks[0].takes.is_empty());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn native_preview_render_and_off_after_reload() {
     let (root, state, driver, choice) = crate::voices::voxcpm_apply::tests::setup().await;

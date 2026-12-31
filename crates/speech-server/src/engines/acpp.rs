@@ -1572,7 +1572,10 @@ mod changes {
             fn FSEventStreamRelease(stream: Handle);
             fn dispatch_queue_create(label: *const c_char, attr: Handle) -> Handle;
             fn dispatch_release(queue: Handle);
+            fn dispatch_sync_f(queue: Handle, context: Handle, work: unsafe extern "C" fn(Handle));
         }
+
+        unsafe extern "C" fn barrier(_: Handle) {}
 
         unsafe extern "C" fn retain(info: Handle) -> Handle {
             unsafe { Arc::increment_strong_count(info.cast::<AtomicBool>()) };
@@ -1593,7 +1596,12 @@ mod changes {
                 let flag = unsafe { *flags.add(index) };
                 let path = unsafe { CStr::from_ptr(*paths.add(index)) };
                 let name = Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())).file_name();
-                if flag & LOST != 0 || name.is_some_and(|s| super::super::higgs_input(&s.to_string_lossy())) {
+                // Delayed creation/metadata events for files still present
+                // are covered by the dev/ino/ctime comparison. A removed or
+                // renamed input may have disappeared before that comparison.
+                const REMOVED_OR_RENAMED: u32 = 0x200 | 0x800;
+                if flag & LOST != 0 || (flag & REMOVED_OR_RENAMED != 0
+                    && name.is_some_and(|s| super::super::higgs_input(&s.to_string_lossy()))) {
                     invalid.store(true, Ordering::Release);
                     break;
                 }
@@ -1643,12 +1651,25 @@ mod changes {
                         dispatch_release(queue);
                         return Err(failure());
                     }
+                    // Drain events queued while attaching, before taking the initial
+                    // file stamps. Subsequent directory writes are tracked by kqueue.
+                    FSEventStreamFlushSync(handle);
+                    dispatch_sync_f(queue, null_mut(), barrier);
                     Ok(Self { handle, queue, invalid })
                 }
             }
 
             pub(super) fn changed(&self) -> bool {
-                unsafe { FSEventStreamFlushSync(self.handle) };
+                // NOTE_WRITE arrives synchronously; the pathname notification
+                // can still be in transit from fseventsd at that point.
+                for delay in [0, 5, 15, 30, 50] {
+                    if self.invalid() { return true; }
+                    if delay != 0 { std::thread::sleep(std::time::Duration::from_millis(delay)); }
+                    unsafe {
+                        FSEventStreamFlushSync(self.handle);
+                        dispatch_sync_f(self.queue, null_mut(), barrier);
+                    }
+                }
                 self.invalid()
             }
 
@@ -1963,10 +1984,9 @@ mod changes {
             // observer, even if the original directory has already returned.
             let mut events = self.events.lock().map_err(|_| io::Error::other("Higgs observer poisoned"))?;
             let Some(queue) = events.take() else { return Ok(false) };
-            #[cfg(target_os = "macos")]
-            if self.children.invalid() {
-                return Ok(false);
-            }
+            // On macOS FSEvents may report earlier writes to an existing
+            // model after subscription. The stamps above cover in-place edits;
+            // consult path events for directory mutations signalled by kqueue.
             #[cfg(any(target_os = "linux", target_os = "android"))]
             let changed = input_event(&queue)?;
             #[cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
@@ -3134,6 +3154,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn higgs_fixture(root: &std::path::Path) -> std::path::PathBuf {
+        make_higgs_fixture(root, true)
+    }
+
+    fn make_higgs_fixture(root: &std::path::Path, full: bool) -> std::path::PathBuf {
         let dir = root.join("custom");
         std::fs::create_dir(&dir).unwrap();
         for (name, data) in [
@@ -3144,6 +3168,9 @@ pub(crate) mod tests {
             ("higgs_audio_v2_tokenizer_config.json", r#"{"id":"a"}"#),
             ("chat_template.jinja", "a"),
         ] {
+            if !full && matches!(name, "tokenizer_config.json" | "higgs_audio_v2_tokenizer_config.json" | "chat_template.jinja") {
+                continue;
+            }
             std::fs::write(dir.join(name), data).unwrap();
         }
         touch(&root.join("higgs-q6_k/q6_k.gguf"));
@@ -3174,7 +3201,7 @@ pub(crate) mod tests {
         for changed in [
             serde_json::json!({"tts_backend":"cpu","higgs_model":other_dir}),
             serde_json::json!({"tts_backend":"cpu","tts":"q6_k"}),
-            serde_json::json!({"tts_backend":"gpu","higgs_model":dir}),
+            serde_json::json!({"tts_backend":"gpu","higgs_model":if cfg!(target_os = "macos") { &other_dir } else { &dir }}),
         ] {
             let previous = client.current();
             let render = HiggsRender::default();
@@ -3640,10 +3667,9 @@ pub(crate) mod tests {
         use super::{Arc, Flow, HiggsRender, HiggsWatch, Model};
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let dir = higgs_fixture(root);
-        for name in ["tokenizer_config.json", "higgs_audio_v2_tokenizer_config.json", "chat_template.jinja"] {
-            std::fs::remove_file(dir.join(name)).unwrap();
-        }
+        // Construct minimal input directly. Creating then unlinking the
+        // optional inputs queues the very removal events this test observes.
+        let dir = make_higgs_fixture(root, false);
         let model = Model::selected_higgs(root).unwrap();
         let held = one_at_a_time(backend_key(model.build().backend()));
         let server = Arc::new(1);

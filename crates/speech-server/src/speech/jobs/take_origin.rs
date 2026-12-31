@@ -3386,11 +3386,11 @@ mod tests {
         let held = RenderInput::open(&source).unwrap();
         assert_eq!(fs::read(&source).unwrap(), b"recording");
         held.verify(&source).unwrap();
+        fs::set_permissions(&parent, original).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(10));
         fs::rename(&parent, &moved).unwrap();
         fs::rename(&moved, &parent).unwrap();
         let changed = held.verify(&source);
-        fs::set_permissions(&parent, original).unwrap();
         assert!(changed.is_err());
     }
 

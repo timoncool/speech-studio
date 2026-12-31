@@ -1123,8 +1123,13 @@ mod tests {
             langid_choice: "cpu",
         };
         assert_eq!(spec("old/models", "cpu").label(), spec("new/models", "cpu").label());
-        assert_eq!(spec("models", "cpu").label(), "Parakeet TDT v3 Q8_0 (audio.cpp, CPU)");
-        assert_ne!(spec("models", "cpu").label(), spec("models", "gpu").label());
+        if cfg!(target_os = "macos") {
+            assert_eq!(spec("models", "cpu").label(), "Parakeet TDT v3 Q8_0 (audio.cpp, Metal)");
+            assert_eq!(spec("models", "cpu").label(), spec("models", "gpu").label());
+        } else {
+            assert_eq!(spec("models", "cpu").label(), "Parakeet TDT v3 Q8_0 (audio.cpp, CPU)");
+            assert_ne!(spec("models", "cpu").label(), spec("models", "gpu").label());
+        }
     }
 
     /// SPEECH_STUDIO_ROOT: a studio root whose recognition is Nemotron 3.5; ASR_WAV: a recording; ASR_EXPECT: text the

@@ -369,7 +369,7 @@ mod tests {
         let (tmp, p) = fixture();
         let root = tmp.path();
         fs::write(root.join("active.json"), r#"{"tts_backend":"cpu"}"#).unwrap();
-        let server = acpp::exe(root, Build::Cpu);
+        let server = acpp::exe(root, Build::for_this_mac().unwrap_or(Build::Cpu));
         assert!(server.starts_with(root));
         fs::create_dir_all(server.parent().unwrap()).unwrap();
         fs::write(server, b"fixture").unwrap();

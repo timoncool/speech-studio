@@ -80,10 +80,10 @@ fn same_model_on_two_cards_keeps_the_helper_on_cpu_and_the_process_unchanged() {
         std::fs::create_dir(&root).unwrap();
         save(&root, card, "cpu");
         let helper = HelperPlan::new(&root, "langid", &acpp_server::recognition::LANGID).unwrap();
-        assert_eq!(helper.plan.build, Build::Cpu);
+        assert_eq!(helper.plan.build, Build::for_this_mac().unwrap_or(Build::Cpu));
         assert_eq!(helper.plan.id, "langid");
         let vad = HelperPlan::new(&root, "vad", &acpp_server::recognition::VAD).unwrap();
-        assert_eq!(vad.plan.build, Build::Cpu);
+        assert_eq!(vad.plan.build, Build::for_this_mac().unwrap_or(Build::Cpu));
         assert_eq!(vad.plan.id, "silero-vad");
         ServerPlan::new(repo, &root, Build::Cuda13, acpp::NEMOTRON, acpp::audio_snapshot(repo).unwrap()).unwrap()
     }).collect::<Vec<_>>();

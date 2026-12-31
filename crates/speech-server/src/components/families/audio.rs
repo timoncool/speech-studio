@@ -86,7 +86,8 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
         registry.register(Some(unit), Kind::Model, "audio", "tinyasr", "gguf", "q4_0",
             file("weights", Root::Models, path, Extract::None, &[]));
     }
-    let Some(asset) = release_acpp::descriptor(&registry.host, build) else { return };
+    // Model-only requests use a portable backend even on Metal-only hosts.
+    // Restrict executable registration separately from signed weight layouts.
     if matches!(build, Build::Cuda12 | Build::Cuda13) {
         use crate::components::amphion;
         for approval in amphion::approvals() {
@@ -97,6 +98,7 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
     next_transcribe::register_weights(registry);
     register_models(registry);
     registry.register_profiles("audio");
+    let Some(asset) = release_acpp::descriptor(&registry.host, build) else { return };
     if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
         release_acpp::register(registry, build, asset);
     }

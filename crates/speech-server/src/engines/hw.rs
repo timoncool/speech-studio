@@ -161,6 +161,12 @@ impl InventoryCache {
         if refresh {
             *slot = None;
         }
+        #[cfg(test)]
+        if FIXTURE_SCOPE.try_with(|_| ()).is_ok() {
+            // The endpoint propagates this scope across both spawn_blocking
+            // boundaries. Keep its CPU target independent of the host's Metal.
+            return Arc::clone(slot.get_or_insert_with(|| Arc::new(cpu_fixture())));
+        }
         Arc::clone(slot.get_or_insert_with(|| Arc::new(load())))
     }
 }
@@ -182,6 +188,16 @@ fn inventory_cache() -> &'static InventoryCache {
 
 #[cfg(test)]
 tokio::task_local! { static BINDING_HARDWARE: Arc<LocalInventory>; }
+
+#[cfg(test)]
+fn cpu_fixture() -> LocalInventory {
+    LocalInventory { host: HostPackage::Cpu, cuda: Availability::NoDevices, vulkan: Availability::NoDevices }
+}
+
+#[cfg(test)]
+pub(crate) async fn with_cpu_inventory(test: impl std::future::Future<Output = ()>) {
+    BINDING_HARDWARE.scope(Arc::new(cpu_fixture()), test).await
+}
 
 #[cfg(test)]
 pub(crate) fn with_binding_hardware(test: impl FnOnce()) {

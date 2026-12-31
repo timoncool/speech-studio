@@ -73,7 +73,7 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           bin="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
           exe="$app/Contents/MacOS/$bin"
-          lipo -verify_arch arm64 "$exe"
+          lipo "$exe" -verify_arch arm64
           "$exe" > "$RUNNER_TEMP/speech-run.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
@@ -110,6 +110,13 @@ jobs:
           done
           tail -40 "$RUNNER_TEMP/speech-run.log"
           exit 1
+      - name: Preserve unverified image for diagnosis if the smoke test fails
+        if: failure() && hashFiles('out/*.dmg') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: unverified-macos-${{ github.run_id }}
+          path: out/*.dmg
+          retention-days: 2
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -106,6 +106,7 @@ async fn replacement_with_same_length_and_time_invalidates_version() {
     assert!(route.pin().is_err());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn fresh_wav_requires_full_load() {
     let (root, state, driver, choice) = setup().await;

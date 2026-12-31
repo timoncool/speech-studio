@@ -5,7 +5,7 @@ use acpp_server::Mode;
 fn route(engine: &str, mode: Mode) -> Value {
     let mut row = crate::components::capabilities::route(engine, "gigaam_asr",
         acpp::live_id(acpp::GIGAAM).unwrap(), "asr", mode, false);
-    row["planned_backend"] = json!("cpu");
+    row["planned_backend"] = json!(if cfg!(target_os = "macos") { "metal" } else { "cpu" });
     row["installed"] = json!(true);
     row["available"] = json!(true);
     row["generation"] = json!("model-generation");
@@ -42,7 +42,7 @@ fn current_streaming_choice_is_bound_by_model_and_backend_not_label() {
     let profile: LiveProfile = serde_json::from_value(json!({"asr":rows[0]["route_id"]})).unwrap();
     let choice = validate_profile(root, &models, "ru", &profile, &rows).unwrap().unwrap();
     let mut binding = Binding::default();
-    binding.recognize(&choice, "cpu");
+    binding.recognize(&choice, rows[0]["planned_backend"].as_str().unwrap());
     start_with(root, &models, "ru", || Ok((binding, |_| Ok(std::thread::spawn(|| {}))))).unwrap();
     configure(root, &models, None, None, None, profile, &rows).unwrap();
     let active = state()["live_profile"].clone();
@@ -50,7 +50,16 @@ fn current_streaming_choice_is_bound_by_model_and_backend_not_label() {
     assert_eq!(active["asr"]["generation"], "model-generation");
     assert_eq!(active["asr"]["engine"], "audio.cpp");
     std::fs::write(models.join("active.json"), br#"{"asr_backend":"vulkan"}"#).unwrap();
-    assert_eq!(switch(root, &models, "gigaam").unwrap_err(), "backend_conflict");
+    if cfg!(target_os = "macos") {
+        let mut conflicting = rows.clone();
+        conflicting[0]["planned_backend"] = json!("vulkan");
+        let id = profiles::route_id(&conflicting[0]);
+        conflicting[0]["route_id"] = json!(id);
+        let invalid = serde_json::from_value(json!({"asr":id})).unwrap();
+        assert_eq!(validate_profile(root, &models, "ru", &invalid, &conflicting).err().as_deref(), Some("backend_conflict"));
+    } else {
+        assert_eq!(switch(root, &models, "gigaam").unwrap_err(), "backend_conflict");
+    }
     assert_eq!(state()["live_profile"], active);
     finish().unwrap();
 }

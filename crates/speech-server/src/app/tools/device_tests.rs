@@ -64,6 +64,10 @@ fn selection_shapes_are_disjoint_and_forwarded_verbatim() {
 
 #[tokio::test]
 async fn http_and_mcp_share_plans_state_and_rollback() {
+    crate::engines::hw::with_cpu_inventory(http_and_mcp_share_plans_state_and_rollback_on_cpu()).await;
+}
+
+async fn http_and_mcp_share_plans_state_and_rollback_on_cpu() {
     let root = tempfile::tempdir().unwrap();
     let state = crate::AppState::new(root.path());
     let models = &state.models_root;

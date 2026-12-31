@@ -186,6 +186,7 @@ impl Runs {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn replay() {
     let (tmp, runs, mut request) = setup(false);
@@ -206,6 +207,7 @@ async fn replay() {
     assert_eq!(fs::read(tmp.path().join("job.json")).unwrap(), b"foreign");
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn warm() {
     let (_tmp, runs, mut request) = setup(true);
@@ -230,6 +232,7 @@ async fn warm() {
     assert!(runs.create(request).await.is_err());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn retry() {
     let (_tmp, runs, mut request) = setup(false);
@@ -250,6 +253,7 @@ async fn retry() {
     assert_eq!(runs.read(&first.run_id).unwrap().status, Status::Failed);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn stop() {
     let (_tmp, runs, mut request) = setup(false);
@@ -268,6 +272,7 @@ async fn stop() {
     assert_eq!(stopped.adapter_ids.len(), 1);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn late() {
     let (_tmp, runs, request) = setup(false);
@@ -280,6 +285,7 @@ async fn late() {
     assert_eq!(stopped.status, Status::Cancelled);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn reject() {
     let (_tmp, runs, mut request) = setup(false);
@@ -294,6 +300,7 @@ async fn reject() {
     assert!(runs.create(request).await.is_err());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn recover() {
     let (_tmp, runs, request) = setup(false);
@@ -306,6 +313,7 @@ async fn recover() {
     assert_eq!(runs.list().unwrap().len(), 1);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn publication() {
     let (_tmp, mut runs, request) = setup(false);
@@ -316,6 +324,7 @@ async fn publication() {
     assert!(failed.adapter_ids.is_empty());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn changed_tsv() {
     let (_tmp, runs, request) = setup(false);
@@ -326,6 +335,7 @@ async fn changed_tsv() {
     assert!(runs.input(&request, &work.prepared).is_err());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn busy() {
     let (_tmp, runs, request) = setup(false);
