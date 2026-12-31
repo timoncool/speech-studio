@@ -72,6 +72,30 @@ describe("the page's side of the bridge", () => {
     expect(String((answer.body.result as { text: string }).text)).toContain('button "Export"');
   });
 
+  it("keeps export actions ahead of repeated long block lists without losing options", () => {
+    const options = Array.from({ length: 500 }, (_, i) => `<option value="block-${i}">${i}</option>`).join("");
+    document.body.innerHTML = `<select>${options}</select><select>${options}</select><button>Export</button>`;
+    const page = readPage();
+    expect(page.indexOf("Export")).toBeGreaterThan(0);
+    expect(page.indexOf("Export")).toBeLessThan(page.indexOf("block-499"));
+    expect(page.match(/block-499/g)).toHaveLength(1);
+  });
+
+  it("scrolls the editor and delivers the next shortcut to the clicked row handle", async () => {
+    document.body.innerHTML = '<div data-block-scroll><div data-mcp-row="block 2"><button>Move</button></div></div>';
+    const scrollBy = vi.fn();
+    Object.assign(document.querySelector("[data-block-scroll]")!, { scrollBy });
+    const handle = document.querySelector("button")!;
+    const key = vi.fn();
+    handle.addEventListener("keydown", key);
+    const stream = FakeStream.last!;
+    await stream.send({ window: 7, id: "scroll", command: "scroll", args: { amount: 800 } });
+    expect(scrollBy).toHaveBeenCalledWith({ top: 800 });
+    await stream.send({ window: 7, id: "click", command: "click", args: { text: "Move" } });
+    await stream.send({ window: 7, id: "menu", command: "press_key", args: { key: "Shift+F10" } });
+    expect(key).toHaveBeenCalledWith(expect.objectContaining({ key: "F10", shiftKey: true }));
+  });
+
   it("draws a list of the page's copy at the option chosen, not its first", () => {
     const copy = document.createElement("div");
     copy.innerHTML = `<select value="ru"><option value="en" selected>EN</option><option value="ru">RU</option></select>`;

@@ -414,6 +414,7 @@ function valueOf(element: Element, limit = 160): string | null {
  */
 export function readPage(): string {
   const lines: string[] = [];
+  const optionLists = new Map<string, string>();
   const page = document.querySelector("[data-mcp-page]");
   const title = (page && !closed(page) && attribute(page, "data-mcp-page").trim()) || textOf(document.querySelector("h1, h2"), false);
   if (title) lines.push(`Page: ${title}`);
@@ -456,12 +457,22 @@ export function readPage(): string {
         if (!element.value && placeholder) parts.push(`placeholder=${JSON.stringify(placeholder.slice(0, 80))}`);
       }
       if (element instanceof HTMLSelectElement) {
-        parts.push(`value=${valueOf(element, Infinity)}`, `options=${JSON.stringify(publicOptions(element).map((option) => option.value))}`);
+        const values = publicOptions(element).map((option) => option.value);
+        const options = JSON.stringify(values);
+        parts.push(`value=${valueOf(element, Infinity)}`);
+        // Both endpoints of a range can list every block of a book. Keep the
+        // actions ahead of large lists in the transport's bounded text answer.
+        if (options.length > 4096) {
+          const key = optionLists.get(options) ?? refOf(element);
+          optionLists.set(options, key);
+          parts.push(`options=${values.length} (see ${key} below)`);
+        } else parts.push(`options=${options}`);
       }
       lines.push(parts.join(" ") + state + disabled);
     }
   }
   for (const [context, row] of rows) lines[row.at] = `${context}: ${row.parts.join(", ")}`;
+  for (const [options, key] of optionLists) lines.push(`${key} options=${options}`);
   return lines.join("\n");
 }
 
@@ -588,7 +599,8 @@ const builtIn: Record<string, Handler> = {
     element.scrollIntoView({ block: "center" });
     flash(element);
     // an input opens its list on focus (the language pickers), as the user's click does
-    if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) focusIn(element);
+    if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ||
+        (element instanceof HTMLButtonElement && element.closest("[data-mcp-row]"))) focusIn(element);
     element.click();
     await settle();
     return { text: `Clicked ${name}${row ? ` in ${row}` : ""}.` };
@@ -659,7 +671,8 @@ const builtIn: Record<string, Handler> = {
       element.scrollIntoView({ block: "center" });
       flash(element);
     } else {
-      (document.querySelector("[data-kb-scroll]") ?? document.scrollingElement ?? document.body).scrollBy({ top: amount });
+      const root = openDialog() ?? document;
+      (root.querySelector("[data-kb-scroll], [data-block-scroll]") ?? document.scrollingElement ?? document.body).scrollBy({ top: amount });
     }
     await settle();
     return { text: "Scrolled." };
