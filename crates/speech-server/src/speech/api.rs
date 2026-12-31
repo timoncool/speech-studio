@@ -1115,8 +1115,17 @@ pub async fn try_file(State(st): State<AppState>, AxPath((pid, file)): AxPath<(S
 }
 
 /// GET /engines — капабилити-манифест движков: окно строит из него контролы.
-pub async fn engines(State(st): State<AppState>) -> Json<Value> {
-    Json(json!({ "engines": crate::engines::for_window_at(&st.repo_root, &st.models_root) }))
+pub async fn engines(State(st): State<AppState>) -> Result<Json<Value>, Response> {
+    joined(tokio::task::spawn_blocking(crate::app::carry(move || {
+        let (engines, modes) = crate::engines::window_snapshot(&st.repo_root, &st.models_root);
+        let mut body = json!({ "engines": engines });
+        for (index, engine) in engines.iter().enumerate() {
+            if engine.id == crate::engines::qwen_tts::ENGINE {
+                body["engines"][index]["voice_modes"] = json!(modes);
+            }
+        }
+        Json(body)
+    })).await)
 }
 
 pub async fn tags(Query(q): Query<HashMap<String, String>>) -> Response {
@@ -1295,6 +1304,57 @@ mod route_tests {
         let status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn engines_reports_qwen_voice_modes_without_changing_the_manifest() {
+        use crate::engines::qwen_tts as qwen;
+        use std::fs;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut state = AppState::new(root.path());
+        for (presets, library) in [(false, false), (true, false), (false, true), (true, true)] {
+            state.models_root = root.path().join(format!("qwen-{presets}-{library}"));
+            let models = &state.models_root;
+            let dir = qwen::dir(models);
+            fs::create_dir_all(&dir).unwrap();
+            let (quant, custom, base) = qwen::QUANTS[1];
+            fs::write(models.join("active.json"), json!({
+                "tts_backend": "cpu", "qwen_tts_quant": quant
+            }).to_string()).unwrap();
+            // Neither the other quantisation nor CustomVoice without its native library counts.
+            for name in [qwen::QUANTS[0].1, qwen::QUANTS[0].2, custom, qwen::CODEC] {
+                fs::File::create(dir.join(name)).unwrap();
+            }
+            if presets {
+                fs::File::create(dir.join(qwen::LIBRARY)).unwrap();
+            }
+            if library {
+                fs::File::create(dir.join(base)).unwrap();
+            }
+            let app = crate::build_router(state.clone());
+            let (status, body) = send(&app, request("GET", "/engines", Value::Null)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let rows = body["engines"].as_array().unwrap();
+            let manifest = crate::engines::all();
+            assert_eq!(rows.len(), manifest.len());
+            let mut found = false;
+            for (row, engine) in rows.iter().zip(manifest) {
+                assert_eq!(row["id"], engine.id);
+                if engine.id == qwen::ENGINE {
+                    found = true;
+                    assert_eq!(row["voice_modes"], json!({"presets": presets, "library": library}));
+                    assert_eq!(row["unavailable"].is_null(), presets || library);
+                    assert_eq!(row["presets"].as_array().unwrap().len(), 9);
+                } else {
+                    assert!(row.get("voice_modes").is_none(), "{}", engine.id);
+                }
+                assert_eq!(row["presets"], json!(engine.presets));
+                assert_eq!(row["clone"], engine.clone);
+                assert_eq!(row["needs_voice"], engine.needs_voice);
+            }
+            assert!(found);
+        }
     }
 
     #[tokio::test]

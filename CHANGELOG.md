@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Report Qwen's installed preset and reference voice modes separately without changing existing engine manifests.
+
 - Make the voice picker recognizable as a dropdown across projects and quick speech, and show full recent project names on hover.
 
 - Reuse the existing Qwen Base Russian stress adapter with either quantisation and pin both assets when they come from independently updated packages. Do not download a second copy into the legacy models folder.
