@@ -225,8 +225,10 @@ pub(crate) fn with_selection<T>(root: &Path, selection: &Value, run: impl FnOnce
 
 pub(crate) fn same_selection_except_dictation_language(a: &Value, b: &Value) -> bool {
     let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else { return false };
-    a.iter().filter(|(key, _)| key.as_str() != "tinyasr_dictation_lang")
-        .eq(b.iter().filter(|(key, _)| key.as_str() != "tinyasr_dictation_lang"))
+    let key = "tinyasr_dictation_lang";
+    a.len() - usize::from(a.contains_key(key)) == b.len() - usize::from(b.contains_key(key))
+        && a.iter().filter(|(name, _)| name.as_str() != key)
+            .all(|(name, value)| b.get(name) == Some(value))
 }
 
 /// A missing selection has defaults; an unreadable one must not route a conversation to the cloud.

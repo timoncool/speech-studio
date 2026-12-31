@@ -73,6 +73,12 @@ fn preference_changes_do_not_invalidate_an_active_recognizer() {
     assert!(!same_selection(&before, &json!({"asr_engine":"whisper", "tinyasr_dictation_lang":"en"})));
     assert!(!same_selection(&before, &json!({"asr_engine":"parakeet", "asr_backend":"cpu"})));
     assert!(!same_selection(&before, &json!({"asr_engine":"parakeet", "tts":"q6_k"})));
+    let ordered: Value = serde_json::from_str(r#"{"asr_engine":"parakeet","asr_backend":"cpu","tinyasr_dictation_lang":"en"}"#).unwrap();
+    let reordered: Value = serde_json::from_str(r#"{"asr_backend":"cpu","tinyasr_dictation_lang":"ru","asr_engine":"parakeet"}"#).unwrap();
+    assert!(same_selection(&ordered, &reordered));
+    assert!(same_selection(&reordered, &ordered));
+    let changed: Value = serde_json::from_str(r#"{"asr_backend":"gpu","asr_engine":"parakeet"}"#).unwrap();
+    assert!(!same_selection(&ordered, &changed));
 }
 
 #[test]
