@@ -90,6 +90,95 @@ mod tests {
     }
 
     #[test]
+    fn audiocpp_update_preserves_the_installed_generation_until_commit() {
+        use sha2::{Digest, Sha256};
+        use std::fs;
+        use std::io::{Cursor, Write};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let models = root.join("models");
+        let server = root.join("tools/audiocpp-cpu/audiocpp_server.exe");
+        let library = server.with_file_name("ggml.dll");
+        let active = models.join("active.json");
+        let generation = |version: &[u8]| {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for name in ["audiocpp_server.exe", "ggml.dll"] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(version).unwrap();
+            }
+            let bytes = zip.finish().unwrap().into_inner();
+            let pin = FileSpec {
+                url: "https://example.invalid/server.zip",
+                dest_rel: "tools/audiocpp-cpu/_server.zip",
+                size: bytes.len() as u64,
+                sha256: Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>().leak(),
+                extract: Extract::Flat,
+            };
+            let component = Component {
+                id: "audiocpp-cpu", name: "audio.cpp".into(), purpose: String::new(),
+                requirement: Requirement::Required, delivery: Delivery::Download,
+                size: pin.size, files: vec![pin].leak(), external_url: None,
+                markers: &[Marker { rel: "tools/audiocpp-cpu/audiocpp_server.exe", expect: 0 }],
+            };
+            let plan = TransferPlan::full(root, &models, vec![component], &["audiocpp-cpu".into()]).unwrap();
+            (plan, bytes)
+        };
+        let (old, original) = generation(b"old");
+        let (next, update) = generation(b"new");
+        let part = part_path(root, next.pins()[0]);
+        fs::create_dir_all(part.parent().unwrap()).unwrap();
+        let install = |plan: &TransferPlan, selection: &[u8], verify: &dyn Fn() -> Result<(), DlError>| {
+            fetch_plan(plan, &|| false, &|_| {}, || Ok((Some(selection.to_vec()), ())), verify, |_| ())
+        };
+        let check = |plan: &TransferPlan, version: &[u8], selection: &[u8]| {
+            recover_installation(root, &models).unwrap();
+            assert!(plan.intact(&|| false).unwrap());
+            assert_eq!(fs::read(&server).unwrap(), version);
+            assert_eq!(fs::read(&library).unwrap(), version);
+            assert_eq!(fs::read(&active).unwrap(), selection);
+        };
+        let previous = br#"{"version":1}"#;
+        let current = br#"{"version":2}"#;
+        fs::write(&part, original).unwrap();
+        install(&old, previous, &|| Ok(())).unwrap();
+        check(&old, b"old", previous);
+
+        let mut oversized = next.components()[0].clone();
+        oversized.size = 1 << 60;
+        oversized.files = vec![FileSpec { size: oversized.size, ..next.pins()[0].clone() }].leak();
+        let over_budget = TransferPlan::full(root, &models, vec![oversized], next.ids()).unwrap();
+        assert_eq!(over_budget.check_space().unwrap_err().code, "disk_space");
+        check(&old, b"old", previous);
+
+        let mut corrupt = update.clone();
+        corrupt[0] ^= 1;
+        for (data, code) in [(&update[..update.len() / 2], "size_mismatch"), (&corrupt[..], "hash_mismatch")] {
+            fs::write(&part, data).unwrap();
+            fs::write(part.with_extension("part.done"), 0u64.to_le_bytes()).unwrap();
+            let error = install(&next, current, &|| panic!("invalid archive published")).unwrap_err();
+            assert_eq!(error.code, code);
+            assert!(!part.exists());
+            check(&old, b"old", previous);
+        }
+
+        fs::write(&part, &update).unwrap();
+        let error = install(&next, current, &|| {
+            assert_eq!(fs::read(&server).unwrap(), b"new");
+            assert_eq!(fs::read(&active).unwrap(), current);
+            Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into())
+        }).unwrap_err();
+        assert_eq!(error.code, "disk_space");
+        check(&old, b"old", previous);
+        assert_eq!(fs::read(&part).unwrap(), update);
+
+        install(&next, current, &|| Ok(())).unwrap();
+        assert!(!part.exists());
+        check(&next, b"new", current);
+        check(&next, b"new", current);
+    }
+
+    #[test]
     fn an_empty_root_reports_every_download_missing_with_its_size() {
         let root = temp_root("empty");
         let st = setup_status(&root);
