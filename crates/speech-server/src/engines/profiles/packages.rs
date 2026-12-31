@@ -568,6 +568,13 @@ pub(crate) fn probe_for_selection(root: &Path, library: &Path, settings: &Value,
 fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_root: &Path, routes: &[Value], request: &Route,
     settings: &Value, snapshot: &Snapshot, inventory: Option<Arc<hw::LocalInventory>>) -> Check<Value>
 {
+    activate_on(sessions, downloads, models_root, routes, request, settings, snapshot, inventory, acpp::try_one_at_a_time)
+}
+
+fn activate_on(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_root: &Path, routes: &[Value], request: &Route,
+    settings: &Value, snapshot: &Snapshot, inventory: Option<Arc<hw::LocalInventory>>,
+    try_gate: fn(&str) -> Option<std::sync::MutexGuard<'static, ()>>) -> Check<Value>
+{
     let row = routes.iter().find(|r| r["route_id"] == request.route_id).ok_or("route_missing")?;
     let id = owner(row, models_root, settings)?;
     let mut candidates = plans(sessions, snapshot, id, row, Some(&request.release_id))?;
@@ -624,7 +631,7 @@ fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_
     let plan_id = request.plan.as_deref().map(uuid::Uuid::parse_str).transpose().map_err(|_| "selection_changed")?;
     let binding = Binding { route_id: request.route_id.clone(), profile, plan_id, inventory };
     let _mutation = downloads.begin_mutation(None).map_err(|_| "busy")?;
-    let _gate = acpp::try_one_at_a_time(row["planned_backend"].as_str().ok_or("backend_unavailable")?).ok_or("busy")?;
+    let _gate = try_gate(row["planned_backend"].as_str().ok_or("backend_unavailable")?).ok_or("busy")?;
     let _lock = models::selection_writes();
     let current = models::try_load_selection(models_root).map_err(|_| "selection_invalid")?;
     if !models::same_selection_except_dictation_language(&current, settings) {
@@ -801,8 +808,14 @@ mod tests {
         let downloads = crate::app::Downloads::open(root);
         let row = route();
         let settings = json!({});
-        let choose = |row: &Value, request: &Route| activate(&sessions, &downloads, &models,
-            std::slice::from_ref(row), request, &settings, &snapshot, None);
+        // Keep real contention checks without racing unrelated renders on the process-wide CPU lane.
+        const LANE: &str = "test:packages:staged-queue:cpu";
+        fn fixture_gate(backend: &str) -> Option<std::sync::MutexGuard<'static, ()>> {
+            assert_eq!(backend, "cpu");
+            acpp::try_one_at_a_time(LANE)
+        }
+        let choose = |row: &Value, request: &Route| activate_on(&sessions, &downloads, &models,
+            std::slice::from_ref(row), request, &settings, &snapshot, None, fixture_gate);
         let mut request: Route = serde_json::from_value(json!({
             "route_id":row["route_id"],"release_id":"one"
         })).unwrap();
@@ -839,8 +852,8 @@ mod tests {
             let restored = crate::app::Downloads::open(root);
             assert_eq!(json!(restored.snapshot().unwrap().queue.items[0].status), status);
             if status == "paused" {
-                assert_eq!(activate(&sessions, &restored, &models, std::slice::from_ref(&row),
-                    &request, &settings, &snapshot, None).unwrap_err(), "busy");
+                assert_eq!(activate_on(&sessions, &restored, &models, std::slice::from_ref(&row),
+                    &request, &settings, &snapshot, None, fixture_gate).unwrap_err(), "busy");
             }
             assert!(!plan.profile_selected(&request.route_id).unwrap());
         }
@@ -863,8 +876,12 @@ mod tests {
         let active = models.join("active.json");
         fs::write(&active, json!({"tinyasr_dictation_lang":"auto"}).to_string()).unwrap();
         let preview = models::try_load_selection(&models).unwrap();
-        let confirm = || activate(&sessions, &downloads, &models, std::slice::from_ref(&live),
-            &scoped, &preview, &snapshot, None);
+        let confirm = || activate_on(&sessions, &downloads, &models, std::slice::from_ref(&live),
+            &scoped, &preview, &snapshot, None, fixture_gate);
+        {
+            let _held = acpp::one_at_a_time(LANE);
+            assert_eq!(confirm().unwrap_err(), "busy");
+        }
         fs::write(&active, b"{").unwrap();
         assert_eq!(confirm().unwrap_err(), "selection_invalid");
         let language = json!({"tinyasr_dictation_lang":"ru"});
