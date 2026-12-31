@@ -233,8 +233,8 @@ it("validates before selection, remembers the target and keeps file boundaries a
     type(invalid);
     expect(field().getAttribute("aria-invalid")).toBe("true");
     expect(document.getElementById(field().getAttribute("aria-describedby")!)?.textContent).toContain("speech.blockTargetInvalid");
-    expect(button("speech.fromFiles").disabled).toBe(true);
-    expect(button("batch.speechOpen").disabled).toBe(true);
+    expect(button("uxbatch.chapters").disabled).toBe(true);
+    expect(button("uxbatch.separate").disabled).toBe(true);
   }
   type("100");
   act(() => root.render(null));

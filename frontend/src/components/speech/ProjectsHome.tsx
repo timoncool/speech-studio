@@ -41,6 +41,16 @@ const WAYS: { id: Way; icon: typeof Type }[] = [
 ];
 const WAY = "speech.start.way";
 
+function batchSettingsTarget(error: unknown, engine: string, unavailable?: string | null) {
+  const message = errorText(error);
+  const code = error instanceof ApiError ? error.code : message;
+  if (code === "no_key") return "cloud:key";
+  if (message !== unavailable && !/^(?:no_device|unknown_engine|(?:engine|model|tts)_(?:missing|unavailable|not_ready|not_installed))\b/i.test(code)
+    && !/(?:engine|model|движок|модель).{0,60}(?:unavailable|not available|not installed|not found|missing|недоступ|не установлен|не найден)/i.test(message)) return undefined;
+  if (CLOUD_ENGINE_NAMES[engine]) return "cloud";
+  return `models:${engine === "supertonic" ? "supertonic3" : engine}`;
+}
+
 function savedWay(): Way {
   try {
     const v = localStorage.getItem(WAY);
@@ -102,11 +112,18 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const importing = useRef(false);
   const txtFiles = useRef<HTMLInputElement>(null);
   const batchFiles = useRef<HTMLInputElement>(null);
+  const batchDescription = useId();
   const [batch, setBatch] = useState<BatchItem[] | null>(null);
   const [batchRunning, setBatchRunning] = useState(false);
+  const [batchSource, setBatchSource] = useState<{
+    files: File[]; engine: string; voice: string | null; lang: string;
+    split: typeof filesSplit; block_chars?: number;
+  } | null>(null);
+  const stopBatch = useRef(false);
+  const [stopping, setStopping] = useState(false);
   const [batchIssues, setBatchIssues] = useState<Record<string, { name: string; message: string }>>({});
   // Only a partial copy is resumable. "Save all" after success starts a new export.
-  const retryCopy = useRef<{ folder: string; saved: Set<string> } | null>(null);
+  const [retryCopy, setRetryCopy] = useState<{ folder: string; saved: Set<string> } | null>(null);
   const [batchNumber, setBatchNumber] = useState(0);
   const [batchSaving, setBatchSaving] = useState(false);
   const batchSavingRef = useRef(false);
@@ -232,50 +249,75 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     }
   };
   /** Every text file becomes its own project with the settings above and is voiced, one after another. */
-  const runBatch = async (list: FileList) => {
-    if (blocked || !options || importing.current || busy || batchSavingRef.current || !list.length) return;
-    const files = [...list];
+  const runBatch = async (list?: FileList) => {
+    if (importing.current || busy || batchSavingRef.current) return;
+    if (list && (blocked || !options || !list.length)) return;
+    const source = list ? { files: [...list], engine, voice, lang, split: filesSplit, ...options } : batchSource;
+    if (!source) return;
+    const { files, ...settings } = source;
+    const previous = list ? null : batch;
     importing.current = true;
+    stopBatch.current = false;
+    setStopping(false);
     setError(null);
     setBatchRunning(true);
     try {
-      const provider = CLOUD_ENGINE_NAMES[engine];
+      const provider = CLOUD_ENGINE_NAMES[settings.engine];
       if (provider && !(await askCloud("speech", provider))) return;
-      setBatch(files.map((f) => ({ name: f.name, status: "queued", pct: 0, pid: null, files: [] })));
-      setBatchIssues({});
-      retryCopy.current = null;
+      if (!previous) {
+        setBatchSource(source);
+        setBatchIssues({});
+        setRetryCopy(null);
+      }
+      const queue: BatchItem[] = files.map((f, i) => {
+        const item = previous?.[i];
+        return item?.status === "done" ? item : { name: f.name, status: "queued", pct: 0, pid: item?.pid ?? null, files: [] };
+      });
+      setBatch(queue);
       setBatchNumber((n) => n + 1);
-      await voiceFiles(files, options);
+      await voiceFiles(files, settings, queue);
       void load();
     } catch (e) { setError(errorText(e)); } finally {
       importing.current = false;
       setBatchRunning(false);
     }
   };
-  const voiceFiles = async (files: File[], target: { block_chars?: number }) => {
+  const voiceFiles = async (files: File[], settings: Omit<NonNullable<typeof batchSource>, "files">, queue: BatchItem[]) => {
+    const unavailable = choice.engines?.find(item => item.id === settings.engine)?.unavailable;
     for (const [i, f] of files.entries()) {
+      if (stopBatch.current) break;
+      if (queue[i].status === "done") continue;
       const upd = (patch: Partial<BatchItem>) => setBatch((xs) => xs && xs.map((x, j) => (j === i ? { ...x, ...patch } : x)));
       try {
         upd({ status: "working", pct: 0 });
-        const pid = await createFileProject({ name: f.name.replace(/\.[^.]+$/, ""), text: await readText(f), voice, lang, split: filesSplit, engine, ...target });
+        const pid = queue[i].pid ?? await createFileProject({ name: f.name.replace(/\.[^.]+$/, ""), text: await readText(f), ...settings });
         upd({ pid });
         const { job_id } = await speechApi.synth(pid, {});
         const result = (await api.watchJob(job_id, (e) => { if (e.type === "progress") upd({ pct: e.pct ?? 0, detail: e.msg || undefined }); })) as { failed?: { error: string }[] };
-        if (result.failed?.length) upd({ status: "error", error: t("batch.blocksFailed", { n: result.failed.length, error: result.failed[0].error }) });
+        if (result.failed?.length) {
+          const reason = result.failed[0].error;
+          const settingsTarget = result.failed.every(block => block.error === reason)
+            ? batchSettingsTarget(reason, settings.engine, unavailable) : undefined;
+          upd({ status: "error", settingsTarget, error: settingsTarget ? reason : t("batch.blocksFailed", { n: result.failed.length, error: reason }) });
+        }
         else upd({ status: "done", pct: 100, detail: undefined });
       } catch (e) {
-        upd({ status: "error", error: errorText(e) });
+        if (e instanceof Error && e.name === "JobCancelledError") {
+          upd({ status: "error", error: t("jobs.state.cancelled") });
+          break;
+        }
+        upd({ status: "error", error: errorText(e), settingsTarget: batchSettingsTarget(e, settings.engine, unavailable) });
       }
     }
   };
   /** Exports every voiced project of the batch in one format and copies the files into one folder. */
   const saveBatch = async () => {
-    if (batchSavingRef.current) return null;
+    if (batchSavingRef.current || importing.current) return null;
     batchSavingRef.current = true;
     setBatchSaving(true);
     const savingFormat = format;
-    let folder = retryCopy.current?.folder;
-    const saved = retryCopy.current?.saved ?? new Set<string>();
+    let folder = retryCopy?.folder;
+    const saved = new Set(retryCopy?.saved);
     let copied = 0;
     try {
       for (const [i, it] of (batch ?? []).entries()) {
@@ -317,8 +359,8 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           setBatch((xs) => xs && xs.map((x, j) => (j === i ? { ...x, status: "done", pct: 100, detail: undefined } : x)));
         }
       }
-      const outstanding = batch?.some((item) => item.status === "done" && item.pid && !saved.has(item.pid));
-      retryCopy.current = outstanding && folder && saved.size ? { folder, saved } : null;
+      const outstanding = batch?.some((item) => !item.pid || !saved.has(item.pid));
+      setRetryCopy(outstanding && folder && saved.size ? { folder, saved } : null);
       return folder && copied ? { folder, copied } : null;
     } finally {
       batchSavingRef.current = false;
@@ -450,8 +492,16 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                   ? <FileBlockField source="files" limit={limit} onChange={setLimit} />
                   : <p className="text-[11px] text-[var(--color-muted)]">{filesSplit === "lines" ? t("speech.blockWholeLines") : t("speech.blockWholeBlank")}</p>}
                 <div className="grid gap-2 sm:grid-cols-2">
-                  <button onClick={() => txtFiles.current?.click()} disabled={blocked || !options || busy || batchRunning || batchSaving} className={start}><Files size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.fromFiles")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("speech.fromFilesHint")}</span></span></button>
-                  <button onClick={() => batchFiles.current?.click()} disabled={blocked || !options || busy || batchRunning || batchSaving} className={start}><FolderDown size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("batch.speechOpen")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("batch.speechHint")}</span></span></button>
+                  <button onClick={() => txtFiles.current?.click()} disabled={blocked || !options || busy || batchRunning || batchSaving} className={start}><Files size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span className="text-[13px] font-medium">{t("uxbatch.chapters")}<span className="block text-[11px] text-[var(--color-muted)]">{t("uxbatch.chooseTxt")}</span></span></button>
+                  <button onClick={() => batchFiles.current?.click()} disabled={blocked || !options || busy || batchRunning || batchSaving}
+                    aria-label={t("uxbatch.separate")} aria-describedby={batchDescription} className={start}>
+                    <FolderDown size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />
+                    <span className="text-[13px] font-medium">{t("uxbatch.separate")}
+                      <span id={batchDescription} className="block text-[11px] text-[var(--color-muted)]">
+                        <span className="sr-only">{t("batch.speechOpen")}: </span>{t("uxbatch.voiceFiles")}
+                      </span>
+                    </span>
+                  </button>
                 </div>
               </div>
             )}
@@ -511,10 +561,12 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
           {batch && (
             <>
-            <BatchList key={batchNumber} title={t("batch.speechTitle")} saveLabel={Object.keys(batchIssues).length ? t("projectExportGuard.retry") : undefined} items={batch} running={batchRunning} locked={batchSaving} onOpen={onOpen} onSaveAll={saveBatch} onClose={() => setBatch(null)}
+            <BatchList key={batchNumber} title={t("batch.speechTitle")} saveLabel={Object.keys(batchIssues).length ? t("projectExportGuard.retry") : undefined} items={batch} running={batchRunning} locked={batchSaving} onOpen={onOpen} onSaveAll={saveBatch} onClose={() => { setBatch(null); setBatchSource(null); }}
+              savedIds={retryCopy?.saved}
+              onRetry={() => void runBatch()} stopping={stopping} onStop={() => { stopBatch.current = true; setStopping(true); }}
               options={
                 <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--color-muted)]">{t("speech.format")}
-                  <select value={format} disabled={batchSaving} onChange={(e) => { setFormat(e.target.value as ExportFormat); setBatchIssues({}); retryCopy.current = null; }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] text-[var(--color-text)]">
+                  <select value={format} disabled={batchSaving} onChange={(e) => { setFormat(e.target.value as ExportFormat); setBatchIssues({}); setRetryCopy(null); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] text-[var(--color-text)]">
                     {FORMATS.map((f) => <option key={f} value={f}>{f.toUpperCase()}</option>)}
                   </select>
                 </label>
