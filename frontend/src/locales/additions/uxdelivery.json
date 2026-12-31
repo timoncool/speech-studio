@@ -1,0 +1,72 @@
+{
+  "en": {
+    "uxdelivery": {
+      "listen": "Listen to a trial",
+      "cancel": "Cancel trial",
+      "trial": "The trial stays local. Only “Use trial take” changes the selected take.",
+      "draft": "IPA is a visual preview. Adding a pronunciation edits the draft, not the dictionary. Apply to save it for the next render.",
+      "dictionary": "Dictionary changes are saved separately. Cancelling delivery edits won’t undo them.",
+      "unavailable": "Engine unavailable: {{engine}}."
+    }
+  },
+  "ru": {
+    "uxdelivery": {
+      "listen": "Послушать пробу",
+      "cancel": "Отменить пробу",
+      "trial": "Проба остаётся на этом устройстве. Выбранный дубль изменится только при принятии пробы.",
+      "draft": "МФА — визуальная подсказка. Произношение добавляется в черновик, не в словарь. Нажмите «Применить» для следующей озвучки.",
+      "dictionary": "Изменения словаря сохраняются отдельно. Отмена правок подачи их не затронет.",
+      "unavailable": "Движок недоступен: {{engine}}."
+    }
+  },
+  "zh": {
+    "uxdelivery": {
+      "listen": "试听样本",
+      "cancel": "取消试听",
+      "trial": "样本仅保存在本机。只有采用样本才会更改所选录音。",
+      "draft": "国际音标仅供预览。添加读音只会修改草稿，不会修改词典。点击“应用”后，下次合成时生效。",
+      "dictionary": "词典更改单独保存。取消朗读设置的修改不会撤销词典更改。",
+      "unavailable": "引擎不可用：{{engine}}。"
+    }
+  },
+  "es": {
+    "uxdelivery": {
+      "listen": "Escuchar la prueba",
+      "cancel": "Cancelar la prueba",
+      "trial": "La prueba se queda en este dispositivo. La toma seleccionada solo cambia si aceptas la prueba.",
+      "draft": "El AFI es una guía visual. La pronunciación se añade al borrador, no al diccionario. Pulsa «Aplicar» para la próxima síntesis.",
+      "dictionary": "Los cambios del diccionario se guardan por separado. Cancelar los ajustes de interpretación no los deshace.",
+      "unavailable": "Motor no disponible: {{engine}}."
+    }
+  },
+  "pt": {
+    "uxdelivery": {
+      "listen": "Ouvir o teste",
+      "cancel": "Cancelar o teste",
+      "trial": "O teste fica neste dispositivo. A tomada selecionada só muda se você aceitar o teste.",
+      "draft": "O AFI é um guia visual. A pronúncia é adicionada ao rascunho, não ao dicionário. Clique em “Aplicar” para a próxima síntese.",
+      "dictionary": "As alterações do dicionário são salvas separadamente. Cancelar os ajustes de interpretação não as desfaz.",
+      "unavailable": "Motor indisponível: {{engine}}."
+    }
+  },
+  "fr": {
+    "uxdelivery": {
+      "listen": "Écouter l’essai",
+      "cancel": "Annuler l’essai",
+      "trial": "L’essai reste sur cet appareil. La prise sélectionnée ne change que si vous acceptez l’essai.",
+      "draft": "L’API est un repère visuel. La prononciation est ajoutée au brouillon, pas au dictionnaire. Cliquez sur « Appliquer » pour la prochaine synthèse.",
+      "dictionary": "Les modifications du dictionnaire sont enregistrées séparément. Annuler les réglages d’interprétation ne les efface pas.",
+      "unavailable": "Moteur indisponible : {{engine}}."
+    }
+  },
+  "tr": {
+    "uxdelivery": {
+      "listen": "Denemeyi dinle",
+      "cancel": "Denemeyi iptal et",
+      "trial": "Deneme bu cihazda kalır. Seçili kayıt yalnızca denemeyi kabul ederseniz değişir.",
+      "draft": "IPA görsel bir ipucudur. Telaffuz sözlüğe değil, taslağa eklenir. Sonraki seslendirme için “Uygula”ya tıklayın.",
+      "dictionary": "Sözlük değişiklikleri ayrı kaydedilir. Seslendirme ayarlarını iptal etmek bu değişiklikleri geri almaz.",
+      "unavailable": "Motor kullanılamıyor: {{engine}}."
+    }
+  }
+}

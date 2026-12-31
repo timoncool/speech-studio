@@ -51,6 +51,7 @@ export default function IpaDeliveryPreview({ text, area, onPronounce }: Props) {
   };
   return (
     <section aria-label={t("voice.preview")} className="space-y-1">
+      <p className="text-[var(--color-muted)]">{t("uxdelivery.draft")}</p>
       <div className="flex items-end gap-2">
         <label className="min-w-0 flex-1">{t("dict.sayPhonemes")}
           <input aria-label={t("dict.sayPhonemes")} value={ipa} onChange={e => setIpa(e.target.value)}

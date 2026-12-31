@@ -65,6 +65,7 @@ function Panel({ source, take, ...props }: AuditionProps & { source: string; tak
 
   const chars = Array.from(source);
   return <section data-mcp-secret="" data-person-only="" className="grid gap-3 break-words">
+    {!accepted && <p>{t("uxdelivery.trial")}</p>}
     <p className="whitespace-pre-wrap">{word ? <>{chars.slice(0, word.start).join("")}
       <mark>{chars.slice(word.start, word.end).map((char, index) => word.start + index === choice
         ? <strong className="underline" key={index}>{char}</strong> : char)}</mark>{chars.slice(word.end).join("")}</> : source}</p>
@@ -90,6 +91,7 @@ function Panel({ source, take, ...props }: AuditionProps & { source: string; tak
         {word && <button type="button" disabled={list.zh ? !syllable(choice) : typeof choice !== "number"}
           onClick={inspect}>{t("stressTrial.preview")}</button>}
       </fieldset>}
+      {busy && <p role="status">{t("stressTrial.wait")}</p>}
       {error && <><p role="alert">{t(list ? "stressTrial.rejected" : "stressTrial.unavailable")}</p>
         <p>{t("stressPanel.limits")}</p></>}
       {preview && <StressAuditionReview client={client} preview={preview} choice={choice} pid={pid} take={take}
