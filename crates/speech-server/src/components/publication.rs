@@ -142,7 +142,7 @@ fn signed_previous() -> Result<()> {
     let sha256_hex = |bytes: &[u8]| {
         Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>()
     };
-    let expected = format!("verified:2:{}:{}", sha256_hex(BUILT_IN), sha256_hex(BUILT_IN_SIGNATURE));
+    let expected = format!("verified:3:{}:{}", sha256_hex(BUILT_IN), sha256_hex(BUILT_IN_SIGNATURE));
     assert_eq!(inspect(&path, "previous", None)?, expected);
     assert_eq!(inspect(&path, "signed", None)?, expected);
     let mut changed = BUILT_IN.to_vec();

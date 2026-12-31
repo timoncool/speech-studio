@@ -815,7 +815,7 @@ mod tests {
         let catalogue = verify(BUILT_IN, BUILT_IN_SIGNATURE).unwrap();
         assert_eq!(catalogue.schema, 1);
         assert_eq!(catalogue.product, PRODUCT);
-        assert_eq!(catalogue.revision, 2);
+        assert_eq!(catalogue.revision, 3);
         assert_eq!(built_in().json, BUILT_IN);
         assert_eq!(built_in().signature, BUILT_IN_SIGNATURE);
         assert!(!catalogue.components.is_empty());
@@ -825,7 +825,7 @@ mod tests {
     fn signatures_bind_exact_catalogues() {
         let json = TEST_JSON.as_bytes();
         let signature = TEST_SIGNATURE.as_bytes();
-        assert_eq!(verify_with_keys(BUILT_IN, BUILT_IN_SIGNATURE, TEST_KEYS).unwrap().revision, 2);
+        assert_eq!(verify_with_keys(BUILT_IN, BUILT_IN_SIGNATURE, TEST_KEYS).unwrap().revision, 3);
         assert_eq!(verify_with_keys(json, signature, TEST_KEYS).unwrap().revision, 2);
         for (bytes, foreign) in [(json, BUILT_IN_SIGNATURE), (BUILT_IN, signature)] {
             let error = verify_with_keys(bytes, foreign, TEST_KEYS).unwrap_err();

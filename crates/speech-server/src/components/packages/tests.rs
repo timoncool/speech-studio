@@ -281,9 +281,9 @@ fn signed_r2_inventory_rejects_withdrawal_missing_deno_edge_and_changed_archive(
 }
 
 #[test]
-fn signed_r2_projects_complete_model_slots_without_moving_shared_dependencies() {
+fn signed_catalogue_projects_complete_model_slots_without_moving_shared_dependencies() {
     let signed = built_in();
-    assert_eq!(signed.catalogue.revision, 2);
+    assert_eq!(signed.catalogue.revision, 3);
     let packages = signed.catalogue.packages.as_ref().unwrap();
     let manifest = apply_to_manifest(&signed, BUILDS, speech_setup::manifest());
     let slot = |id: &str| manifest.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("missing {id}"));

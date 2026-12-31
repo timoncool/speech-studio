@@ -64,15 +64,15 @@ async fn check_both_copies_without_publishing_and_confirm_the_exact_digest() {
 }
 
 #[tokio::test]
-async fn different_signed_revision_two_cannot_replace_the_real_builtin() {
+async fn older_signed_revision_cannot_replace_the_real_builtin() {
     let root = tempfile::tempdir().unwrap();
     let store = CatalogueStore::new(KEYS);
     let state = store.check(root.path(), false, false, newer).await.unwrap();
-    assert_eq!((state.revision, state.highest_revision), (2, 2));
-    assert_eq!(state.check_status, "conflict");
+    assert_eq!((state.revision, state.highest_revision), (3, 3));
+    assert_eq!(state.check_status, "stale");
     assert!(state.candidate.is_none());
     let error = store.check(root.path(), false, true, newer).await.unwrap_err();
-    assert_eq!(error.to_string(), "different signed catalogues for revision 2");
+    assert_eq!(error.to_string(), "component catalogue revision 2 is not newer than confirmed revision 3");
     assert_eq!(store.current().json, BUILT_IN);
     assert!(!cache_dir(root.path()).exists());
 }
