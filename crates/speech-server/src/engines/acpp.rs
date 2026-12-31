@@ -3154,6 +3154,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn higgs_fixture(root: &std::path::Path) -> std::path::PathBuf {
+        make_higgs_fixture(root, true)
+    }
+
+    fn make_higgs_fixture(root: &std::path::Path, full: bool) -> std::path::PathBuf {
         let dir = root.join("custom");
         std::fs::create_dir(&dir).unwrap();
         for (name, data) in [
@@ -3164,6 +3168,9 @@ pub(crate) mod tests {
             ("higgs_audio_v2_tokenizer_config.json", r#"{"id":"a"}"#),
             ("chat_template.jinja", "a"),
         ] {
+            if !full && matches!(name, "tokenizer_config.json" | "higgs_audio_v2_tokenizer_config.json" | "chat_template.jinja") {
+                continue;
+            }
             std::fs::write(dir.join(name), data).unwrap();
         }
         touch(&root.join("higgs-q6_k/q6_k.gguf"));
@@ -3660,10 +3667,9 @@ pub(crate) mod tests {
         use super::{Arc, Flow, HiggsRender, HiggsWatch, Model};
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let dir = higgs_fixture(root);
-        for name in ["tokenizer_config.json", "higgs_audio_v2_tokenizer_config.json", "chat_template.jinja"] {
-            std::fs::remove_file(dir.join(name)).unwrap();
-        }
+        // Construct minimal input directly. Creating then unlinking the
+        // optional inputs queues the very removal events this test observes.
+        let dir = make_higgs_fixture(root, false);
         let model = Model::selected_higgs(root).unwrap();
         let held = one_at_a_time(backend_key(model.build().backend()));
         let server = Arc::new(1);
