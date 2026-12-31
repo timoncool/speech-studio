@@ -173,6 +173,78 @@ async fn only_published_local_audio_and_confirmed_session_count_once() {
 }
 
 #[tokio::test]
+async fn daily_synth_speed_keeps_each_completed_jobs_confirmed_backend() {
+    const CHILD: &str = "SPEECH_HUB_SYNTH_SPEED_ROOT";
+    const TEST: &str = "app::hub::device_tests::daily_synth_speed_keeps_each_completed_jobs_confirmed_backend";
+
+    let Some(root) = std::env::var_os(CHILD) else {
+        for _ in 0..2 {
+            let root = tempfile::tempdir().unwrap();
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", TEST, "--nocapture"])
+                .current_dir(root.path())
+                .env(CHILD, root.path())
+                .env("TIMONCOOL_SHARED_DIR", root.path())
+                .env_remove("STUDIO_HUB_URL")
+                .env_remove("DO_NOT_TRACK")
+                .env_remove("STUDIO_TELEMETRY")
+                .kill_on_drop(true);
+            let output = tokio::time::timeout(std::time::Duration::from_secs(30), child.output())
+                .await.unwrap().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let result = std::fs::read_to_string(root.path().join("result")).unwrap();
+            if result == "verified" {
+                return;
+            }
+            assert_eq!(result, "utc_rollover");
+        }
+        panic!("UTC date changed during both synth speed checks");
+    };
+    let root = std::path::PathBuf::from(root);
+    assert_eq!(std::env::current_dir().unwrap(), root);
+    assert_eq!(std::env::var_os("TIMONCOOL_SHARED_DIR").as_deref(), Some(root.as_os_str()));
+    let hub = studio_hub_client::Hub::new(studio_hub_client::HubConfig {
+        app: "speech".into(),
+        version: "1.2.3".into(),
+        data_dir: root.clone(),
+        http: reqwest::Client::builder().no_proxy().build().unwrap(),
+        os_label: "test os".into(),
+        gpu: studio_hub_client::Gpu {
+            vendor: "none".into(), vram_gb: "?".into(), backend: "cpu".into(),
+            compute: None, active: None,
+        },
+        ui_lang: "en".into(),
+        urls: vec!["http://127.0.0.1:1".into()],
+    }).unwrap();
+    hub.acknowledge(true);
+
+    let day = chrono::Utc::now().date_naive();
+    for backend in [Some("cpu"), Some("cuda"), None] {
+        let receipt = run(JobKind::Synth, true, move |_| {
+            publish(true, Model::Qwen, backend);
+            Ok(())
+        }).await.unwrap();
+        receipt.report(&hub, JobKind::Synth);
+    }
+
+    if chrono::Utc::now().date_naive() != day {
+        std::fs::write(root.join("result"), "utc_rollover").unwrap();
+        return;
+    }
+    let report = serde_json::to_value(hub.report_for(&day.to_string()).unwrap()).unwrap();
+    let speed = report["speed"].as_array().unwrap();
+    assert_eq!(speed.len(), 2, "{speed:?}");
+    for backend in ["cpu", "cuda"] {
+        let row = speed.iter().find(|row| row["backend"] == backend).unwrap();
+        assert_eq!(row["kind"], "synth");
+        assert_eq!(row["set"], "qwen3-tts");
+        assert_eq!(row["media_s"].as_f64(), Some(4.0));
+        assert_eq!(row["work_s"].as_f64(), Some(2.0));
+    }
+    std::fs::write(root.join("result"), "verified").unwrap();
+}
+
+#[tokio::test]
 async fn duplicate_phrases_count_one_take_and_mixed_devices_do_not_share_a_speed() {
     for mixed in [false, true] {
         let receipt = run(JobKind::Synth, true, move |_| {

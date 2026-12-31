@@ -10,7 +10,7 @@ speech-i18n = { path = "../speech-i18n" }
 speech-sys = { path = "../speech-sys" }
 dub-llm = { workspace = true }
 acpp-server = { workspace = true, features = ["langid"] }
-studio-hub-client = { git = "https://github.com/timoncool/studio-hub-client", rev = "096595d4c4b9ac07dcc5221d79aaa41b4667c36e" }
+studio-hub-client = { git = "https://github.com/timoncool/studio-hub-client", rev = "d165120d7b35b65e2a5800ae2711394d5f4e389b" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

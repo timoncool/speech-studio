@@ -6643,7 +6643,7 @@ dependencies = [
 [[package]]
 name = "studio-hub-client"
 version = "0.1.0"
-source = "git+https://github.com/timoncool/studio-hub-client?rev=096595d4c4b9ac07dcc5221d79aaa41b4667c36e#096595d4c4b9ac07dcc5221d79aaa41b4667c36e"
+source = "git+https://github.com/timoncool/studio-hub-client?rev=d165120d7b35b65e2a5800ae2711394d5f4e389b#d165120d7b35b65e2a5800ae2711394d5f4e389b"
 dependencies = [
  "axum",
  "chrono",

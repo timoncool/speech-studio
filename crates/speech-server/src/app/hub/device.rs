@@ -102,8 +102,8 @@ impl Work {
             hub.used_models(None, &keys, 1);
         }
         if kind == JobKind::Synth {
-            if let Some((model, media, time)) = self.speed() {
-                hub.worked_on("synth", Some(model), media, time);
+            if let (Some(device), Some((model, media, time))) = (self.last, self.speed()) {
+                hub.worked_on_backend("synth", Some(model), device, media, time);
             }
         }
     }

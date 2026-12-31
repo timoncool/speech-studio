@@ -81,7 +81,7 @@ vs-providers = { git = "https://github.com/timoncool/videosos", rev = "03eabb3d4
 audio-post = { git = "https://github.com/timoncool/YuE2-Studio", rev = "ccd4e701b5dfa3331bc09963774ba36806fc89c9" }
 # lofty 0.26.0 ошибочно распознаёт ID3v2 внутри FLAC, если ALBUM оканчивается на «ID3», а за ним идёт ARTIST из 252 байт.
 lofty = "=0.25.5"
-studio-hub-client = { git = "https://github.com/timoncool/studio-hub-client", rev = "096595d4c4b9ac07dcc5221d79aaa41b4667c36e" }
+studio-hub-client = { git = "https://github.com/timoncool/studio-hub-client", rev = "d165120d7b35b65e2a5800ae2711394d5f4e389b" }
 # чистка текста перед синтезом (tts_text.rs): теги звуков, разметка, метки спикеров.
 regex = "1"
 # ударения и омографы (stress.rs): ONNX-сети RUAccent на той же onnxruntime 1.31.1, что ASR, их токенизатор и словарь как FST.
