@@ -12,6 +12,20 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.Serialization
 $platforms = 'windows','linux','macos'
+$tinyAsrInitial = @{
+    'tinyasr-ar' = @{bytes=52739904; sha256='f3b8db32a5f046f25a0fd754f1e303b42ca83bff40f8661c6e823fdb74c17b49'}
+    'tinyasr-en-es-it-pt' = @{bytes=41330560; sha256='8542dcf93d0c1624d62c5489fe24d39032d8e7bc4675177db93003bd9cf607f8'}
+    'tinyasr-en-fa' = @{bytes=38902272; sha256='b34547b93fa0729f698903958c410b41998d947e6802d1789e52036c8b2072a0'}
+    'tinyasr-en-km' = @{bytes=38901408; sha256='55c39f65a9bcc55ebf64559169bb92c9b383f755a841052d84c2ace4dd301ff8'}
+    'tinyasr-en-ru-uk' = @{bytes=42735040; sha256='fa6d7c140a25c94cab5e18c03753485dd247c9e77c0331978b0a4a6e646ae3ae'}
+    'tinyasr-fr-de' = @{bytes=41426176; sha256='531bbff59b48f747bf30f3771423a16185d7aa09894966d718e95b6b51aa4efc'}
+    'tinyasr-hi-mr-ur' = @{bytes=47654208; sha256='eaef8e1b6789168ac1a7a1386e279f655171438afe8d6eef29d13e1f0b882702'}
+    'tinyasr-id-ms' = @{bytes=41434144; sha256='92f10269287fd6865509cabdaedeb6cbe336b3406f8a9a8a9c1d881c4bc42c30'}
+    'tinyasr-pl-cs-sk' = @{bytes=44258432; sha256='dfd66eded3eb4d62a2a9ea92a26bad637c7dddc5e76f7b69ea75756ba0d9425f'}
+    'tinyasr-tr-az' = @{bytes=41433760; sha256='d08f2d4c7c0fca0d816406f7fb4496f8bee32df1119bf405334b7c1e4b2d2079'}
+    'tinyasr-uz' = @{bytes=43682912; sha256='db1e2ab23bf50f22837b8acb0e3c2ea97d41a10f71ec868f00b2465deff0ccd0'}
+    'tinyasr-zh' = @{bytes=54968032; sha256='454eea47ce2dbbc803755cb979039c7aabccea8b41b76838354320cc6c434f7d'}
+}
 $sourceNames = 'analysis.json','audio.json','runtime.json','tools.json','tts.json','voices.json'
 $roots = @{models='models'; tools='tools'; runtime='models/runtime'; voice='models/voices'; training='models/training'}
 
@@ -666,6 +680,25 @@ function Test-QwenLayout($Unit, $Release, $Build, $File) {
 
 function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
     if ($Provider -cne "$($Unit.family).json") { return $false }
+    if ($Release.protocol -ceq 'tinyasr' -or $Unit.unit_id -clike 'tinyasr-*') {
+        $initial = $tinyAsrInitial[$Unit.unit_id]
+        $revision = $Release.release_id
+        $name = "$($Unit.unit_id)-q4_0.gguf"
+        if (!$initial -or !$Unit.kind.Equals('model') -or $Unit.family -cne 'audio' -or
+            $Release.protocol -cne 'tinyasr' -or $Release.abi -cne 'gguf' -or
+            $revision -cnotmatch '^[0-9a-f]{40}\z' -or $Release.builds.Count -ne 1 -or
+            $Build.variant -cne 'q4_0' -or "$($Build.os):$($Build.arch):$($Build.backend)" -cne 'any:any:any' -or
+            $Build.requirements.features.Count -or $Build.requirements.min_driver.Count -or
+            $Build.requirements.min_libc.Count -or
+            $Build.needs.Count -or $Build.roles.Count -ne 1 -or $File.role -cne 'weights' -or
+            !$File.root.Equals('models') -or !$File.extract.Equals('none') -or $File.contents.Count -or
+            $File.path -cne "TinyASR-GGUF/$name" -or $File.marker -cne $File.path -or $File.mirrors.Count -or
+            !$File.url.Equals("https://huggingface.co/amx-community/TinyASR-GGUF/resolve/$revision/$name")) {
+            return $false
+        }
+        return $revision -cne '56a6230b4e486b5cd00caff028644a8051bc3992' -or
+            ($File.bytes -eq $initial.bytes -and $File.sha256 -ceq $initial.sha256)
+    }
     if ($Unit.unit_id -cin 'qwen3-tts-engine','qwen3-tts-cuda12','qwen3-tts-cuda13','qwen3-tts-vulkan' -or
         $Release.protocol -ceq 'qwentts-native') { return Test-QwenLayout $Unit $Release $Build $File }
     $contract = "$($Unit.kind):$($Unit.family):$($Release.protocol):$($Release.abi):$($Build.variant)"
@@ -718,33 +751,6 @@ function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
             [void]$seen.Add($pair)
         }
         return $programs.Count -eq 2 -and $seen.IsSupersetOf([string[]]$required)
-    }
-    if ($Release.protocol -ceq 'tinyasr' -or $Unit.unit_id -clike 'tinyasr-*') {
-        if ($members -or $File.marker -cne $File.path -or $Build.backend -cne 'cpu') { return $false }
-        $library = switch -CaseSensitive ($hostKey) {
-            'windows:x86_64:cpu' { 'tinyasr.dll' }
-            'linux:x86_64:cpu' { 'libtinyasr.so' }
-            'macos:aarch64:cpu' { 'libtinyasr.dylib' }
-            default { return $false }
-        }
-        switch -CaseSensitive ($contract) {
-            'engine:audio:tinyasr:10:cpu' {
-                return $Unit.unit_id -ceq 'tinyasr-engine' -and !$Build.needs.Count -and
-                    $layout -ceq "library:models:tinyasr/$($Release.release_id)/$library`:none"
-            }
-            'data:audio:tinyasr:10:cpu' {
-                return $Unit.unit_id -ceq 'tinyasr-silero' -and !$Build.needs.Count -and
-                    $layout -ceq 'vad:models:tinyasr/silero_vad.onnx.gz:none'
-            }
-            'model:audio:tinyasr:10:cpu' {
-                if ($Unit.unit_id -cnotmatch '^tinyasr-(am|ar|be|bg-sr-hr-bs-sl-mk|bn|el|en-es-it-pt|en-fa|en-km|en-ru-uk|fa|fr-de|gu-bn-pa-si-or-as|he|hi-mr-ur|hu-fi-et|id-ms|ja|ka-hy|kk-ky|ko|ku|lt-lv|mn|my|nl-sv-no-da-is-af|pl-cs-sk|ro-sq|ta-te-kn-ml|tg|th-lo|tk|tr-az|tt-ba|uz|vi|yue|zh)$') { return $false }
-                return $layout -ceq "int4:models:tinyasr/$($Unit.unit_id.Substring(8)).tzf.gz:none" -and
-                    $Build.needs.Count -eq 2 -and 'tinyasr-engine' -cin $Build.needs.unit_id -and
-                    'tinyasr-silero' -cin $Build.needs.unit_id -and
-                    !($Build.needs | Where-Object { $_.optional -or $_.abi -cne '10' })
-            }
-        }
-        return $false
     }
     $llama = $Unit.family -ceq 'analysis' -and $Release.protocol -ceq 'llama-server'
     if ($llama -or ($Unit.family -ceq 'audio' -and $Release.protocol -cin 'audio8','audiocpp')) {

@@ -214,197 +214,6 @@ foreach ($name in 'catalogue','vcruntime','nvidia-driver','os.windows','os.linux
 
 [void][IO.Directory]::CreateDirectory($inputDir)
 try {
-    $testTinyAsr = {
-        # Keep real hashing, both notices and the production recipe. Only the
-        # synthetic API header needs a different digest.
-        $recipe = Join-Path $sandbox 'scripts/build-tinyasr.ps1'
-        $fixturePins = Join-Path $sandbox 'distribution/components-src/tinyasr/pins.json'
-        foreach ($path in $recipe,$fixturePins) {
-            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
-        }
-        [IO.File]::Copy((Join-Path $PSScriptRoot 'build-tinyasr.ps1'),$recipe)
-        $fixtureNotices = Join-Path (Split-Path -Parent $fixturePins) 'licenses'
-        [void][IO.Directory]::CreateDirectory($fixtureNotices)
-        $noticeNames = 'TinyASR-Apache-2.0.txt','Silero-VAD-MIT.txt'
-        foreach ($name in $noticeNames) {
-            [IO.File]::Copy((Join-Path $publishedSources "tinyasr/licenses/$name"),(Join-Path $fixtureNotices $name))
-        }
-        $metadata = Get-Fixture (Join-Path $publishedSources 'tinyasr/pins.json')
-        $revisionFixture = 'c2e03f26442ab2e4b9e14c3919a85eede2f86d84'
-        $symbols = @($metadata.exports)
-        Assert-Condition ($metadata.commit -ceq $revisionFixture -and $symbols.Count -eq 16 -and
-            ($symbols | Sort-Object -Unique).Count -eq 16) 'TinyASR pinned exports'
-        $checkout = Join-Path $sandbox 'tiny'
-        foreach ($dir in 'src','include') { [void][IO.Directory]::CreateDirectory((Join-Path $checkout $dir)) }
-        [IO.File]::Copy((Join-Path $fixtureNotices 'TinyASR-Apache-2.0.txt'),(Join-Path $checkout 'LICENSE'))
-        [IO.File]::WriteAllText((Join-Path $checkout 'README.md'), 'fixture')
-        [IO.File]::WriteAllText((Join-Path $checkout 'src/lib.rs'), 'pub fn version() -> u32 { 10 }')
-        [IO.File]::WriteAllLines((Join-Path $checkout 'Cargo.toml'), [string[]]@(
-            '[package]','name = "tinyasr"','version = "0.1.0"','edition = "2024"','license = "Apache-2.0"',
-            '[lib]','crate-type = ["rlib", "staticlib"]','[features]',
-            'default = ["std"]','std = []','c-api = []','[profile.release]',
-            'opt-level = 3','lto = "thin"','codegen-units = 1','panic = "abort"'))
-        $headerPath = Join-Path $checkout 'include/tinyasr.h'
-        [IO.File]::WriteAllLines($headerPath, [string[]]($symbols | ForEach-Object { "uint32_t $_();" }))
-        [IO.File]::WriteAllLines((Join-Path $checkout 'src/ffi.rs'), [string[]]($symbols | ForEach-Object {
-            if ($_ -ceq 'tinyasr_version') { 'pub extern "C" fn tinyasr_version() -> u32 { crate::version() }' }
-            else { 'pub unsafe extern "C" fn ' + $_ + '() {}' }
-        }))
-        $metadata.header_sha256 = Get-FixtureDigest $headerPath
-        Write-Fixture $fixturePins $metadata
-        $LASTEXITCODE = 0
-        $tampered = $false
-        $changedModel = $false
-        $missingExport = ''
-        $skipSource = $false
-        $emptyLibrary = $false
-        function git {
-            Assert-Condition (($args[0..2] -join ' ') -ceq "-C $checkout --no-replace-objects") 'TinyASR git checkout'
-            if ($args[3] -eq 'rev-parse') { $revisionFixture }
-            elseif ($args[3] -eq 'ls-tree') {
-                # PowerShell consumes the standalone -- for function calls.
-                Assert-Condition (($args[4..5] -join ' ') -ceq "-r $revisionFixture") 'TinyASR pinned tree'
-                if ($args[-1] -ceq 'models') {
-                    foreach ($model in $metadata.files) {
-                        $blob = if ($changedModel -and $model.unit -ceq 'tinyasr-uz') { '0'*40 } else { $model.blob }
-                        "100644 blob $blob`t$($model.path)"
-                    }
-                    return
-                }
-                if (!$skipSource) { "100644 blob $('a'*40)`tsrc/lib.rs" }
-                foreach ($file in 'Cargo.toml','include/tinyasr.h','src/ffi.rs','LICENSE','README.md') {
-                    "100644 blob $('a'*40)`t$file"
-                }
-            }
-            elseif ($args[3] -eq 'hash-object') {
-                if ($tampered) { 'b'*40 } else { 'a'*40 }
-            }
-            elseif ($args[3] -eq 'status') { if ($dirty) { 'M Cargo.toml' } }
-            else { throw 'Unexpected TinyASR git command' }
-        }
-        function dumpbin.exe {
-            Assert-Condition ($cpuTarget -like '*windows*' -and ($args[0..1] -join ' ') -ceq '/NOLOGO /EXPORTS' -and
-                $args[2] -ceq (Join-Path $outDir "$cpuTarget/release/$expectedLibrary")) 'TinyASR dumpbin arguments'
-            foreach ($name in $symbols) {
-                if ($name -cne $missingExport) { "    1  0 00001000 $name" }
-            }
-        }
-        function nm {
-            $prefix = if ($cpuTarget -like '*apple*') { '_' } else { '' }
-            $options = if ($prefix) { '-gU' } else { '-D --defined-only --extern-only' }
-            $binaryPath = Join-Path $outDir "$cpuTarget/release/$expectedLibrary"
-            Assert-Condition ($cpuTarget -notlike '*windows*' -and ($args -join ' ') -ceq "$options $binaryPath") 'TinyASR nm arguments'
-            foreach ($name in $symbols) {
-                if ($name -cne $missingExport) { "0000000000001000 T $prefix$name" }
-            }
-        }
-        function rustc { 'rustc fixture'; "host: $cpuTarget" }
-        function cargo {
-            if ($args[0] -eq '--version') { return 'cargo fixture' }
-            $cpu = if ($cpuTarget -like 'aarch64-*') { 'generic' } else { 'x86-64' }
-            Assert-Condition ($env:CARGO_ENCODED_RUSTFLAGS -ceq "-Ctarget-cpu=$cpu") 'TinyASR baseline CPU'
-            Assert-Condition (($args -join ' ') -ceq "rustc --lib --release --offline --features c-api --crate-type cdylib --target $cpuTarget --target-dir $outDir") 'TinyASR flags'
-            $folder = Join-Path $outDir "$cpuTarget/release"
-            [void][IO.Directory]::CreateDirectory($folder)
-            $content = if ($emptyLibrary) { '' } else { 'test' }
-            [IO.File]::WriteAllText((Join-Path $folder $expectedLibrary), $content)
-        }
-        $dirty = $false
-        foreach ($cpuTarget in 'x86_64-pc-windows-msvc','x86_64-unknown-linux-gnu','aarch64-apple-darwin') {
-            $outDir = Join-Path $sandbox $cpuTarget
-            $expectedLibrary = switch -Wildcard ($cpuTarget) {
-                '*windows*' { 'tinyasr.dll' }
-                '*linux*' { 'libtinyasr.so' }
-                '*apple*' { 'libtinyasr.dylib' }
-            }
-            $receipt = & $recipe $checkout $outDir | ConvertFrom-Json
-            Assert-Condition ($receipt.library -ceq $expectedLibrary -and $receipt.bytes -eq 4 -and $receipt.sha256.Length -eq 64) 'TinyASR receipt'
-            Assert-Condition (($receipt.notices.file -join ',') -ceq ($noticeNames -join ',')) 'TinyASR notice set'
-            foreach ($notice in $receipt.notices) {
-                $output = Join-Path $outDir "$cpuTarget/release/$($notice.file)"
-                Assert-Condition ((Get-Item -LiteralPath $output).Length -eq $notice.bytes -and
-                    (Get-FixtureDigest $output) -ceq $notice.sha256 -and
-                    (Get-FixtureDigest (Join-Path $fixtureNotices $notice.file)) -ceq $notice.sha256) 'TinyASR delivered notice'
-            }
-            Assert-Condition ($receipt.api -eq 10 -and $receipt.license -ceq 'Apache-2.0' -and
-                $receipt.source -ceq "dkaraush/tinyasr@$revisionFixture" -and
-                ($receipt.required_exports -join ',') -ceq ($symbols -join ',') -and
-                $receipt.pins_sha256 -ceq (Get-FixtureDigest $fixturePins)) 'TinyASR API 10 receipt inputs'
-            Assert-Condition (!$env:CARGO_ENCODED_RUSTFLAGS -and $receipt.target -ceq $cpuTarget -and
-                $receipt.license_sha256 -ceq (Get-FixtureDigest (Join-Path $checkout 'LICENSE')) -and
-                $receipt.header_sha256 -ceq (Get-FixtureDigest (Join-Path $checkout 'include/tinyasr.h'))) 'TinyASR provenance'
-        }
-        Assert-Rejected { & $recipe $checkout $outDir } 'new target'
-        $outDir = Join-Path $sandbox 'blocked'
-        try {
-            $env:RUSTFLAGS = '-Ctarget-cpu=native'
-            Assert-Rejected { & $recipe $checkout $outDir } 'Unexpected build overrides'
-        } finally {
-            $env:RUSTFLAGS = $null
-        }
-        $cpuTarget = 'unsupported'
-        Assert-Rejected { & $recipe $checkout $outDir } 'Unsupported CPU'
-        $dirty = $true
-        Assert-Rejected { & $recipe $checkout $outDir } 'Dirty TinyASR'
-        $dirty = $false
-        $tampered = $true
-        $cpuTarget = 'x86_64-pc-windows-msvc'
-        Assert-Rejected { & $recipe $checkout $outDir } 'TinyASR source mismatch'
-        $tampered = $false
-        $outDir = Join-Path $sandbox 'wrong-revision'
-        $revisionFixture = $revisionFixture.Substring(0,8)
-        Assert-Rejected { & $recipe $checkout $outDir } 'Wrong TinyASR revision'
-        $revisionFixture = $metadata.commit
-        $changedModel = $true
-        Assert-Rejected { & $recipe $checkout $outDir } 'Unexpected TinyASR blob: models/uz.tzf.gz'
-        $changedModel = $false
-        $skipSource = $true
-        Assert-Rejected { & $recipe $checkout $outDir } 'Incomplete TinyASR source'
-        $skipSource = $false
-        $expectedLibrary = 'tinyasr.dll'
-        $emptyLibrary = $true
-        $outDir = Join-Path $sandbox 'empty'
-        Assert-Rejected { & $recipe $checkout $outDir } 'Invalid TinyASR cdylib'
-        $emptyLibrary = $false
-        $outDir = Join-Path $sandbox 'missing-export'
-        $missingExport = 'tinyasr_file_position'
-        Assert-Rejected { & $recipe $checkout $outDir } 'Missing binary export: tinyasr_file_position'
-        $missingExport = ''
-        foreach ($case in @(
-            @('LICENSE','Version 2.0','Version 1.0','Expected Apache-2.0'),
-            @('LICENSE','Apache License',' Apache License','license or API header does not match'),
-            @('include/tinyasr.h','uint32_t','int','license or API header does not match'),
-            @('src/lib.rs','{ 10 }','{ 9 }','Expected API 10'),
-            @('src/ffi.rs','crate::version()','9','Expected API 10'),
-            @('src/ffi.rs','tinyasr_lang_count','other','Missing API declaration: tinyasr_lang_count'),
-            @('Cargo.toml','Apache-2.0','MIT','Unexpected Cargo.toml'),
-            @('Cargo.toml','staticlib','cdylib','Unexpected Cargo.toml'),
-            @('Cargo.toml','c-api','other','Unexpected Cargo.toml'),
-            @('Cargo.toml','thin','fat','Unexpected Cargo.toml')
-        )) {
-            $outDir = Join-Path $sandbox ([IO.Path]::GetRandomFileName())
-            $path = Join-Path $checkout $case[0]
-            $original = [IO.File]::ReadAllText($path)
-            [IO.File]::WriteAllText($path,$original.Replace($case[1],$case[2]))
-            Assert-Rejected { & $recipe $checkout $outDir } $case[3]
-            [IO.File]::WriteAllText($path,$original)
-        }
-        # Reach the declaration check even with a matching fixture header hash.
-        $outDir = Join-Path $sandbox 'missing-declaration'
-        [IO.File]::WriteAllText($headerPath, [IO.File]::ReadAllText($headerPath).Replace('tinyasr_load','other'))
-        $metadata.header_sha256 = Get-FixtureDigest $headerPath
-        Write-Fixture $fixturePins $metadata
-        Assert-Rejected { & $recipe $checkout $outDir } 'Missing API declaration: tinyasr_load'
-        Write-Output 'TinyASR: 3 mocked builds and 21 refusals OK'
-    }
-    # Local Cargo wrappers/flags must not influence the mocked toolchain.
-    $buildOverrides = @(Get-ChildItem Env: | Where-Object Name -Match '^(RUSTFLAGS$|RUSTC(_WRAPPER|_WORKSPACE_WRAPPER)?$|CARGO_(ENCODED_RUSTFLAGS$|TARGET_.*_RUSTFLAGS|BUILD_RUST(C|FLAGS)|PROFILE_RELEASE_))')
-    try {
-        foreach ($item in $buildOverrides) { Remove-Item -LiteralPath "Env:$($item.Name)" }
-        & $testTinyAsr
-    } finally {
-        foreach ($item in $buildOverrides) { [Environment]::SetEnvironmentVariable($item.Name, $item.Value, 'Process') }
-    }
     [void][IO.Directory]::CreateDirectory($sourceDir)
     [void][IO.Directory]::CreateDirectory($resultDir)
     $unrelated = Join-Path $resultDir 'keep.txt'
@@ -1012,38 +821,136 @@ try {
     Write-Output 'audio.cpp and voxr extension drafts and refusals OK'
     $tiny = Get-Fixture $sourceFile
     $tiny.extensions = @()
+    $revision = '56a6230b4e486b5cd00caff028644a8051bc3992'
+    $repository = 'https://huggingface.co/amx-community/TinyASR-GGUF/resolve'
     foreach ($part in @(
-        @('tinyasr-engine','engine','library','v1/tinyasr.dll','a'),
-        @('tinyasr-silero','data','vad','silero_vad.onnx.gz','b'),
-        @('tinyasr-en-ru-uk','model','int4','en-ru-uk.tzf.gz','c')
+        @('tinyasr-ar',52739904,'f3b8db32a5f046f25a0fd754f1e303b42ca83bff40f8661c6e823fdb74c17b49'),
+        @('tinyasr-en-es-it-pt',41330560,'8542dcf93d0c1624d62c5489fe24d39032d8e7bc4675177db93003bd9cf607f8'),
+        @('tinyasr-en-fa',38902272,'b34547b93fa0729f698903958c410b41998d947e6802d1789e52036c8b2072a0'),
+        @('tinyasr-en-km',38901408,'55c39f65a9bcc55ebf64559169bb92c9b383f755a841052d84c2ace4dd301ff8'),
+        @('tinyasr-en-ru-uk',42735040,'fa6d7c140a25c94cab5e18c03753485dd247c9e77c0331978b0a4a6e646ae3ae'),
+        @('tinyasr-fr-de',41426176,'531bbff59b48f747bf30f3771423a16185d7aa09894966d718e95b6b51aa4efc'),
+        @('tinyasr-hi-mr-ur',47654208,'eaef8e1b6789168ac1a7a1386e279f655171438afe8d6eef29d13e1f0b882702'),
+        @('tinyasr-id-ms',41434144,'92f10269287fd6865509cabdaedeb6cbe336b3406f8a9a8a9c1d881c4bc42c30'),
+        @('tinyasr-pl-cs-sk',44258432,'dfd66eded3eb4d62a2a9ea92a26bad637c7dddc5e76f7b69ea75756ba0d9425f'),
+        @('tinyasr-tr-az',41433760,'d08f2d4c7c0fca0d816406f7fb4496f8bee32df1119bf405334b7c1e4b2d2079'),
+        @('tinyasr-uz',43682912,'db1e2ab23bf50f22837b8acb0e3c2ea97d41a10f71ec868f00b2465deff0ccd0'),
+        @('tinyasr-zh',54968032,'454eea47ce2dbbc803755cb979039c7aabccea8b41b76838354320cc6c434f7d')
     )) {
-        $id,$kind,$role,$name,$digit = $part
+        $id,$size,$hash = $part
+        $unit = New-FixtureUnit $id 'model' 'any' 'any' 'any' $id 'weights'
+        $unit.family = 'audio'
+        $unit.releases[0].release_id = $revision
+        $unit.releases[0].protocol = 'tinyasr'
+        $unit.releases[0].abi = 'gguf'
+        $unit.releases[0].builds[0].variant = 'q4_0'
+        $name = "$id-q4_0.gguf"
+        $pin = @{file_id=$id; url="$repository/$revision/$name"; bytes=$size; sha256=$hash; marker="TinyASR-GGUF/$name"}
+        $tiny.extensions += $id
+        $tiny.units += $unit
+        $tiny.proofs += $pin
+        $tiny.files += $pin + @{role='weights'; root='models'; path=$pin.marker; extract='none'}
+    }
+    Write-Fixture $sourceFile $tiny
+    Invoke-Importer -CheckStrict
+    $packages = (Get-Fixture (Join-Path $resultDir 'components.draft.json')).packages
+    Assert-Condition ($tiny.units.Count -eq 12) 'TinyASR language count'
+    $extensions = (Get-Fixture $coverageFile).extensions
+    $confirmed = @($extensions | Where-Object { $_.status -ceq 'confirmed' })
+    Assert-Condition ($extensions.Count -eq 14 -and 'new-asr:v1' -cin $confirmed.key -and
+        'official-voices:v1' -cin $confirmed.key) 'TinyASR extension accounting'
+    foreach ($id in $tiny.extensions) {
+        Assert-Condition ("${id}:$revision" -cin $confirmed.key) "unconfirmed extension $id"
+        Assert-Condition ($id -cin $packages.units.unit_id -and $id -cin $packages.files.file_id) "missing $id"
+    }
+
+    $single = @{format=1; bindings=@(); extensions=@('tinyasr-en-ru-uk'); units=@($tiny.units[4])
+        files=@($tiny.files[4]); proofs=@($tiny.proofs[4])}
+    Write-Fixture $sourceFile $single
+    Invoke-Importer -CheckStrict
+    $next = Get-Fixture $sourceFile
+    $next.units[0].releases[0].release_id = 'a' * 40
+    $next.files[0].url = $next.proofs[0].url = $next.files[0].url.Replace($revision,('a' * 40))
+    $next.files[0].bytes = $next.proofs[0].bytes = 42735041
+    $next.files[0].sha256 = $next.proofs[0].sha256 = 'b' * 64
+    Write-Fixture $sourceFile $next
+    Invoke-Importer -CheckStrict
+    foreach ($change in @(
+        { $release.abi = '10' }
+        { $release.protocol = 'audio8' }
+        { $unit.kind = "mo$([char]0x200B)del" }
+        { $file.extract = "no$([char]0x200B)ne" }
+        { $build.variant = 'q8_0' }
+        { $build.requirements = @{min_driver=@(580)} }
+        { $build.requirements = @{min_libc=@(2,31)} }
+        { $build.requirements = @{features=@('avx2')} }
+        { $build.os = 'windows'; $build.arch = 'x86_64'; $build.backend = 'cpu' }
+        { $build.needs = @(@{unit_id='tinyasr-silero'; release_id='v1'; abi='10'; optional=$true}) }
+        { $file.role = $build.roles[0].role = 'int4' }
+        {
+            $extra = @{file_id='extra'; url='https://example.org/extra'; bytes=10; sha256=('b'*64); marker='extra.bin'}
+            $bad.proofs += $extra
+            $bad.files += $extra + @{role='extra'; root='models'; path=$extra.marker; extract='none'}
+            $build.roles += @{role='extra'; file_id='extra'}
+        }
+        { $file.root = 'tools' }
+        { $file.bytes = $proof.bytes = 42735041 }
+        { $file.sha256 = $proof.sha256 = 'b' * 64 }
+        { $file.url = $proof.url = $file.url.Replace('amx-community','other') }
+        { $file.url = $proof.url = $file.url.Replace($revision,'main') }
+        { $file.url = $proof.url = $file.url.Replace($revision,('a' * 40)) }
+        { $file.url = $proof.url = $file.url.Replace('en-ru-uk','zh') }
+        { $file.mirrors = @('https://example.org/model.gguf') }
+        { $file.path = $file.marker = $proof.marker = 'TinyASR-GGUF/renamed.gguf' }
+        { $file.marker = $proof.marker = 'TinyASR-GGUF/other.gguf' }
+        { $unit.unit_id = $bad.extensions[0] = 'renamed' }
+        {
+            $unit.unit_id = $bad.extensions[0] = 'tinyasr-unknown'
+            $file.path = $file.marker = $proof.marker = $file.path.Replace('en-ru-uk','unknown')
+            $file.url = $proof.url = $file.url.Replace('en-ru-uk','unknown')
+            $release.release_id = 'a' * 40
+            $file.url = $proof.url = $file.url.Replace($revision,$release.release_id)
+        }
+        {
+            $release.release_id = 'abc'
+            $file.url = $proof.url = $file.url.Replace($revision,'abc')
+        }
+        {
+            $file.extract = 'flat'
+            $file.contents = $proof.contents = @(@{path='extra.dll'; role='library'; bytes=10; sha256=('b'*64)})
+            $file.marker = $proof.marker = 'TinyASR-GGUF/extra.dll'
+        }
+    )) {
+        Write-Fixture $sourceFile $single
+        $bad = Get-Fixture $sourceFile
+        $unit = $bad.units[0]
+        $release = $unit.releases[0]
+        $build = $release.builds[0]
+        $file = $bad.files[0]
+        $proof = $bad.proofs[0]
+        & $change
+        Write-Fixture $sourceFile $bad
+        Assert-Rejected { Invoke-Importer -CheckStrict } 'strict_blockers'
+    }
+    $next.files[0].url = $next.proofs[0].url = $next.files[0].url + '?download=true'
+    Write-Fixture $sourceFile $next
+    Assert-Rejected { Invoke-Importer -CheckStrict } 'bad_url'
+    foreach ($part in @(
+        @('tinyasr-engine','engine','library','v1/tinyasr.dll'),
+        @('tinyasr-silero','data','vad','silero_vad.onnx.gz')
+    )) {
+        $id,$kind,$role,$name = $part
         $unit = New-FixtureUnit $id $kind 'windows' 'x86_64' 'cpu' $id $role
         $unit.family = 'audio'
         $unit.releases[0].protocol = 'tinyasr'
         $unit.releases[0].abi = '10'
         $unit.releases[0].builds[0].variant = 'cpu'
-        if ($kind -eq 'model') {
-            $unit.releases[0].builds[0].needs = @(
-                @{unit_id='tinyasr-engine';release_id='v1';abi='10'},
-                @{unit_id='tinyasr-silero';release_id='v1';abi='10'})
-        }
-        $tiny.extensions += $id
-        $tiny.units += $unit
-        $pin = @{file_id=$id;url="https://example.org/$id";bytes=20;sha256=$digit*64;marker="tinyasr/$name"}
-        $tiny.proofs += $pin
-        $tiny.files += $pin + @{role=$role;root='models';path=$pin.marker;extract='none'}
+        $pin = @{file_id=$id; url="https://example.org/$id"; bytes=20; sha256=('a'*64); marker="tinyasr/$name"}
+        Write-Fixture $sourceFile @{format=1; bindings=@(); extensions=@($id); units=@($unit); proofs=@($pin)
+            files=@($pin + @{role=$role; root='models'; path=$pin.marker; extract='none'})}
+        Assert-Rejected { Invoke-Importer -CheckStrict } 'strict_blockers'
     }
-    Write-Fixture $sourceFile $tiny
-    Invoke-Importer -CheckStrict
-    Assert-Condition ((Get-Fixture $coverageFile).extensions.Count -eq 5) 'TinyASR extension closure'
-    $tiny.units[2].releases[0].builds[0].needs[1].optional = $true
-    Write-Fixture $sourceFile $tiny
-    Assert-Rejected { Invoke-Importer -CheckStrict } 'strict_blockers'
-    $tiny.units[2].releases[0].builds[0].needs[1].optional = $false
-    $tiny.units[0].releases[0].abi = '9'
-    Write-Fixture $sourceFile $tiny
-    Assert-Rejected { Invoke-Importer -CheckStrict } 'strict_blockers'
+    Write-Output 'TinyASR: 12 GGUF packages, standalone model, revision update and refusals OK'
     Write-Fixture $sourceFile @{format=1; files=@(); proofs=@(); units=@(); bindings=@()}
     Invoke-Importer -CheckStrict
     foreach ($mutation in @(
