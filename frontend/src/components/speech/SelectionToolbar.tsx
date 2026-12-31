@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ListChecks, Sparkles, X } from "lucide-react";
+import { ChevronDown, Sparkles, X } from "lucide-react";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import { currentUiZoom, UI_SCALE_EVENT } from "../../lib/uiScale";
@@ -13,6 +13,9 @@ type SelectionProps = {
   onApprove: () => void;
   onVoice: () => void;
   onStress: () => void;
+  onSpell: () => void;
+  canSpell: boolean;
+  spelling: boolean;
   onHideShow: () => void;
   onDelete: () => void;
   onSelectAll: () => void;
@@ -21,6 +24,7 @@ type SelectionProps = {
 
 export default function SelectionToolbar({
   count, emotions, setEmotion, busy, onApprove, onVoice, onStress, onHideShow, onDelete, onSelectAll, onClear,
+  onSpell, canSpell, spelling,
 }: SelectionProps) {
   const { t, i18n } = useTranslation();
   const bar = useRef<HTMLDivElement>(null);
@@ -29,6 +33,7 @@ export default function SelectionToolbar({
   const group = useRef<HTMLDivElement>(null);
   const moveFocus = useRef(false);
   const panelId = useId();
+  const countId = useId();
   const labels = JSON.stringify([i18n.language, count.length, emotions]);
   const [fold, setFold] = useState<{ labels: string; width: number } | null>(null);
   const compact = fold?.labels === labels;
@@ -107,22 +112,17 @@ export default function SelectionToolbar({
     <div ref={bar} role="toolbar" aria-label={t("speech.selection")}
       className="relative min-w-0 shrink-0 border-b border-[var(--color-border)] bg-[color-mix(in_oklab,var(--color-accent)_8%,var(--color-surface))] text-[12px] [&_:focus-visible]:outline-2 [&_:focus-visible]:outline-[var(--color-accent)]">
       <div ref={row} className={`flex items-center gap-2 px-2 py-1 ${compact ? "w-full" : "w-max min-w-full whitespace-nowrap"}`}>
-        {compact ? (
-          <>
-            <span className="inline-flex shrink-0 items-center gap-1 font-medium tabnum" title={selected}>
-              <ListChecks size={15} aria-hidden="true" /><span aria-hidden="true">{count}</span>
-              <span className="sr-only">{selected}</span>
-            </span>
-            <button type="button" ref={trigger} aria-expanded={expanded} aria-controls={expanded ? panelId : undefined}
-              onClick={() => setOpen((value) => !value)}
-              className={`${action} inline-flex min-w-0 items-center justify-center gap-1 bg-[var(--color-surface)]`}>
-              <span className="truncate">{t("selectionToolbar.actions")}</span>
-              <ChevronDown size={14} className={`shrink-0 ${expanded ? "rotate-180" : ""}`} />
-            </button>
-          </>
-        ) : <span className="font-medium tabnum">{selected}</span>}
+        <span id={countId} role="status" className="font-medium tabnum wrap-anywhere">{selected}</span>
+        {compact && (
+          <button type="button" ref={trigger} aria-expanded={expanded} aria-controls={expanded ? panelId : undefined}
+            aria-describedby={countId} onClick={() => setOpen((value) => !value)}
+            className={`${action} inline-flex min-w-0 items-center justify-center gap-1 bg-[var(--color-surface)]`}>
+            <span className="truncate">{t("selectionToolbar.actions")}</span>
+            <ChevronDown size={14} className={`shrink-0 ${expanded ? "rotate-180" : ""}`} />
+          </button>
+        )}
         {(!compact || expanded) && (
-          <div ref={group} id={panelId} role="group" aria-label={t("selectionToolbar.actions")}
+          <div ref={group} id={panelId} role="group" aria-label={t("selectionToolbar.actions")} aria-describedby={countId}
             className={compact
               ? "absolute right-2 z-40 my-1 grid w-72 max-w-[calc(100%-1rem)] grid-cols-1 gap-1 overflow-y-auto overscroll-contain rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-2 shadow-xl [overflow-wrap:anywhere] [&>button]:min-h-9"
               : "flex items-center gap-2"}>
@@ -140,6 +140,8 @@ export default function SelectionToolbar({
               <Sparkles size={12} />{t("speech.voiceSelected")}
             </button>
             <button type="button" onClick={onStress} className={action}>{t("speech.stressBlock")}</button>
+            <button type="button" disabled={!canSpell || spelling} aria-busy={spelling} onClick={onSpell}
+              className={`${action} disabled:opacity-40`}>{t("speech.spellNumerals")}</button>
             <button type="button" onClick={onHideShow} className={action}>{t("speech.hideShow")}</button>
             <button type="button" onClick={onDelete} className={`${action} hover:text-[var(--color-warn)]`}>{t("speech.deleteSelected")}</button>
             <button type="button" onClick={onSelectAll} className="min-h-8 rounded-md px-2.5 py-1 text-[var(--color-muted)] hover:text-[var(--color-text)]">{t("speech.selectAll")}</button>
