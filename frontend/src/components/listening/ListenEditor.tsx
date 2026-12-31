@@ -131,11 +131,29 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const offset = pair && lane !== undefined ? pair.start : 0;
   const laneEnd = pair && lane !== undefined ? pair.end : undefined;
   const [audioError, setAudioError] = useState(false);
-  const playAudio = useCallback((player: HTMLAudioElement) => {
-    void player.play().catch(() => {
-      if (audio.current === player) setAudioError(true);
-    });
+  const preview = useRef<{ speaker: string } | null>(null);
+  const [previewSpeaker, setPreviewSpeaker] = useState<string | null>(null);
+  const stopAt = useRef<number | null>(null);
+  const finishPreview = useCallback(() => {
+    if (!preview.current) return;
+    preview.current = null;
+    stopAt.current = null;
+    setPreviewSpeaker(null);
   }, []);
+  const stopPreview = () => {
+    if (!preview.current) return;
+    finishPreview();
+    audio.current?.pause();
+  };
+  const playAudio = useCallback((player: HTMLAudioElement, sample: { speaker: string } | null = null) => {
+    preview.current = sample;
+    setPreviewSpeaker(sample?.speaker ?? null);
+    void player.play().catch(() => {
+      if (audio.current !== player || preview.current !== sample) return;
+      finishPreview();
+      setAudioError(true);
+    });
+  }, [finishPreview]);
   const switching = useRef<{ time: number; resume: boolean; volume: number; rate: number } | null>(null);
   const attach = useCallback((player: HTMLAudioElement | null) => {
     if (!player) return;
@@ -156,7 +174,6 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const [rate, setRate] = useState(1);
   const [loop, setLoop] = useState(false);
   const loopRange = useRef<[number, number] | null>(null);
-  const stopAt = useRef<number | null>(null);
   function selectLane(next?: 0 | 1) {
     const player = audio.current;
     if (!player || !pair || next === lane) return;
@@ -282,7 +299,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
       if (a) {
         const absolute = a.currentTime + offset;
         setTime(absolute);
-        const round = loopRange.current;
+        const round = preview.current ? null : loopRange.current;
         if (round && absolute >= round[1]) a.currentTime = Math.max(0, round[0] - offset);
         else if (stopAt.current != null && absolute >= stopAt.current) { a.pause(); stopAt.current = null; }
       }
@@ -303,7 +320,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
     if (!a) return;
     if (a.paused) { stopAt.current = null; playAudio(a); } else a.pause();
   }, [playAudio]);
-  const playLine = useCallback((l: ListenLine) => {
+  const playLine = useCallback((l: ListenLine, sample = false) => {
     const a = audio.current;
     if (!a) return;
     const at = Math.max(0, Math.min(l.start, laneEnd ?? Infinity) - offset);
@@ -311,8 +328,8 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
     setTime(at + offset);
     if (l.end <= offset || (laneEnd !== undefined && l.start >= laneEnd)) { a.pause(); return; }
     stopAt.current = l.end;
-    if (loopRange.current) loopRange.current = [l.start, l.end];
-    playAudio(a);
+    if (!sample && loopRange.current) loopRange.current = [l.start, l.end];
+    playAudio(a, sample ? { speaker: l.speaker } : null);
   }, [offset, laneEnd, playAudio]);
   /** The phrase under the playhead, played round and round until the loop is off. */
   const setLooping = useCallback((on: boolean) => {
@@ -473,6 +490,12 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const speakerLines = (k: string) => lines.filter((l) => l.speaker === k && !l.hidden).length;
   const renameSpeaker = (speaker: string, name: string) =>
     edit(p => ({ ...p, speakers: { ...p.speakers, [speaker]: name } }));
+  const sampleFor = (speaker: string) => {
+    if (!project.source || hiddenSpeakers.has(speaker) || (pair && lane !== undefined && pair.speakers[lane] !== speaker)) return;
+    return lines.find(line => line.speaker === speaker && !line.hidden && line.text.trim()
+      && Number.isFinite(line.start) && Number.isFinite(line.end) && line.start >= offset
+      && line.end > line.start && line.end <= Math.min(limit, laneEnd ?? limit));
+  };
 
   return (
     <main className="flex-1 min-h-0 flex flex-col" data-mcp-page={`Listening: ${project.name}`}>
@@ -677,7 +700,13 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
         hidden={hiddenSpeakers} editedLines={editedLines} onClose={() => setDialog(null)}
         onApplied={() => { setDialog(null); setSelection(null); document.querySelector<HTMLElement>("ol[tabindex]")?.focus(); }} />}
       {dialog === "stats" && <ListenStats pid={pid} refresh={saving ? undefined : project} speakers={project.speakers}
-        onRename={renameSpeaker} saveError={conflict ? t("speech.changedElsewhere") : error} onClose={() => setDialog(null)} />}
+        sampleFor={sampleFor} previewSpeaker={previewSpeaker} audioError={audioError}
+        onPreview={line => {
+          stopPreview();
+          if (previewSpeaker !== line.speaker) playLine(line, true);
+        }}
+        onRename={renameSpeaker} saveError={conflict ? t("speech.changedElsewhere") : error}
+        onClose={() => { stopPreview(); setDialog(null); }} />}
       {dialog === "check" && <ReferenceCheck pid={pid} reference={project.reference} onReference={(reference) => edit((p) => ({ ...p, reference }))} onAlign={(lines) => edit((p) => ({ ...p, lines }))} onClose={() => setDialog(null)} />}
       {pair && <DialogueLanes pid={pid} pair={pair} speakers={project.speakers} lane={lane} select={selectLane} />}
       {project.dialogue_pair != null && !pair && <p role="alert" className="text-warn">{t("idea11.invalid")}</p>}
@@ -699,11 +728,16 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
           {RATES.map((r) => <option key={r} value={r}>{r}×</option>)}
         </select>
         <audio key={lane ?? "mix"} ref={attach} src={listenApi.audioUrl(pid, lane)} preload="metadata"
-          onError={() => { setPlaying(false); setAudioError(true); }}
+          onError={() => { finishPreview(); setPlaying(false); setAudioError(true); }}
           onLoadedMetadata={(e) => { if (lane === undefined) setDuration(e.currentTarget.duration); e.currentTarget.playbackRate = rate; }}
           onPlay={() => { setPlaying(true); setAudioError(false); }}
-          onPause={e => { setPlaying(false); setTime(e.currentTarget.currentTime + offset); }}
-          onEnded={() => setPlaying(false)} onSeeked={(e) => setTime(e.currentTarget.currentTime + offset)} />
+          onPause={e => {
+            if (!e.currentTarget.paused) return;
+            finishPreview();
+            setPlaying(false);
+            setTime(e.currentTarget.currentTime + offset);
+          }}
+          onEnded={() => { finishPreview(); setPlaying(false); }} onSeeked={(e) => setTime(e.currentTarget.currentTime + offset)} />
       </div>
     </main>
   );
