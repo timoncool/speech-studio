@@ -1606,11 +1606,11 @@ mod tests {
         let all = manifest();
         let cuda = all.iter().find(|c| c.id == "cuda-runtime").unwrap();
         let wheel = &cuda.files[0];
-        let dll = root.join("models/higgs-engine/cudart64_13.dll");
-        sized(&dll, 551_024);
-        assert!(!archive_installed(&root, wheel), "DLL без записи — старая установка");
+        let library = root.join(cuda.markers[0].rel);
+        sized(&library, 551_024);
+        assert!(!archive_installed(&root, wheel), "Библиотека без записи — старая установка");
 
-        write_record(&root, wheel, std::slice::from_ref(&dll)).unwrap();
+        write_record(&root, wheel, std::slice::from_ref(&library)).unwrap();
         assert!(archive_installed(&root, wheel));
 
         let mut rec = read_record(&root, wheel).unwrap();
@@ -1618,8 +1618,8 @@ mod tests {
         std::fs::write(record_path(&root, wheel), serde_json::to_vec(&rec).unwrap()).unwrap();
         assert!(!archive_installed(&root, wheel), "запись о другой версии архива");
 
-        write_record(&root, wheel, std::slice::from_ref(&dll)).unwrap();
-        sized(&dll, 1);
+        write_record(&root, wheel, std::slice::from_ref(&library)).unwrap();
+        sized(&library, 1);
         assert!(!archive_installed(&root, wheel), "файл из записи изменился");
         std::fs::remove_dir_all(&root).ok();
     }
