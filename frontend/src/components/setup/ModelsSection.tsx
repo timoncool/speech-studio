@@ -6,7 +6,7 @@ import SettingSwitch from "../settings/SettingSwitch";
 import TinyAsrLanguages from "./TinyAsrLanguages";
 import RuAccentV2 from "./RuAccentV2";
 import YoBackups from "./YoBackups";
-import { api, llmProviderOf, requestSetupDetails, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent } from "../../lib/api";
+import { api, BASE, llmProviderOf, requestSetupDetails, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent, type SetupStatus } from "../../lib/api";
 import { ModelFocusContext, OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
 import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
 import { useSetupStatus, cachedStatus } from "../../lib/useSetupStatus";
@@ -19,7 +19,6 @@ import GoogleTts from "../GoogleTts";
 import OpenRouterModelSelect, { OpenRouterCatalogRow } from "../OpenRouterModelSelect";
 import LlmProviders from "../LlmProviders";
 import YtDlpTool from "../YtDlpTool";
-import ModelsFolder from "../ModelsFolder";
 import GpuNotice from "../GpuNotice";
 import EngineTable from "../shell/EngineTable";
 import DownloadQueuePanel from "./DownloadQueuePanel";
@@ -48,71 +47,173 @@ import { trainingSnapshot, validProfiles } from "../../lib/voxTrainingSetup";
 // Модели и компоненты в настройках: список из /setup/status с кнопками скачки/докачки и прогрессом.
 // part="cloud" — раздел «Облако» (ключ OpenRouter и потоки) на том же состоянии выбора.
 
-function StorageMoveCard({ disabled, onDone }: { disabled: boolean; onDone: () => void }) {
-  const { t } = useTranslation();
-  const [info, setInfo] = useState<{ path: string; default_path: string; moved: boolean; job: { running: boolean; copied_bytes: number; total_bytes: number; error: string | null } } | null>(null);
+type StorageInfo = {
+  path: string;
+  default_path: string;
+  moved: boolean;
+  used_bytes: number | null;
+  free_bytes: number | null;
+  job: { running: boolean; copied_bytes: number; total_bytes: number; error: string | null };
+};
+
+function knownBytes(value: number | null): value is number {
+  return value !== null && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function StorageMoveCard({ status, disabled, onDone, adopt }: {
+  status: SetupStatus; disabled: boolean; onDone: () => void; adopt: (status: SetupStatus) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const [info, setInfo] = useState<StorageInfo | null>(null);
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const load = () => {
-    fetch("/setup/storage").then((r) => r.ok ? r.json() : Promise.reject(new Error(String(r.status)))).then((d) => {
-      setInfo(d);
-      if (d?.job?.error) setErr(d.job.error);
-    }).catch(() => {});
-  };
-  useEffect(() => { load(); }, []);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [revision, reload] = useState(0);
+  const [confirming, setConfirming] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const tracking = useRef(false);
+  const completed = useRef(onDone);
+  useLayoutEffect(() => { completed.current = onDone; }, [onDone]);
   useEffect(() => {
-    if (!info?.job?.running) return;
-    const id = window.setInterval(() => {
-      fetch("/setup/storage").then((r) => r.ok ? r.json() : null).then((d) => {
-        if (!d) return;
-        setInfo(d);
-        if (!d.job?.running) {
-          setBusy(false);
-          if (d.job?.error) setErr(d.job.error);
-          else onDone();
+    let active = true;
+    let timer: number | undefined;
+    async function read() {
+      try {
+        const response = await fetch(BASE + "/setup/storage");
+        if (!response.ok) throw new Error(String(response.status));
+        const data = await response.json();
+        if (!active) return;
+        if (!data?.path || !data.default_path || typeof data.job?.running !== "boolean" || typeof data.moved !== "boolean") {
+          throw new Error(data?.error || t("setup.catalogError"));
         }
-      }).catch(() => {});
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [info?.job?.running, onDone]);
-  const startMove = async (dest: string | null) => {
+        setInfo(data);
+        setReadError(null);
+        if (data.job.running) {
+          tracking.current = true;
+          timer = window.setTimeout(read, 1000);
+        } else if (tracking.current) {
+          tracking.current = false;
+          setBusy(false);
+          if (!data.job.error) {
+            setTarget("");
+            completed.current();
+          }
+        }
+      } catch (error) {
+        if (active) setReadError(error instanceof Error ? error.message : String(error));
+      }
+    }
+    void read();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [revision, t]);
+  const locked = disabled || status.active?.status === "downloading" || busy || !!info?.job.running || !!readError;
+  const browse = async () => {
+    if (locked) return;
     setBusy(true);
     setErr(null);
     try {
-      const r = await fetch("/setup/storage/move", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: dest }) });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d.detail || d.error || String(r.status));
-      setTarget("");
-      load();
+      const result = await api.setupBrowse();
+      if (result.picked) {
+        adopt(result.status);
+        reload(n => n + 1);
+      }
+      if (result.errors.length) setErr(t("downloads.importErrors") + " · " + result.errors.join("; "));
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const destination = info?.moved ? info.default_path : target.trim();
+  const startMove = async () => {
+    if (locked || !info || !destination) return;
+    setConfirming(false);
+    setBusy(true);
+    setErr(null);
+    try {
+      const response = await fetch(BASE + "/setup/storage/move", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target: info.moved ? null : destination }),
+      });
+      if (!response.ok) {
+        const failure = await response.json();
+        throw new Error(failure.detail || failure.error || String(response.status));
+      }
+      tracking.current = true;
+      reload(n => n + 1);
     } catch (e) {
       setBusy(false);
       setErr(e instanceof Error ? e.message : String(e));
     }
   };
-  if (!info) return null;
-  const moving = busy || info.job.running;
-  const pct = info.job.total_bytes > 0 ? Math.min(100, Math.round((info.job.copied_bytes / info.job.total_bytes) * 100)) : 0;
+  if (readError) return <p role="alert" className="text-xs text-warn wrap-anywhere">{readError}{" "}
+    <button type="button" className="underline" onClick={() => reload(n => n + 1)}>{t("url.retry")}</button>
+  </p>;
+  if (!info) return <p role="status">{t("engineTable.loading")}</p>;
+  const free = knownBytes(info.free_bytes) ? info.free_bytes : null;
+  const job = info.job;
+  const download = status.active;
+  const failedId = download?.errorCode === "disk_space" && download.ids.length === 1 ? download.ids[0] : null;
+  const need = status.components.find(component => component.id === failedId)?.spaceNeeded;
+  const error = err || (!busy && job.error);
+  const action = t(info.moved ? "setup.storageMoveBack" : "uxstorage.move");
+  const done = job.running ? job.copied_bytes : download?.downloaded;
+  const total = job.running ? job.total_bytes : download?.total;
+  const ratio = total && total > 0 && done != null && done >= 0 ? Math.min(1, done / total) : undefined;
+  const progressLabel = t(job.running ? "uxstorage.moving" : "setup.downloading");
   return (
-    <div className="px-3 py-2.5 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] space-y-2">
+    <div className="min-w-0 space-y-3 text-xs wrap-anywhere">
+      <div className="space-y-2 rounded-lg border border-border bg-surface-2 p-3">
+        <div className="flex flex-wrap justify-between gap-2">
+          <span className="font-medium">{t("downloads.folder")}</span>
+          <button type="button" className="text-accent-2 underline" onClick={() => {
+            setErr(null);
+            api.setupOpenModels().catch(error => setErr(error instanceof Error ? error.message : String(error)));
+          }}>{t("downloads.openFolder")}</button>
+        </div>
+        <input readOnly aria-label={t("downloads.folder")} value={info.path} title={info.path} onFocus={event => event.target.select()}
+          className="mono w-full min-w-0 rounded bg-surface px-2 py-1.5 focus-visible:outline-accent" />
+        <div className="flex flex-wrap justify-between gap-2 text-muted">
+          <span>{knownBytes(info.used_bytes) && info.used_bytes > 0
+            ? t("uxstorage.used", { size: fmtBytes(info.used_bytes) }) : t("uxstorage.unknown")}</span>
+          <span>{free === null ? t("downloads.freeUnknown") : t("downloads.free", { size: fmtBytes(free) })}</span>
+        </div>
+      </div>
+      {(job.running || download?.status === "downloading") && <div role="status" className="space-y-1">
+        <span>{progressLabel}{" "}
+          {ratio !== undefined && ratio.toLocaleString(i18n.language, { style: "percent" })}</span>
+        <progress className="w-full accent-accent" value={ratio} max={1}
+          aria-label={progressLabel} />
+      </div>}
+      <div className="rounded-lg border border-border p-3 space-y-1">
+        <button type="button" onClick={browse} disabled={locked}
+          className="inline-flex items-center gap-2 text-accent-2 disabled:opacity-40">
+          <FolderDown size={14} />{t("uxstorage.ready")}
+        </button>
+        <p className="text-muted">{t("uxstorage.import")}</p>
+      </div>
+      <div className="px-3 py-2.5 rounded-lg bg-surface-2 border border-border space-y-2">
       <div className="text-[12px] font-medium">{t("setup.storageMoveTitle")}</div>
       <div className="text-[11px] text-[var(--color-muted)]">{t("setup.storageMoveHint")}</div>
-      <div className="flex items-center gap-2">
-        <input type="text" value={target} onChange={(e) => setTarget(e.target.value)} disabled={disabled || moving}
+      {free !== null && need !== undefined && Number.isSafeInteger(need) && need > free &&
+        <p role="alert" className="text-warn">{t("uxstorage.short", { size: fmtBytes(need - free) })}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        {info.moved ? <span className="mono">{destination}</span> :
+        <input type="text" value={target} onChange={(e) => setTarget(e.target.value)} disabled={locked}
+          aria-label={t("setup.storageMovePlaceholder")}
           placeholder={t("setup.storageMovePlaceholder")}
-          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[var(--color-surface)] border border-[var(--color-border)] text-[12px] mono focus:outline-none focus:border-[var(--color-accent)] disabled:opacity-40" />
-        <button type="button" onClick={() => { void startMove(target.trim()); }} disabled={disabled || moving || !target.trim()}
-          className="shrink-0 px-2.5 py-1.5 rounded-md border border-[var(--color-border)] text-[12px] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
-          {moving ? `${pct}%` : t("setup.storageMoveBtn")}
+          className="flex-auto min-w-0 px-2.5 py-1.5 rounded-md bg-surface border border-border mono focus-visible:outline-accent disabled:opacity-40" />}
+        <button type="button" ref={opener} onClick={() => setConfirming(true)} disabled={locked || !destination}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-border text-accent-2 hover:border-accent disabled:opacity-40">
+          {info.moved && <Undo2 size={12} />}{action}
         </button>
       </div>
-      {info.moved && (
-        <button type="button" onClick={() => { void startMove(null); }} disabled={disabled || moving}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[11px] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] disabled:opacity-40">
-          <Undo2 size={12} />{t("setup.storageMoveBack")}
-        </button>
-      )}
-      {err && <div className="text-[11px] text-[var(--color-danger,#ef4444)] break-words">{err}</div>}
+      {confirming && <ConfirmDialog title={action} message={t("uxstorage.confirm", { path: destination })}
+        confirmLabel={t("setup.storageMoveBtn")} disabled={locked} onConfirm={startMove}
+        onCancel={() => { setConfirming(false); opener.current?.focus(); }} />}
+      </div>
+      {error && <p role="alert" className="text-warn">{error}</p>}
     </div>
   );
 }
@@ -682,14 +783,6 @@ export default function ModelsSection({ part = "models", focus: explicitFocus, k
   );
   const needsGemma = llmProviderOf(cap?.selection, "llm") === "local";
 
-  const browse = async () => {
-    if (prog) return;
-    try {
-      const r = await api.setupBrowse();
-      if (r.picked) adopt(r.status);
-      if (r.errors.length > 0) setErr(`${t("downloads.importErrors")} · ${r.errors.join("; ")}`);
-    } catch (e) { setupErr(e); }
-  };
   const driverUrl = get("nvidia-driver")?.externalUrl;
   const fish = get("fish-audio");
   const hasMat = get(MAT3) || get(MAT_CAM) || ("packages" in status && Array.isArray(status.packages)
@@ -740,14 +833,8 @@ export default function ModelsSection({ part = "models", focus: explicitFocus, k
         </div>
       )}
       {tab === "storage" && (
-        <div className="space-y-3">
-          <ModelsFolder status={status} />
-          <StorageMoveCard disabled={!!prog} onDone={() => { void refreshStatus(); }} />
-          <button onClick={browse} disabled={!!prog}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-dashed border-[var(--color-border)] text-[12px] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] transition-colors disabled:opacity-40">
-            <FolderDown size={14} />{t("settings.browseFolder")}
-          </button>
-        </div>
+        <StorageMoveCard status={status} disabled={requirementsDisabled || downloading || live.length > 0 || !!asking}
+          adopt={adopt} onDone={() => { refreshStatus().catch(setupErr); }} />
       )}
       {err && (
         <div className="mb-3 flex items-start gap-2 px-2.5 py-2 rounded-lg border border-[var(--color-danger,#ef4444)]/40 bg-[color-mix(in_oklab,#ef4444_10%,transparent)] text-[11px]">
