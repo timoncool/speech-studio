@@ -185,9 +185,12 @@ tokio::task_local! { static BINDING_HARDWARE: Arc<LocalInventory>; }
 
 #[cfg(test)]
 pub(crate) fn with_binding_hardware(test: impl FnOnce()) {
+    // A standalone Vulkan adapter must not require matching CUDA memory ownership.
+    let mut cards = vulkan::tests::cards(&[1]).unwrap();
+    cards[0].nvidia = false;
     let inventory = LocalInventory {
         host: HostPackage::Cpu, cuda: Availability::NoDevices,
-        vulkan: Availability::Available(vulkan::tests::cards(&[1]).unwrap()),
+        vulkan: Availability::Available(cards),
     };
     BINDING_HARDWARE.sync_scope(Arc::new(inventory), test)
 }
