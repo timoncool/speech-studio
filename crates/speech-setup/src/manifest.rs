@@ -997,14 +997,18 @@ pub fn manifest() -> Vec<Component> {
         Some(f) => f(all),
         None => all,
     };
-    components.retain(|c| !retired_engine(c.id)
-        && !c.files.iter().any(|f| retired_file(f) || missing_archive_target(f.sha256).is_some())
-        && !c.markers.iter().any(|m| retired_path(m.rel)));
+    components.retain(available_component);
     // This container is bound to the native profile, not a replaceable audio.cpp quant.
     if voxcpm_runner::SUPPORTED {
         components.push(voxcpm_runner::model());
     }
     components
+}
+
+fn available_component(c: &Component) -> bool {
+    !retired_engine(c.id)
+        && !c.files.iter().any(|f| retired_file(f) || missing_archive_target(f.sha256).is_some())
+        && !c.markers.iter().any(|m| retired_path(m.rel))
 }
 
 /// Retired engine IDs cannot be reassigned to a generic catalogue provider.
@@ -1014,22 +1018,98 @@ pub fn retired_engine(id: &str) -> bool {
 }
 
 fn retired_path(rel: &str) -> bool {
-    let mut parts = rel.split('/');
+    let mut parts = rel.split(['/', '\\']);
+    let leaf = parts.clone().next_back().unwrap();
     if parts.next().is_some_and(|dir| dir.eq_ignore_ascii_case("models"))
         && parts.next().is_some_and(retired_engine) {
         return true;
     }
-    matches!(leaf_of(rel).to_ascii_lowercase().as_str(),
-        "transcribe_engine.dll" | "transcribe_engine.dll.json" | "transcribe.dll" | "transcribe-ggml.dll"
+    retired_filename(leaf)
+}
+
+fn retired_filename(leaf: &str) -> bool {
+    matches!(leaf.to_ascii_lowercase().as_str(),
+        "transcribe_engine.dll" | "transcribe_engine.dll.json"
+        | "transcribe_engine-cpu.dll" | "transcribe_engine-cpu.dll.json"
+        | "transcribe_engine-vulkan.dll" | "transcribe_engine-vulkan.dll.json"
+        | "transcribe.dll" | "transcribe-ggml.dll"
         | "libtranscribe.so" | "libtranscribe-ggml.so.0" | "libtranscribe_engine.dylib")
 }
 
 fn retired_source(url: &str) -> bool {
-    url.split('/').any(|part| part.eq_ignore_ascii_case("transcribe.cpp"))
+    let path = url.split(['?', '#']).next().unwrap();
+    path.split('/').any(|part| part.eq_ignore_ascii_case("transcribe.cpp"))
+        || retired_filename(leaf_of(path))
 }
 
 fn retired_file(file: &FileSpec) -> bool {
     retired_path(file.dest_rel) || retired_source(file.url)
+}
+
+#[cfg(test)]
+mod retired_manifest {
+    use super::*;
+
+    const PIN: FileSpec = FileSpec {
+        url: "https://example.invalid/package.bin",
+        dest_rel: "models/shared/Cohere-Transcribe.gguf",
+        size: 1,
+        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        extract: Extract::None,
+    };
+
+    fn candidate(id: &'static str, pin: FileSpec) -> Component {
+        Component {
+            id, name: id.into(), purpose: String::new(),
+            requirement: Requirement::Required, delivery: Delivery::Download,
+            size: pin.size, files: Box::leak(Box::new([pin])), markers: &[], external_url: None,
+        }
+    }
+
+    #[test]
+    fn retired_aliases_leave_the_catalogue_and_fail_before_transfer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let models = root.join("models");
+        let reject = |c: Component, code: &str| {
+            assert!(!available_component(&c), "{}", c.files[0].dest_rel);
+            let ids = [c.id.to_owned()];
+            let plan = TransferPlan::full(root, &models, vec![c], &ids).unwrap();
+            let error = fetch_plan(&plan, &|| panic!("transfer started"), &|_| panic!("progress"),
+                || Ok((None, ())), || Ok(()), |_| ()).unwrap_err();
+            assert_eq!(error.code, code);
+        };
+        for dest_rel in [
+            "tools/shared/transcribe_engine.dll", "tools/shared/TRANSCRIBE_ENGINE.DLL.json",
+            "tools/shared/Transcribe_Engine-CPU.Dll", "tools/shared/transcribe_engine-cpu.dll.JSON",
+            "tools/shared/transcribe_engine-vulkan.dll", "tools/shared/TRANSCRIBE_ENGINE-VULKAN.DLL.Json",
+        ] {
+            reject(candidate("alias", FileSpec { dest_rel, ..PIN }), "invalid_installation");
+            let mut marker_only = candidate("alias", PIN);
+            marker_only.markers = Box::leak(Box::new([Marker { rel: dest_rel, expect: 1 }]));
+            assert!(!available_component(&marker_only), "{dest_rel}");
+        }
+        reject(candidate("Transcribe-Engine-CPU", PIN), "unknown_component");
+        reject(candidate("alias", FileSpec {
+            url: "https://example.invalid/Transcribe_Engine-Vulkan.dll?download=1", ..PIN
+        }), "invalid_installation");
+    }
+
+    #[test]
+    fn shared_gguf_and_unrelated_names_remain_available() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let model = candidate("alias", FileSpec {
+            url: "https://example.invalid/Cohere-Transcribe.gguf", ..PIN
+        });
+        assert!(available_component(&model));
+        let plan = TransferPlan::full(root, &root.join("models"), vec![model], &["alias".into()]).unwrap();
+        assert_eq!(plan.pins()[0].dest_rel, PIN.dest_rel);
+        for dest_rel in ["tools/audiocpp_server.exe", "tools/vendor-transcribe_engine-cpu.dll",
+            "tools/transcribe_engine-vulkan.dll.json.bak"] {
+            assert!(available_component(&candidate("alias", FileSpec { dest_rel, ..PIN })));
+        }
+    }
 }
 
 /// A component as the README tables name it: its id, how much it is needed and its files.
