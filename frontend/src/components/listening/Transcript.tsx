@@ -22,6 +22,9 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(line.text);
   const area = useRef<HTMLTextAreaElement>(null);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const speaker = speakers[line.speaker] ?? line.speaker;
+  const context = `${speaker} · ${clock(line.start)}`;
   const color = speakerColor(line.speaker);
   const parts = useMemo(() => transcriptParts(line), [line]);
   let nextToken = first;
@@ -38,12 +41,12 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
   return (
     <li data-mcp-row={`line ${index + 1} ${clock(line.start)} ${speakers[line.speaker] ?? line.speaker}${line.flag ? ` ${line.flag}` : ""}: ${line.text.slice(0, 60)}`} className="group grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[7.5rem_minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-3 py-2 rounded-lg border-l-2 hover:bg-[var(--color-surface-2)]/60" style={{ borderLeftColor: color }} data-line={index}>
       <div className="min-w-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 sm:block sm:space-y-1">
-        <select value={line.speaker} onChange={(e) => onSpeaker(index, e.target.value)} aria-label={t("listen.speaker")}
+        <select value={line.speaker} onChange={(e) => onSpeaker(index, e.target.value)} title={speaker} aria-label={`${t("listen.speaker")}: ${context}`}
           className="max-w-[60%] sm:max-w-none sm:w-full bg-transparent text-[12px] font-semibold truncate rounded border border-transparent hover:border-[var(--color-border)] focus:border-[var(--color-accent)] focus:outline-none" style={{ color }}>
           {Object.entries(speakers).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           <option value="+">{newSpeakerLabel}</option>
         </select>
-        <button onClick={() => onSeek(line.start)} className="block text-[11px] tabnum text-[var(--color-muted)] hover:text-[var(--color-accent)]">{clock(line.start)}</button>
+        <button onClick={() => onSeek(line.start)} aria-label={`${t("listen.position")}: ${context}`} className="block text-[12px] tabnum text-[var(--color-muted)] hover:text-[var(--color-accent)]">{clock(line.start)}</button>
         {line.approx && <Tip text={t("listen.approxHint")} className="block"><span className="block text-[10px] text-[var(--color-muted)]">{t("listen.approx")}</span></Tip>}
         {line.flag && <Tip text={t("listen.flagHint")} className="block"><span className="block text-[10px] text-[var(--color-warn)]">{t(`listen.flag_${line.flag}`)}</span></Tip>}
       </div>
@@ -59,17 +62,23 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
             if (draft.trim() && draft.trim() !== line.text) onText(index, draft.trim());
           }}>
           <div className="dictation-field">
-            <textarea ref={area} autoFocus value={draft} rows={Math.max(2, Math.ceil(draft.length / 90))} onChange={(e) => setDraft(e.target.value)} aria-label={t("listen.lineText")}
+            <textarea ref={area} autoFocus value={draft} rows={Math.max(2, Math.ceil(draft.length / 90))} onChange={(e) => setDraft(e.target.value)} aria-label={`${t("listen.lineText")}: ${context}`}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); setEditing(false); if (draft.trim() !== line.text) onText(index, draft.trim()); }
-                if (e.key === "Escape") { e.stopPropagation(); setEditing(false); setDraft(line.text); }
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); editButton.current?.focus(); }
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setEditing(false);
+                  setDraft(line.text);
+                  requestAnimationFrame(() => editButton.current?.focus());
+                }
               }}
               className="w-full bg-[var(--color-surface-2)] border border-[var(--color-accent)] rounded-md px-2 py-1 text-[14px] leading-relaxed focus:outline-none resize-y" />
             <FieldDictation inset area={area} value={draft} onChange={setDraft} targetKey={JSON.stringify([line.id, line.text])} />
           </div>
         </div>
       ) : (
-        <p className="col-span-2 order-last sm:col-span-1 sm:order-none text-[14px] leading-relaxed select-none" onDoubleClick={() => { setDraft(line.text); setEditing(true); }}>
+        <p className="col-span-2 order-last sm:col-span-1 sm:order-none text-[15px] leading-relaxed break-words select-none" onDoubleClick={() => { setDraft(line.text); setEditing(true); }}>
           {parts.length === 0 ? line.text : parts.map(({ before, text, after, aligned }, wi) => {
             if (!aligned) return <span key={wi}>{before}{text}{after}</span>;
             const i = nextToken++;
@@ -83,11 +92,13 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
           })}
         </p>
       )}
-      <div className="flex items-start gap-0.5 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus-within:opacity-100">
-        <button onClick={() => onPlayLine(line)} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("listen.playLine"))}><Play size={13} /></button>
-        <button onClick={() => { setDraft(line.text); setEditing(true); }} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("listen.editLine"))}><Pencil size={13} /></button>
-        {canMerge && <button onClick={() => onMerge(index)} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("listen.mergeNext"))}><Merge size={13} /></button>}
-        <button onClick={() => onHide(index, true)} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("listen.hide"))}><EyeOff size={13} /></button>
+      <div className="flex items-start gap-0.5">
+        <button ref={editButton} onClick={() => { setDraft(line.text); setEditing(true); }} className="p-1.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(`${t("listen.editLine")}: ${context}`)}><Pencil size={15} /></button>
+        <button onClick={() => onPlayLine(line)} className="p-1.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(`${t("listen.playLine")}: ${context}`)}><Play size={15} /></button>
+        <div className="flex items-start pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus-within:opacity-100">
+          {canMerge && <button onClick={() => onMerge(index)} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("listen.mergeNext"))}><Merge size={13} /></button>}
+          <button onClick={() => onHide(index, true)} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("listen.hide"))}><EyeOff size={13} /></button>
+        </div>
       </div>
     </li>
   );
@@ -105,7 +116,18 @@ export default function Transcript(props: {
   onToggleCut: () => void; onSplit: () => void; newSpeakerLabel: string; activeIndex: number;
 }) {
   const { t } = useTranslation();
-  const { lines, tokens, selection, onSelection, matches, currentMatch, activeIndex } = props;
+  const { lines, tokens, selection, matches, currentMatch, activeIndex } = props;
+  const onSelection = (next: Selection) => {
+    // A contiguous token range must not cut words hidden by a speaker filter.
+    if (next && props.hiddenSpeakers.size) {
+      const start = Math.min(next.anchor, next.focus);
+      const end = Math.max(next.anchor, next.focus);
+      for (let i = start; i <= end; i++) {
+        if (!tokens[i] || props.hiddenSpeakers.has(lines[tokens[i].line].speaker)) return;
+      }
+    }
+    props.onSelection(next);
+  };
   const box = useRef<HTMLOListElement>(null);
   const dragging = useRef(false);
   const firstOf = useMemo(() => {
@@ -144,7 +166,7 @@ export default function Transcript(props: {
       ref={box}
       tabIndex={0}
       aria-label={t("listen.transcript")}
-      className="space-y-0.5 focus:outline-none"
+      className="space-y-0.5 focus-visible:outline-accent"
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         const i = tokenAt(e.clientX, e.clientY);
@@ -160,14 +182,17 @@ export default function Transcript(props: {
       }}
       onPointerUp={() => { dragging.current = false; }}
       onKeyDown={(e) => {
-        if (e.target instanceof HTMLTextAreaElement) return;
+        if (e.target instanceof Element && e.target.closest("button,select,input,textarea")) return;
         if ((e.key === "Delete" || e.key === "Backspace") && selection) { e.preventDefault(); props.onToggleCut(); }
         else if (e.key === "Escape" && selection) { e.stopPropagation(); onSelection(null); }
         else if (e.key === "Enter" && selection) { e.preventDefault(); props.onSplit(); }
         else if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && tokens.length) {
           e.preventDefault();
-          const from = selection ? selection.focus : Math.max(0, activeIndex);
-          const to = Math.min(tokens.length - 1, Math.max(0, from + (e.key === "ArrowRight" ? 1 : -1)));
+          const step = e.key === "ArrowRight" ? 1 : -1;
+          const from = selection ? selection.focus : activeIndex;
+          let to = from < 0 ? 0 : from + step;
+          while (tokens[to] && props.hiddenSpeakers.has(lines[tokens[to].line].speaker)) to += from < 0 ? 1 : step;
+          if (!tokens[to]) return;
           onSelection(e.shiftKey && selection ? { anchor: selection.anchor, focus: to } : { anchor: to, focus: to });
           props.onSeek(tokens[to].start);
         }
@@ -179,7 +204,7 @@ export default function Transcript(props: {
           selected={selected && selected[1] >= firstOf[i] && selected[0] < firstOf[i + 1] ? selected : null}
           matches={matchSet} current={currentSet}
           onSeek={props.onSeek} onPlayLine={props.onPlayLine} onSpeaker={props.onSpeaker} onText={props.onText} onHide={props.onHide} onMerge={props.onMerge}
-          newSpeakerLabel={props.newSpeakerLabel} canMerge={i + 1 < lines.length && !lines[i + 1].hidden} />
+          newSpeakerLabel={props.newSpeakerLabel} canMerge={i + 1 < lines.length && !lines[i + 1].hidden && !props.hiddenSpeakers.has(lines[i + 1].speaker)} />
       )))}
     </ol>
   );
