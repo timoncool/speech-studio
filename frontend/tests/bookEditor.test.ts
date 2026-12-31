@@ -384,7 +384,7 @@ it("saves before each request and keeps the draft through failed saves and a fai
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("editor save failed");
     preview.mockResolvedValueOnce(book);
     await choose("source.txt");
-    const title = container.querySelector<HTMLInputElement>('[role="dialog"] li input:not([type="checkbox"])')!;
+    const title = container.querySelector<HTMLInputElement>(`[aria-labelledby="book-title"] input[aria-label="${fixed("book.chapterTitle")}"]`)!;
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(title), "value")!.set!.call(title, "My title");
     act(() => { title.dispatchEvent(new Event("input", { bubbles: true })); });
     const count = fixed("book.rebuild");
@@ -1124,7 +1124,7 @@ it("keeps a private preview attached across agent Back, mode switches and editor
 });
 
 it("keeps the old parser reachable and waits for it before starting the replacement after a refusal", async () => {
-  await withEditor("en", async ({ preview, cancel, choose, label, status, ApiError, container }) => {
+  await withEditor("en", async ({ preview, cancel, choose, label, status, ApiError, container, fixed }) => {
     const original = deferred<BookPreview>();
     const replacement = deferred<BookPreview>();
     preview.mockReturnValueOnce(original.promise).mockReturnValueOnce(replacement.promise);
@@ -1147,7 +1147,7 @@ it("keeps the old parser reachable and waits for it before starting the replacem
     await act(async () => { replacement.resolve({ ...book, id: "second", chapters: [{ ...book.chapters[0], title: "Second edition" }] }); });
     const dialog = container.querySelector<HTMLElement>('[role="dialog"][aria-labelledby="book-title"]')!;
     expect(dialog).not.toBeNull();
-    expect(dialog.querySelector<HTMLInputElement>('li input:not([type="checkbox"])')!.value).toBe("Second edition");
+    expect(dialog.querySelector<HTMLInputElement>(`input[aria-label="${fixed("book.chapterTitle")}"]`)!.value).toBe("Second edition");
     expect(preview).toHaveBeenCalledTimes(2);
   });
 });

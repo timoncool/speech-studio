@@ -351,10 +351,14 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
     return { ...p, speakers, lines: p.lines.map((l, i) => (i === line ? { ...l, speaker: k } : l)) };
   }), [edit, t]);
   const onText = useCallback((line: number, text: string) => {
-    setSelection(null);
+    // setLineText preserves token indices and timings only for a one-to-one correction.
+    if (dialog !== "compare" || text.split(/\s+/).filter(Boolean).length !== lines[line].words.length) {
+      setSelection(null);
+      if (dialog === "compare") setDialog(null);
+    }
     setEditedLines(previous => new Set(previous).add(lines[line].id));
     lineEdit((ls) => ls.map((l, i) => (i === line ? setLineText(l, text) : l)));
-  }, [lineEdit, lines]);
+  }, [dialog, lineEdit, lines]);
   const onHide = useCallback((line: number, hidden: boolean) => lineEdit((ls) => ls.map((l, i) => (i === line ? { ...l, hidden } : l))), [lineEdit]);
   const onMerge = useCallback((line: number) => lineEdit((ls) => mergeNext(ls, line)), [lineEdit]);
   const onToggleCut = useCallback(() => {

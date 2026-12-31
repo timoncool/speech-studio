@@ -224,7 +224,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
           <div className="flex items-center gap-2">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
               <h2 className="font-semibold">{preview ? t("report.review") : t("report.title")}</h2>
-              <span className="mono text-[11px] text-[var(--color-muted)]">v{currentVersion}</span>
+              {version && <span className="mono text-[11px] text-[var(--color-muted)]">v{version}</span>}
             </div>
             <button ref={closeButton} type="button" onClick={onClose} disabled={busy} className="ml-auto shrink-0 p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40" {...named(t("a11y.close"))}><X size={16} /></button>
           </div>
