@@ -41,7 +41,7 @@ test('bundled news covers every guide language and matches the platform notice',
   const news = JSON.parse(read('frontend/src/data/news.json'));
   const pack = JSON.parse(read('frontend/src/locales/additions/fk067.json'));
   for (const lang of ORDER) {
-    assert.deepEqual(pack[lang].availability, { title: news[0].title[lang], body: news[0].body[lang] });
+    assert.deepEqual(pack[lang].availability, { title: news[1].title[lang], body: news[1].body[lang] });
   }
   for (const item of news) {
     for (const field of [item.title, item.body]) {
