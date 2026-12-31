@@ -87,23 +87,23 @@ export default function RolePicker() {
   const review = roles?.review;
 
   return (
-    <div className="w-full max-w-3xl shrink-0 space-y-1.5 text-[12px]">
-      <div className="flex items-center gap-2">
-        <label className="flex items-center gap-2 min-w-0">
-          <span className="shrink-0 text-[var(--color-muted)]">{t("talk.role")} <Hint text={t("talk.roleHint")} /></span>
-          <select disabled={pending || !roles} value={playing?.id ?? ""} onChange={(e) => pick(e.target.value)} className="min-w-0 max-w-[16rem] bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[12px]">
+    <>
+      <div className="flex flex-wrap items-center gap-2 min-w-0 text-[12px]">
+        <label className="flex items-center gap-1 min-w-0 max-w-full">
+          <select aria-label={t("talk.role")} title={playing?.name} disabled={pending || !roles} value={playing?.id ?? ""} onChange={(e) => pick(e.target.value)} className="min-w-0 max-w-40 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[12px]">
             <option value="">{t("talk.roleNone")}</option>
             {playing && !listed && <option value={playing.id}>{playing.name}</option>}
             {roles?.roles.map((r) => <option key={r.id} value={r.id} disabled={!!r.problem} title={r.problem ? t("talk.roleBroken", { problem: r.problem }) : r.goal ?? undefined}>{r.name}</option>)}
           </select>
+          <Hint text={t("talk.roleHint")} />
         </label>
-        {playing?.goal && <p className="min-w-0 flex-1 truncate text-[var(--color-muted)]" title={playing.goal}>{playing.goal}</p>}
         {playing && (
-          <button onClick={() => setOpen((v) => !v)} aria-expanded={open} className="shrink-0 rounded-md border border-[var(--color-border)] px-2 py-1 hover:border-[var(--color-accent)]">{t("talk.roleDetails")}</button>
+          <button onClick={() => setOpen((v) => !v)} aria-expanded={open} className="max-w-full rounded-md border border-[var(--color-border)] px-2 py-1 hover:border-[var(--color-accent)]">{t("talk.roleDetails")}</button>
         )}
       </div>
+      {playing?.goal && <p className="order-last w-full truncate text-[12px] text-[var(--color-muted)]" title={playing.goal}>{playing.goal}</p>}
       {playing && open && !pending && (
-        <div className="max-h-[40vh] overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 space-y-2">
+        <div className="order-last w-full text-[12px] max-h-[40vh] overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 space-y-2">
           <p className="text-[var(--color-muted)]">
             {t("talk.roleDifficulty", { n: playing.difficulty })} · {t("talk.roleTurns", { n: playing.turns_taken, of: playing.turns })}
           </p>
@@ -123,7 +123,7 @@ export default function RolePicker() {
           {review && review.role === playing.id && <LastReview key={playing.id} review={review} />}
         </div>
       )}
-      {error && <p role="alert" className="text-[var(--color-warn)]">{error}</p>}
-    </div>
+      {error && <p role="alert" className="order-last w-full text-[12px] text-[var(--color-warn)]">{error}</p>}
+    </>
   );
 }

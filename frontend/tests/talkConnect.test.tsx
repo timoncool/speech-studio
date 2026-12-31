@@ -1,5 +1,5 @@
 import { act } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mount } from "./support/mounted";
 import { api } from "../src/lib/api";
 import TalkPage from "../src/components/talk/TalkPage";
@@ -12,15 +12,21 @@ let connected = false;
 vi.mock("../src/components/talk/useTalk", () => ({
   useTalk: () => ({ agent: { agent_connected: connected }, evidence: [], state: "off" }),
 }));
-vi.mock("../src/components/talk/RolePicker", () => ({ default: () => null }));
 vi.mock("../src/components/talk/TalkVisual", () => ({ default: () => null }));
 vi.mock("../src/components/talk/TalkControls", () => ({ default: () => null }));
 
 const address = "http://127.0.0.1:39872/mcp";
 const command = 'claude mcp add --transport http speech-studio "http://127.0.0.1:39872/mcp?profile=live"';
 const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+const role = { id: "guide", name: "Guide", goal: "Explain the route", checks: [], notes: [], difficulty: 1, turns: 3, turns_taken: 0 };
+const fetchRole = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+beforeEach(() => {
+  fetchRole.mockReset().mockImplementation(async () => Response.json({ roles: [role], playing: null }));
+  vi.stubGlobal("fetch", fetchRole);
+});
 afterEach(() => {
   connected = false;
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
   else Reflect.deleteProperty(navigator, "clipboard");
@@ -36,6 +42,35 @@ async function renderPage(writeText?: () => Promise<void>, url = address) {
   const button = () => Array.from(mounted.container.querySelectorAll("button")).find(b => b.textContent === en.talk.copy);
   return { ...mounted, button, page };
 }
+
+it("keeps one role picker in the Live header across connection changes and role selection", async () => {
+  const { container, rerender, page } = await renderPage();
+  const header = container.querySelector("header")!;
+  const picker = header.querySelector<HTMLSelectElement>(`select[aria-label="${en.talk.role}"]`)!;
+  expect(header.querySelector("h1")?.textContent).toContain(en.talk.title);
+  expect(header.querySelector('[role="radiogroup"]')?.getAttribute("aria-label")).toBe(en.talk.style);
+  expect(header.textContent).toContain(en.talk.agentOff);
+  expect(picker.value).toBe("");
+  expect(header.textContent).not.toContain(role.goal);
+  connected = true;
+  await rerender(page());
+  expect(header.textContent).toContain(en.talk.agentOn);
+  expect(fetchRole).toHaveBeenCalledTimes(1);
+  fetchRole.mockResolvedValueOnce(Response.json({ playing: role }))
+    .mockResolvedValueOnce(Response.json({ roles: [role], playing: role }));
+  await act(async () => {
+    picker.value = role.id;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(JSON.parse(String(fetchRole.mock.calls[1][1].body))).toEqual({ id: role.id, lang: "en" });
+  connected = false;
+  await rerender(page());
+  expect(container.querySelectorAll(`option[value="${role.id}"]`)).toHaveLength(1);
+  expect(header.querySelector("select")).toBe(picker);
+  expect(picker.value).toBe(role.id);
+  expect(header.textContent).toContain(role.goal);
+  expect(fetchRole).toHaveBeenCalledTimes(3);
+});
 
 it("copies the displayed live command once and waits for clipboard success", async () => {
   let finish!: () => void;
