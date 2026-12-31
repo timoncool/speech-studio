@@ -707,7 +707,8 @@ mod tests {
         assert!(!unique.contains("") && !unique.contains("studio_batch"));
         assert_eq!(unique.len() + 1, tools().len());
         let original = profile_rpc(&api, "/mcp", "tools/list", json!({}), true, ok).await;
-        assert_eq!(original["result"]["cacheScope"], "public");
+        assert!(original["result"].get("cacheScope").is_none());
+        assert!(original["result"].get("ttlMs").is_none());
         assert!(!file.exists());
         let update = replacement(&initial["revision"]);
         let saved = editor(&api, Some(update.to_string()), ok).await;
@@ -744,7 +745,10 @@ mod tests {
             }
             assert!(list["result"].get("cacheScope").is_none() && list["result"].get("ttlMs").is_none());
         }
-        assert_eq!(profile_rpc(&api, full, "tools/list", json!({}), false, ok).await, original);
+        let pinned = profile_rpc(&api, full, "tools/list", json!({}), false, ok).await;
+        assert_eq!(pinned["result"]["tools"], original["result"]["tools"]);
+        assert_eq!(pinned["result"]["cacheScope"], "public");
+        assert_eq!(pinned["result"]["ttlMs"], LIST_TTL_MS);
         let live = profile_rpc(&api, "/mcp?profile=live", "tools/list", json!({}), false, ok).await;
         assert_eq!(live["result"]["tools"].as_array().unwrap().len(), 12);
         let prompt = profile_rpc(&api, "/mcp", "prompts/get", json!({"name":"studio"}), true, ok).await;
@@ -1074,7 +1078,7 @@ mod tests {
             assert_eq!(prompt["result"]["messages"][0]["content"]["text"], expected);
             assert_eq!(read["result"]["contents"][0]["text"], expected);
             if id == "full" {
-                assert_eq!(listed["result"], default["result"]);
+                assert_eq!(listed["result"]["tools"], default["result"]["tools"]);
                 assert_eq!(list.len(), tools().len());
                 assert!(names.contains(&"studio_batch"));
                 assert_eq!(listed["result"]["ttlMs"], LIST_TTL_MS);

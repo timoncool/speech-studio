@@ -117,7 +117,8 @@ impl Snapshot {
         let id = requested.as_deref().unwrap_or(&self.document.default);
         let mut profile = self.profiles().find(|profile| profile.id() == id)
             .ok_or("Unknown or malformed profile; see studio://presets")?;
-        profile.public &= requested.is_some() || self.is_missing();
+        // Even the first save can change the tools at the unqualified URL.
+        profile.public &= requested.is_some();
         Ok(profile)
     }
 }

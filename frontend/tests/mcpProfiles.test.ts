@@ -150,6 +150,34 @@ describe("AgentPanel MCP connections", () => {
     expect(vi.mocked(fetch).mock.calls.map(([address]) => address)).not.toContain(origin + "/engine/select");
   });
 
+  it("updates default client settings without changing the pinned tool set", async () => {
+    const p = await panel();
+    await p.choose(ui.view, mine.id);
+    await p.click(ui.makeDefault);
+    const url = origin + "/mcp";
+    expect(JSON.parse(await p.copy(ui.claude)).mcpServers["speech-studio"].url).toBe(url);
+    await p.choose(ui.client, "cursor");
+    expect(JSON.parse(await p.copy(ui.cursor)).mcpServers["speech-studio"].url).toBe(url);
+    await p.choose(ui.client, "opencode");
+    const short = JSON.parse(await p.copy(ui.opencode));
+    expect(short.mcp.servers["speech-studio"].url).toBe(url);
+    expect(short.permissions).toEqual([
+      { action: "speech-studio_*", resource: "*", effect: "deny" },
+      { action: "speech-studio_studio_read", resource: "*", effect: "ask" },
+    ]);
+    await p.choose(ui.target, mine.id);
+    await p.choose(ui.view, "live");
+    await p.click(ui.makeDefault);
+    const pinned = JSON.parse(await p.copy(ui.opencode));
+    expect(pinned.mcp.servers["speech-studio"].url).toBe(url + "?profile=mine");
+    expect(pinned.permissions).toEqual(short.permissions);
+    await p.choose(ui.target, "");
+    expect(JSON.parse(await p.copy(ui.opencode)).permissions).toEqual([
+      ...short.permissions,
+      { action: "speech-studio_audio_play-now", resource: "*", effect: "ask" },
+    ]);
+  });
+
   it.each(["audio_play-now", "read*", "what?", "[abc]"])("refuses ambiguous actions: %s", async name => {
     state.available.push(name);
     if (name !== "audio_play-now") state.profiles[1].tools = [name];
@@ -209,6 +237,8 @@ describe("AgentPanel MCP profiles", () => {
       { base: "mine" }, { base: null }, { tools: [1] }, { tools: [] }, { tools: ["missing"] },
       { tools: [live[0], live[0]] }, { tools: ["studio_batch"] }, { instructions: 1 }, { instructions: " " },
       { instructions: "C:\\private\\file.txt" }, { instructions: "run ${command}" },
+      { instructions: "Read C:\\private\\file.txt" }, { instructions: "Read /private/file" },
+      { instructions: "pwsh.exe script" }, { instructions: "Read %ПАПКА%" },
     ]) {
       await p.enter(typeof invalid === "string" ? invalid : JSON.stringify({ ...custom, ...invalid }));
       p.button(ui.save).focus();

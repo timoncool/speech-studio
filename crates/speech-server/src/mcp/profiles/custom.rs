@@ -138,10 +138,6 @@ impl Snapshot {
         }
     }
 
-    pub(super) fn is_missing(&self) -> bool {
-        self.revision == MISSING
-    }
-
     fn editor(&self) -> Json<Value> {
         Json(json!({
             "revision": self.revision,

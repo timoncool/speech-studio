@@ -50,7 +50,8 @@ export function profileJson({ id, base, tools, instructions }: Profile, copy = f
 }
 
 const path = /^(?:[a-z]:[\\/]|[.~]{0,2}[\\/]|file:|\S+[\\/]\S+$|\S+\.(?:txt|md|json|cmd|bat|ps1|sh)$)/i;
-const command = /\$\{|\$\(|\{\{|%\w+%|^(?:cmd(?:\.exe)?\s+\/c|powershell|pwsh|bash|sh|npx|node|python)\s/i;
+const absolutePath = /(?:^|[\s"'(=])(?:[a-z]:[\\/]|file:[\\/]|\\\\|\/\S)/i;
+const command = /\$\{|\$\(|\{\{|%[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]+%|^(?:cmd(?:\.exe)?\s+\/c|(?:powershell|pwsh|bash|sh|npx|node|python)(?:\.exe)?)\s/iu;
 
 export function parseDraft(text: string, data: Profiles, original: string | null):
   CustomProfile | "invalidJson" | "invalidId" | "invalidBase" | "invalidTools" | "invalidInstructions" {
@@ -67,8 +68,9 @@ export function parseDraft(text: string, data: Profiles, original: string | null
     || (id !== original && (original === data.default || data.profiles.some(p => p.id === id)))) return "invalidId";
   if (typeof base !== "string" || !data.profiles.some(p => p.base === null && p.id === base)) return "invalidBase";
   if (!names(tools) || !tools.length || tools.some(name => name === "studio_batch" || !data.available.includes(name))) return "invalidTools";
-  if (typeof instructions !== "string" || !instructions.trim() || path.test(instructions.trim())
-    || command.test(instructions.trim())) return "invalidInstructions";
+  if (typeof instructions !== "string") return "invalidInstructions";
+  const note = instructions.trim();
+  if (!note || path.test(note) || absolutePath.test(note) || command.test(note)) return "invalidInstructions";
   return { id, base, tools, instructions };
 }
 
