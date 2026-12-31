@@ -53,6 +53,60 @@ jobs:
           version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
           cp "$dmg" "out/Speech-Studio-${version}-macos-arm64.dmg"
           (cd out && shasum -a 256 *.dmg)
+      - name: Verify installed Apple Silicon app, window and MCP
+        env:
+          PORT: "8797"
+        run: |
+          set -eo pipefail
+          VERSION="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
+          dmg="out/Speech-Studio-$VERSION-macos-arm64.dmg"
+          hdiutil verify "$dmg"
+          mount="$RUNNER_TEMP/speech-mount"
+          mkdir "$mount"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          app="$RUNNER_TEMP/Speech Studio.app"
+          ditto "$mount/Speech Studio.app" "$app"
+          hdiutil detach "$mount"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          bin="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          exe="$app/Contents/MacOS/$bin"
+          lipo -verify_arch arm64 "$exe"
+          "$exe" > "$RUNNER_TEMP/speech-run.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/health" -o health.json; then break; fi
+            kill -0 "$pid" || { tail -40 "$RUNNER_TEMP/speech-run.log"; exit 1; }
+            sleep 2
+          done
+          node -e 'const x=require("./health.json");if(x.app!=="speech-studio"||x.version!==process.argv[1]||x.status!=="ok")process.exit(1)' "$VERSION"
+          u="http://127.0.0.1:$PORT/mcp"
+          H=(-H "content-type: application/json" -H "accept: application/json, text/event-stream")
+          init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"macos-window-check","version":"1"}}}'
+          curl -s -m 30 -D headers.txt -o init.txt "${H[@]}" -d "$init" "$u"
+          sid=$({ grep -i '^mcp-session-id:' headers.txt || true; } | tr -d '\r' | awk '{print $2}')
+          S=(-H "accept-language: en"); if [ -n "$sid" ]; then S+=(-H "mcp-session-id: $sid"); fi
+          curl -s -m 30 -o /dev/null "${H[@]}" "${S[@]}" -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' "$u"
+          sed 's/^data: //' init.txt | grep -oE '"version":"[0-9.]+"' | tail -1
+          sed 's/^data: //' init.txt | grep -q "\"version\":\"$VERSION\"" || { echo "[ERROR] the studio is not $VERSION"; head -c 600 init.txt; exit 1; }
+          call() { curl -s -m 60 "${H[@]}" "${S[@]}" -d "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" "$u" | sed 's/^data: //' | grep -v '^event:' | grep -v '^$'; }
+          # Speech returns jobs/models in studio_status. A successful live page
+          # with control refs proves that the webview itself has connected.
+          for i in $(seq 1 15); do
+            if call ui_read_page '{}' | node -e '
+              const r=JSON.parse(require("fs").readFileSync(0,"utf8")).result;
+              if (!r || r.isError) process.exit(1);
+              const page=r.content[0].text;
+              if (!/^e[0-9]+ /m.test(page) || page.split("\n").length < 6) process.exit(1);
+              console.log(page.split("\n").slice(0,6).join("\n"));
+            '; then
+              echo "[OK] Speech $VERSION: installed window read through MCP"
+              exit 0
+            fi
+            sleep 2
+          done
+          tail -40 "$RUNNER_TEMP/speech-run.log"
+          exit 1
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
