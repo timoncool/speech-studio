@@ -352,8 +352,20 @@ function prepareScreenshot(cloned: Node): void {
       element.remove();
       continue;
     }
+    // Removing dimensions turns an empty aria-hidden icon into a 300×150
+    // replaced element. Keep only its numeric footprint, never its content.
+    const icon = element instanceof SVGSVGElement && element.getAttribute("aria-hidden") === "true";
+    const size = (axis: "width" | "height") => {
+      const raw = icon && (element.style[axis] || element.getAttribute(axis));
+      return raw && /^\d+(?:\.\d+)?(?:px)?$/.test(raw) ? parseFloat(raw) : 0;
+    };
+    const width = size("width"), height = size("height");
     element.replaceChildren();
     for (const name of element.getAttributeNames()) element.removeAttribute(name);
+    if (icon) {
+      element.setAttribute("width", String(width));
+      element.setAttribute("height", String(height));
+    }
     if (element instanceof HTMLInputElement) element.type = "password";
     if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) element.value = "";
   }

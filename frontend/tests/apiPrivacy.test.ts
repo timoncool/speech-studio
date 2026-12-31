@@ -64,6 +64,16 @@ async function screenshot(root: Element) {
   return copy;
 }
 
+it("redacts hidden SVG contents without expanding the icon into a default 300px viewport", async () => {
+  const nav = document.createElement("nav");
+  nav.innerHTML = `<svg aria-hidden="true" width="24" height="24" style="width:16px;height:16px" title="${token}"><text>${token}</text></svg>Cloud`;
+  const clone = await screenshot(nav);
+  expect(clone.innerHTML).not.toContain(token);
+  expect(clone.querySelector("svg")?.getAttribute("width")).toBe("16");
+  expect(clone.querySelector("svg")?.getAttribute("height")).toBe("16");
+  expect(clone.textContent).toBe("Cloud");
+});
+
 it("keeps all four fresh values for the person but none in either MCP view", async () => {
   const { default: ApiSection } = await vi.importActual<{ default: ComponentType }>("../src/components/settings/ApiSection");
   api.getCoded.mockResolvedValue({ key: { configured: false, source: null }, speech_models: [], transcribe_models: [] });
