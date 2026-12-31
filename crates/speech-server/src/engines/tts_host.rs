@@ -3090,12 +3090,19 @@ pub(crate) mod tests {
         assert!(old.upgrade().is_none());
         assert_eq!(replacement.attempt(base).timeout(), cold.timeout());
         let mut switched = next.clone();
-        switched.build = Build::Vulkan;
+        // On Apple Silicon even the CPU selection uses the Metal bundle.
+        // Never wait on the accelerator pool while retaining its previous owner.
+        switched.build = if next.build.backend() == Backend::Cpu { Build::Vulkan } else { Build::Cpu };
+        let other = switched.build.backend();
+        assert!(!Arc::ptr_eq(pending.pool(next.build.backend()), pending.pool(other)));
+        if let Destination::Server(server) = &mut switched.destination {
+            server.build = switched.build;
+        }
         let key = HostKey::Model(switched);
-        let current = load_or_reuse(&host, key.clone(), Backend::Vulkan, &pending, || Ok(()), || Ok(3)).unwrap();
+        let current = load_or_reuse(&host, key.clone(), other, &pending, || Ok(()), || Ok(3)).unwrap();
         assert!(next.admit(&replacement).is_err());
         retire_if_current(&host, &replacement);
-        let again = load_or_reuse(&host, key, Backend::Vulkan, &pending, || Ok(()), || panic!("late stop")).unwrap();
+        let again = load_or_reuse(&host, key, other, &pending, || Ok(()), || panic!("late stop")).unwrap();
         assert!(Arc::ptr_eq(&current, &again));
         assert_eq!(current.attempt(base).timeout(), cold.timeout());
     }

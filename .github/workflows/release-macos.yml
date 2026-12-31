@@ -26,6 +26,8 @@ jobs:
   macos-arm64:
     runs-on: macos-15
     timeout-minutes: 180
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,6 +40,7 @@ jobs:
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           workspaces: |
             . -> target
             desktop/src-tauri -> target

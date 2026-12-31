@@ -9,7 +9,10 @@ staging="$root/desktop/src-tauri/staging"
 cd "$root"
 npm --prefix frontend ci --no-audit --no-fund
 npm --prefix frontend run build
-cargo test --workspace
+# The default /var/folders temp root is a symlink on macOS. Tests of
+# physical paths and lease identities need the same root before and after resolution.
+export TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
+CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="bash $root/scripts/linux-test-runner.sh" cargo test --workspace --no-fail-fast
 
 rm -rf "$staging"
 mkdir -p "$staging/frontend"
