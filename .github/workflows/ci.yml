@@ -31,6 +31,8 @@ jobs:
         with:
           ffmpeg-version: release
       - name: Test Linux workspace
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: bash ${{ github.workspace }}/scripts/linux-test-runner.sh
         run: cargo test --locked --workspace --no-fail-fast
 
   rust:

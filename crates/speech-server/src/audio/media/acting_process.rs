@@ -439,7 +439,9 @@ pub(crate) fn decode_flac(
     work: Arc<tempfile::TempDir>,
 ) -> Result<(), FlacError> {
     let mut decode = ffmpeg_command(Path::new(FFMPEG), &[]);
-    decode.args(["-nostdin", "-v", "error", "-xerror", "-err_detect", "crccheck+explode",
+    // Frame threading can report ENOSYS for a truncated last packet. Decode sequentially
+    // here so that the exact PCM length and sample checks can identify partial audio.
+    decode.args(["-nostdin", "-v", "error", "-xerror", "-threads", "1", "-err_detect", "crccheck+explode",
         "-n", "-f", "flac", "-i"]).arg(file)
         .args(["-map", "0:a:0", "-c:a", "pcm_s32le", "-bits_per_raw_sample", "32"]).arg(decoded);
     run(&mut decode, deadline, guard, Stage::Decode, work)

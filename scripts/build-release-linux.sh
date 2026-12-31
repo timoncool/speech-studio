@@ -9,7 +9,7 @@ staging="$root/desktop/src-tauri/staging"
 cd "$root"
 npm --prefix frontend ci --no-audit --no-fund
 npm --prefix frontend run build
-cargo test --workspace
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="bash $root/scripts/linux-test-runner.sh" cargo test --workspace
 
 rm -rf "$staging"
 mkdir -p "$staging/frontend"
