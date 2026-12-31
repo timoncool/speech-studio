@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "product": "speech-studio",
-  "revision": 2,
+  "revision": 3,
   "updated_at": "2026-12-31",
   "components": {
     "asr-gguf-gigaam-multilingual": {
@@ -12413,6 +12413,56 @@
         "marker": "modules/timoncool-audiocpp-cuda13/server-9ffd5b13/windows-x86_64/audiocpp/audiocpp_server.exe"
       },
       {
+        "file_id": "timoncool-audiocpp-metal-server-5367e6d4-macos",
+        "role": "server",
+        "root": "tools",
+        "path": "modules/timoncool-audiocpp-metal/server-5367e6d4/macos-aarch64/audiocpp-metal/_server.tar.gz",
+        "extract": "flat",
+        "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-macos-arm64-metal.tar.gz",
+        "mirrors": [],
+        "bytes": 31608417,
+        "sha256": "3351575b18f811d74eebb38484ea5106a1e30688687ce91455e6242e29d10201",
+        "marker": "modules/timoncool-audiocpp-metal/server-5367e6d4/macos-aarch64/audiocpp-metal/audiocpp_server",
+        "contents": [
+          {
+            "path": "LICENSE",
+            "role": "license",
+            "bytes": 10277,
+            "sha256": "b9523d48ad1651a1ad4d14764212cf224eea3dc350061e6cf701afd586610af7"
+          },
+          {
+            "path": "LICENSE-onnxruntime",
+            "role": "license-onnxruntime",
+            "bytes": 1073,
+            "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+          },
+          {
+            "path": "ThirdPartyNotices.txt",
+            "role": "thirdpartynotices.txt",
+            "bytes": 338538,
+            "sha256": "cf7342f7ba482ef715ae58f5f497a8d3564fa255164175aea324cd293c5701a0"
+          },
+          {
+            "path": "audiocpp_server",
+            "role": "program",
+            "bytes": 61360560,
+            "sha256": "f66acc8321a4e76cd02f9c1a3b1547abf63d00b849b7da5ac003f91f8a882979"
+          },
+          {
+            "path": "libonnxruntime.dylib",
+            "role": "libonnxruntime.dylib",
+            "bytes": 26090520,
+            "sha256": "183dca3132c8f0e2f0a1a30da3bcf7dee634cd6a7d5bf99b47f3d7ffe2791799"
+          },
+          {
+            "path": "mat-server.txt",
+            "role": "mat-server.txt",
+            "bytes": 58,
+            "sha256": "59658e01bd6c6668751bf1a77356da47928a83f0bacb21884d6300f85dbfc46e"
+          }
+        ]
+      },
+      {
         "file_id": "timoncool-audiocpp-metal-server-9ffd5b13-macos",
         "role": "server",
         "root": "tools",
@@ -19974,6 +20024,35 @@
           "fr": "audio.cpp · METAL"
         },
         "releases": [
+          {
+            "release_id": "server-5367e6d4",
+            "version": "server-5367e6d4",
+            "order": 2,
+            "protocol": "audiocpp",
+            "abi": "v1",
+            "withdrawn": false,
+            "reason": null,
+            "builds": [
+              {
+                "variant": "bundle-metal",
+                "os": "macos",
+                "arch": "aarch64",
+                "backend": "metal",
+                "roles": [
+                  {
+                    "role": "server",
+                    "file_id": "timoncool-audiocpp-metal-server-5367e6d4-macos"
+                  }
+                ],
+                "needs": [],
+                "requirements": {
+                  "features": [
+                    "macos-13.3"
+                  ]
+                }
+              }
+            ]
+          },
           {
             "release_id": "server-9ffd5b13",
             "version": "server-9ffd5b13",
