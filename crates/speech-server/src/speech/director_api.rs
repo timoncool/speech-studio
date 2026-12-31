@@ -490,6 +490,75 @@ mod tests {
         assert_eq!(load(root.path(), &pid).unwrap(), expected);
     }
 
+    #[test]
+    fn mixed_numbered_srt_many_roles_preserves_cues_takes_and_manual_edits() {
+        let narrator = t!("speech-narrator");
+        let names = ["Анна", "Борис", "Вера", "Глеб", "Дарья", "Елена", "Жанна", "Зоя", "Иван", "Кира"];
+        let mut srt = String::new();
+        for i in 0..13 {
+            let text = if i < names.len() { format!("{}: Да.", names[i]) }
+                else if i == 12 { "Повтор снова.".to_string() }
+                else { "Да.".to_string() };
+            srt.push_str(&format!("{}\r\n00:00:{:02},000 --> 00:00:{:02},500\r\n{}\r\n\r\n", i + 1, i, i, text));
+        }
+        let cues = parse(&srt, "srt");
+        assert_eq!(cues.len(), 13);
+        let mut project = sp::from_cues("Mixed SRT", &cues, &narrator);
+        assert!(project.settings.timeline);
+        let blocks = &mut project.chapters[0].blocks;
+        assert_eq!(blocks.len(), 13);
+        for (i, block) in blocks.iter().enumerate() {
+            assert_eq!(block.speaker, if i < names.len() { names[i] } else { &narrator });
+            assert_eq!(block.text, if i == 12 { "Повтор снова." } else { "Да." });
+            assert_eq!((block.start, block.end), (Some(i as f64), Some(i as f64 + 0.5)));
+        }
+        assert_eq!(blocks.iter().map(|b| &b.id).collect::<std::collections::HashSet<_>>().len(), 13);
+        blocks[0].takes = vec![
+            sp::Take { n: 1, file: "first.wav".into(), text: "Да.".into(), ..Default::default() },
+            sp::Take { n: 2, file: "second.wav".into(), text: "Да.".into(), ..Default::default() },
+        ];
+        blocks[0].active = Some(2);
+        blocks[0].pinned = Some(1);
+        blocks[10].takes.push(sp::Take { n: 3, file: "neutral.wav".into(), text: "Да.".into(), ..Default::default() });
+        let (root, pid, original) = saved(project);
+        let ws = root.path();
+        let lines: Vec<_> = original.chapters[0].blocks.iter().enumerate().map(|(i, b)| {
+            let who = if i < names.len() { "Модель" } else if i == 11 { "Пётр" } else { "Оля" };
+            line(who, &b.text, if i == 12 { "тихо" } else { "" })
+        }).collect();
+
+        // A changed word must refuse the entire cast, including metadata, on disk.
+        let mut bad = lines.clone();
+        bad[12].text = "Другое слово.".into();
+        assert_refused(ws, &pid, &original.chapters[0], &bad, t!("director-cue-mismatch"));
+
+        // A manual role change after the model took its snapshot must not be overwritten.
+        let mut manual = original.clone();
+        manual.chapters[0].blocks[2].speaker = "Ручная роль".into();
+        save(ws, &pid, &manual).unwrap();
+        assert_refused(ws, &pid, &original.chapters[0], &lines, t!("director-cue-changed"));
+        let snapshot = load(ws, &pid).unwrap();
+        assert_eq!(snapshot, manual);
+        let people = vec![
+            director::Person { name: "Модель".into(), gender: "male".into(), age: "adult".into() },
+            director::Person { name: "Оля".into(), gender: "female".into(), age: "adult".into() },
+        ];
+        assert_eq!(commit_cast(ws, &pid, &snapshot.chapters[0], &narrator, &lines, people).unwrap(), 13);
+        let mut expected = snapshot.clone();
+        expected.chapters[0].blocks[10].speaker = "Оля".into();
+        expected.chapters[0].blocks[11].speaker = "Пётр".into();
+        expected.chapters[0].blocks[12].speaker = "Оля".into();
+        expected.chapters[0].blocks[12].direction = "тихо".into();
+        expected.characters.insert("Оля".into(), sp::Character { gender: "female".into(), age: "adult".into() });
+        let reopened = load(ws, &pid).unwrap();
+        assert_eq!(reopened, expected);
+        assert_eq!(reopened.chapters[0].blocks[0].start, Some(0.0));
+        assert_eq!(reopened.chapters[0].blocks[2].speaker, "Ручная роль");
+        assert!(!reopened.characters.contains_key("Модель"));
+        assert_eq!(reopened.chapters[0].blocks[0].takes.len(), 2);
+        assert_eq!(reopened.chapters[0].blocks[10].takes.len(), 1);
+    }
+
     fn assert_refused(ws: &Path, pid: &str, chapter: &sp::Chapter, lines: &[director::Line], error: String) {
         let state = || (
             std::fs::read(project_path(ws, pid)).unwrap(),
