@@ -19,7 +19,7 @@ function savedMode(): Mode {
 }
 
 type ProgressJob = { id: string; phase: "queued" | "running" | "terminal"; start?: number | null; placeholder?: boolean; ticket?: number };
-type Progress = { stage: string; msg: string; pct: number | null; since: number; eta: number | null; job?: ProgressJob };
+type Progress = { stage: string; msg: string; pct: number | null; since: number; eta: number | null; etaAt?: number; job?: ProgressJob };
 
 export function runningProgress(progress: Progress): boolean {
   if (progress.job) return progress.job.phase === "running";
@@ -156,10 +156,12 @@ export const useStore = create<State>((set) => ({
       }
     }
     const spent = (now - since) / 1000;
-    const eta = job && !restarted && previous.since === since && previous.pct === pct ? previous.eta
+    const sameSample = job && !restarted && previous.since === since && previous.pct === pct;
+    const eta = sameSample ? previous.eta
       : pct != null && pct >= 3 && pct < 99 && spent >= 5 ? Math.round((spent * (100 - pct)) / pct) : null;
     const inheritMessage = job ? continuing && stage === previous.stage : !previous.job;
-    const progress = { stage, msg: msg || (inheritMessage ? previous.msg : ""), pct, since, eta, job };
+    const etaAt = eta == null ? undefined : sameSample ? previous.etaAt : now;
+    const progress = { stage, msg: msg || (inheritMessage ? previous.msg : ""), pct, since, eta, etaAt, job };
     if (hidden) return { detachedProgress: rememberRunning(s.detachedProgress, progress) };
     const kind: Activity["kind"] = stage === "error" ? "error" : stage === "done" ? "done" : "work";
     const terminal = job?.phase === "terminal";

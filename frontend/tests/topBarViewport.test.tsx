@@ -132,6 +132,25 @@ afterAll(() => {
 });
 
 describe("TopBar", () => {
+  it("counts down a sampled ETA and hides it if recognition stalls", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100000);
+    const report = useStore.getState().setProgress;
+    const job = { id: "asr", phase: "running" as const, start: 82000 };
+    report("asr", "Recognizing", 45, job);
+    const { container } = await mount(<TopBar />);
+    expect(container.textContent).toContain("0:22");
+    clock.mockReturnValue(106000);
+    act(() => {
+      report("asr", "Recognizing speech", 45, job);
+      vi.advanceTimersByTime(6000);
+    });
+    expect(container.textContent).toContain("0:16");
+    clock.mockReturnValue(124000);
+    act(() => { vi.advanceTimersByTime(18000); });
+    expect(container.textContent).toContain("45%");
+    expect(container.textContent).not.toMatch(/0:\d\d/);
+  });
+
   it("1440: scale and gear", async () => {
     const { container } = await mount(<><TopBar /><ResourceMonitor /></>);
     await settle();

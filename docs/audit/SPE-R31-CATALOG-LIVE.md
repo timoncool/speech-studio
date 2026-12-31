@@ -23,3 +23,21 @@ Speech b83168b0, Windows x64. Превью desktop + MCP. Не выпуск.
 |Linux CPU / CUDA 13 / CUDA 12 / Vulkan|1–15, 18–27, 30–36|WSL Docker 29.5.2, рецепт Ubuntu 22.04. Открыто: права, версии, RUNPATH, ABI, загрузка, расчёт.|
 |macOS arm64 Metal|16,17,17a,20,21,31–34|В workflow macos-latest. Открыто: сборка, arm64, пути, версия, запуск.|
 |Оболочка, ORT, Hub, установщики|13а, 28–29 и случаи из телеметрии|Сервер отдельным процессом, не in-process DLL. Приёмка остальных компонентов отдельно, не закрыта.|
+
+### 31.12 · Пакеты audio.cpp 5367e6d4 — проверка до публикации
+
+GitHub Releases, черновик server-5367e6d4 → 5367e6d44f972e2e2ce4c1d2a97994ff0a7c24f3. До выпуска не источник для подписанного каталога. Восстановление 2026-12-29-recovery: 1231-linux-5367e6d4.log, 1231-linux-pins-5367e6d4.json, 1231-upload-linux-verified.json, 1231-upload-cpu-verified.json. На GitHub размеры и digest совпали:
+
+Пакет | Байт | SHA-256
+---|---:|---
+Linux CPU | 52724300 | 0e86ab5e94560684bb60c992551be3d920ddf5224a22ac29d2be87adb57a0cae
+Linux CUDA 13 | 172608432 | 1229f573d307dd9055261a7cc6da053a446b98e6abd05678824d21d83cef3402
+Linux CUDA 12 | 220838191 | d96f2d8dc2178ff385f1c85539856718f15b5d77cdd2d64fc1e9cfa2e5760c03
+Linux Vulkan | 70303029 | e5af2f5814a3df668b1727f6ebeebc719333bbef5f84c4a915a41f851092c5a7
+Windows CPU | 32203392 | 77b83d028c228b2d770346eb98e5b1bfa23a14efaab88bf00140e3506992456d
+
+Linux: WSL2 Ubuntu, Docker Ubuntu 22.04. Оба CUDA проверены в раскладке студии: ldd программы и libggml-cuda.so, --version 5367e6d4. CPU и Vulkan --version в чистом Ubuntu; базовый x64 и Zen4 по одному CPU (--list-devices). Инструкции ZMM в программе: 2721, только 16 специальных функций Earshot VAD и conv1d_direct (1231-zmm-functions.log). Это не тест на старом процессоре.
+
+Windows CPU: --list-devices один Ryzen 9950X3D. В изолированной копии через MCP: Listening → запись 4,46 с → Parakeet, автоязык, один спикер → распознать заново. Тестовый внешний сервер: дочерний процесс 25388, SHA-256 0c9295471885c887d4194512dc5370588ee7a88da01fc6d7533a572e3ea18f17 (1231-asr-child41.log). Автоязык ru, результат generation=7, «Поезд отправляется с третьего пути. До встречи на станции.» 9/9 слов, готово 16:42:55, около 160 с под нагрузкой параллельной сборки CUDA. «Пятого» в поле сверки — ранее введённая намеренная замена, не эталон звука. auto41-41.txt, rerun41-41.txt, stopCheck41-41.txt. Запуск этого EXE не заменяет тест установки через каталог.
+
+Windows CUDA 13: 151601197 байт, SHA-256 f850533e4dd4b8593adb4429ab8788f8b18836f691cf0ec901ab0f64220638ee. Устройства RTX 4090 и Ryzen 9950X3D. 1231-upload-cuda13-verified.json: шесть объектов. Windows CPU повтор в профиле 42: та же запись и текст, generation=8, ru, на первом опросе через 4054 мс уже готово (estimate42.log, estimate0-42.txt). Сборка в этот момент заканчивала линковку, замеры под разной нагрузкой не являются сравнением скоростей версий.

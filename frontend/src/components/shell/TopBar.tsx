@@ -99,20 +99,21 @@ function StatusBar() {
   const busy = progress.pct != null || (!!progress.stage && !["", "done", "error"].includes(progress.stage));
   const stageText = progress.stage in en.jobs.kind ? t(`jobs.kind.${progress.stage as JobKind}`) : t("status.working");
   const eta = (() => {
-    const left = progress.eta;
-    if (left == null) return "";
+    if (progress.eta == null || progress.etaAt == null) return "";
+    const left = progress.eta - Math.max(0, Math.floor((now - progress.etaAt) / 1000));
+    if (left <= 0) return "";
     return ` · ${t("status.eta", { time: left >= 3600 ? `${Math.floor(left / 3600)}:${String(Math.floor((left % 3600) / 60)).padStart(2, "0")}:${String(left % 60).padStart(2, "0")}` : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` })}`;
   })();
-  const busyText = `${progress.msg || stageText}${progress.pct != null ? ` · ${progress.pct}%` : ""}${eta}`;
+  const busyText = `${progress.msg || stageText}${progress.pct != null ? ` · ${progress.pct}%` : ""}`;
   // a finished step stays in the bar for a moment; an error stays until the log is opened
   const errored = !busy && last?.kind === "error" && last.t > seen;
   const recent = !!last && (errored || now - last.t < 10_000);
-  const text = busy ? busyText : (recent && last ? words(last) : t(firstRun ? "status.setupNeeded" : "status.idle"));
+  const text = busy ? busyText + eta : (recent && last ? words(last) : t(firstRun ? "status.setupNeeded" : "status.idle"));
   const fmt = (ms: number) => new Date(ms).toLocaleTimeString(i18n.language);
   return (
     <div className="w-24 grow shrink-0 group-data-[fit=compact]:w-7"
       onBlur={(e) => { if (open && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
-      <span className="sr-only" role="status" aria-live="polite">{text}</span>
+      <span className="sr-only" role="status" aria-live="polite">{busy ? busyText : text}</span>
       <div className="@container flex justify-center">
         <button ref={trigger} aria-controls={open ? logId : undefined} onClick={() => { setOpen((o) => !o); setSeen(Date.now()); }}
           title={t("status.log")} aria-label={`${t("status.log")}: ${text}`} aria-expanded={open}
