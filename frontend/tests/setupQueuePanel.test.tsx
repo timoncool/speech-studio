@@ -245,6 +245,50 @@ it("orders A/B/C, removes only B and restores C without replay", async () => {
   expect(api.setupDownload).not.toHaveBeenCalled();
 });
 
+it("queues independent downloads from settings while A runs and keeps C after cancelling B", async () => {
+  catalogueReads(1, 4);
+  status.queue!.items = [a];
+  const { container, rerender, unmount } = await mount(<ModelsSection />);
+
+  const variant = container.querySelector<HTMLSelectElement>('[data-model="qwen3-tts"] select')!;
+  await act(async () => {
+    variant.value = q8;
+    variant.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const installB = action(container, i18n.t("queue84.add"), q8);
+  expect(installB.disabled).toBe(false);
+  await act(async () => installB.click());
+  const confirmB = container.querySelector<HTMLButtonElement>('[role="alertdialog"] button:last-child')!;
+  vi.mocked(api.setupDownload).mockImplementationOnce(async () => {
+    status = { ...status, queue: { revision: 2, items: [a, b] } };
+    return { download: b };
+  });
+  await act(async () => confirmB.click());
+
+  const queuedB = action(container, i18n.t("queue84.add"), q8);
+  const installC = action(container, i18n.t("queue84.add"), "ruaccent");
+  expect(queuedB.disabled).toBe(true);
+  expect(installC.disabled).toBe(false);
+  await act(async () => installC.click());
+  const confirmC = container.querySelector<HTMLButtonElement>('[role="alertdialog"] button:last-child')!;
+  vi.mocked(api.setupDownload).mockImplementationOnce(async () => {
+    status = { ...status, queue: { revision: 3, items: [a, b, c] } };
+    return { download: c };
+  });
+  await act(async () => confirmC.click());
+  expect(vi.mocked(api.setupDownload).mock.calls).toEqual([[[q8]], [["ruaccent"]]]);
+  expect(status.queue?.items.map(job => job.id)).toEqual(["A", "B", "C"]);
+
+  await act(async () => action(container, i18n.t("queue84.remove"), q8).click());
+  expect(api.setupQueueAction).toHaveBeenCalledWith(b, "cancel");
+  status = { ...status, queue: { revision: 4, items: [a, { ...b, status: "cancelled", position: null }, c] } };
+  await rerender(<ModelsSection />);
+  expect(container.querySelectorAll("section[tabindex] li")).toHaveLength(2);
+  expect(container.textContent).toContain("audio8");
+  expect(container.textContent).toContain("ruaccent");
+  await unmount();
+});
+
 it("refreshes stale pause and targets resume and retry by attempt", async () => {
   catalogueReads(1, 3);
   const { container, rerender } = await mount(<ModelsSection />);
