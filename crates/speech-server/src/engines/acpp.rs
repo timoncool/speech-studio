@@ -187,8 +187,15 @@ pub(crate) fn training_gates(group: &crate::engines::hw::MemoryGroup, inventory:
 /// The same, but a caller that is cancelled while the gate is held by someone else stops waiting instead of sitting
 /// through the 20 s the voicing guard gives a cancel: returning from `speak` is what tells the guard the phrase ended.
 pub(crate) fn one_at_a_time_or_cancel(key: &str, cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    wait_for_gate(key, cancel, &|| false)
+}
+
+fn wait_for_gate(key: &str, cancel: &AtomicBool, cancelled: &dyn Fn() -> bool)
+    -> Result<MutexGuard<'static, ()>, String>
+{
     let gate = gate(key);
     loop {
+        if cancelled() { return Err("cancelled".into()); }
         crate::jobs::check_cancelled()?;
         tts_host::remaining(Duration::MAX)?;
         if cancel.load(Ordering::SeqCst) {

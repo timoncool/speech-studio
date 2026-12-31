@@ -3,6 +3,7 @@ use super::slots::{self, Asr, Cancel, Check, LiveFrame, LiveResult, Recognition,
 use super::ProfileSnapshot;
 use crate::app::component_sessions::{tinyasr as pack, JobSnapshot};
 use crate::engines::tinyasr;
+use crate::engines::acpp::tiny::BackendSelection;
 use serde_json::Value;
 
 #[cfg(test)]
@@ -42,6 +43,7 @@ fn verify(row: &Value) -> Check<()> {
 
 struct Selected {
     job: JobSnapshot,
+    backend: BackendSelection,
     unit: String,
     release: String,
     generation: String,
@@ -54,19 +56,18 @@ impl Selected {
         let release = profile.binding[0].as_str().ok_or("missing_release")?;
         let generation = profile.binding[3].as_str().ok_or("identity_unknown")?;
         let unit = profile.binding[8]["model"].as_str().ok_or("model_missing")?;
-        let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(job.models_root(), "asr_backend"))
-            .map_err(|_| "backend_conflict")?;
-        if profile.binding[8]["backend"] != crate::engines::acpp::backend_key(build.backend()) {
+        let backend = BackendSelection::capture(&job).map_err(|_| "backend_conflict")?;
+        if profile.binding[8]["backend"] != crate::engines::acpp::backend_key(backend.build.backend()) {
             return Err("backend_conflict");
         }
         let lease = job.acquire(unit).map_err(|_| "missing_release")?;
         pack::model_path(&lease, release, generation).map_err(|_| "generation_changed")?;
-        Ok(Self { job, unit:unit.into(), release:release.into(), generation:generation.into() })
+        Ok(Self { job, backend, unit:unit.into(), release:release.into(), generation:generation.into() })
     }
 
     fn choice(&self, language: &str) -> Check<tinyasr::Choice> {
         if !pack::languages_for(&self.unit).contains(&language) { return Err("unsupported_language"); }
-        tinyasr::Choice::pinned(&self.job, &self.unit, &self.release, &self.generation, language)
+        tinyasr::Choice::pinned(&self.job, &self.unit, &self.release, &self.generation, language, self.backend.clone())
             .map_err(|_| "generation_changed")
     }
 }

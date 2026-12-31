@@ -75,7 +75,7 @@ impl DeviceSession {
         snapshot: &JobSnapshot, target: &Option<String>, stop: &AtomicBool,
         _held: &MutexGuard<'_, ()>) -> Result<Arc<Server>, String>
     {
-        let call = Call { target: target.clone(), stop, addressed: true, profile_mode: None };
+        let call = Call { target: target.clone(), stop, addressed: true, tiny_profile: None };
         launch_bound(repo, config(repo, models(library), build), build, model, snapshot, None, Some(&call))
     }
 }
@@ -84,7 +84,7 @@ pub(super) struct Call<'a> {
     target: Option<String>,
     stop: &'a AtomicBool,
     addressed: bool,
-    profile_mode: Option<acpp_server::Mode>,
+    tiny_profile: Option<(acpp_server::Mode, Option<&'a str>)>,
 }
 
 impl<'a> Call<'a> {
@@ -93,7 +93,7 @@ impl<'a> Call<'a> {
     pub(super) fn targeted(&self) -> bool { self.target.is_some() }
 
     pub(super) fn backend(stop: &'a AtomicBool) -> Self {
-        Self { target: None, stop, addressed: false, profile_mode: None }
+        Self { target: None, stop, addressed: false, tiny_profile: None }
     }
 }
 
@@ -111,24 +111,28 @@ pub(crate) fn open_device(repo: &Path, library: &Path, build: Build, model: &str
 pub(super) fn acquire<'a>(config: &ServerConfig, model: &str, snapshot: &JobSnapshot, stop: &'a AtomicBool)
     -> Result<(MutexGuard<'static, ()>, Call<'a>), String>
 {
-    acquire_mode(config, model, snapshot, stop, None)
+    acquire_mode(config, model, snapshot, stop, None, &|| false)
 }
 
 pub(super) fn acquire_mode<'a>(config: &ServerConfig, model: &str, snapshot: &JobSnapshot, stop: &'a AtomicBool,
-    profile_mode: Option<acpp_server::Mode>) -> Result<(MutexGuard<'static, ()>, Call<'a>), String>
+    tiny_profile: Option<(acpp_server::Mode, Option<&'a str>)>, cancelled: &dyn Fn() -> bool)
+    -> Result<(MutexGuard<'static, ()>, Call<'a>), String>
 {
-    let preliminary = Call { target:None, stop, addressed:false, profile_mode };
+    let preliminary = Call { target:None, stop, addressed:false, tiny_profile };
     let placement = resolve(config, model, snapshot, Some(&preliminary))?;
     let target = if let Some(placement) = placement {
         let slot = slot(&placement.target, &placement.group)?;
-        slot.pending.wait(|| checked(stop))?;
+        slot.pending.wait(|| {
+            if cancelled() { return Err("cancelled".into()); }
+            checked(stop)
+        })?;
         Some(placement.target)
     } else {
         None
     };
     let key = target.as_deref().unwrap_or(backend_key(config.backend));
-    let held = one_at_a_time_or_cancel(key, stop)?;
-    Ok((held, Call { target, stop, addressed: true, profile_mode }))
+    let held = wait_for_gate(key, stop, cancelled)?;
+    Ok((held, Call { target, stop, addressed: true, tiny_profile }))
 }
 
 fn destination(config: &ServerConfig, model: &str, snapshot: &JobSnapshot)
@@ -137,7 +141,8 @@ fn destination(config: &ServerConfig, model: &str, snapshot: &JobSnapshot)
     destination_for(config, model, snapshot, None)
 }
 
-fn destination_for(config: &ServerConfig, model: &str, snapshot: &JobSnapshot, profile_mode: Option<acpp_server::Mode>)
+fn destination_for(config: &ServerConfig, model: &str, snapshot: &JobSnapshot,
+    tiny_profile: Option<(acpp_server::Mode, Option<&str>)>)
     -> Result<(String, Option<String>), String>
 {
     let model = if model.starts_with("higgs-custom-") { HIGGS } else { model };
@@ -155,7 +160,7 @@ fn destination_for(config: &ServerConfig, model: &str, snapshot: &JobSnapshot, p
         // offline transcription requests against the exact same GGUF entry.
         let tiny = entry.family == "tinyasr";
         let engine = if tiny { "tinyasr" } else { "audio.cpp" };
-        let mode = if tiny { profile_mode.unwrap_or(entry.mode) } else { entry.mode };
+        let mode = if tiny { tiny_profile.map_or(entry.mode, |(mode, _)| mode) } else { entry.mode };
         json!({"engine":engine, "family":entry.family, "task":entry.task, "mode":mode,
             "model":entry.id, "planned_backend":backend_key(config.backend)})
     };
@@ -168,7 +173,11 @@ fn destination_for(config: &ServerConfig, model: &str, snapshot: &JobSnapshot, p
     } else {
         let stage = settings::audio_stage(row["task"].as_str().ok_or("unsupported_mode")?);
         let binding = snapshot.audio_stage_binding(stage).map_err(|e| e.to_string())?;
-        stage_target(&binding)?
+        let current = stage_target(&binding)?;
+        if tiny_profile.is_some_and(|(_, expected)| current.as_deref() != expected) {
+            return Err("selection_changed".into());
+        }
+        current
     };
     Ok((route, target))
 }
@@ -282,7 +291,7 @@ pub(super) fn check_external(external: bool, targeted: bool) -> Result<(), Strin
 pub(super) fn resolve(config: &ServerConfig, model: &str, snapshot: &JobSnapshot, call: Option<&Call<'_>>)
     -> Result<Option<Placement>, String>
 {
-    let (route, target) = destination_for(config, model, snapshot, call.and_then(|c| c.profile_mode))?;
+    let (route, target) = destination_for(config, model, snapshot, call.and_then(|c| c.tiny_profile))?;
     if call.is_some_and(|c| c.addressed && c.target != target) { return Err("selection_changed".into()); }
     let external = std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some();
     check_external(external, target.is_some())?;
@@ -580,7 +589,8 @@ impl Placement {
             |(server, instance)| observe(server, instance, key, &config, model, stop),
             || {
                 checked(stop)?;
-                if destination(&config, model, snapshot)?.1.as_deref() != Some(&self.target) {
+                let (route, target) = destination_for(&config, model, snapshot, call.and_then(|c| c.tiny_profile))?;
+                if route != self.route || target.as_deref() != Some(&self.target) {
                     return Err("selection_changed".into());
                 }
                 let file = std::fs::File::open(&config.exe).map_err(|e| e.to_string())?;

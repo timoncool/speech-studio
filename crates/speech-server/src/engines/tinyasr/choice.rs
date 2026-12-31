@@ -1,10 +1,12 @@
 use super::Runtime;
+use crate::engines::acpp::tiny::BackendSelection;
 use crate::app::component_sessions::{tinyasr as packs, JobSnapshot, Lease};
 use std::{path::Path, sync::Arc};
 
 #[derive(Clone)]
 pub(crate) struct Choice {
     job: JobSnapshot,
+    backend: BackendSelection,
     lease: Arc<Lease>,
     unit: String,
     language: String,
@@ -49,6 +51,7 @@ impl Choice {
         let Some(unit) = selected(options, preferred, |unit| packs::active(job, unit))? else { return Ok(None) };
         let lease = job.acquire(unit).map_err(|e| e.to_string())?;
         let result = Self {
+            backend: BackendSelection::capture(job)?,
             release: packs::release(&lease).to_owned(),
             generation: lease.generation().to_owned(),
             language, unit: unit.to_owned(), job: job.clone(), lease,
@@ -57,13 +60,14 @@ impl Choice {
         Ok(Some(result))
     }
 
-    pub(crate) fn pinned(job: &JobSnapshot, unit: &str, release: &str, generation: &str, language: &str)
+    pub(crate) fn pinned(job: &JobSnapshot, unit: &str, release: &str, generation: &str, language: &str,
+        backend: BackendSelection)
         -> Result<Self, String>
     {
         if !packs::active(job, unit) { return Err("not_selected".into()); }
         let lease = job.acquire(unit).map_err(|e| e.to_string())?;
         let result = Self {
-            job: job.clone(), lease, unit: unit.into(), language: language.into(),
+            job: job.clone(), backend, lease, unit: unit.into(), language: language.into(),
             release: release.into(), generation: generation.into(),
         };
         result.confirm()?;
@@ -72,7 +76,7 @@ impl Choice {
 
     pub(crate) fn language(&self) -> &str { &self.language }
     pub(crate) fn backend(&self) -> &'static str {
-        crate::engines::models::server_choice(self.job.models_root(), "asr_backend")
+        self.backend.choice
     }
     pub(crate) fn unit(&self) -> &str { &self.unit }
     pub(crate) fn generation(&self) -> &str { &self.generation }
@@ -89,7 +93,7 @@ impl Choice {
     pub(crate) fn open(&self) -> Result<Runtime, String> {
         self.confirm()?;
         let path = packs::model_path(&self.lease, &self.release, &self.generation).map_err(|e| e.to_string())?;
-        let client = super::Client::open(&self.job, &self.unit, &path, &self.language)?;
+        let client = super::Client::open(&self.job, &self.unit, &path, &self.language, self.backend.clone());
         Ok(Runtime { client, choice: self.clone() })
     }
 }
