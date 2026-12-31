@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Deliver the IndexTTS2, VoxCPM2 and Fish Audio S2 Pro weights separately from the audio.cpp server. Updating a model keeps the previous files in use until active jobs finish and rejects damaged replacements.
+
 - Keep selected VoxCPM2 and Fish S2 Pro weights separate from the audio.cpp binary. Validate the running server's model, device and parameters before sending reference audio. The withdrawn revisions remain unavailable.
 
 - Cancel stalled Higgs Audio requests while waiting for HTTP headers or an incomplete stream event. Report successful IndexTTS2 renders to Studio Hub only with telemetry enabled and only attribute confirmed backends.

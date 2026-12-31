@@ -528,6 +528,40 @@ function Test-ModelExtension($Unit, $Release, $Build, $File) {
             $File.path -ceq 'voxcpm2-training-q8/VoxCPM2-Q8_0.gguf'
     }
     if ($hostKey -cne 'any:any:any') { return $false }
+    if ($id -cin 'index_tts2_q8_0','voxcpm2','fish-audio') {
+        if ($Build.roles.Count -ne 1 -or $Build.needs.Count -or $File.role -cne 'weights' -or
+            $File.mirrors.Count -or $Release.builds.Count -ne 1) { return $false }
+        $prefix = 'https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/'
+        if ($id -ceq 'index_tts2_q8_0') {
+            $path = 'IndexTTS2-GGUF/index-tts2-q8_0.gguf'
+            return $contract -ceq 'audio:index_tts2:gguf:q8_0' -and $File.path -ceq $path -and
+                $Release.release_id -ceq '0dc9c9307387635eb7731ae879671026c6994824' -and
+                $File.url -ceq "$prefix$($Release.release_id)/$path" -and $File.bytes -eq 3633895968 -and
+                $File.sha256 -ceq 'a56e09f49fd39a894dfe1b065ab94884e9ed3515a92f75aff06fb6e6714b6b2c'
+        }
+        if ($contract -cne "audio:${id}:gguf:q8_0" -or $Release.order -le 1) { return $false }
+        if ($id -ceq 'voxcpm2') {
+            $original = '445cb2157d72040b54cff1809424bd072fa9707b'
+            $source = 'VoxCPM2-GGUF/voxcpm2-q8_0.gguf'
+            $bytes = 2955007488
+            $sha = '8df1faf274e1bdeedef1fd9ddd6aba6632536f66f2e080991d2352af35ceef72'
+        } else {
+            $original = '6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6'
+            $source = 'Fish-Audio-S2-Pro-GGUF/fish-audio-s2-pro-q8_0.gguf'
+            $bytes = 6317915552
+            $sha = '4f051347079cfb61f9ef2996f67057229e486fefce31374721b5690940dfc34a'
+        }
+        $path = "$id/$($source.Split('/')[-1])"
+        if ($Release.release_id -eq $original -or $Release.version -in $original,$original.Substring(0,12)) { return $false }
+        if ($File.url -ceq "$prefix$original/$source") {
+            return $File.path -ceq $path -and $File.bytes -eq $bytes -and $File.sha256 -ceq $sha
+        }
+        # Each new signed weight revision needs its own physical path; the runtime
+        # projects it into the existing logical location in that generation.
+        return $File.path -ceq "modules/$id/$($Release.release_id)/$path" -and
+            $File.url -cmatch ('^'+[regex]::Escape($prefix)+'(?!0{40}/)[0-9a-f]{40}/'+[regex]::Escape($source)+'\z') -and
+            $File.bytes -gt 0 -and (Test-Hash $File.sha256)
+    }
     if ($id -ceq 'mat-tts-v3') {
         $parts = @{config='config.json'; weights='weights/int8.safetensors'; vocos='weights/vocos_ru.safetensors'; prior='weights/voice_prior_gmm.npz'}
         return $contract -ceq 'tts:mat-tts-v3:safetensors:int8' -and !$Build.needs.Count -and
@@ -650,6 +684,7 @@ function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
         return Test-RuntimeLayout $Unit $Release $Build $File
     }
     if ($Unit.kind -ceq 'model' -and ($Unit.unit_id -clike 'ruaccent2-*' -or $Unit.unit_id -cin
+        'index_tts2_q8_0','voxcpm2','fish-audio',
         'mat-tts-v3','mat-tts-v3-campplus','voxcpm2-training-q8','nemotron_3_diar_q8_0','haru','tcpp_sava',
         'cohere-transcribe-2.0','cohere-transcribe-2.0-nano','nemotron-labs-unified-asr-0.6b')) {
         return Test-ModelExtension $Unit $Release $Build $File
@@ -1275,7 +1310,8 @@ function Connect-UpgradeLedger($Audit, $Catalogue, $Digest, $InventoryLinks) {
         if (!(Test-Hash $entry.reason_sha256) -or !$release -or
             $release.source -cne 'audio.json' -or $release.unit.kind -cne 'model' -or
             !$release.data.withdrawn -or !$release.data.reason -or $release.data.builds.Count -or
-            $release.rows.Count -or $release.consumers.Count -or $release.extension -or
+            $release.rows.Count -or $release.consumers.Count -or
+            ($release.extension -and $entry.unit_id -cnotin 'voxcpm2','fish-audio') -or
             $release.errors.Count -ne 1 -or !$release.errors.Contains('withdrawn') -or
             (Get-Digest ([Text.Encoding]::UTF8.GetBytes($release.data.reason))) -cne $entry.reason_sha256) {
             throw 'unsafe_withdrawal'
@@ -1382,7 +1418,7 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
         if ($release.unit.unit_id -cin $Audit.reserved -or $release.unit.unit_id -cin $Audit.adjacent.Values.id) {
             throw 'non_filespec_unit'
         }
-        if (!$release.extension) { continue }
+        if (!$release.extension -or $Catalogue.withdrawals.ContainsKey($release.key)) { continue }
         foreach ($row in $Audit.rows.Values) {
             if ($row.data.id -ceq $release.unit.unit_id -or ($release.unit.family -ceq 'audio' -and
                 $release.data.protocol -cin 'audio8','audiocpp' -and $release.unit.unit_id -cin $row.data.runtime_ids)) {
@@ -1601,7 +1637,7 @@ function New-DraftDocuments($Audit, $Catalogue, $Digest, $Number, $Date) {
         accounted=0; artifacts=$approved.Count; bindings=@(); non_filespec=@(); extensions=@(); issues=$issues
     }
     foreach ($release in $Catalogue.releases.Values) {
-        if (!$release.extension) { continue }
+        if (!$release.extension -or $Catalogue.withdrawals.ContainsKey($release.key)) { continue }
         $coverage.extensions += [ordered]@{
             key=$release.key; source=$release.source; source_sha256=$Catalogue.providers[$release.source]
             status=$(if ($release.errors.Count) { 'blocked' } else { 'confirmed' })

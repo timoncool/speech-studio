@@ -26,6 +26,17 @@ impl Plan {
         Ok(Self { batch: config(repo, build, entry)? })
     }
 
+    pub(crate) fn weights(&self) -> Result<(&Path, u64, &str), String> {
+        let path = self.batch.server.models[0].path.as_path();
+        if let Some(lease) = &self.batch.weights {
+            let (selected, bytes, sha) = lease.fish_weights().map_err(|e| e.to_string())?;
+            if selected != path { return Err(t!("render-model-changed")); }
+            Ok((path, bytes, sha))
+        } else {
+            Ok((path, FISH_AUDIO_FILE.size, FISH_AUDIO_FILE.sha256))
+        }
+    }
+
     pub(crate) fn exe(&self) -> &Path {
         &self.batch.server.exe
     }

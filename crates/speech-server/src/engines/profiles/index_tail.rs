@@ -211,6 +211,98 @@ mod tests {
         (row, choice)
     }
 
+    fn provider() -> Value {
+        serde_json::from_str(include_str!("../../../../../distribution/components-src/profiles/audio/index_tail.json")).unwrap()
+    }
+
+    fn catalogue(source: &Value) -> Result<speech_setup::package_catalogue::Catalogue, speech_setup::package_catalogue::Error> {
+        let doc = json!({"format":source["format"],"files":source["files"],"units":source["units"]});
+        speech_setup::package_catalogue::parse(&serde_json::to_vec(&doc).unwrap())
+    }
+
+    #[test]
+    fn actual_weights_provider_resolves_the_pinned_release() {
+        use acpp_server::asset::Build;
+        use crate::components::packages::Snapshot;
+        use std::collections::BTreeMap;
+        let source = provider();
+        let revision = "0dc9c9307387635eb7731ae879671026c6994824";
+        assert_eq!(source["stages"], json!(["tts"]));
+        assert_eq!(source["extensions"], json!([PACKAGE]));
+        assert_eq!(source["bindings"], json!([]));
+        assert_eq!(slots::models("audio").filter(|(id, _)| *id == PACKAGE).count(), 1);
+        for backend in [Build::Cpu, Build::Vulkan] {
+            let snapshot = Snapshot::fixture(catalogue(&source).unwrap());
+            let selection = snapshot.resolve(backend, &[PACKAGE.into()],
+                &BTreeMap::from([(PACKAGE.into(), revision.into())]), Default::default()).unwrap();
+            assert_eq!(selection.choices()[0].release_id, revision);
+            let [file] = selection.files() else { panic!("expected the registered weights") };
+            assert_eq!(file.role, "weights");
+            assert_eq!(file.path, "IndexTTS2-GGUF/index-tts2-q8_0.gguf");
+            assert_eq!(file.file_id, "index-tts2-q8_0-weights");
+            assert_eq!(file.bytes, 3_633_895_968);
+            assert_eq!(file.sha256, "a56e09f49fd39a894dfe1b065ab94884e9ed3515a92f75aff06fb6e6714b6b2c");
+            assert_eq!(file.url, format!("https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/{revision}/{}", file.path));
+            let proof = source["proofs"].as_array().unwrap().iter().find(|p| p["file_id"] == file.file_id).unwrap();
+            assert_eq!(proof["url"], file.url); assert_eq!(proof["bytes"], file.bytes);
+            assert_eq!(proof["sha256"], file.sha256); assert_eq!(proof["marker"], file.path);
+        }
+        let unit = source["units"].as_array().unwrap().iter().position(|u| u["unit_id"] == PACKAGE).unwrap();
+        let release = source["units"][unit]["releases"].as_array().unwrap().iter()
+            .position(|r| r["release_id"] == revision).unwrap();
+        let file = source["files"].as_array().unwrap().iter()
+            .position(|f| f["file_id"] == "index-tts2-q8_0-weights").unwrap();
+        for (pointer, value) in [
+            (format!("/units/{unit}/releases/{release}/builds/0/roles"), json!([])),
+            (format!("/files/{file}/path"), json!("IndexTTS2-GGUF/stubs/index-tts2-q8_0.gguf")),
+            (format!("/files/{file}/role"), json!("other")),
+            (format!("/units/{unit}/releases/{release}/protocol"), json!("audio8")),
+        ] {
+            let mut bad = source.clone(); *bad.pointer_mut(&pointer).unwrap() = value;
+            if pointer == format!("/files/{file}/path") { bad["files"][file]["marker"] = bad["files"][file]["path"].clone(); }
+            if let Ok(doc) = catalogue(&bad) {
+                assert!(Snapshot::fixture(doc).resolve(Build::Cpu, &[PACKAGE.into()],
+                    &BTreeMap::from([(PACKAGE.into(), revision.into())]), Default::default()).is_err(), "{pointer}");
+            }
+        }
+    }
+
+    #[test]
+    fn offline_import_checks_weights_and_preserves_source() {
+        use crate::app::component_sessions::{Action, Request, Sessions};
+        use crate::components::packages::Snapshot;
+        use sha2::{Digest, Sha256};
+        let root = tempfile::tempdir().unwrap();
+        let input = tempfile::tempdir().unwrap();
+        let sessions = Sessions::open(root.path());
+        let mut source = provider();
+        let bytes = b"synthetic weights";
+        assert_eq!(bytes.len(), b"synthetix weights".len());
+        let hash: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let file = source["files"].as_array().unwrap().iter()
+            .position(|f| f["file_id"] == "index-tts2-q8_0-weights").unwrap();
+        source["files"][file]["bytes"] = json!(bytes.len());
+        source["files"][file]["sha256"] = json!(hash);
+        sessions.set_fixture(Snapshot::fixture(catalogue(&source).unwrap()));
+        let plan = || sessions.prepare(Request { unit_id: PACKAGE.into(),
+            release_id: "0dc9c9307387635eb7731ae879671026c6994824".into(), variant: "q8_0".into(),
+            digest: sessions.catalogue().digest(), action: Action::Update, offline: true }).unwrap();
+        let weights = input.path().join(MEMBER);
+        std::fs::create_dir_all(weights.parent().unwrap()).unwrap();
+        std::fs::write(&weights, b"synthetix weights").unwrap();
+        assert!(plan().import_from_dir(input.path()).is_err());
+        assert!(sessions.pin().unwrap().acquire(PACKAGE).is_err());
+        std::fs::write(&weights, bytes).unwrap();
+        plan().import_from_dir(input.path()).unwrap();
+        let lease = sessions.pin().unwrap().acquire(PACKAGE).unwrap();
+        let installed = lease.lookup(MEMBER).unwrap();
+        assert_eq!(std::fs::read(&installed).unwrap(), bytes);
+        assert_eq!(std::fs::read(&weights).unwrap(), bytes);
+        drop(lease);
+        std::fs::write(&installed, b"synthetix weights").unwrap();
+        assert!(sessions.pin().unwrap().acquire(PACKAGE).is_err());
+    }
+
     #[test]
     fn scoped_requests_share_loader_without_carrying_tail_state() {
         let (row, mut choice) = fixture();

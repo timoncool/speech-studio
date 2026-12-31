@@ -182,9 +182,14 @@ impl Receipt {
         Ok((receipt, selection))
     }
 
+    fn isolated_voice(&self) -> bool {
+        self.variant == "q8_0" && self.files.len() == 1 && self.units.len() == 1 && self.units.contains_key(&self.unit)
+            && matches!(self.unit.as_str(), "voxcpm2" | "fish-audio")
+    }
+
     fn repairable_module(&self) -> bool {
         use speech_setup::voxcpm_runner::{MODEL_ID, RUNNER};
-        self.binding.is_some() || matches!(self.unit.as_str(), RUNNER | MODEL_ID)
+        self.binding.is_some() || self.isolated_voice() || matches!(self.unit.as_str(), RUNNER | MODEL_ID)
             || self.units.contains_key("qwen3-tts-engine")
     }
 
@@ -196,6 +201,14 @@ impl Receipt {
         use std::borrow::Cow;
         let path = member.path.as_str();
         if let Some((id, rest)) = path.strip_prefix("models/modules/").and_then(|s| s.split_once('/')) {
+            if self.isolated_voice() && id == self.unit {
+                if let Some((release, name)) = rest.split_once('/') {
+                    let pin = if id == "voxcpm2" { &speech_setup::VOXCPM2_FILE } else { &speech_setup::FISH_AUDIO_FILE };
+                    if release == self.release && pin.dest_rel.strip_prefix("models/") == Some(name) {
+                        return Cow::Borrowed(pin.dest_rel);
+                    }
+                }
+            }
             if id.starts_with("qwen3-tts") && self.units.contains_key(id) {
                 if let Some((_, name)) = rest.split_once('/') {
                     if name.starts_with("qwen3-tts/") {
@@ -855,7 +868,8 @@ impl Plan {
             Ok((live.index.clone(), live.bytes.clone()))
         })?;
         let _repair = repairing_module.then(|| RepairGuard(sessions, key));
-        let digest = (receipt.shares_members() || repairing_module).then_some(self.intent.request.digest);
+        let digest = (receipt.shares_members() || receipt.isolated_voice() || repairing_module)
+            .then_some(self.intent.request.digest);
         let mut receipts = vec![(Path::new(key).join("receipt.json"), serde_json::to_vec(receipt)?)];
         let mut copies = Vec::new();
         for file in &receipt.files {
@@ -1095,6 +1109,14 @@ impl Lease {
     pub(crate) fn includes(&self, unit: &str) -> bool { self.receipt.units.contains_key(unit) }
 
     pub(crate) fn generation(&self) -> &str { &self.receipt.key }
+
+    /// Use only the pin re-resolved and verified by acquire, not the loose-install manifest.
+    pub(crate) fn fish_weights(&self) -> Result<(PathBuf, u64, &str)> {
+        ensure!(self.receipt.isolated_voice() && self.receipt.unit == "fish-audio", "unsupported_voice");
+        let member = self.receipt.files.iter().find(|m|
+            self.receipt.model_path(m) == speech_setup::FISH_AUDIO_FILE.dest_rel).context("missing_pin")?;
+        Ok((self.receipt.member_path(&self.owner.root, member)?, member.bytes, &member.sha256))
+    }
 
     pub(crate) fn lookup(&self, relative: &str) -> Result<PathBuf> {
         self.receipt.lookup(&self.owner.root, relative)

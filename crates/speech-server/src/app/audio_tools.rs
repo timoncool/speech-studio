@@ -120,16 +120,30 @@ fn config(repo: &Path, build: Build, mut model: ModelEntry) -> Result<BatchConfi
     }
     let mut exe = acpp::exe(repo, build);
     let snapshot = acpp::audio_snapshot(repo)?;
+    let root = model.path.parent().and_then(Path::parent).ok_or_else(invalid)?;
     let program = acpp::bind_program(&snapshot, build, &mut exe)?;
     let weights = acpp::selected(&snapshot, ID)?;
     if let Some(lease) = &weights {
         if !program.as_ref().is_some_and(|p| p.is_audio_server(build)) {
             return Err(cuda());
         }
-        model.path = lease.lookup(FISH_AUDIO_FILE.dest_rel).map_err(|e| e.to_string())?;
-    }
-    if !model.path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == FISH_AUDIO_FILE.size) {
-        return Err(t!("audio-tools-missing", model = "Fish Audio S2 Pro".to_string()));
+        if !snapshot.belongs_to(repo, root) { return Err(t!("render-model-changed")); }
+        let (path, bytes, _) = lease.fish_weights().map_err(|e| e.to_string())?;
+        if !path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == bytes) {
+            return Err(t!("render-model-changed"));
+        }
+        model.path = path;
+    } else {
+        // A loose installation has no generation receipt. Require its original
+        // direct pin, including the digest, before handing the file to a child.
+        let loose = speech_setup::TransferPlan::addressed(repo, root, speech_setup::manifest(),
+            &[(ID, FISH_AUDIO_FILE.dest_rel)]).map_err(|e| e.code.to_owned())?;
+        if model.path != root.join(FISH_AUDIO_FILE.dest_rel.strip_prefix("models/").expect("Fish model path"))
+            || !matches!(loose.pins(), [pin] if pin.size == FISH_AUDIO_FILE.size && pin.sha256 == FISH_AUDIO_FILE.sha256)
+            || !loose.intact(&|| false).map_err(|e| e.code.to_owned())?
+        {
+            return Err(t!("audio-tools-missing", model = "Fish Audio S2 Pro".to_string()));
+        }
     }
     if !exe.is_file() || (std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none()
         && !acpp::missing_beside(repo, build, &exe).is_empty()) {

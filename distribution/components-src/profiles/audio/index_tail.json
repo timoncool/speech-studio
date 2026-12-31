@@ -1,0 +1,71 @@
+{
+  "format": 1,
+  "stages": [
+    "tts"
+  ],
+  "files": [
+    {
+      "file_id": "index-tts2-q8_0-weights",
+      "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/0dc9c9307387635eb7731ae879671026c6994824/IndexTTS2-GGUF/index-tts2-q8_0.gguf",
+      "bytes": 3633895968,
+      "sha256": "a56e09f49fd39a894dfe1b065ab94884e9ed3515a92f75aff06fb6e6714b6b2c",
+      "marker": "IndexTTS2-GGUF/index-tts2-q8_0.gguf",
+      "role": "weights",
+      "root": "models",
+      "path": "IndexTTS2-GGUF/index-tts2-q8_0.gguf",
+      "extract": "none"
+    }
+  ],
+  "proofs": [
+    {
+      "file_id": "index-tts2-q8_0-weights",
+      "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/0dc9c9307387635eb7731ae879671026c6994824/IndexTTS2-GGUF/index-tts2-q8_0.gguf",
+      "bytes": 3633895968,
+      "sha256": "a56e09f49fd39a894dfe1b065ab94884e9ed3515a92f75aff06fb6e6714b6b2c",
+      "marker": "IndexTTS2-GGUF/index-tts2-q8_0.gguf"
+    }
+  ],
+  "units": [
+    {
+      "unit_id": "index_tts2_q8_0",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "IndexTTS2 Q8_0 · Chinese and English voice cloning",
+        "ru": "IndexTTS2 Q8_0 · Клонирование голоса на китайском и английском",
+        "zh": "IndexTTS2 Q8_0 · 中英文语音克隆",
+        "es": "IndexTTS2 Q8_0 · Clonación de voz en chino e inglés",
+        "pt": "IndexTTS2 Q8_0 · Clonagem de voz em chinês e inglês",
+        "fr": "IndexTTS2 Q8_0 · Clonage vocal en chinois et en anglais"
+      },
+      "releases": [
+        {
+          "release_id": "0dc9c9307387635eb7731ae879671026c6994824",
+          "version": "0dc9c930",
+          "order": 1,
+          "protocol": "index_tts2",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "index-tts2-q8_0-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "bindings": [],
+  "extensions": [
+    "index_tts2_q8_0"
+  ]
+}

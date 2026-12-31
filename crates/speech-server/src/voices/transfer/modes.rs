@@ -137,7 +137,7 @@ impl Capability {
             settings.push(value);
         }
         let mut files = Vec::new();
-        let fixed = matches!(id, models::DRAMA_TTS | audio8::ENGINE | FISH).then_some(id);
+        let fixed = matches!(id, models::DRAMA_TTS | audio8::ENGINE).then_some(id);
         let accent = choice.automatic_stress.then_some(stress::COMPONENT);
         for component_id in fixed.into_iter().chain(accent) {
             let component = crate::setup::manifest().into_iter().find(|c| c.id == component_id)
@@ -146,19 +146,9 @@ impl Capability {
                 let rel = file.dest_rel.strip_prefix("models/").ok_or_else(|| t!("render-model-changed"))?;
                 let path = if component_id == audio8::ENGINE {
                     audio8::resolved(&p.repo_root, root)?
-                } else if component_id == FISH {
-                    let snapshot = acpp::audio_snapshot(&p.repo_root)?;
-                    match snapshot.inspect(&p.repo_root, FISH, file.dest_rel).map_err(|e| e.to_string())? {
-                        Some(path) if snapshot.belongs_to(&p.repo_root, root) => path,
-                        Some(_) => return Err(t!("render-model-changed")),
-                        None => root.join(rel),
-                    }
                 } else {
                     root.join(rel)
                 };
-                if id == FISH && !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
-                    return Err(t!("audio-tools-missing", model = component.name.clone()));
-                }
                 files.push(identity(&path, Some(file.size))?);
             }
         }
@@ -199,6 +189,8 @@ impl Capability {
                 if prepared.exe() != program.path {
                     return Err(t!("render-model-changed"));
                 }
+                let (path, bytes, _) = prepared.weights()?;
+                files.push(identity(path, Some(bytes))?);
                 fish = Some(prepared);
             }
             files.push(identity(&program.path, None)?);
@@ -212,7 +204,7 @@ impl Capability {
         };
         let (host, version) = match id {
             VOX => (None, voxcpm::current_source(root)?.key),
-            FISH => (None, crate::setup::FISH_AUDIO_FILE.sha256.to_string()),
+            FISH => (None, fish.as_ref().ok_or_else(|| t!("render-model-changed"))?.weights()?.2.to_owned()),
             _ => {
                 let capture = || tts_host::RenderSnapshot::capture(root, id, None);
                 let host = match &plan {

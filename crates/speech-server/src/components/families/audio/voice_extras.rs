@@ -6,26 +6,41 @@ const MODELS: &[(&str, &FileSpec)] = &[
     ("voxcpm2", &VOXCPM2_FILE),
 ];
 
-// A catalogue can authorize a new delivery, not restore the withdrawn revision
-// or change what the Q8_0 reader will open. Check the unexpanded declaration:
-// optional needs are otherwise discarded by the generic resolver.
-fn approved(doc: &pkg::Catalogue, id: &str, pin: &FileSpec) -> bool {
-    let Some(unit) = doc.units().iter().find(|u| u.unit_id == id) else { return false };
-    let withdrawn = pin.url.split_once("/resolve/").and_then(|(_, s)| s.split_once('/'))
-        .expect("pinned revision").0;
-    let path = pin.dest_rel.strip_prefix("models/").expect("model root");
-    let mut active = unit.releases.iter().filter(|r| !r.withdrawn).peekable();
-    unit.kind == Kind::Model && unit.family == "audio" && active.peek().is_some() && active.all(|r| {
-        let [b] = r.builds.as_slice() else { return false };
-        let [role] = b.roles.as_slice() else { return false };
-        r.release_id != withdrawn && r.order > 1 && r.protocol == id && r.abi == "gguf"
-            && b.variant == "q8_0" && b.os == "any" && b.arch == "any" && b.backend == "any"
-            && b.needs.is_empty() && role.role == "weights"
-            && doc.files().iter().any(|f| f.file_id == role.file_id && f.role == "weights"
-                && f.root == Root::Models && f.path == path && f.marker.as_deref() == Some(path)
-                && f.extract == Extract::None && f.contents.is_empty() && f.mirrors.is_empty()
-                && f.bytes == pin.size && f.sha256 == pin.sha256 && f.url == pin.url)
-    })
+const UPSTREAM: &str = "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/";
+
+fn revision(url: &str) -> Option<(&str, &str)> {
+    let (sha, path) = url.strip_prefix(UPSTREAM)?.split_once('/')?;
+    (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .then_some((sha, path))
+}
+
+// Validate the original declaration: the generic resolver strips optional edges.
+// Return only the concrete transport path for this release, never a wildcard.
+fn approved<'a>(doc: &'a pkg::Catalogue, id: &str, pin: &FileSpec, r: &pkg::Release) -> Option<&'a str> {
+    let (withdrawn, upstream_path) = revision(pin.url).expect("pinned revision");
+    if r.withdrawn || r.release_id == withdrawn || r.order <= 1
+        || r.version.eq_ignore_ascii_case(&withdrawn[..12]) || r.version.eq_ignore_ascii_case(withdrawn)
+        || r.protocol != id || r.abi != "gguf" { return None; }
+    let [b] = r.builds.as_slice() else { return None };
+    let [role] = b.roles.as_slice() else { return None };
+    if b.variant != "q8_0" || b.os != "any" || b.arch != "any" || b.backend != "any"
+        || !b.needs.is_empty() || role.role != "weights" { return None; }
+    let f = doc.files().iter().find(|f| f.file_id == role.file_id)?;
+    if f.role != role.role || f.root != Root::Models || f.marker.as_deref() != Some(f.path.as_str())
+        || f.extract != Extract::None || !f.contents.is_empty() || !f.mirrors.is_empty() { return None; }
+
+    let path = pin.dest_rel.strip_prefix("models/")?;
+    if f.url == pin.url {
+        // A new signed delivery cannot change what the original URL denotes.
+        if f.path != path || f.bytes != pin.size || f.sha256 != pin.sha256 { return None; }
+    } else {
+        let (commit, source) = revision(&f.url)?;
+        if source != upstream_path || commit.bytes().all(|b| b == b'0')
+            || f.path != format!("modules/{id}/{}/{path}", r.release_id)
+            || f.bytes == 0 || f.sha256.len() != 64 || f.sha256.bytes().all(|b| b == b'0')
+        { return None; }
+    }
+    Some(&f.path)
 }
 
 impl Registry {
@@ -33,13 +48,32 @@ impl Registry {
         if super::release_acpp::descriptor(&self.host, build).is_none() { return; }
         #[cfg(test)]
         tests::register_fixtures(self, build);
-        for &(unit, pin) in MODELS {
-            if unit == "fish-audio" && !matches!(build, Build::Cuda12 | Build::Cuda13) { continue; }
-            if !approved(doc, unit, pin) { continue; }
-            self.register(Some(unit), Kind::Model, "audio", unit, "gguf", "q8_0",
-                file("weights", Root::Models, pin.dest_rel.strip_prefix("models/").expect("model root"),
-                    Extract::None, &[]));
+        for &(id, pin) in MODELS {
+            if id == "fish-audio" && !matches!(build, Build::Cuda12 | Build::Cuda13) { continue; }
+            let Some(unit) = doc.units().iter().find(|u| u.unit_id == id
+                && u.kind == Kind::Model && u.family == "audio") else { continue };
+            let mut seen = std::collections::BTreeSet::new();
+            for release in &unit.releases {
+                let Some(path) = approved(doc, id, pin, release) else { continue };
+                if seen.insert(path) {
+                    self.register(Some(id), Kind::Model, "audio", id, "gguf", "q8_0",
+                        file("weights", Root::Models, path, Extract::None, &[]));
+                }
+            }
         }
+    }
+
+    // A neighbouring release may share a permitted file layout. It must never
+    // inherit approval merely because the same adapter accepted that layout.
+    pub(in crate::components) fn check_voice_release(doc: &pkg::Catalogue, plan: &pkg::Plan<'_>) -> anyhow::Result<()> {
+        for entry in &plan.units {
+            let Some(&(id, pin)) = MODELS.iter().find(|&&(id, _)| id == entry.unit_id) else { continue };
+            if entry.build.variant != "q8_0" { continue; }
+            let release = doc.units().iter().find(|u| u.unit_id == id)
+                .and_then(|u| u.releases.iter().find(|r| r.release_id == entry.release_id));
+            anyhow::ensure!(release.and_then(|r| approved(doc, id, pin, r)).is_some(), "unapproved_voice");
+        }
+        Ok(())
     }
 
     pub(in crate::components) fn check_voice_slots(plan: &pkg::Plan<'_>) -> anyhow::Result<()> {
@@ -186,7 +220,8 @@ mod tests {
                 }
             }
             let parsed = |value: Value| serde_json::from_value::<pkg::Catalogue>(value)
-                .is_ok_and(|catalogue| approved(&catalogue, id, pin));
+                .is_ok_and(|catalogue| catalogue.units()[0].releases.iter().filter(|r| !r.withdrawn)
+                    .all(|r| approved(&catalogue, id, pin, r).is_some()));
             assert!(parsed(doc.clone()));
             let mut revoked = doc.clone();
             let old = revoked["units"][0]["releases"].as_array_mut().unwrap().remove(0);
@@ -212,6 +247,158 @@ mod tests {
                 assert!(!parsed(bad), "accepted {id}: {pointer}");
             }
         }
+    }
+
+    fn versioned(doc: &mut Value, id: &str, pin: &FileSpec, index: usize, data: &[u8]) {
+        let release = &mut doc["units"][0]["releases"][index];
+        let name = release["release_id"].as_str().unwrap().to_owned();
+        release["builds"][0]["roles"][0]["file_id"] = json!(name);
+        let leaf = pin.dest_rel.strip_prefix("models/").unwrap();
+        let path = format!("modules/{id}/{name}/{leaf}");
+        let url = format!("{UPSTREAM}{index:040x}/{}", revision(pin.url).unwrap().1);
+        doc["files"].as_array_mut().unwrap().push(json!({
+            "file_id":name,"role":"weights","root":"models","path":path,"marker":path,
+            "url":url,"extract":"none","bytes":data.len(),"sha256":digest(data)
+        }));
+    }
+
+    #[test]
+    fn new_weights_require_the_same_reader_and_their_own_exact_revision() {
+        for &(id, pin) in MODELS {
+            let mut doc = releases(id, pin);
+            versioned(&mut doc, id, pin, 2, b"replacement");
+            let valid = |doc: &Value| serde_json::from_value::<pkg::Catalogue>(doc.clone())
+                .is_ok_and(|cat| cat.units()[0].releases.iter().find(|r| r.order == 3)
+                    .and_then(|r| approved(&cat, id, pin, r)).is_some());
+            assert!(valid(&doc));
+            let (revoked, path) = revision(pin.url).unwrap();
+            for url in [
+                format!("{UPSTREAM}main/{path}"),
+                format!("{UPSTREAM}{}/{path}", "A".repeat(40)),
+                format!("{UPSTREAM}{}/{path}", "a".repeat(39)),
+                format!("{UPSTREAM}{}/other/{path}", "a".repeat(40)),
+                format!("{UPSTREAM}{}/{}.other", "a".repeat(40), path),
+                format!("https://example.org/resolve/{}/{path}", "a".repeat(40)),
+                pin.url.into(),
+            ] {
+                let mut bad = doc.clone();
+                bad["files"][1]["url"] = json!(url);
+                assert!(!valid(&bad), "{url}");
+            }
+            for (pointer, value) in [
+                ("/units/0/releases/2/release_id", json!("renamed")),
+                ("/units/0/releases/2/version", json!(&revoked[..12])),
+                ("/files/1/sha256", json!("0".repeat(64))),
+                ("/files/1/sha256", json!("")),
+                ("/files/1/bytes", json!(0)),
+                ("/files/1/marker", Value::Null),
+                ("/files/1/root", json!("tools")),
+            ] {
+                let mut bad = doc.clone();
+                *bad.pointer_mut(pointer).unwrap() = value;
+                assert!(!valid(&bad), "{pointer}");
+            }
+            let mut bad = doc.clone();
+            let wrong = bad["files"][1]["path"].as_str().unwrap().replace("delivery-3", "delivery-2");
+            bad["files"][1]["path"] = json!(wrong);
+            bad["files"][1]["marker"] = json!(wrong);
+            assert!(!valid(&bad));
+
+            let build = if id == "fish-audio" { Build::Cuda13 }
+                else { Build::for_this_mac().unwrap_or(Build::Cpu) };
+            if build.server().is_none() || std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some() {
+                continue;
+            }
+            let resolve = |doc: &Value, release: &str| snapshot(doc).resolve(build, &[id.into()],
+                &std::collections::BTreeMap::from([(id.into(), release.into())]), Default::default());
+            assert_eq!(resolve(&doc, "delivery-2").unwrap().bytes(), pin.size);
+            let update = resolve(&doc, "delivery-3").unwrap();
+            assert_eq!(update.files().len(), 1);
+            assert_eq!(update.files()[0].sha256, digest(b"replacement"));
+            assert!(resolve(&bad, "delivery-3").is_err());
+            assert_eq!(resolve(&bad, "delivery-2").unwrap().bytes(), pin.size);
+
+            // The neighbour has the very same approved file_id and layout.
+            let mut shared = releases(id, pin);
+            let active = shared["units"][0]["releases"].as_array_mut().unwrap();
+            active.remove(0);
+            active[1]["version"] = json!(&revoked[..12]);
+            assert!(resolve(&shared, "delivery-3").is_err());
+            assert!(resolve(&shared, "delivery-2").is_ok());
+            let mut optional = releases(id, pin);
+            optional["units"][0]["releases"][2]["builds"][0]["needs"] = json!([{
+                "unit_id":"hidden","release_id":"older","abi":"v1","optional":true
+            }]);
+            assert!(resolve(&optional, "delivery-3").is_err());
+            assert!(resolve(&optional, "delivery-2").is_ok());
+        }
+    }
+
+    #[test]
+    fn versioned_weights_verify_before_switch_and_keep_the_logical_name() {
+        if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some()
+            || Build::for_this_mac().unwrap_or(Build::Cpu).server().is_none() { return; }
+        install_versions("voxcpm2", &VOXCPM2_FILE);
+        if matches!(speech_setup::build::build_for("gpu"), Ok(Build::Cuda12 | Build::Cuda13)) {
+            install_versions("fish-audio", &FISH_AUDIO_FILE);
+        }
+    }
+
+    fn install_versions(id: &str, pin: &FileSpec) {
+        let mut doc = releases(id, pin);
+        doc["files"] = json!([]);
+        versioned(&mut doc, id, pin, 1, b"first");
+        versioned(&mut doc, id, pin, 2, b"second");
+        let profile = tempfile::tempdir().unwrap();
+        let import = tempfile::tempdir().unwrap();
+        let sessions = crate::model_storage::sessions(profile.path());
+        let downloads = crate::app::Downloads::open(profile.path());
+        sessions.set_fixture(snapshot(&doc));
+        let prepare = |release: &str, action| sessions.prepare(Request {
+            unit_id: id.into(), release_id: release.into(), variant: "q8_0".into(),
+            digest: sessions.catalogue().digest(), action, offline: true,
+        }).unwrap();
+        let write = |index: usize, data: &[u8]| {
+            let path = import.path().join("models").join(doc["files"][index]["path"].as_str().unwrap());
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, data).unwrap();
+        };
+        write(0, b"first");
+        prepare("delivery-2", Action::Install).import_from_dir(import.path()).unwrap();
+        prepare("delivery-2", Action::Select).execute(&downloads).unwrap();
+        let old = sessions.pin().unwrap().acquire(id).unwrap();
+        let original = old.lookup(pin.dest_rel).unwrap();
+        assert!(original.ends_with(pin.dest_rel));
+        assert!(old.isolated_audio());
+        let update = prepare("delivery-3", Action::Update);
+        assert_eq!(update.local_bytes().unwrap(), 0);
+        assert_eq!(update.transfer().unwrap().bytes(), 6);
+        for data in [b"short".as_slice(), b"SECOND"] {
+            write(1, data);
+            assert!(update.import_from_dir(import.path()).is_err());
+            assert_eq!(sessions.pin().unwrap().acquire(id).unwrap().generation(), old.generation());
+        }
+        write(1, b"second");
+        update.import_from_dir(import.path()).unwrap();
+        assert_eq!(fs::read(&original).unwrap(), b"first");
+        assert_eq!(json!(update.status().unwrap())["pending"], update.generation());
+        drop(old);
+        let current = sessions.pin().unwrap().acquire(id).unwrap();
+        let changed = current.lookup(pin.dest_rel).unwrap();
+        assert!(changed.ends_with(pin.dest_rel));
+        assert_ne!(changed, original);
+        assert_eq!(fs::read(&changed).unwrap(), b"second");
+        if id == "fish-audio" {
+            let (path, bytes, sha) = current.fish_weights().unwrap();
+            assert_eq!(path, changed);
+            assert_eq!(bytes, 6);
+            assert_eq!(sha, digest(b"second"));
+        } else {
+            assert!(current.fish_weights().is_err());
+        }
+        drop(current);
+        prepare("delivery-2", Action::Rollback).execute(&downloads).unwrap();
+        assert_eq!(sessions.pin().unwrap().acquire(id).unwrap().lookup(pin.dest_rel).unwrap(), original);
     }
 
     #[test]

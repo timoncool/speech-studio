@@ -1628,6 +1628,28 @@
           "sha256": "ad47e3bf7443323930880981b22a735a95b9a90ba193427d6b774f53df2134c2"
         }
       ]
+    },
+    {
+      "file_id": "voxcpm2-q8_0-445cb2157d72",
+      "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/445cb2157d72040b54cff1809424bd072fa9707b/VoxCPM2-GGUF/voxcpm2-q8_0.gguf",
+      "bytes": 2955007488,
+      "sha256": "8df1faf274e1bdeedef1fd9ddd6aba6632536f66f2e080991d2352af35ceef72",
+      "marker": "voxcpm2/voxcpm2-q8_0.gguf",
+      "role": "weights",
+      "root": "models",
+      "path": "voxcpm2/voxcpm2-q8_0.gguf",
+      "extract": "none"
+    },
+    {
+      "file_id": "fish-audio-q8_0-6f45df32f8fb",
+      "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6/Fish-Audio-S2-Pro-GGUF/fish-audio-s2-pro-q8_0.gguf",
+      "bytes": 6317915552,
+      "sha256": "4f051347079cfb61f9ef2996f67057229e486fefce31374721b5690940dfc34a",
+      "marker": "fish-audio/fish-audio-s2-pro-q8_0.gguf",
+      "role": "weights",
+      "root": "models",
+      "path": "fish-audio/fish-audio-s2-pro-q8_0.gguf",
+      "extract": "none"
     }
   ],
   "proofs": [
@@ -3023,6 +3045,20 @@
           "sha256": "ad47e3bf7443323930880981b22a735a95b9a90ba193427d6b774f53df2134c2"
         }
       ]
+    },
+    {
+      "file_id": "voxcpm2-q8_0-445cb2157d72",
+      "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/445cb2157d72040b54cff1809424bd072fa9707b/VoxCPM2-GGUF/voxcpm2-q8_0.gguf",
+      "bytes": 2955007488,
+      "sha256": "8df1faf274e1bdeedef1fd9ddd6aba6632536f66f2e080991d2352af35ceef72",
+      "marker": "voxcpm2/voxcpm2-q8_0.gguf"
+    },
+    {
+      "file_id": "fish-audio-q8_0-6f45df32f8fb",
+      "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6/Fish-Audio-S2-Pro-GGUF/fish-audio-s2-pro-q8_0.gguf",
+      "bytes": 6317915552,
+      "sha256": "4f051347079cfb61f9ef2996f67057229e486fefce31374721b5690940dfc34a",
+      "marker": "fish-audio/fish-audio-s2-pro-q8_0.gguf"
     }
   ],
   "units": [
@@ -3563,6 +3599,28 @@
           "withdrawn": true,
           "reason": "{\"code\":\"missing_release\",\"rights\":\"rights_unconfirmed\",\"en\":\"No confirmed server release or distribution rights.\",\"ru\":\"Совместимость версии сервера и права на распространение не подтверждены.\",\"zh\":\"尚未确认兼容的服务器版本和分发权。\",\"es\":\"Sin versión de servidor compatible ni derechos de distribución confirmados.\",\"pt\":\"Versão compatível do servidor e direitos de distribuição não confirmados.\",\"fr\":\"Version compatible du serveur et droits de distribution non confirmés.\",\"variant\":\"q8_0\",\"role\":\"weights\",\"dest_rel\":\"models/fish-audio/fish-audio-s2-pro-q8_0.gguf\",\"bytes\":6317915552,\"sha256\":\"4f051347079cfb61f9ef2996f67057229e486fefce31374721b5690940dfc34a\"}",
           "builds": []
+        },
+        {
+          "release_id": "gguf-6f45df32f8fb-1",
+          "version": "6f45df32f8fb-1",
+          "order": 2,
+          "protocol": "fish-audio",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "fish-audio-q8_0-6f45df32f8fb"
+                }
+              ],
+              "needs": []
+            }
+          ]
         }
       ]
     },
@@ -3588,6 +3646,28 @@
           "withdrawn": true,
           "reason": "{\"code\":\"missing_release\",\"rights\":\"rights_unconfirmed\",\"en\":\"No confirmed server release or distribution rights.\",\"ru\":\"Совместимость версии сервера и права на распространение не подтверждены.\",\"zh\":\"尚未确认兼容的服务器版本和分发权。\",\"es\":\"Sin versión de servidor compatible ni derechos de distribución confirmados.\",\"pt\":\"Versão compatível do servidor e direitos de distribuição não confirmados.\",\"fr\":\"Version compatible du serveur et droits de distribution non confirmés.\",\"variant\":\"q8_0\",\"role\":\"weights\",\"dest_rel\":\"models/voxcpm2/voxcpm2-q8_0.gguf\",\"bytes\":2955007488,\"sha256\":\"8df1faf274e1bdeedef1fd9ddd6aba6632536f66f2e080991d2352af35ceef72\"}",
           "builds": []
+        },
+        {
+          "release_id": "gguf-445cb2157d72-1",
+          "version": "445cb2157d72-1",
+          "order": 2,
+          "protocol": "voxcpm2",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "voxcpm2-q8_0-445cb2157d72"
+                }
+              ],
+              "needs": []
+            }
+          ]
         }
       ]
     },
@@ -4324,6 +4404,8 @@
     "timoncool-audiocpp-cuda12",
     "timoncool-audiocpp-cuda13",
     "timoncool-audiocpp-vulkan",
-    "timoncool-audiocpp-metal"
+    "timoncool-audiocpp-metal",
+    "voxcpm2",
+    "fish-audio"
   ]
 }
