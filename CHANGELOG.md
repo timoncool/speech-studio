@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Added offline generation of independent audio.cpp packages from verified GitHub release archives, with per-file hashes and checks for CPU, CUDA, Vulkan and Metal compatibility.
+
 - Report Qwen's installed preset and reference voice modes separately without changing existing engine manifests.
 
 - Make the voice picker recognizable as a dropdown across projects and quick speech, and show full recent project names on hover.
