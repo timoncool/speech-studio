@@ -1,0 +1,86 @@
+{
+  "en": {
+    "uxtransfer": {
+      "text": "Text to speech",
+      "replace": "Voice replacement",
+      "source": "Source recording: {{name}}",
+      "target": "New voice",
+      "targetSample": "Voice sample: {{name}}",
+      "playback": "Could not play this recording.",
+      "rvc": "RVC is unavailable. Check the installed RVC version under Models.",
+      "rvcHelp": "If RVC is missing, check the approved version under Models. Changing the recording won’t fix a missing module."
+    }
+  },
+  "ru": {
+    "uxtransfer": {
+      "text": "Озвучка текста",
+      "replace": "Замена голоса",
+      "source": "Исходная запись: {{name}}",
+      "target": "Новый голос",
+      "targetSample": "Образец голоса: {{name}}",
+      "playback": "Не удалось воспроизвести запись.",
+      "rvc": "Модуль RVC недоступен. Проверьте установленную версию RVC в разделе «Модели».",
+      "rvcHelp": "Если RVC нет в списке, проверьте наличие подтверждённой версии в разделе «Модели». Менять запись из-за отсутствия модуля не нужно."
+    }
+  },
+  "zh": {
+    "uxtransfer": {
+      "text": "文本转语音",
+      "replace": "替换声音",
+      "source": "原始录音：{{name}}",
+      "target": "新声音",
+      "targetSample": "声音样本：{{name}}",
+      "playback": "无法播放这段录音。",
+      "rvc": "RVC 模块不可用。请在“模型”中检查已安装的 RVC 版本。",
+      "rvcHelp": "如果列表中没有 RVC，请在“模型”中检查是否有获批版本。更换录音无法解决模块缺失的问题。"
+    }
+  },
+  "es": {
+    "uxtransfer": {
+      "text": "Texto a voz",
+      "replace": "Cambio de voz",
+      "source": "Grabación original: {{name}}",
+      "target": "Nueva voz",
+      "targetSample": "Muestra de voz: {{name}}",
+      "playback": "No se pudo reproducir la grabación.",
+      "rvc": "RVC no está disponible. Comprueba la versión instalada en Modelos.",
+      "rvcHelp": "Si RVC no aparece, busca una versión aprobada en Modelos. Cambiar la grabación no resolverá la falta del módulo."
+    }
+  },
+  "pt": {
+    "uxtransfer": {
+      "text": "Texto para fala",
+      "replace": "Troca de voz",
+      "source": "Gravação original: {{name}}",
+      "target": "Nova voz",
+      "targetSample": "Amostra de voz: {{name}}",
+      "playback": "Não foi possível reproduzir a gravação.",
+      "rvc": "O RVC não está disponível. Confira a versão instalada em Modelos.",
+      "rvcHelp": "Se o RVC não aparecer, procure uma versão aprovada em Modelos. Trocar a gravação não resolve a falta do módulo."
+    }
+  },
+  "fr": {
+    "uxtransfer": {
+      "text": "Synthèse vocale",
+      "replace": "Remplacement de voix",
+      "source": "Enregistrement source : {{name}}",
+      "target": "Nouvelle voix",
+      "targetSample": "Extrait vocal : {{name}}",
+      "playback": "Impossible de lire cet enregistrement.",
+      "rvc": "RVC est indisponible. Vérifiez la version installée dans Modèles.",
+      "rvcHelp": "Si RVC ne figure pas dans la liste, recherchez une version approuvée dans Modèles. Changer d’enregistrement ne résoudra pas l’absence du module."
+    }
+  },
+  "tr": {
+    "uxtransfer": {
+      "text": "Metin seslendirme",
+      "replace": "Ses değiştirme",
+      "source": "Kaynak kayıt: {{name}}",
+      "target": "Yeni ses",
+      "targetSample": "Ses örneği: {{name}}",
+      "playback": "Kayıt oynatılamadı.",
+      "rvc": "RVC kullanılamıyor. Modeller bölümünde kurulu RVC sürümünü kontrol edin.",
+      "rvcHelp": "RVC listede yoksa Modeller bölümünde onaylı bir sürüm olup olmadığını kontrol edin. Kaydı değiştirmek eksik modül sorununu çözmez."
+    }
+  }
+}
