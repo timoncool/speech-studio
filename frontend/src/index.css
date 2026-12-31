@@ -56,6 +56,7 @@ html.talk-widget body::after { display: none; }
 /* Use the field's own grid cell: moving the recording status must never move the stop target.
    Keep labels outside this grid so wrapping captions never shift the button. */
 .dictation-field {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
@@ -72,6 +73,41 @@ html.talk-widget body::after { display: none; }
   width: 100%;
   padding-top: 0.5rem;
   padding-right: 2.5rem;
+}
+
+.dictation-field:has(.dictation-overlay) > textarea {
+  -webkit-text-fill-color: transparent;
+  caret-color: transparent;
+}
+.dictation-field:has(.dictation-overlay) > textarea::placeholder { opacity: 0; }
+.dictation-field:has(.dictation-overlay) > textarea::selection { background: transparent; }
+.dictation-overlay {
+  position: absolute;
+  grid-area: 1 / 1;
+  inset: 0;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  user-select: none;
+  border: solid transparent;
+}
+
+/* Keep the stop symbol, hit area and focus outline stationary, even at full volume. */
+.dictation-signal {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 2px currentColor;
+  opacity: 0.32;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dictation-signal {
+    opacity: calc(0.18 + var(--mic-level, 0) * 0.8);
+    transform: scale(calc(0.76 + var(--mic-level, 0) * 0.24));
+    transition: transform 100ms ease-out, opacity 100ms ease-out;
+  }
 }
 
 /* faint grain overlay for studio texture (very subtle) */

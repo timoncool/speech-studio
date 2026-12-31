@@ -25,6 +25,7 @@ enum Action {
         #[serde(default)]
         names: Vec<String>,
     },
+    Meter { session: String },
     Draft { session: String },
     Finish { session: String },
     Cancel { session: String },
@@ -141,7 +142,7 @@ pub(in crate::app) async fn handle(
         Ok::<_, Failure>(value)
     }.await;
     let response = match result {
-        Ok(value) => Json(value).into_response(),
+        Ok(response) => response,
         Err(PACK) => {
             let (language, packages) = app::asr::tinyasr_options(requested.as_deref().unwrap_or("auto"));
             (PACK.0, Json(json!({"error":PACK.1,"args":{"language":language,"packages":packages}}))).into_response()
@@ -152,7 +153,7 @@ pub(in crate::app) async fn handle(
 }
 
 impl Sessions {
-    fn apply(&self, state: &AppState, actor: String, action: Action) -> Result<Value, Failure> {
+    fn apply(&self, state: &AppState, actor: String, action: Action) -> Result<Response, Failure> {
         let mut slot = self.active.lock().map_err(|_| CAPTURE)?;
         let token = match &action {
             Action::Start { device, lang, engine, names } => {
@@ -200,9 +201,10 @@ impl Sessions {
                         }
                     }
                 });
-                return Ok(if streaming { json!({"session":token,"stream":true}) } else { json!({"session":token}) });
+                return Ok(Json(json!({"session":token, "stream":streaming, "meter":true})).into_response());
             }
-            Action::Draft { session } | Action::Finish { session } | Action::Cancel { session } => session,
+            Action::Draft { session } | Action::Meter { session } |
+            Action::Finish { session } | Action::Cancel { session } => session,
         };
         let current = slot.as_mut().ok_or(STALE)?;
         if current.owner != actor {
@@ -214,6 +216,19 @@ impl Sessions {
         if current.expired() {
             slot.take();
             return Err(STALE);
+        }
+        if matches!(action, Action::Meter { .. }) {
+            // Same session and window as the draft. No lease renewal, recognition, or
+            // background producer: aborting the single POST drops the sampler.
+            let mut read = current.recording.level_reader();
+            let levels = async_stream::stream! {
+                while let Some(level) = read() {
+                    yield Ok::<_, std::convert::Infallible>(axum::body::Bytes::copy_from_slice(&[level]));
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            return Ok(([(header::CONTENT_TYPE, "application/octet-stream")],
+                axum::body::Body::from_stream(levels)).into_response());
         }
         if matches!(action, Action::Draft { .. }) {
             if current.drafting {
@@ -232,18 +247,18 @@ impl Sessions {
                 return Err(result.err().unwrap_or(STALE));
             }
             current.drafting = false;
-            return result;
+            return result.map(|value| Json(value).into_response());
         }
         let mut current = slot.take().ok_or(STALE)?;
         let path = current.recording.stop().map_err(|_| CAPTURE)?;
         drop(slot);
         if matches!(action, Action::Cancel { .. }) {
-            return Ok(json!({"ok":true}));
+            return Ok(Json(json!({"ok":true})).into_response());
         }
         let (samples, rate) = wavio::read_mono_f32(&path).map_err(|_| CAPTURE)?;
         drop(current.recording);
         let wait = current.recognize.submit((samples, rate), true)?;
-        wait()
+        wait().map(|value| Json(value).into_response())
     }
 }
 
@@ -448,9 +463,9 @@ mod tests {
         assert_eq!(code, StatusCode::OK);
         let token = &reply["session"];
         assert!(Uuid::parse_str(token.as_str().unwrap()).is_ok());
-        assert_eq!(reply, json!({"session":token}));
+        assert_eq!(reply, json!({"session":token,"stream":false,"meter":true}));
         assert_eq!(send(&api, start.clone(), OTHER, Some(ORIGIN), false).await.0, BUSY.0);
-        for op in ["draft", "finish", "cancel"] {
+        for op in ["draft", "meter", "finish", "cancel"] {
             let action = json!({"op":op,"session":token});
             for (window, origin, agent) in denied {
                 assert_eq!(send(&api, action.clone(), window, origin, agent).await.0, FORBIDDEN.0);
@@ -459,6 +474,19 @@ mod tests {
             assert_eq!(post_json(&api, json!({"op":op,"session":"wrong"})).await.0, STALE.0);
         }
         assert_eq!(opens.load(Ordering::SeqCst), 2);
+        let last = sessions.active.lock().unwrap().as_ref().unwrap().last;
+        let req = Request::post("/record/dictation")
+            .header(header::HOST, "localhost").header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "application/json").header("x-speech-window", WINDOW)
+            .body(Body::from(json!({"op":"meter","session":token}).to_string())).unwrap();
+        let meter = api.clone().oneshot(req).await.unwrap();
+        assert_eq!(meter.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(meter.headers()[header::CONTENT_TYPE], "application/octet-stream");
+        use futures_util::StreamExt;
+        let mut levels = meter.into_body().into_data_stream();
+        assert_eq!(&levels.next().await.unwrap().unwrap()[..], &[255]);
+        assert_eq!(&levels.next().await.unwrap().unwrap()[..], &[0]);
+        assert_eq!(sessions.active.lock().unwrap().as_ref().unwrap().last, last);
         assert_eq!(reads.load(Ordering::SeqCst), 0);
         assert!(record::stop().is_err());
         assert!(record::stop_only(&state.workspace.join(".mic-test.wav")).is_err());
@@ -466,6 +494,8 @@ mod tests {
         assert_eq!(draft, (StatusCode::OK, json!({"text":"Ан","final":false})));
         let finish = post_json(&api, json!({"op":"finish","session":token})).await;
         assert_eq!(finish, (StatusCode::OK, json!({"text":"Анна","final":true})));
+        assert!(tokio::time::timeout(Duration::from_secs(1), levels.next()).await.unwrap().is_none());
+        assert_eq!(post_json(&api, json!({"op":"meter","session":token})).await.0, STALE.0);
         assert!(record::in_use().is_none());
 
         let (_, reply) = post_json(&api, start.clone()).await;
@@ -503,7 +533,7 @@ mod tests {
         })).await;
         let id = &reply["session"];
         assert_eq!(code, StatusCode::OK);
-        assert_eq!(reply, json!({"session":id,"stream":true}));
+        assert_eq!(reply, json!({"session":id,"stream":true,"meter":true}));
         let draft = json!({"op":"draft","session":id});
         assert_eq!(send(&api, draft.clone(), OTHER, Some(ORIGIN), false).await.0, FORBIDDEN.0);
         assert_eq!(send(&api, draft.clone(), WINDOW, Some(ORIGIN), true).await.0, FORBIDDEN.0);

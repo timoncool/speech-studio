@@ -130,6 +130,32 @@ impl Dictation {
         Ok(Self { _dir: dir, pcm, active: true })
     }
 
+    /// Only the owner of this private capture may open its level stream. The reader
+    /// never keeps recording alive, copies samples, or publishes them to /record/level.
+    pub(crate) fn level_reader(&self) -> impl FnMut() -> Option<u8> + Send + 'static {
+        let weak = Arc::downgrade(&self.pcm);
+        let mut seen = 0;
+        move || {
+            let source = weak.upgrade()?;
+            let Ok(pcm) = source.try_lock() else { return Some(0) };
+            if pcm.failed {
+                return None;
+            }
+            // At most the newest 80 ms, even after a suspended or slow webview.
+            let end = pcm.samples.len();
+            let start = seen.max(end.saturating_sub(pcm.rate as usize * 80 / 1000));
+            seen = end;
+            let frame = pcm.samples.get(start..end)?;
+            if frame.is_empty() {
+                return Some(0);
+            }
+            let power = frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32;
+            // One byte of loudness, not PCM. Silence below -60 dBFS, full at -12 dBFS.
+            let normalized = (10.0 * power.max(1e-6).log10() + 60.0) / 48.0;
+            Some((normalized.clamp(0.0, 1.0) * 255.0).round() as u8)
+        }
+    }
+
     pub(crate) fn draft(&self) -> Result<(Vec<f32>, u32), String> {
         let guard = recorder().lock().map_err(|_| "recorder poisoned")?;
         if !guard.running.as_ref().and_then(|r| r.private.as_ref()).is_some_and(|p| Arc::ptr_eq(p, &self.pcm)) {

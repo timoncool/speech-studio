@@ -22,25 +22,6 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(line.text);
   const area = useRef<HTMLTextAreaElement>(null);
-  const focusedControl = useRef<HTMLButtonElement | null>(null);
-  useEffect(() => {
-    const input = area.current;
-    if (!editing || !input?.parentElement) return;
-    // Removing a focused Cancel button need not dispatch blur.
-    const observer = new MutationObserver(() => {
-      const button = focusedControl.current;
-      if (!button || button.isConnected) return;
-      focusedControl.current = null;
-      if (input.isConnected && (document.activeElement === document.body || document.activeElement === button)) {
-        input.focus({ preventScroll: true });
-      }
-    });
-    observer.observe(input.parentElement, { childList: true, subtree: true });
-    return () => {
-      observer.disconnect();
-      focusedControl.current = null;
-    };
-  }, [editing, line.hidden]);
   const color = speakerColor(line.speaker);
   const parts = useMemo(() => transcriptParts(line), [line]);
   let nextToken = first;
@@ -68,16 +49,6 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
       </div>
       {editing ? (
         <div className="col-span-2 order-last sm:col-span-1 sm:order-none"
-          onFocus={event => {
-            focusedControl.current = event.target instanceof HTMLButtonElement ? event.target : null;
-          }}
-          onClickCapture={event => {
-            // Finish and Cancel disable the focused control before recognition settles.
-            const button = (event.target as Element).closest("button");
-            if (button && button === document.activeElement && button.getAttribute("aria-pressed") !== "false") {
-              area.current?.focus({ preventScroll: true });
-            }
-          }}
           onBlur={event => {
             if (event.currentTarget.contains(event.relatedTarget)) return;
             if (!event.relatedTarget && event.target.matches("button:disabled")) {

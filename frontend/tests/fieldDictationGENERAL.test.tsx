@@ -110,10 +110,10 @@ async function dictate(container: HTMLElement, area: HTMLTextAreaElement) {
   const mic = microphones(container)[0];
   await click(mic);
   expect(mic.getAttribute("aria-label"), container.textContent!).toBe("fieldDictation.finish");
-  const cancel = container.querySelector<HTMLButtonElement>('button[aria-label="idea15.cancel"]')!;
-  expect(cancel.closest("[data-person-only]")).not.toBeNull();
+  expect(container.querySelector('button[aria-label="idea15.cancel"]')).toBeNull();
+  expect(mic.closest("[data-person-only]")).not.toBeNull();
   vi.mocked(person.byPerson).mockReturnValueOnce(false);
-  await click(cancel);
+  await click(mic);
   expect(dictation).toHaveBeenCalledTimes(1);
   await click(mic);
   expect(dictation.mock.calls).toEqual([["start"], ["finish"]]);

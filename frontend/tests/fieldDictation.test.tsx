@@ -58,6 +58,54 @@ async function field(attrs: TextareaHTMLAttributes<HTMLTextAreaElement> = {}, op
   return { ...view, input, mic, change, submit, calls, network, trust, click, switchTo };
 }
 
+it("drives only the active stop rim from the private stream, falls quiet and aborts on finish", async () => {
+  const ui = await field();
+  ui.trust();
+  vi.spyOn(document, "queryCommandSupported").mockReturnValue(false);
+  let frames!: ReadableStreamDefaultController<Uint8Array>;
+  const bytes = new ReadableStream<Uint8Array>({ start(controller) { frames = controller; } });
+  ui.network.mockResolvedValueOnce(reply({ session: "owner", stream: true, meter: true }))
+    .mockResolvedValueOnce(new Response(bytes, { headers: { "Content-Type": "application/octet-stream" } }));
+  await ui.click();
+  const [url, request] = ui.network.mock.calls[1];
+  expect(url.endsWith("/record/dictation")).toBe(true);
+  expect(JSON.parse(String(request.body))).toEqual({ op: "meter", session: "owner" });
+  expect(new Headers(request.headers).get("x-speech-window")).toBeTruthy();
+  expect(ui.mic.querySelector(".dictation-signal")?.getAttribute("aria-hidden")).toBe("true");
+  const level = () => ui.mic.style.getPropertyValue("--mic-level");
+  const frame = async (...data: number[]) => {
+    frames.enqueue(Uint8Array.from(data));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  };
+  await frame(0, 255, 102);
+  expect(level()).toBe("0.4");
+  await frame(0);
+  expect(level()).toBe("0");
+  await frame(255);
+  expect(level()).toBe("1");
+  await act(async () => { await vi.advanceTimersByTimeAsync(245); });
+  expect(level()).toBe("0");
+  expect(ui.change).not.toHaveBeenCalled();
+  await ui.click();
+  expect(request.signal?.aborted).toBe(true);
+  expect(ui.mic.querySelector(".dictation-signal")).toBeNull();
+  frames.close();
+  expect(ui.change.mock.calls).toEqual([["A\r\n\u{1f600}новое!"]]);
+});
+
+it("keeps voice input working when the optional meter is unavailable", async () => {
+  const ui = await field();
+  ui.trust();
+  vi.spyOn(document, "queryCommandSupported").mockReturnValue(false);
+  ui.network.mockResolvedValueOnce(reply({ session: "owner", meter: true }))
+    .mockRejectedValueOnce(new Error("visual feedback offline"));
+  await ui.click();
+  expect(ui.mic.getAttribute("aria-label")).toBe("fieldDictation.finish");
+  await ui.click();
+  expect(ui.change).toHaveBeenCalledOnce();
+  expect(ui.container.querySelector('[role="alert"]')).toBeNull();
+});
+
 it("replaces a multiline range once, keeps CRLF and caret, and supports another recording", async () => {
   const ui = await field();
   const insert = vi.fn((_command: string, _show?: boolean, phrase?: string) => {

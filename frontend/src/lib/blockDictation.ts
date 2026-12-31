@@ -57,8 +57,41 @@ export function tinyAsrPackFailure(error: unknown): TinyAsrPackFailure | null {
 }
 
 
+/** One owner-only stream per active mic, independent of how long recognition takes.
+ * The server sends one unsigned level byte per frame. Never play back a buffered backlog. */
+async function followLevel(session: string, signal: AbortSignal, paint: (level: number) => void) {
+  let stale: number | undefined;
+  try {
+    const response = await apiFetch(BASE + path, {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal, cache: "no-store",
+      body: JSON.stringify({ op: "meter", session }),
+    });
+    if (!response.ok || !response.body || response.headers.get("content-type") !== "application/octet-stream") return;
+    const reader = response.body.getReader();
+    try {
+      while (!signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done || signal.aborted) break;
+        if (!value?.length) continue;
+        const level = value[value.length - 1] / 255;
+        paint(level);
+        window.clearTimeout(stale);
+        if (level > 0) stale = window.setTimeout(() => paint(0), 240);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  } catch {
+    // Loss of visual feedback must never interrupt a phrase or insert a partial result.
+  } finally {
+    window.clearTimeout(stale);
+    if (!signal.aborted) paint(0);
+  }
+}
+
 export function recordPhrase(lang: string, names: string[], update: {
   recording: () => void;
+  level?: (level: number) => void;
   finishing: () => void;
   cancelling: () => void;
   cancelled: () => void;
@@ -67,6 +100,7 @@ export function recordPhrase(lang: string, names: string[], update: {
 }) {
   let session: string | undefined;
   let terminal: "finish" | "cancel" | undefined;
+  const meter = new AbortController();
   const finishing = new AbortController();
   const cancelling = new AbortController();
   let cancelDeadline: number;
@@ -127,6 +161,7 @@ export function recordPhrase(lang: string, names: string[], update: {
     if (finished || terminal === "cancel" || terminal === op) return;
     if (terminal === "finish") finishing.abort();
     terminal = op;
+    meter.abort();
     if (op === "finish") update.finishing();
     else {
       update.cancelling();
@@ -164,7 +199,7 @@ export function recordPhrase(lang: string, names: string[], update: {
     }
   }
 
-  void postCoded<{ session: string; stream?: boolean }>(path, { op: "start", lang, names }).then(result => {
+  void postCoded<{ session: string; stream?: boolean; meter?: boolean }>(path, { op: "start", lang, names }).then(result => {
     if (!result.session || typeof result.session !== "string") throw new Error("invalid_dictation");
     session = result.session;
     if (terminal) return close(terminal, session);
@@ -175,6 +210,7 @@ export function recordPhrase(lang: string, names: string[], update: {
     }
     interval = result.stream ? 180 : 1500;
     update.recording();
+    if (update.level && result.meter === true) void followLevel(session, meter.signal, update.level);
     timer = window.setTimeout(draft, interval);
     // Leave time for the final snapshot before the server's 90-second lease ends.
     limit = window.setTimeout(() => stop("finish"), 85000);

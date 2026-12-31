@@ -13,7 +13,7 @@ async fn explicit_tinyasr_never_prepares_parakeet_or_opens_the_mic_without_a_pac
         assert_eq!(app::asr::missing_parts(&state.repo_root, &state.models_root, "tinyasr"), [unit]);
         for lang in ["auto", locale] {
             let action = serde_json::from_value(json!({"op":"start","lang":lang,"engine":"tinyasr"})).unwrap();
-            assert_eq!(sessions.apply(&state, "window:test".into(), action), Err(PACK));
+            assert_eq!(sessions.apply(&state, "window:test".into(), action).unwrap_err(), PACK);
             assert!(sessions.active.lock().unwrap().is_none());
             assert!(record::in_use().is_none());
         }

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { LoaderCircle, Mic, X } from "lucide-react";
+import { LoaderCircle, Mic } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import DictationPreview from "./DictationPreview";
+import DictationPreview, { InFieldPreview } from "./DictationPreview";
 import { recordPhrase, tinyAsrPackFailure, type DictationDraft, type TinyAsrPackFailure } from "../lib/blockDictation";
 import { useEscapeLayer } from "../lib/escape";
 import { byPerson, PERSON_ONLY } from "../lib/person";
@@ -55,6 +55,11 @@ function matches(session: Session, props: Props) {
     input.value === textareaText(value) && input.selectionStart === start && input.selectionEnd === end;
 }
 
+// Disabling a keyboard-focused stop button can otherwise blur and commit a transcript row.
+function restoreFieldFocus(button: HTMLButtonElement | null, input: HTMLTextAreaElement) {
+  if (document.activeElement === button) input.focus({ preventScroll: true });
+}
+
 type Phase = "starting" | "recording" | "finishing" | "cancelling";
 
 export default function FieldDictation(props: Props) {
@@ -70,36 +75,31 @@ export default function FieldDictation(props: Props) {
   const [phase, setPhase] = useState<Phase | null>(null);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState<DictationDraft | null>(null);
+  const [range, setRange] = useState({ start: 0, end: 0 });
   const [packFailure, setPackFailure] = useState<TinyAsrPackFailure | null>(null);
 
   // Only reserve a gutter when a non-overlay scrollbar is actually taking up space.
   // Content-box changes cover text overflow, zoom and manual resizing without polling.
   useLayoutEffect(() => {
     const input = area.current;
-    const button = mic.current;
-    if (!props.inset || !input || !button || typeof ResizeObserver === "undefined") return;
+    const container = controls.current;
+    if (!props.inset || !input || !container || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       const css = getComputedStyle(input);
       const borders = parseFloat(css.borderLeftWidth) + parseFloat(css.borderRightWidth);
       // offsetWidth and clientWidth round independently at non-integer page zoom.
       const gutter = input.offsetWidth - input.clientWidth - Math.round(borders);
-      button.style.setProperty("--dictation-gutter", gutter > 1 ? `${gutter}px` : "0px");
+      container.style.setProperty("--dictation-gutter", gutter > 1 ? `${gutter}px` : "0px");
     });
     observer.observe(input);
     return () => observer.disconnect();
   }, [area, props.inset]);
 
-  // In a short, scrollable form the first partial phrase may otherwise land below the fold.
-  // Reveal it once, not on every correction while the user is reading or scrolling.
-  const inlinePreview = !!(props.inset && draft?.text);
-  useLayoutEffect(() => {
-    if (inlinePreview) preview.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [inlinePreview]);
-
   function cancel() {
     const session = active.current;
     if (!session || session.cancelled) return;
     session.cancelled = true;
+    restoreFieldFocus(mic.current, session.input);
     setDraft(null);
     session.stop("cancel");
   }
@@ -185,12 +185,25 @@ export default function FieldDictation(props: Props) {
     setError("");
     setDraft(null);
     setPackFailure(null);
+    mic.current?.style.removeProperty("--mic-level");
+    setRange({ start, end });
     setPhase("starting");
     const session: Session = {
       input, key: targetKey, value, start, end, cancelled: false,
       stop: recordPhrase(lang, [], {
         recording: () => { if (active.current === session) setPhase("recording"); },
-        finishing: () => { if (active.current === session) setPhase("finishing"); },
+        level: value => {
+          if (active.current === session && !session.cancelled) {
+            // The only animated element is the rim. No editor render on a meter tick.
+            mic.current?.style.setProperty("--mic-level", String(value));
+          }
+        },
+        finishing: () => {
+          if (active.current === session) {
+            restoreFieldFocus(mic.current, session.input);
+            setPhase("finishing");
+          }
+        },
         cancelling: () => { if (active.current === session) setPhase("cancelling"); },
         cancelled: () => {
           if (active.current !== session) return;
@@ -265,26 +278,26 @@ export default function FieldDictation(props: Props) {
   const activeTone = " text-[var(--color-bad)] bg-[var(--color-bad)]/15 enabled:hover:bg-[var(--color-bad)]/25";
   const glyph = "col-start-1 row-start-1 motion-safe:transition-[opacity,scale] motion-safe:duration-[110ms] motion-safe:ease-out";
   // Same inset on both sides. The 32px start/stop target is centred on the first line.
-  const placement = props.inset ? " relative col-start-1 row-start-1 self-start justify-self-end mt-[3px] mr-[calc(3px+var(--dictation-gutter,0px))]" : "";
+  const placement = props.inset ? " col-start-1 row-start-1 self-start justify-self-end mt-[3px] mr-[calc(3px+var(--dictation-gutter,0px))]" : "";
   return <span ref={controls} {...(props.privateProse ? { "data-mcp-secret": "" } : {})} className={props.inset ? "contents text-xs" : "relative inline-flex flex-wrap items-center gap-1 text-xs"}
     onKeyDown={event => event.stopPropagation()} onMouseDown={event => event.preventDefault()}
     onClick={event => event.stopPropagation()}>
-    <button ref={mic} type="button" {...PERSON_ONLY} aria-label={label} title={label}
-      className={button + placement + (phase ? activeTone : idle)}
+    <button ref={mic} type="button" {...PERSON_ONLY} aria-label={label}
+      title={phase && !waiting ? `${label} · ${t("idea15.cancel")} (Esc)` : label}
+      className={button + " relative" + placement + (phase ? activeTone : idle)}
       disabled={disabled || waiting}
       onClick={event => { if (byPerson(event)) toggle(); }}>
+      {phase === "recording" && <span aria-hidden="true" className="dictation-signal" />}
       <span aria-hidden="true" className="grid place-items-center">
         <Mic size={17} strokeWidth={1.8} className={glyph + (phase ? " opacity-0 motion-safe:scale-90" : "")} />
         <span className={glyph + " size-3 rounded-[3px] bg-current" + (phase && !waiting ? "" : " opacity-0 motion-safe:scale-75")} />
         {waiting && <LoaderCircle size={17} className="col-start-1 row-start-1 motion-safe:animate-spin" />}
       </span>
     </button>
-    {phase && <span className={props.inset ? "col-start-1 flex min-w-0 items-center gap-1" : "contents"}>
-      <span role="status">{t(`idea15.${phase}`)}</span>
-      <button type="button" className={button + idle} title={t("idea15.cancel")} aria-label={t("idea15.cancel")}
-        disabled={phase === "cancelling"} onClick={cancel}><X size={16} /></button>
-    </span>}
-    {draft && draft.text && <DictationPreview draft={draft} anchor={props.inset ? undefined : controls} popup={preview} />}
+    {props.inset && phase && <InFieldPreview area={area} draft={draft} text={textareaText(value)} {...range}
+      placeholder={phase === "recording" ? t("voiceGate.speakNow") : t(`idea15.${phase}`)} />}
+    {phase && <span role="status" className={props.inset ? "sr-only" : undefined}>{t(`idea15.${phase}`)}</span>}
+    {!props.inset && draft?.text && <DictationPreview draft={draft} anchor={controls} popup={preview} />}
     {packFailure && <DictationPackNotice failure={packFailure} />}
     {error && <span role="alert" className="wrap-anywhere text-[var(--color-warn)]">{error}</span>}
   </span>;

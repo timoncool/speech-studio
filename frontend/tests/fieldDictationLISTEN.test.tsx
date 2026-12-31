@@ -156,15 +156,14 @@ it.each(["empty", "cancel", "focused-empty", "focused-unchanged"])("commits manu
   await act(async () => container.querySelector<HTMLButtonElement>("button[data-person-only]")!.focus());
   if (outcome === "cancel") {
     await mic.toggle();
-    const cancel = container.querySelector<HTMLButtonElement>('button[aria-label="idea15.cancel"]')!;
-    await act(async () => { cancel.focus(); cancel.click(); });
+    expect(container.querySelector('button[aria-label="idea15.cancel"]')).toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
     expect(mic.calls).toEqual(["start", "cancel"]);
   } else {
     await mic.dictate();
     if (outcome.startsWith("focused-")) {
-      const cancel = container.querySelector<HTMLButtonElement>('button[aria-label="idea15.cancel"]')!;
-      await act(async () => cancel.focus());
-      expect(document.activeElement).toBe(cancel);
+      expect(container.querySelector('button[aria-label="idea15.finishing"]')?.matches(":disabled")).toBe(true);
+      expect(document.activeElement).toBe(input);
     }
     await mic.deliver();
     if (outcome === "focused-unchanged") expect(container.querySelector('[role="alert"]')).toBeNull();
