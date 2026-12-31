@@ -2,6 +2,89 @@ use super::*;
 use super::tests::{TEST_JSON, TEST_KEYS, TEST_SIGNATURE};
 use std::cell::Cell;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::test]
+async fn signed_cpu_audio_upgrade_survives_recovery_and_rejects_substitution() {
+    use base64::Engine;
+    use speech_setup::{build, fetch_plan, file_identity, recover_installation, TransferPlan};
+    use std::fs;
+
+    // RFC 8032 test vector 1 key, never accepted by the production channel.
+    const KEYS: &[&str] = &[PUBLIC_KEYS[0], "RWRyMzEtdGVzdNdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea"];
+    let releases = [
+        (
+            2,
+            br#"{"schema":1,"product":"speech-studio","revision":2,"updated_at":"2026-12-31","components":{"audiocpp-cpu@windows":{"files":{"tools/audiocpp-cpu/_server.zip":{"url":"https://example.org/audio/2.zip","size":139,"sha256":"533900db9952772aaf8d981c2668b698e0fcb1bb69caaa9bcdc8ba898fc5f53f","mirrors":[]}}}}}"#.as_slice(),
+            b"dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3QKUlVSeU16RXRkR1Z6ZEd5T2ROOXk3bDJ6V2k4VXJWd3FETVlxWm4rakxBQXRzZ0tpSUlzblZIKzA5M3pLdVF3R1dKdytrL25uc2Z6S2JUVE9HdUZ0S1Z4eTlFcWdFbHRBekEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzA0NjczCnhUVE1hT3hKSTNlUkZGdTh5RXVUUWR5b0I5em1OaFVNNlBKMmk4WDYra3ZHbUZrOCsycHRoOVJxQ0xVQTd1RWxQWElCVVkvblV3dnFtMU8xUjNST0JnPT0K".as_slice(),
+            "UEsDBBQAAAAAAAAAIQDl1F0/AwAAAAMAAAATAAAAYXVkaW9jcHBfc2VydmVyLmV4ZW9sZFBLAQIUABQAAAAAAAAAIQDl1F0/AwAAAAMAAAATAAAAAAAAAAAAAAAAAAAAAABhdWRpb2NwcF9zZXJ2ZXIuZXhlUEsFBgAAAAABAAEAQQAAADQAAAAAAA==",
+            b"old",
+        ),
+        (
+            3,
+            br#"{"schema":1,"product":"speech-studio","revision":3,"updated_at":"2026-12-31","components":{"audiocpp-cpu@windows":{"files":{"tools/audiocpp-cpu/_server.zip":{"url":"https://example.org/audio/3.zip","size":139,"sha256":"50764fb9bf51d2a3b782c66b32dacd001227049a74dcb1a7176714dff216e9dd","mirrors":[]}}}}}"#.as_slice(),
+            b"dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3QKUlVSeU16RXRkR1Z6ZEZXcXpFZ1lTdnBhMFZpdWxiQ3JaV2loYUxYN1cwS1gxVEswdnl3bkV0YnRzZThKUm5FdCs1UCt6bExabUQ1L25FenhpVDhqbHNBUFFiTmhsdUJxY2dZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzA0NjczCk5mV2pYMWpyOWNtL2RJV1BtMlJkS1VJUTFEZUIvNXpEZGR0OGdTQmxyb2JoSzVraWJnZGpRNlh5bnFtU2oyMVUxWVJoNGpNOHI2eXQySkhQTjMzUURnPT0K".as_slice(),
+            "UEsDBBQAAAAAAAAAIQBFRONrAwAAAAMAAAATAAAAYXVkaW9jcHBfc2VydmVyLmV4ZW5ld1BLAQIUABQAAAAAAAAAIQBFRONrAwAAAAMAAAATAAAAAAAAAAAAAAAAAAAAAABhdWRpb2NwcF9zZXJ2ZXIuZXhlUEsFBgAAAAABAAEAQQAAADQAAAAAAA==",
+            b"new",
+        ),
+    ];
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let models = root.join("models");
+    fs::create_dir_all(models.join(".download")).unwrap();
+    let weights = models.join("unrelated.gguf");
+    fs::write(&weights, b"weights").unwrap();
+    let identity = || file_identity(root, &models, "models/unrelated.gguf").unwrap();
+    let original = identity();
+    let server = root.join("tools/audiocpp-cpu/audiocpp_server.exe");
+    let receipt = server.with_file_name("_server.zip.json");
+    let part = models.join(".download/tools_audiocpp-cpu__server.zip.part");
+    assert!(!server.exists());
+
+    let builds = Builds { audio: build::build(), ..variants::BUILDS };
+    let cpu = build::component(Build::Cpu);
+    let plan_for = |store: &channel::CatalogueStore| {
+        let all = apply_to_manifest(&store.current(), builds, speech_setup::manifest());
+        TransferPlan::full(root, &models, all, &[cpu.to_string()]).unwrap()
+    };
+    let store = channel::CatalogueStore::new(KEYS);
+    for (revision, json, signature, archive, expected) in releases {
+        assert!(verify(json, signature).is_err());
+        let state = store.check(root, false, false, |_| async {
+            Ok((json.to_vec(), signature.to_vec()))
+        }).await.unwrap();
+        let candidate = state.candidate.unwrap();
+        assert_eq!(candidate.revision, revision);
+        store.accept(root, revision, &candidate.digest).unwrap();
+        let plan = plan_for(&store);
+        assert_eq!(plan.pins().len(), 1);
+        assert_eq!(plan.pins()[0].dest_rel, "tools/audiocpp-cpu/_server.zip");
+        assert!(!plan.intact(&|| false).unwrap());
+        let install = || fetch_plan(&plan, &|| false, &|_| {}, || Ok((None, ())), || Ok(()), |_| ());
+        let bytes = base64::engine::general_purpose::STANDARD.decode(archive).unwrap();
+        assert_eq!(bytes.len() as u64, plan.bytes());
+        if revision == 3 {
+            let previous = fs::read(&receipt).unwrap();
+            let mut corrupt = bytes.clone();
+            corrupt[0] ^= 1;
+            fs::write(&part, corrupt).unwrap();
+            assert_eq!(install().unwrap_err().code, "hash_mismatch");
+            recover_installation(root, &models).unwrap();
+            assert_eq!(fs::read(&server).unwrap(), b"old");
+            assert_eq!(fs::read(&receipt).unwrap(), previous);
+        }
+        fs::write(&part, bytes).unwrap();
+        install().unwrap();
+        recover_installation(root, &models).unwrap();
+        let reopened = channel::CatalogueStore::new(KEYS);
+        reopened.load_cached(root);
+        assert_eq!(reopened.current().catalogue.revision, revision);
+        assert!(plan_for(&reopened).intact(&|| false).unwrap());
+        assert_eq!(fs::read(&server).unwrap().as_slice(), expected);
+        assert_eq!(identity(), original);
+        assert_eq!(fs::read(&weights).unwrap(), b"weights");
+    }
+}
+
 #[test]
 fn legacy_v1_reads_the_same_windows_pins_without_package_support() {
     let bytes = include_bytes!("../../tests/fixtures/components/source-roundtrip.json");
