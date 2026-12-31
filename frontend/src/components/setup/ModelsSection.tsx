@@ -14,8 +14,8 @@ import { refreshEngines, subscribeEngines, useEngines } from "../../lib/engines"
 import { MAT3, MAT_CAM } from "../../lib/speech";
 import { useDownloadErrorText, useGpuReasonText } from "../../lib/setupText";
 import { fmtBytes } from "../../lib/format";
-import OpenRouterKey from "../OpenRouterKey";
-import GoogleTts, { GoogleKey } from "../GoogleTts";
+import CloudKeyTabs from "../cloud/CloudKeyTabs";
+import GoogleTts from "../GoogleTts";
 import OpenRouterModelSelect, { OpenRouterCatalogRow } from "../OpenRouterModelSelect";
 import LlmProviders from "../LlmProviders";
 import YtDlpTool from "../YtDlpTool";
@@ -163,7 +163,7 @@ function VoxCpmStatus({ refreshAfterInstall }: { refreshAfterInstall: boolean })
   );
 }
 
-export default function ModelsSection({ part = "models", focus }: { part?: "models" | "cloud"; focus?: string }) {
+export default function ModelsSection({ part = "models", focus, keyRequest }: { part?: "models" | "cloud"; focus?: string; keyRequest?: number }) {
   const { t, i18n } = useTranslation();
   const errText = useDownloadErrorText();
   const gpuReasonText = useGpuReasonText();
@@ -403,9 +403,9 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     </button>
   );
   if (part === "cloud") return (
-    <div className="max-w-2xl space-y-2">
-      <div data-settings-part="key"><OpenRouterKey onSaved={loadCap} /></div>
-      <GoogleKey onSaved={loadCap} />
+    <CloudKeyTabs onSaved={loadCap} keyRequest={keyRequest}>
+      {capError && <p role="alert">{t("up08.failed")} <button onClick={loadCap}>{t("url.retry")}</button></p>}
+      {err && <p role="alert">{err}</p>}
       {hasOrKey && <OpenRouterCatalogRow />}
       {hasOrKey && (
         <div className="px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]">
@@ -414,14 +414,14 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
             <div className="min-w-0 flex-1">
               <div className="text-[12px] font-medium truncate">{t("cloud.threads")} <Hint text={t("cloud.threadsHint")} /></div>
             </div>
-            <select value={selv("or_concurrency") || "6"} onChange={(e) => setSel("or_concurrency", e.target.value)}
+            <select aria-label={t("cloud.threads")} value={selv("or_concurrency") || "6"} onChange={(e) => { setErr(null); void setSel("or_concurrency", e.target.value); }}
               className="shrink-0 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[11px] mono focus:border-[var(--color-accent)] focus:outline-none">
               {["1", "2", "4", "6", "8", "12", "16"].map((o) => <option key={o} value={o}>{o}</option>)}
             </select>
           </div>
         </div>
       )}
-    </div>
+    </CloudKeyTabs>
   );
 
   if (!status) return statusErr ? <div role="alert">{t("setup.catalogError")}{" "}

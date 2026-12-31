@@ -14,7 +14,7 @@ import ApiSection from "./ApiSection";
 
 // Разделы, которые окно настроек получает от места подключения: их компоненты живут рядом со своим
 // состоянием (модели, облако, сеть). agent появляется, когда передана его панель.
-export type SettingsPanes = { models: ReactNode; cloud: ReactNode; network: ReactNode; agent?: ReactNode };
+export type SettingsPanes = { models: ReactNode; cloud: ReactNode | ((keyRequest?: number) => ReactNode); network: ReactNode; agent?: ReactNode };
 
 const SECTIONS: { id: SettingsSection; icon: LucideIcon }[] = [
   { id: "interface", icon: Languages },
@@ -195,7 +195,7 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
           </nav>}
           <div ref={body} inert={listOpen || undefined} aria-hidden={listOpen || undefined} className={`${listOpen ? "hidden @[680px]:block" : ""} min-h-0 min-w-0 flex-1 settings-scroll overflow-y-auto scroll-py-3 [@container(max-height:250px)]:flex-none px-2 py-3 @[420px]:px-5 @[420px]:pt-4 @[420px]:pb-5`}>
             {section === "models" && panes.models}
-            {section === "cloud" && panes.cloud}
+            {section === "cloud" && (typeof panes.cloud === "function" ? panes.cloud(focus?.part === "key" ? request : undefined) : panes.cloud)}
             {section === "quality" && <QualitySection />}
             {section === "network" && panes.network}
             {section === "interface" && <InterfaceSection />}

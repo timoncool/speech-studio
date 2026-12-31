@@ -1,0 +1,180 @@
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { Check, TriangleAlert } from "lucide-react";
+import { api, ApiError, postCoded } from "../../lib/api";
+import { cloudApi, type KeyState } from "../../lib/cloud";
+import { GoogleKey } from "../GoogleTts";
+import Hint from "../Hint";
+import CloudProviders, { KeyEditor, type EditorProps } from "./CloudProviders";
+
+const providers = ["openrouter", "google", "fal", "runware"] as const;
+type Provider = typeof providers[number];
+type KeyCheck = "valid" | "rejected" | "unknown" | "missing";
+type Entry = {
+  state?: KeyState;
+  check?: KeyCheck | "pending";
+  phase: "ready" | "checking" | "removing" | "removed";
+  error?: "loadError" | "rejected" | "verifyError" | "saveError" | "removeError" | "environment";
+  balance?: number | null;
+};
+
+export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
+  onSaved: () => void;
+  keyRequest?: number;
+  children: ReactNode;
+}) {
+  const { t, i18n } = useTranslation();
+  const prefix = useId();
+  const [active, setActive] = useState<Provider>("openrouter");
+  const [seen, setSeen] = useState(keyRequest);
+  if (keyRequest !== seen) {
+    setSeen(keyRequest);
+    if (keyRequest !== undefined) setActive("openrouter");
+  }
+  const [entries, setEntries] = useState<Partial<Record<Provider, Entry>>>({});
+  const pending = useRef(new Set<Provider>());
+  useEffect(() => {
+    let live = true;
+    const loaded = (id: Provider, state?: KeyState) => {
+      if (!live) return;
+      const entry: Entry = state ? { state, phase: "ready", check: state.configured ? "pending" : undefined }
+        : { phase: "ready", error: "loadError" };
+      setEntries(current => ({ ...current, [id]: entry }));
+      if (!state?.configured) return;
+      const finish = (check: KeyCheck) => {
+        if (!live) return;
+        setEntries(current => {
+          const latest = current[id];
+          // A successful write replaces the state object even if its metadata is identical.
+          if (latest?.state !== state) return current;
+          return { ...current, [id]: { ...latest, check } };
+        });
+      };
+      postCoded<{ status: KeyCheck }>(`/cloud/keys/${id}/check`, {}).then(
+        result => finish(result.status), () => finish("unknown"),
+      );
+    };
+    api.openrouterSettings().then(state => loaded("openrouter", state), () => loaded("openrouter"));
+    api.googleSettings().then(state => loaded("google", state), () => loaded("google"));
+    cloudApi.keys().then(keys => {
+      loaded("fal", keys.fal);
+      loaded("runware", keys.runware);
+    }, () => {
+      loaded("fal");
+      loaded("runware");
+    });
+    return () => { live = false; };
+  }, []);
+
+  const status = (id: Provider) => {
+    const { phase, state, check, error } = entries[id] ?? {};
+    if (!state) return error ? "error" : "loading";
+    if (phase === "checking" || phase === "removing") return phase;
+    if (check === "pending") return "checking";
+    if (check === "valid") return "verified";
+    if (check === "rejected") return "revoked";
+    if (check === "missing") return "empty";
+    if (state?.source === "environment") return "environment";
+    return state?.configured ? "saved" : "empty";
+  };
+  const entry = entries[active];
+  const state = entry?.state;
+  const busy = entry?.phase === "checking" || entry?.phase === "removing";
+  const name = t(`cloudTabs.${active}`);
+  const run: EditorProps["run"] = async (action, removing) => {
+    if (!state || pending.current.has(active)) return false;
+    pending.current.add(active);
+    const update = (next: Entry) => setEntries(current => ({ ...current, [active]: next }));
+    const edit = (phase: Entry["phase"], error?: Entry["error"]) => setEntries(current => ({
+      ...current, [active]: { ...current[active], phase, error },
+    }));
+    edit(removing ? "removing" : "checking");
+    try {
+      const result = await action();
+      if (result.state.source === "environment") {
+        update({ state: result.state, phase: "ready" });
+      } else if (result.state.configured === removing) {
+        edit("ready", removing ? "removeError" : "saveError");
+        return false;
+      } else {
+        update({ ...result, phase: removing ? "removed" : "ready", check: removing ? undefined : "valid" });
+      }
+      if (active === "openrouter" || active === "google") onSaved();
+      return true;
+    } catch (error) {
+      // Provider diagnostics can echo credentials. Only translate known codes.
+      const code = error instanceof ApiError ? error.code : null;
+      if (code === "environment_key") {
+        update({ state: { ...state, configured: true, source: "environment" }, phase: "ready", error: "environment" });
+        onSaved();
+        return true;
+      }
+      edit("ready", removing ? "removeError"
+        : code === "key_rejected" || code === "key_refused" ? "rejected"
+        : code === "verify_failed" || code === "key_check_failed" ? "verifyError" : "saveError");
+      return false;
+    } finally {
+      pending.current.delete(active);
+    }
+  };
+  const editor = state && { state, name, busy, run };
+  const hint = active === "openrouter" ? t("secrets.orHint") : active === "google" ? t("google.keyHint") : t("cloud2.providersHint");
+  return (
+    <div className="space-y-3 wrap-anywhere">
+      <div role="tablist" aria-label={t("cloud2.providersTitle")} className="grid grid-cols-4 gap-1.5">
+        {providers.map((id, index) => {
+          const selected = id === active;
+          const label = t(`cloudTabs.${id}`);
+          const kind = status(id);
+          const description = t(`cloudTabs.${kind}`);
+          const check = entries[id]?.check;
+          return (
+            <button key={id} id={`${prefix}-${id}`} type="button" role="tab" aria-selected={selected}
+              aria-controls={prefix} tabIndex={selected ? 0 : -1} title={description} aria-label={`${label}: ${description}`}
+              className={`flex items-center justify-center gap-1.5 rounded-md border px-1 py-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] ${selected
+                ? "border-[var(--color-accent)] bg-[var(--color-accent)]/10"
+                : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}
+              onClick={() => setActive(id)}
+              onKeyDown={event => {
+                const count = providers.length;
+                const next = { ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count,
+                  Home: 0, End: count - 1 }[event.key];
+                if (next === undefined) return;
+                event.preventDefault();
+                setActive(providers[next]);
+                document.getElementById(`${prefix}-${providers[next]}`)?.focus();
+              }}>
+              {label}
+              {check === "valid" && <Check size={13} aria-hidden className="shrink-0 text-[var(--color-good)]" />}
+              {check === "rejected" &&
+                <TriangleAlert size={13} aria-hidden className="shrink-0 text-[var(--color-bad)]" />}
+            </button>
+          );
+        })}
+      </div>
+      <div role="tabpanel" id={prefix} aria-labelledby={`${prefix}-${active}`} className="space-y-2">
+        <div key={active} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-[13px] font-semibold">{name}</h3>
+            <span role="status" className={`text-xs ${entry?.check === "rejected" ? "text-[var(--color-bad)]" : "text-[var(--color-muted)]"}`}>{t(`cloudTabs.${status(active)}`)}</span>
+          </div>
+          {editor && <div key={editor.state.source} className="col-span-2" data-settings-part={active === "openrouter" ? "key" : undefined}>
+            {active === "google" ? <GoogleKey {...editor} /> : active === "openrouter"
+              ? <KeyEditor {...editor} save={async value => ({ state: await api.saveOpenrouterKey(value) })} remove={api.deleteOpenrouterKey} />
+              : <KeyEditor {...editor} save={value => cloudApi.setKey(active, value)} remove={() => cloudApi.deleteKey(active)} />}
+          </div>}
+          <div className="col-start-2 row-start-1"><Hint text={hint} /></div>
+          {entry?.error && <p role="alert" className="col-span-2 text-xs text-[var(--color-bad)]">
+            {entry.error === "environment" ? t("secrets.orEnvLocked", { name: state?.environment_variable }) : t(`cloudTabs.${entry.error}`)}
+          </p>}
+          {entry?.phase === "removed" && <p role="status" className="text-xs">{t("cloudTabs.removed")}</p>}
+          {entry?.balance != null && <p role="status" className="text-xs">{t("cloud2.keyOkBalance", {
+            balance: entry.balance.toLocaleString(i18n.language, { style: "currency", currency: "USD", maximumFractionDigits: 4 }),
+          })}</p>}
+        </div>
+        <div hidden={active !== "openrouter"} className="space-y-2">{children}</div>
+      </div>
+      <CloudProviders />
+    </div>
+  );
+}

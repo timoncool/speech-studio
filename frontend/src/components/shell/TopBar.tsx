@@ -17,7 +17,6 @@ import SettingsModal from "../settings/SettingsModal";
 import WhatsNew from "../WhatsNew";
 import ProxySection from "../ProxySection";
 import AgentPanel from "../AgentPanel";
-import CloudProviders from "../cloud/CloudProviders";
 import ModelsSection from "../setup/ModelsSection";
 import PresetsSection from "../setup/PresetsSection";
 import HelpModal from "./HelpModal";
@@ -283,7 +282,7 @@ export default function TopBar() {
       {assistant && <AssistantPanel onClose={() => setAssistant(false)} />}
       {settings !== null && (
         <SettingsModal target={settings.target} request={settings.request} onClose={() => setSettings(null)}
-          panes={{ models: <><PresetsSection /><ModelsSection /></>, cloud: <><ModelsSection part="cloud" /><CloudProviders /></>, network: <ProxySection />, agent: <AgentPanel /> }} />
+          panes={{ models: <><PresetsSection /><ModelsSection /></>, cloud: keyRequest => <ModelsSection part="cloud" keyRequest={keyRequest} />, network: <ProxySection />, agent: <AgentPanel /> }} />
       )}
     </header>
   );
