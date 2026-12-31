@@ -38,6 +38,11 @@ async function show(packages: unknown[]) {
   await i18n.changeLanguage("en");
   const { default: ModelsSection } = await import("../src/components/setup/ModelsSection");
   const { container } = await mount(<ModelsSection />);
+  const engines = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    .find(tab => tab.textContent === i18n.t("engineTable.engines"))!;
+  await act(async () => engines.click());
+  const summary = [...container.querySelectorAll("summary")].find(el => el.textContent === i18n.t("up08.title"))!;
+  await act(async () => summary.click());
   return { container, posts, t: i18n.t.bind(i18n) };
 }
 

@@ -1,5 +1,9 @@
 // Открыть настройки на нужном разделе из любого места окна: цель — «раздел» или «раздел:часть»
 // (часть — блок раздела, к которому прокрутить, например "cloud:key").
+import { createContext } from "react";
+
+export const ModelFocusContext = createContext<string | undefined>(undefined);
+
 export const OPEN_SETTINGS_EVENT = "speech:open-settings";
 export const OPEN_HELP_EVENT = "speech:open-help";
 

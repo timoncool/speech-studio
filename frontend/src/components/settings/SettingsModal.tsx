@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, Boxes, Cloud, Gauge, Globe, Info, Keyboard, Languages, Plug, Terminal, X, type LucideIcon, BarChart3, Fingerprint } from "lucide-react";
-import { parseSettingsTarget, type SettingsSection } from "../../lib/settingsNav";
+import { ModelFocusContext, parseSettingsTarget, type SettingsSection } from "../../lib/settingsNav";
 import { topDialog, useEscapeLayer } from "../../lib/escape";
 import { pageZoom, UI_SCALE_EVENT } from "../../lib/uiScale";
 import QualitySection from "./QualitySection";
@@ -204,7 +204,7 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
             {navigation(true)}
           </nav>}
           <div ref={body} inert={listOpen || undefined} aria-hidden={listOpen || undefined} className={`${scrollStyle} ${listOpen ? "hidden @[680px]:block" : ""} min-h-0 min-w-0 flex-1 overflow-y-auto scroll-py-3 [@container(max-height:250px)]:flex-none px-2 pt-3 pb-5 @[420px]:px-5 @[420px]:pt-4`}>
-            {section === "models" && panes.models}
+            {section === "models" && <ModelFocusContext.Provider value={focus?.part}>{panes.models}</ModelFocusContext.Provider>}
             {section === "cloud" && (typeof panes.cloud === "function" ? panes.cloud(focus?.part === "key" ? request : undefined) : panes.cloud)}
             {section === "quality" && <QualitySection />}
             {section === "network" && <div className="space-y-4">

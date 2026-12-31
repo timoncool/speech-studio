@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ASR_VARIANT_I18N, GIGAAM_VARIANT_I18N, activeVariantId, audioSetup, retiredEngine, type VariantI18n } from "../../lib/modelVariants";
 import { useTranslation } from "react-i18next";
 import { Download, FolderDown, RefreshCw, Undo2, Users, X } from "lucide-react";
@@ -7,7 +7,7 @@ import TinyAsrLanguages from "./TinyAsrLanguages";
 import RuAccentV2 from "./RuAccentV2";
 import YoBackups from "./YoBackups";
 import { api, llmProviderOf, requestSetupDetails, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent } from "../../lib/api";
-import { OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
+import { ModelFocusContext, OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
 import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
 import { useSetupStatus, cachedStatus } from "../../lib/useSetupStatus";
 import { isCloudEngine, refreshEngines, subscribeEngines, useEngines } from "../../lib/engines";
@@ -193,7 +193,9 @@ function sectionFor(id: string) {
   return "tts";
 }
 
-export default function ModelsSection({ part = "models", focus, keyRequest }: { part?: "models" | "cloud"; focus?: string; keyRequest?: number }) {
+export default function ModelsSection({ part = "models", focus: explicitFocus, keyRequest }: { part?: "models" | "cloud"; focus?: string; keyRequest?: number }) {
+  const modalFocus = useContext(ModelFocusContext);
+  const focus = explicitFocus ?? modalFocus;
   const { t, i18n } = useTranslation();
   const errText = useDownloadErrorText();
   const gpuReasonText = useGpuReasonText();
@@ -227,6 +229,8 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
     window.addEventListener(OPEN_SETTINGS_EVENT, open);
     return () => window.removeEventListener(OPEN_SETTINGS_EVENT, open);
   }, []);
+  const trainingFocus = focusId === voxRunner || focusId === trainingModel;
+  const showTraining = tab === "tts" || (tab === "engines" && trainingFocus);
   const modelPanel = useRef<HTMLDivElement>(null);
   const settingsPanel = useRef<HTMLDivElement>(null);
   const tinyLanguage = focusId.startsWith("tinyasr/") ? tinyAsrLanguageCode(focusId.slice("tinyasr/".length)) : "";
@@ -410,7 +414,7 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
     const stale = asking.group && picks[asking.group] && picks[asking.group] !== asking.ids[0];
     const comps = asking.ids.map((id) => status.components.find((c) => c.id === id)).filter((c): c is SetupComponent => !!c);
     if (legacyBusy || stale || comps.length !== asking.ids.length || (statusErr !== null && asking.ids.includes("voxcpm2"))
-        || (asking.training && (statusErr !== null || downloading || live.length || tab !== "tts"))) {
+        || (asking.training && (statusErr !== null || downloading || live.length || !showTraining))) {
       setAsking(null);
       return null;
     }
@@ -713,7 +717,7 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
       </div>}
       {tab === "engines" && (
         <div className="space-y-3">
-          <details open={focusId === voxRunner || focusId === trainingModel}>
+          <details open={trainingFocus}>
             <summary className="cursor-pointer text-xs font-medium">{t("up08.title")}</summary>
             <ComponentUpdates {...updateProps} />
           </details>
@@ -745,7 +749,13 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
           </button>
         </div>
       )}
-      {tab !== "storage" && tab !== "engines" && (<div ref={modelPanel}>
+      {err && (
+        <div className="mb-3 flex items-start gap-2 px-2.5 py-2 rounded-lg border border-[var(--color-danger,#ef4444)]/40 bg-[color-mix(in_oklab,#ef4444_10%,transparent)] text-[11px]">
+          <span className="mono text-[var(--color-danger,#ef4444)] break-words flex-1">{err}</span>
+          <button onClick={() => setErr(null)} className="shrink-0 text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={12} /></button>
+        </div>
+      )}
+      {tab !== "storage" && tab !== "engines" && (<div>
       {!tabs.has(tab) && <p role="alert">{t("up08.changed")}</p>}
       <ModelRouteSettings key={tab} status={audio.status} setup={setup} queuePanel={queuePanel}
         task={tab} choice={routeChoices[tab]} onChoice={choice => setRouteChoices(previous => ({ ...previous, [tab]: choice }))}
@@ -759,12 +769,6 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
           <button type="button" onClick={() => window.dispatchEvent(new Event(SELECTION_CHANGED))}>{t("url.retry")}</button>
         </div>}
       </div>
-      {err && (
-        <div className="mb-3 flex items-start gap-2 px-2.5 py-2 rounded-lg border border-[var(--color-danger,#ef4444)]/40 bg-[color-mix(in_oklab,#ef4444_10%,transparent)] text-[11px]">
-          <span className="mono text-[var(--color-danger,#ef4444)] break-words flex-1">{err}</span>
-          <button onClick={() => setErr(null)} className="shrink-0 text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={12} /></button>
-        </div>
-      )}
       {tab === "tts" && group(t("settings.roleTts"), <>
         <div className="flex gap-1 mb-2">
           {(["local", "openrouter", "google"] as const).map(provider => <button key={provider} onClick={() => api.setSelection("tts_provider",provider).then(loadCap).catch(e=>setErr(String(e)))}
@@ -955,9 +959,13 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
           );
         })}
       </details>}
-      {tab === "tts" && status !== initialStatus && !statusErr && <VoxTrainingComponents revision={profileRevision} setup={status} visible={visible}
-        row={rowView} focus={focusId} refresh={() => { refreshStatus().catch(setupErr); }} />}
       </div>)}
+      {showTraining && status !== initialStatus && !statusErr && (
+        <div ref={modelPanel}>
+          <VoxTrainingComponents revision={profileRevision} setup={status} visible={visible}
+            row={rowView} focus={focusId} refresh={() => { refreshStatus().catch(setupErr); }} />
+        </div>
+      )}
     </div>
   );
 }

@@ -20,7 +20,9 @@ vi.hoisted(() => vi.stubGlobal("fetch", async (url: string, init: RequestInit) =
   throw new Error(url);
 }));
 
-afterEach(() => {
+const initialOverlay = useStore.getState().overlay;
+afterEach(async () => {
+  await act(async () => useStore.getState().setOverlay(initialOverlay));
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -293,7 +295,8 @@ it("pause", async () => {
   expect(document.body.textContent).toContain(i18n.t("downloads.phaseExtract"));
   s.setup.active!.status = "failed";
   await reload();
-  expect(button(i18n.t("downloads.resume"))).toBeTruthy();
+  const queue = document.querySelector(`section[aria-label="${i18n.t("queue84.title")}"]`)!;
+  expect(button(i18n.t("url.retry"), queue).disabled).toBe(false);
 });
 
 it("stale", async () => {

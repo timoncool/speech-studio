@@ -107,11 +107,18 @@ it("shows read and apply errors and restores the confirmed current on reopen", a
   expect(host.textContent).toContain("read failure");
   await act(async () => host.querySelector("button")!.click());
   vi.mocked(api.applyPreset).mockRejectedValueOnce(new Error("write failure"));
+  const apply = () => act(async () => [...host.querySelectorAll("button")]
+    .find(button => button.textContent === i18n.t("uxcomponents.apply"))!.click());
   await change("metal");
+  expect(api.applyPreset).not.toHaveBeenCalled();
+  await apply();
   expect(host.textContent).toContain("write failure");
+  expect(select().value).toBe("metal");
+  await mount(Presets);
   expect(select().value).toBe("custom");
   expect(onApplied).not.toHaveBeenCalled();
   await change("metal");
+  await apply();
   expect(onApplied).toHaveBeenCalledTimes(1);
   expect(select().value).toBe("metal");
   await mount(Presets);
