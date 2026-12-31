@@ -3405,7 +3405,7 @@ pub(crate) mod tests {
                 assert!(snapshot.verify(id, Some("serena".into()), &snapshot.tag()).is_err());
             }
             select("Q4_K_M", "vulkan");
-            assert!(speak(&snapshot).is_err());
+            assert_eq!(speak(&snapshot).is_ok(), Build::for_this_mac().is_some());
             select("Q4_K_M", "cpu");
             let missing = if stress { dir.join(qwen_tts::STRESS_LORA) } else { snapshot.model.path.clone() };
             fs::remove_file(&missing).unwrap();
@@ -4777,7 +4777,7 @@ pub(crate) mod tests {
         );
 
         std::fs::write(models.path().join("active.json"), r#"{"tts_backend":"cpu"}"#).unwrap();
-        let exe = crate::engines::acpp::exe(repo.path(), Build::Cpu);
+        let exe = crate::engines::acpp::exe(repo.path(), Build::for_this_mac().unwrap_or(Build::Cpu));
         assert_eq!(
             super::voxcpm(repo.path(), models.path(), &source.key).err().expect("missing server must fail"),
             crate::engines::voxcpm::load_failed(t!("acpp-no-server", path = exe.display().to_string()))

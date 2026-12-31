@@ -108,6 +108,7 @@ async fn finish(api: &Router, record: &Value) -> Value {
     call(api,&format!("{URL}/{}",record["comparison_id"].as_str().unwrap()),Value::Null,200).await
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn replay_range() {
     let (temp,service,driver,state,body) = setup("same").await;
@@ -168,6 +169,7 @@ async fn replay_range() {
     assert_eq!(driver.calls.lock().unwrap().len(),6);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn revoked() {
     let (temp,_service,driver,state,body) = setup("ok").await;
@@ -183,6 +185,7 @@ async fn revoked() {
     assert_eq!(driver.calls.lock().unwrap().len(),3);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn invalid_sides() {
     for (mode,count,reason) in [("partial",1,"adapter_load_failed"),("missing",1,"adapter_load_failed"),
@@ -198,6 +201,7 @@ async fn invalid_sides() {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn cancel() {
     let (_temp,_service,driver,state,body) = setup("cancel").await;
@@ -211,6 +215,7 @@ async fn cancel() {
     assert_eq!(saved["available_sides"],json!(["a","b"]));
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn recovery() {
     let (temp,service,driver,mut state,body) = setup("ok").await;

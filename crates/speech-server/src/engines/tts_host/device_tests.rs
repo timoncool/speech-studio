@@ -59,10 +59,11 @@ fn cpu_with_old_driver_does_not_require_a_cuda_build() {
     acpp::tests::higgs_fixture(root.path());
     let build = speech_setup::build::choose("cpu", None, || panic!("probed display")).unwrap();
     let voice = Model::selected_higgs(root.path()).unwrap();
+    let build = Build::for_this_mac().unwrap_or(build);
     assert_eq!(voice.build, build);
     let host = Mutex::new(None);
     let resident = voice.bind(&host, &PendingUnloads::default(), || {
-        check_destination(None, Build::Cpu, None)?;
+        check_destination(None, build, None)?;
         Ok(42)
     }).unwrap();
     voice.admit(&resident).unwrap();

@@ -183,9 +183,8 @@ impl Prepared {
             return Err(UNVERIFIED.into());
         }
         guards.push(guard);
-        let component = speech_setup::manifest().into_iter().find(|c| c.id == "drama3").ok_or(UNVERIFIED)?;
         let mut files = Vec::new();
-        for name in component.files.iter().filter_map(|file| file.dest_rel.strip_prefix("models/drama3/")) {
+        for name in speech_setup::DRAMA3_FILES.iter().filter_map(|file| file.dest_rel.strip_prefix("models/drama3/")) {
             crate::jobs::check_cancelled()?;
             let path = weights.join(name);
             let mut options = File::options();
@@ -302,8 +301,7 @@ pub(super) fn fixture(root: &Path) {
     std::fs::create_dir_all(dll.parent().unwrap()).unwrap();
     std::fs::write(dll, b"first").unwrap();
     std::fs::create_dir_all(root.join(models::DRAMA_TTS)).unwrap();
-    let component = speech_setup::manifest().into_iter().find(|c| c.id == "drama3").unwrap();
-    for path in component.files.iter().filter_map(|file| file.dest_rel.strip_prefix("models/drama3/")) {
+    for path in speech_setup::DRAMA3_FILES.iter().filter_map(|file| file.dest_rel.strip_prefix("models/drama3/")) {
         std::fs::write(root.join(models::DRAMA_TTS).join(path), b"test").unwrap();
     }
 }

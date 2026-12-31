@@ -184,6 +184,16 @@ fn context(run_id: &str, eval_rows: usize) -> RunContext {
     }
 }
 
+// Publishing requires native pinned storage, not provided by macOS.
+#[cfg(target_os = "macos")]
+#[test]
+fn unsupported_storage_never_starts_an_attempt() {
+    let root = tempfile::tempdir().unwrap();
+    let error = library(root.path()).begin().err().expect("storage must fail closed");
+    assert!(format!("{error:#}").contains("unsupported adapter storage platform"));
+    assert!(!root.path().join("objects").exists());
+}
+
 fn start_run(lib: &Library, eval_rows: usize, run_id: &str) -> (Attempt, Training, Recipe) {
     let mut attempt = lib.begin().unwrap();
     assert_eq!(attempt.output().parent(), Some(attempt.staging_dir()));
@@ -269,6 +279,7 @@ fn current(profile: &Profile) -> Current<'_> {
     Current { profile, can_compare: true, can_render: false, can_warm_start: true }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn reload_and_lock() {
     let tmp = tempfile::tempdir().unwrap();
@@ -320,6 +331,7 @@ fn reload_and_lock() {
     assert!(lib.open("../bad:ads", active.profile).is_err());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn rollback_and_tamper() {
     let tmp = tempfile::tempdir().unwrap();
@@ -371,6 +383,7 @@ fn rollback_and_tamper() {
     assert_eq!(listed.iter().filter(|v| v.run_id == "retained" && v.can_compare).count(), 3);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn primary_with_independent_header() {
     for eval_rows in [0, 1] {
@@ -401,6 +414,7 @@ fn primary_with_independent_header() {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn unregistered_directory_is_not_a_publication() {
     let tmp = tempfile::tempdir().unwrap();
@@ -422,6 +436,7 @@ fn unregistered_directory_is_not_a_publication() {
     assert_eq!(reloaded.list(&active).unwrap().len(), 3);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn incompatible_revision_is_isolated() {
     let tmp = tempfile::tempdir().unwrap();
@@ -480,6 +495,7 @@ fn symlink_above_data_root_is_rejected() {
     assert!(!real.join("data/training").exists());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn foreign_receipt_and_weights_cannot_publish() {
     let source = tempfile::tempdir().unwrap();
@@ -510,6 +526,7 @@ fn foreign_receipt_and_weights_cannot_publish() {
     assert!(library(source.path()).open(id, active.profile).is_ok());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn oversized_identifiers_are_rejected_before_expansion() {
     let tmp = tempfile::tempdir().unwrap();
@@ -542,6 +559,7 @@ fn pinned_attempt_survives_ancestor_substitution() {
     assert_eq!(fs::read_dir(moved.join("training/voxcpm2/adapters")).unwrap().count(), 0);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn identical_runs_share_objects_not_provenance() {
     let tmp = tempfile::tempdir().unwrap();
@@ -588,6 +606,7 @@ fn replaced_attempt_is_not_registered_or_cleaned() {
     assert!(lib.list(&active).unwrap().is_empty());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn first_validation_cannot_claim_another_output() {
     use super::super::voxcpm_process::Artifact;
@@ -604,6 +623,7 @@ fn first_validation_cannot_claim_another_output() {
     assert_eq!(fs::read(parent.join("output/adapter.epoch1.safetensors")).unwrap(), b"foreign");
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn failed_run_cleans_planned_files_without_validation() {
     let tmp = tempfile::tempdir().unwrap();
@@ -669,6 +689,7 @@ fn replacing_gate_cannot_bypass_root_lock() {
     assert_eq!(library(tmp.path()).list(&current(&record.run.profile)).unwrap().len(), 3);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn cleanup_refuses_replaced_output_and_unowned_files() {
     let tmp = tempfile::tempdir().unwrap();
@@ -717,6 +738,7 @@ fn cleanup_refuses_replaced_output_and_unowned_files() {
     assert_eq!(fs::read(runner.join("adapter.safetensors")).unwrap(), b"replacement");
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn failed_publication_leaves_no_unique_objects() {
     let tmp = tempfile::tempdir().unwrap();
@@ -748,6 +770,7 @@ fn failed_publication_leaves_no_unique_objects() {
     assert_eq!(fs::read_dir(objects(tmp.path())).unwrap().count(), 2);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn interrupted_receipt_rolls_back_and_retries() {
     let tmp = tempfile::tempdir().unwrap();
@@ -790,6 +813,7 @@ fn interrupted_receipt_rolls_back_and_retries() {
     assert_eq!(reloaded.list(&active).unwrap().len(), 6);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn earlier_weight_cannot_be_substituted_at_commit() {
     let tmp = tempfile::tempdir().unwrap();
@@ -822,6 +846,7 @@ fn earlier_weight_cannot_be_substituted_at_commit() {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn runner_owns_only_the_directory_it_created() {
     let tmp = tempfile::tempdir().unwrap();
@@ -840,6 +865,7 @@ fn runner_owns_only_the_directory_it_created() {
     assert!(!parent.exists());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn checkpoint_receipt_precedes_validation_and_cleanup() {
     let tmp = tempfile::tempdir().unwrap();
@@ -866,6 +892,7 @@ fn checkpoint_receipt_precedes_validation_and_cleanup() {
     assert!(attempt.observe(&plan, Artifact::Epoch(1), &fs::File::open(path).unwrap()).is_err());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn completion_freezes_run_and_selection_before_first_publication() {
     let tmp = tempfile::tempdir().unwrap();
@@ -934,6 +961,7 @@ fn final_window_tampering_prevents_publication() {
     lib.register(&attempt, &plan, &record, &active).unwrap();
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn runner_callbacks_use_a_fresh_workspace_and_independent_evidence() {
     let tmp = tempfile::tempdir().unwrap();
@@ -975,6 +1003,7 @@ fn runner_callbacks_use_a_fresh_workspace_and_independent_evidence() {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn substituted_nonwinner_before_staging_cannot_be_authenticated() {
     let tmp = tempfile::tempdir().unwrap();
@@ -999,6 +1028,7 @@ fn substituted_nonwinner_before_staging_cannot_be_authenticated() {
     assert!(lib.list(&current(&profile)).unwrap().is_empty());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn validation_cannot_adopt_a_different_native_epoch() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1037,6 +1067,7 @@ fn evaluation(epoch: u32, total: f64) -> super::super::voxcpm_train::EvalMetric 
     })).unwrap()
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn identical_epochs_still_use_session_metrics() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1062,6 +1093,7 @@ fn identical_epochs_still_use_session_metrics() {
     assert_eq!(lib.register(&attempt, &staging, &record, &current(&profile)).unwrap()[2].epoch, 2);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn late_failures_consume_attempt_and_success_cannot_cross_sessions() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1089,6 +1121,7 @@ fn late_failures_consume_attempt_and_success_cannot_cross_sessions() {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn pure_validator_rejects_overflowing_payload_end() {
     let mut header = serde_json::json!({
@@ -1107,6 +1140,7 @@ fn pure_validator_rejects_overflowing_payload_end() {
     assert!(small(&bytes).is_err());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn metadata_preflight_rejects_missing_offsets_and_factors() {
     let bytes = fixture(true, false);
@@ -1219,6 +1253,7 @@ fn offline_reclamation_preserves_foreign_quarantine_entries() {
     assert_eq!(lib.reclaim_offline().unwrap(), 0);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn sparse_payload_with_impossible_header_is_rejected_before_allocation() {
     let rank = 512;

@@ -39,7 +39,7 @@ mod tests {
         let models = root.path().join("models");
         std::fs::create_dir(&models).unwrap();
         std::fs::write(models.join("active.json"), r#"{"vad_backend":"cpu"}"#).unwrap();
-        assert_eq!(missing(&models).unwrap(), vec!["silero-vad".to_string(), super::super::acpp::component(acpp_server::asset::Build::Cpu).to_string()]);
+        assert_eq!(missing(&models).unwrap(), vec!["silero-vad".to_string(), super::super::acpp::component(acpp_server::asset::Build::for_this_mac().unwrap_or(acpp_server::asset::Build::Cpu)).to_string()]);
         assert!(!installed(&models));
     }
 

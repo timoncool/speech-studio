@@ -1572,7 +1572,10 @@ mod changes {
             fn FSEventStreamRelease(stream: Handle);
             fn dispatch_queue_create(label: *const c_char, attr: Handle) -> Handle;
             fn dispatch_release(queue: Handle);
+            fn dispatch_sync_f(queue: Handle, context: Handle, work: unsafe extern "C" fn(Handle));
         }
+
+        unsafe extern "C" fn barrier(_: Handle) {}
 
         unsafe extern "C" fn retain(info: Handle) -> Handle {
             unsafe { Arc::increment_strong_count(info.cast::<AtomicBool>()) };
@@ -1643,12 +1646,25 @@ mod changes {
                         dispatch_release(queue);
                         return Err(failure());
                     }
+                    // Drain events queued while attaching, before taking the initial
+                    // file stamps. Subsequent directory writes are tracked by kqueue.
+                    FSEventStreamFlushSync(handle);
+                    dispatch_sync_f(queue, null_mut(), barrier);
                     Ok(Self { handle, queue, invalid })
                 }
             }
 
             pub(super) fn changed(&self) -> bool {
-                unsafe { FSEventStreamFlushSync(self.handle) };
+                // NOTE_WRITE arrives synchronously; the pathname notification
+                // can still be in transit from fseventsd at that point.
+                for delay in [0, 5, 15, 30, 50] {
+                    if self.invalid() { return true; }
+                    if delay != 0 { std::thread::sleep(std::time::Duration::from_millis(delay)); }
+                    unsafe {
+                        FSEventStreamFlushSync(self.handle);
+                        dispatch_sync_f(self.queue, null_mut(), barrier);
+                    }
+                }
                 self.invalid()
             }
 
@@ -1963,10 +1979,9 @@ mod changes {
             // observer, even if the original directory has already returned.
             let mut events = self.events.lock().map_err(|_| io::Error::other("Higgs observer poisoned"))?;
             let Some(queue) = events.take() else { return Ok(false) };
-            #[cfg(target_os = "macos")]
-            if self.children.invalid() {
-                return Ok(false);
-            }
+            // On macOS FSEvents may report earlier writes to an existing
+            // model after subscription. The stamps above cover in-place edits;
+            // consult path events for directory mutations signalled by kqueue.
             #[cfg(any(target_os = "linux", target_os = "android"))]
             let changed = input_event(&queue)?;
             #[cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
@@ -3174,7 +3189,7 @@ pub(crate) mod tests {
         for changed in [
             serde_json::json!({"tts_backend":"cpu","higgs_model":other_dir}),
             serde_json::json!({"tts_backend":"cpu","tts":"q6_k"}),
-            serde_json::json!({"tts_backend":"gpu","higgs_model":dir}),
+            serde_json::json!({"tts_backend":"gpu","higgs_model":if cfg!(target_os = "macos") { &other_dir } else { &dir }}),
         ] {
             let previous = client.current();
             let render = HiggsRender::default();
