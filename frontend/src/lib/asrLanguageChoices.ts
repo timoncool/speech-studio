@@ -8,7 +8,7 @@ export const ASR_LANGUAGES: readonly string[] = [
 type AsrRoute = Pick<ModelRoute, "task" | "route_id" | "languages" | "profile_slug" | "model"> & {
   family?: string | null;
   engine?: string;
-  packages?: ModelRoute["packages"];
+  packages?: readonly { selected: boolean; unitId?: unknown }[];
 };
 
 export function asrLanguageChoices(routes: readonly AsrRoute[], id?: string | null): readonly string[] {
@@ -16,12 +16,14 @@ export function asrLanguageChoices(routes: readonly AsrRoute[], id?: string | nu
   if (!route) return ASR_LANGUAGES;
   const support: Record<string, string[]> = availableLanguages;
   const selected = route.packages?.filter(pkg => pkg.selected) ?? [];
-  const packageId = selected.length === 1 ? selected[0].unitId : route.model;
+  const unitId = selected.length === 1 ? selected[0].unitId : undefined;
+  const packageId = typeof unitId === "string" && unitId.trim() ? unitId : route.model;
   const tiny = route.profile_slug === "tinyasr" || route.family === "tinyasr"
     || route.engine === "tinyasr" || route.model.startsWith("tinyasr-") || packageId.startsWith("tinyasr-");
   const languages = route.languages;
   if (tiny) {
-    const supported = support[packageId] || (!packageId || packageId === "tinyasr" ? support["tinyasr-en-ru-uk"] : undefined);
+    const supported = Object.hasOwn(support, packageId) ? support[packageId]
+      : !packageId || packageId === "tinyasr" ? support["tinyasr-en-ru-uk"] : undefined;
     if (!supported) return [];
     if (languages == null || Array.isArray(languages) && !languages.length) return supported;
     if (!Array.isArray(languages)) return [];

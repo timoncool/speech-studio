@@ -31,9 +31,12 @@ afterEach(() => {
 });
 
 async function models(cloud = false) {
-  vi.spyOn(api, "capabilities").mockResolvedValue({
+  const capabilities: Capabilities = {
+    device: "cpu", tts_quant: "", asr_model: "", asr_label: "", ffmpeg: false,
+    languages: [], voice_modes: [],
     asr_engines: ["tinyasr"], selection: { asr_engine: "tinyasr", or_asr_on: cloud ? "1" : "0", asr_backend: "gpu" },
-  } as Capabilities);
+  };
+  vi.spyOn(api, "capabilities").mockResolvedValue(capabilities);
   const save = vi.spyOn(api, "setSelection").mockResolvedValue({});
   const { container } = await mount(<ModelsSection />);
   const engine = Array.from(container.querySelectorAll("button[aria-pressed]"))

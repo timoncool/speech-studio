@@ -4,8 +4,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import TinyAsrLanguages from "../src/components/setup/TinyAsrLanguages";
 import type { Release } from "../src/lib/componentUpdates";
-import { api, type SetupStatus } from "../src/lib/api";
+import { api, type EngineRoute, type SetupStatus } from "../src/lib/api";
 import { asrLanguageChoices } from "../src/lib/asrLanguageChoices";
+import type { ModelRoute } from "../src/lib/modelRoutes";
 
 vi.hoisted(() => vi.stubGlobal("fetch", async () => new Response()));
 vi.mock("react-i18next", async importOriginal => ({
@@ -203,4 +204,26 @@ it("uses the selected TinyASR pack's exact languages without changing ordinary r
     .toContain("uz-Latin-Russian");
   expect(asrLanguageChoices([{ ...route, model: "other", profile_slug: "other", languages: ["JA", "auto"] }], "route"))
     .toEqual(["ja", "auto"]);
+});
+
+it("accepts both route contracts and handles incomplete package identities", () => {
+  const engine: EngineRoute = { task: "asr", route_id: "route", model: "ordinary", family: "other", mode: "offline",
+    selectable: true, packages: [{ installed: true, selected: true }] };
+  expect(asrLanguageChoices([engine], "route")).toContain("auto");
+  expect(asrLanguageChoices([{ ...engine, model: "tinyasr-zh", family: "tinyasr" }], "route"))
+    .toEqual(["zh", "zh-Hans", "zh-Hant"]);
+  const model: ModelRoute = { ...engine, profile_stage: undefined, engine: "tinyasr", model: "tinyasr-zh", family: "tinyasr",
+    requested_backend: null, planned_backend: null, backend: null, requested_device: null, actual_device: null,
+    running: false, release_id: null, generation: null, identity_reason: null, selection_reason: null, reason: null,
+    profile_params: { session: {}, request: {} }, packages: [{ unitId: "tinyasr-uz", selected: true,
+      release_id: "v1", variant: "q4_0", generation: "g", installed: true, busy: false, downloadBytes: 0,
+      files: [], package: null }] };
+  expect(asrLanguageChoices([model], "route")).toContain("uz-Latin-Russian");
+  for (const unitId of [undefined, null, 42, ""]) {
+    expect(asrLanguageChoices([{ ...model, packages: [{ ...model.packages[0], unitId }] }], "route"))
+      .toEqual(["zh", "zh-Hans", "zh-Hant"]);
+  }
+  for (const name of ["constructor", "__proto__", "tinyasr-unknown"]) {
+    expect(asrLanguageChoices([{ ...model, model: name, packages: [] }], "route")).toEqual([]);
+  }
 });
