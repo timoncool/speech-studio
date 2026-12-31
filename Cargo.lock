@@ -1264,14 +1264,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dub-tcpp"
-version = "2.0.0"
-dependencies = [
- "hound",
- "libloading 0.9.1",
-]
-
-[[package]]
 name = "dub-translate"
 version = "2.0.0"
 dependencies = [
@@ -5015,7 +5007,6 @@ dependencies = [
  "dub-faces",
  "dub-llm",
  "dub-sep",
- "dub-tcpp",
  "dub-translate",
  "ego-tree",
  "encoding_rs",

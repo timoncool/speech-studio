@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Drop the unused transcribe.cpp loader from the server and desktop dependency graphs. Retain the existing recognition weights, language detection and VAD through audio.cpp, and keep migration of earlier installations.
+
 - Quick Speak and batch saving now check the latest takes before exporting. Retry unsaved files without voicing or copying successful items again; changing the format or starting a new export includes every ready project.
 
 - Move keyboard shortcuts to their own Settings page, keep the edited shortcut and conflicts in view, and match the footer to the window in both themes.

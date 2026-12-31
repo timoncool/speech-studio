@@ -17,7 +17,6 @@ trash = "5"
 fluent-templates = "0.15.1"
 dub-core = { workspace = true, features = ["ort"] }
 dub-asr = { workspace = true, features = ["cuda"] }
-dub-tcpp = { workspace = true }
 acpp-server = { workspace = true, features = ["langid"] }
 dub-llm = { workspace = true }
 dub-translate = { workspace = true }

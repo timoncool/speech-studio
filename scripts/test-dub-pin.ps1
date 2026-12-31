@@ -1,11 +1,11 @@
 $ErrorActionPreference = 'Stop'
 # Historical script name; both Cargo graphs must now resolve all engine crates inside Speech.
-$dubNames = '^(dub-.*|acpp-server|drama)$'
+$dubNames = '^(dub[-_].*|acpp-server|drama)$'
 $required = @{
-    'speech-server' = 'dub-core:ort','dub-asr:cuda','dub-tcpp','acpp-server:langid','dub-llm',
+    'speech-server' = 'dub-core:ort','dub-asr:cuda','acpp-server:langid','dub-llm',
         'dub-translate','dub-captions','dub-sep','dub-faces','drama','dev/dub-llm:test-support'
-    'speech-engines' = 'acpp-server:langid','dub-tcpp'
-    'speech-setup' = 'dub-tcpp','dub-llm','acpp-server:langid','dev/dub-core:ort','dev/dub-asr:cuda'
+    'speech-engines' = @('acpp-server:langid')
+    'speech-setup' = 'dub-llm','acpp-server:langid','dev/dub-core:ort','dev/dub-asr:cuda'
     'speech-sys' = 'dub-core'
     'speech-text' = 'dub-core:ort'
 }
@@ -83,6 +83,7 @@ function Assert-DubPin($data) {
     }
     $names = @('ort')
     foreach ($key in $direct.Keys) {
+        if ($key -match '/dub[-_]tcpp$') { throw "Retired dependency: $key" }
         $local = Join-Path (Get-Location) ("crates/" + ($key -split '/')[-1])
         if ($direct[$key].source -or $direct[$key].path -ne [IO.Path]::GetFullPath($local)) { throw "Wrong direct source: $key" }
         $names += ($key -split '/')[-1]
@@ -94,6 +95,7 @@ function Assert-DubPin($data) {
             $seen = @{}
             foreach ($package in $data[$label][$kind]) {
                 $name = $package['name']
+                if ($name -match '^dub[-_]tcpp$') { throw "Retired package: $label $kind $name" }
                 if ($seen.ContainsKey($name)) { throw "Duplicate $label $kind $name" }
                 $seen[$name] = $true
                 $source = $package['source']
@@ -165,7 +167,7 @@ try {
     }
     Write-Host "[OK] Both graphs: $(Assert-DubPin $data)"
     $baseline = $data | ConvertTo-Json -Depth 30 -Compress
-    foreach ($case in 'external path','old desktop lock','missing dependency','two revisions','missing dev','different desktop client') {
+    foreach ($case in 'external path','old desktop lock','missing dependency','two revisions','missing dev','different desktop client','retired dependency') {
         $copy = Read-GraphJson $baseline
         $changed = 'git+https://github.com/timoncool/dub-studio?rev=old'
         switch ($case) {
@@ -184,8 +186,12 @@ try {
                 }
             }
             'missing dependency' {
-                $expectedError = 'Missing dependency or feature: speech-engines/dub-tcpp'
-                [void]$copy['direct'].Remove('speech-engines/dub-tcpp')
+                $expectedError = 'Missing dependency or feature: speech-engines/acpp-server:langid'
+                [void]$copy['direct'].Remove('speech-engines/acpp-server')
+            }
+            'retired dependency' {
+                $expectedError = 'Retired dependency: speech-setup/dub-tcpp'
+                $copy['direct']['speech-setup/dub-tcpp'] = $copy['direct']['speech-setup/dub-llm']
             }
             'two revisions' {
                 $expectedError = 'Duplicate root lock dub-core'

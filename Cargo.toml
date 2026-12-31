@@ -9,7 +9,6 @@ members = [
     "crates/dub-faces",
     "crates/dub-llm",
     "crates/dub-sep",
-    "crates/dub-tcpp",
     "crates/dub-translate",
     "crates/speech-server",
     "crates/speech-ipa-proposal",
@@ -37,7 +36,6 @@ dub-captions = { path = "crates/dub-captions" }
 dub-faces = { path = "crates/dub-faces" }
 dub-llm = { path = "crates/dub-llm" }
 dub-sep = { path = "crates/dub-sep" }
-dub-tcpp = { path = "crates/dub-tcpp" }
 dub-translate = { path = "crates/dub-translate" }
 dub-core = { path = "crates/dub-core" }
 serde = { version = "1", features = ["derive"] }

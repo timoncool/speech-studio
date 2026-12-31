@@ -24,7 +24,6 @@ version = "2.0.0"
 dependencies = [
  "base64 0.23.1",
  "dub-core",
- "dub-tcpp",
  "hound",
  "libc",
  "reqwest 0.13.5",
@@ -1615,7 +1614,6 @@ dependencies = [
  "audioadapter",
  "audioadapter-buffers",
  "dub-core",
- "dub-tcpp",
  "hound",
  "ort",
  "parakeet-rs",
@@ -1696,13 +1694,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "dub-tcpp"
-version = "2.0.0"
-dependencies = [
- "libloading 0.9.1",
 ]
 
 [[package]]
@@ -6355,7 +6346,6 @@ name = "speech-engines"
 version = "0.7.0"
 dependencies = [
  "acpp-server",
- "dub-tcpp",
  "serde",
  "serde_json",
  "speech-text",
@@ -6402,7 +6392,6 @@ dependencies = [
  "dub-faces",
  "dub-llm",
  "dub-sep",
- "dub-tcpp",
  "dub-translate",
  "ego-tree",
  "encoding_rs",
@@ -6475,7 +6464,6 @@ version = "0.7.0"
 dependencies = [
  "acpp-server",
  "dub-llm",
- "dub-tcpp",
  "flate2",
  "libc",
  "lzma-rust2",
