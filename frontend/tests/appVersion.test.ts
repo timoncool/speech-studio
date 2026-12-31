@@ -92,7 +92,7 @@ it.each([preview, "0.7.0"])("shows %s locally and prefills only release versions
   const root = createRoot(container);
   try {
     await act(async () => { root.render(createElement(Dialog, { open: true, onClose: vi.fn() })); });
-    expect(container.querySelector("h2 + span")?.textContent).toBe("v" + version);
+    expect(container.querySelector("h2 + span")?.textContent).toBe(/^\d+\.\d+\.\d+$/.test(version) ? "v" + version : undefined);
     const link = new URL(container.querySelector("a")!.href);
     expect(link.hostname).toBe("github.com");
     expect(link.searchParams.get("version")).toBe(version === preview ? null : version);

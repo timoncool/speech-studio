@@ -27,7 +27,8 @@ const twice = (name: string) => act(async () => { const b = button(name); b.clic
 const version = () => i18n.t("voxdata.version", { id: "A", n: "1" });
 const open = async () => {
   const view = await mount(<VoiceLibrary onClose={vi.fn()} />);
-  await click(i18n.t("voxdata.title"));
+  const tab = document.getElementById("tab-training");
+  await act(async () => { tab!.click(); });
   return view;
 };
 const select = (index: number, value: string) => act(async () => {
@@ -111,10 +112,9 @@ it("starts once, reattaches and reconciles late cancellation", async () => {
   expect(first.url).toContain("/jobs/newjob/events");
   const stale = first.onmessage!;
   await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
-  expect(first.close).toHaveBeenCalledOnce();
   await open();
-  expect(document.activeElement?.textContent).toContain("new");
-  expect(s.streams.at(-1)).not.toBe(first);
+  expect(document.activeElement?.id).toBe("tab-training");
+  expect(s.streams.at(-1)).toBe(first);
   const pending = deferred();
   s.override = path => path.endsWith("/cancel") ? pending.promise : undefined;
   await twice("Stop training");

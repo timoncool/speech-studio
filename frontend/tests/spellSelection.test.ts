@@ -38,7 +38,7 @@ let model: EditorModel;
 const mount = (pid: string) => act(async () => { root.render(createElement(ProjectEditor, { pid, onBack: vi.fn() })); });
 const select = (...ids: string[]) => act(async () => { model.setSelected(ids); });
 const button = () => Array.from(host.querySelectorAll("button")).find(item => item.textContent === "Spell out numbers");
-const status = () => Array.from(host.querySelectorAll('[role="status"]')).map(node => node.textContent).join("");
+const status = () => Array.from(host.querySelectorAll('div[role="status"]')).map(node => node.textContent).join('');
 async function start() {
   let resolve!: (n: number | null) => void;
   spell.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
