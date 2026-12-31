@@ -91,11 +91,11 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
   }, []);
   const fail = useCallback((e: unknown) => { setError(e instanceof Error ? e.message : String(e)); }, []);
   // Ошибка запроса и показывается (error), и отдаётся вызывающему.
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (poll = false) => {
     const ticket = ++request.current;
     const order = ++statusOrder;
     try {
-      const answer = await api.setupStatus();
+      const answer = poll && previous.current ? await api.setupStatus(previous.current) : await api.setupStatus();
       validateQueue(answer);
       if (!mounted.current || ticket < applied.current || order < lastStatusOrder ||
           (answer.queue && lastStatus?.queue && answer.queue.revision < lastStatus.queue.revision) ||
@@ -169,7 +169,7 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
     const load = () => {
       if (pollingRequest.current) return;
       pollingRequest.current = true;
-      void refresh().then(
+      void refresh(polling).then(
         () => { pollingRequest.current = false; },
         () => { pollingRequest.current = false; },
       );

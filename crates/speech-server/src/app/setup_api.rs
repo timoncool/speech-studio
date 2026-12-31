@@ -172,6 +172,19 @@ pub(super) fn internal_error(detail: String) -> Response {
 /// место, видеокарта против CUDA 13 и фоновая закачка (active). Читает только диск — безопасно до закачки.
 pub(super) async fn setup_status(State(st): State<AppState>, uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
     let participant = subscriber(&headers).unwrap_or_default();
+    // Progress doesn't require re-reading every model, package and GPU while
+    // the installer is replacing files. Keep the same dictionary boundary.
+    if uri.query() == Some("progress=1") {
+        let mut snapshot = match st.downloads.snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(e) => return internal_error(e.detail),
+        };
+        snapshot.active = snapshot.active.filter(|job| !job.dictionary());
+        snapshot.queue.items.retain(|job| !job.dictionary());
+        let mut value = json!({ "active": snapshot.active, "queue": snapshot.queue });
+        st.downloads.decorate_subscriptions(&mut value, participant);
+        return Json(value).into_response();
+    }
     match read_status(st.repo_root.clone(), &st.downloads, uri.query() != Some("summary=1")).await {
         Ok(mut v) => {
             st.downloads.decorate_subscriptions(&mut v, participant);

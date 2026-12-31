@@ -13,6 +13,24 @@ const snapshot = { active: job, queue: { revision: 7, items: [job] }, components
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
+it("polls progress without a disk inventory but reloads installed files at completion", async () => {
+  const seed = snapshot as unknown as SetupStatus;
+  const advanced = { ...job, downloaded: 72 };
+  const done = { ...job, status: "completed", downloaded: 100 };
+  const call = vi.fn()
+    .mockResolvedValueOnce(Response.json({ active: advanced, queue: { revision: 8, items: [advanced] } }))
+    .mockResolvedValueOnce(Response.json({ active: done, queue: { revision: 9, items: [done] } }))
+    .mockResolvedValueOnce(Response.json({ ...snapshot, ready: true, active: done, queue: { revision: 9, items: [done] } }));
+  vi.stubGlobal("fetch", call);
+  const progress = await api.setupStatus(seed);
+  expect(progress.components).toBe(seed.components);
+  expect(progress.active?.downloaded).toBe(72);
+  expect((await api.setupStatus(progress)).ready).toBe(true);
+  expect(call.mock.calls.map(([url]) => url)).toEqual([
+    BASE + "/setup/status?progress=1", BASE + "/setup/status?progress=1", BASE + "/setup/status?summary=1",
+  ]);
+});
+
 it("checks window participation as a pair and requires active to agree", () => {
   validateQueue(snapshot as unknown as SetupStatus);
   for (const fields of [

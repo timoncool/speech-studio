@@ -149,6 +149,11 @@ async fn http_second_window_attaches_and_releases_without_restarting_the_transfe
     assert_eq!(status["active"]["subscription"], "joined");
     assert_eq!(status["queue"]["items"][0]["subscription"], "joined");
     assert_eq!(status["active"]["subscribers"], 1);
+    let (code, progress) = http("/setup/status?progress=1", None, b.to_string()).await;
+    assert_eq!(code, 200);
+    assert_eq!(progress["active"], status["active"]);
+    assert_eq!(progress["queue"], status["queue"]);
+    assert!(progress.get("components").is_none());
     let (_, back) = http("/setup/download", action("resume"), a.to_string()).await;
     assert_eq!(back["download"]["attempt"], 1);
     assert_eq!(back["download"]["subscribers"], 2);
