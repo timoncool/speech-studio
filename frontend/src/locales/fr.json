@@ -304,6 +304,8 @@
       "Listening : reconnaître la parole et vérifier une voix",
       "Paramètres (⚙) : modèles, cloud, réseau, agent, statistiques"
     ],
+    "authorTitle": "Auteur",
+    "authorLede": "Je crée des applications qui tournent sur votre propre ordinateur : musique, doublage, voix et plus encore. Tout le code source est ouvert.",
     "donateTitle": "Soutenir l'auteur",
     "donateIntro": "Je fais des logiciels open-source et de la recherche en IA. Presque tout ce que je crée est gratuit et accessible à tous. Vos dons m'aident à continuer de créer et de chercher sans me soucier d'où viendra le prochain repas =) Merci 🙏",
     "card": "Carte / PayPal",
@@ -314,7 +316,7 @@
     "madeBy": "Réalisé par",
     "founder": "fondateur de",
     "donateAnyCountry": "Monde entier, Chine incluse",
-    "donateAnyCountryMeta": "Ponctuel ou mensuel",
+    "donateAnyCountryMeta": "Don ponctuel",
     "donateAnyCountryMethods": "Visa · Mastercard · Apple Pay · PayPal · JCB · Diners Club · Discover · PIX · SEPA · iDEAL / Wero · Bancontact · MB WAY · Mir · SBP",
     "donateRussiaCis": "Russie, Biélorussie et CEI",
     "donateRussiaCisMeta": "Abonnement mensuel",

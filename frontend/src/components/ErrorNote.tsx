@@ -1,9 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Bug, Check, CircleAlert, Copy, Stethoscope, X } from "lucide-react";
+import { Check, CircleAlert, Copy, Stethoscope, X } from "lucide-react";
 import { openSettings } from "../lib/settingsNav";
-import { issueReportUrl } from "../lib/links";
-import { appVersion } from "../lib/appVersion";
+import ProblemReportButton from "./settings/ProblemReportButton";
 import { named } from "../lib/a11y";
 
 /** An error that stays until it is closed: what failed and why (the studio's own words), what to do (a hint where
@@ -26,7 +25,7 @@ export default function ErrorNote({ text, hint, onClose }: { text: string; hint?
         {hint ? <span className="mr-1">{hint}</span> : <span className="mr-1">{t("errors.whatToDo")}</span>}
         <button onClick={copy} className={btn}>{copied ? <Check size={11} /> : <Copy size={11} />}{copied ? t("prefs.copied") : t("errors.copy")}</button>
         <button onClick={() => openSettings("quality:diagnostics")} className={btn}><Stethoscope size={11} />{t("errors.diagnostics")}</button>
-        <a href={issueReportUrl(appVersion())} target="_blank" rel="noreferrer" className={btn}><Bug size={11} />{t("diag.report")}</a>
+        <ProblemReportButton label={t("diag.report")} className={btn} />
       </div>
     </div>
   );

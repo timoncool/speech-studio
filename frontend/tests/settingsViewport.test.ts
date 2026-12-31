@@ -1,4 +1,4 @@
-import { act, createElement, type ComponentType, type ReactNode } from "react";
+import { act, createElement, useState, type ComponentType, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUiScale } from "../src/lib/uiScale";
@@ -27,7 +27,7 @@ vi.mock("../src/components/settings/ApiSection", () => ({ default: () => null })
 type Props = {
   target: string;
   request: number;
-  panes: { models: ReactNode; cloud: ReactNode; network: ReactNode };
+  panes: { models: ReactNode; cloud: ReactNode; network: ReactNode; agent?: ReactNode };
   onClose: () => void;
 };
 const { default: SettingsModal } = await vi.importActual<{ default: ComponentType<Props> }>(
@@ -158,7 +158,13 @@ describe("general settings in a zoomed window", () => {
     try {
       await act(async () => { await i18n.changeLanguage(language); });
       act(() => { setUiScale(150); });
-      const select = dialog.querySelector("select")!;
+      const navigation = dialog.querySelector<HTMLSelectElement>('select:not([id])')!;
+      expect(navigation.value).toBe("interface");
+      expect(navigation.closest("label")!.textContent).toContain(i18n.t("prefs.title"));
+      expect(Array.from(navigation.options, option => option.textContent)).toEqual(
+        (["models", "cloud", "quality", "network", "interface", "voicegate", "api", "privacy", "about"] as const)
+          .map(id => i18n.t(`prefs.sections.${id}`)));
+      const select = dialog.querySelector<HTMLSelectElement>("select[id]")!;
       expect(select.value).toBe(language);
       select.focus();
       const arrow = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
@@ -178,7 +184,7 @@ describe("general settings in a zoomed window", () => {
   });
 
   function expectControlLayout() {
-    const labels = Array.from(dialog.querySelectorAll("label"));
+    const labels = Array.from(dialog.querySelectorAll<HTMLLabelElement>("label[for]"));
     expect(labels).toHaveLength(4);
     for (const label of labels) {
       const row = label.parentElement!;
@@ -210,18 +216,29 @@ describe("general settings in a zoomed window", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("keeps both navigation layouts in sync and refocuses a repeated section:part request", async () => {
-    const [sidebar, chips] = Array.from(dialog.querySelectorAll("nav"));
+  it("keeps desktop navigation and compact selector synchronized, and refocuses a repeated section:part request", async () => {
+    const sidebar = dialog.querySelector("nav")!;
+    const sections = dialog.querySelector<HTMLSelectElement>('select:not([id])')!;
     expectClasses(sidebar, "hidden", "@[680px]:flex", "overflow-y-auto");
-    expectClasses(chips, "overflow-x-auto", "@[680px]:hidden");
-    const active = () => Array.from(dialog.querySelectorAll('[aria-current="page"]'), (button) => button.textContent);
-    expect(active()).toEqual([i18n.t("prefs.sections.interface"), i18n.t("prefs.sections.interface")]);
-    act(() => { chips.querySelector("button")!.click(); });
-    expect(active()).toEqual([i18n.t("prefs.sections.models"), i18n.t("prefs.sections.models")]);
+    expectClasses(sections.closest("label")!, "@[680px]:hidden");
+    expectClasses(sections, "focus-visible:outline-2", "focus-visible:outline-[var(--color-accent)]");
+    expect(sections.closest("label")!.textContent).toContain(i18n.t("prefs.title"));
+    expect(sections.value).toBe("interface");
+    expect(sidebar.querySelector('[aria-current="page"]')?.textContent).toBe(i18n.t("prefs.sections.interface"));
+    const names = Array.from(sections.options, option => option.value);
+    expect(names).toEqual(["models", "cloud", "quality", "network", "interface", "voicegate", "api", "privacy", "about"]);
+    sections.focus();
+    await act(async () => { sections.value = "about"; sections.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(document.activeElement).toBe(sections);
+    expect(sidebar.querySelector('[aria-current="page"]')?.textContent).toBe(i18n.t("prefs.sections.about"));
+    await act(async () => { sections.value = "models"; sections.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(document.activeElement).toBe(sections);
+    expect(sidebar.querySelector('[aria-current="page"]')?.textContent).toBe(i18n.t("prefs.sections.models"));
     await render("cloud:key", 2);
+    expect(sections.value).toBe("cloud");
     const input = dialog.querySelector('[data-settings-part="key"] input')!;
     expect(document.activeElement).toBe(input);
-    sidebar.querySelector("button")!.focus();
+    sections.focus();
     await render("cloud:key", 3);
     expect(document.activeElement).toBe(input);
     expect(onClose).not.toHaveBeenCalled();
@@ -237,7 +254,7 @@ describe("general settings in a zoomed window", () => {
       act(() => { setUiScale(150); });
       expect(document.documentElement.style.zoom).toBe("1.5");
       expect(document.activeElement).toBe(input);
-      const navigation = dialog.querySelector("nav button") as HTMLButtonElement;
+      const navigation = dialog.querySelector<HTMLSelectElement>('select:not([id])')!;
       navigation.focus();
       expect(document.activeElement).toBe(navigation);
       await render("cloud:key", 3);
@@ -267,4 +284,36 @@ describe("general settings in a zoomed window", () => {
     dialog.parentElement!.click();
     expect(onClose).toHaveBeenCalledTimes(4);
   });
+});
+
+
+it("traps Tab within settings and restores the launcher on Escape", async () => {
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  function Fixture() {
+    const [open, setOpen] = useState(false);
+    return createElement("div", null,
+      createElement("button", { onClick: () => setOpen(true) }, "launch"),
+      open && createElement(SettingsModal, { target: "models", request: 1,
+        panes: { models: "models", cloud: "cloud", network: "network", agent: "agent" }, onClose: () => setOpen(false) }));
+  }
+  try {
+    await act(async () => root.render(createElement(Fixture)));
+    const launcher = container.querySelector("button")!;
+    launcher.focus();
+    await act(async () => launcher.click());
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
+    const sections = dialog.querySelector<HTMLSelectElement>('select:not([id])')!;
+    expect(Array.from(sections.options, option => option.value)).toContain("agent");
+    sections.focus();
+    act(() => { sections.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })); });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    await act(async () => { await Promise.resolve(); });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(launcher);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
 });

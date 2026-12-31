@@ -41,6 +41,7 @@ const genericTerms = [
   /^(?:comment|je|le|la|les|un|une|de|du|des|en|et|ne|pas|son|lecture|arrête|erreur|exporter|ouvrir|projet)$/i,
   /^(?:cómo|como|el|los|un|una|de|del|en|y|no|se|detiene|reproducción|sonido|error|exportar|abrir|proyecto)$/i,
   /^(?:o|os|um|uma|e|não|para|reprodução|som|erro|exportar|abrir|projeto)$/i,
+  /^(?:nasıl|bir|ve|ile|sonra|önce|ses|çalma|oynatma|duruyor|durdu|yok|hata|proje|aç|açmak|dışa|aktarma|ekle|düğme|ayarlar)$/iu,
   /^(?:如何|播放|停止|没有|声音|导出|项目|打开|失败|错误|添加|按钮|语音|设置)+$/u,
 ];
 
@@ -74,13 +75,14 @@ export function reportTemplate(draft: Draft, prefill: boolean, version: string, 
 
 export const DONATE = {
   lava: "https://app.lava.top/products/b2b5622d-76aa-4f3f-a551-863974877dc5/46fa7e6f-7a34-4c7c-b171-fab47d03eae0?currency=USD",
-  lavaMonthly: "https://app.lava.top/timoncool?tabId=subscriptions",
   boosty: "https://boosty.to/neuro_art",
-  dalink: "https://dalink.to/nerual_dreming",
-  github: REPO,
-  telegram: "https://t.me/nerual_dreming",
-  x: "https://x.com/nerualdreming",
-  crypto: [["BTC", "1E7dHL22RpyhJGVpcvKdbyZgksSYkYeEBC"],
-           ["ETH · ERC20", "0xb5db65adf478983186d4897ba92fe2c25c594a0c"],
-           ["USDT · TRC20", "TQST9Lp2TjK6FiVkn4fwfGUee7NmkxEE7C"]] as const,
+  page: "https://timoncool.github.io/speech-studio/donate.html",
 };
+
+/** Where to find the author, the same list in every studio; each link is signed "Network · name". */
+export const AUTHOR_LINKS: { network: "Telegram" | "X" | "GitHub"; name: string; url: string }[] = [
+  { network: "Telegram", name: "@nerual_dreming", url: "https://t.me/nerual_dreming" },
+  { network: "Telegram", name: "@neuroport", url: "https://t.me/neuroport" },
+  { network: "X", name: "@nerualdreming", url: "https://x.com/nerualdreming" },
+  { network: "GitHub", name: "timoncool", url: "https://github.com/timoncool" },
+];

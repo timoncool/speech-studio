@@ -304,6 +304,8 @@
       "Listening：识别语音并检查配音",
       "设置（⚙）：模型、云端、网络、智能体、统计"
     ],
+    "authorTitle": "作者",
+    "authorLede": "我开发能在你自己电脑上运行的应用，涵盖音乐、配音、语音等领域。全部源代码开源。",
     "donateTitle": "支持作者",
     "donateIntro": "我做开源软件和 AI 研究。我创造的大部分东西都是免费的，人人可用。你的捐赠帮助我继续创作和研究，不必担心下一顿饭从哪来 =) 谢谢 🙏",
     "card": "银行卡 / PayPal",
@@ -314,7 +316,7 @@
     "madeBy": "作者",
     "founder": "创始人",
     "donateAnyCountry": "全球（包括中国）",
-    "donateAnyCountryMeta": "单次或按月支持",
+    "donateAnyCountryMeta": "一次性捐助",
     "donateAnyCountryMethods": "Visa · Mastercard · Apple Pay · PayPal · JCB · Diners Club · Discover · PIX · SEPA · iDEAL / Wero · Bancontact · MB WAY · Mir · SBP",
     "donateRussiaCis": "俄罗斯、白俄罗斯及独联体",
     "donateRussiaCisMeta": "按月订阅",

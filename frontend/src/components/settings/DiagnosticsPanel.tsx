@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Bug, Check, Copy, FolderOpen, Loader2, Package, RefreshCw } from "lucide-react";
+import { Check, Copy, FolderOpen, Loader2, Package, RefreshCw } from "lucide-react";
 import { getCoded, postCoded, type GpuReport } from "../../lib/api";
-import { issueReportUrl } from "../../lib/links";
-import { appVersion } from "../../lib/appVersion";
+import ProblemReportButton from "./ProblemReportButton";
 import { errorText } from "../../lib/voices";
 
 type Diagnostics = { text: string; report: { gpu: GpuReport } };
@@ -38,7 +37,7 @@ export default function DiagnosticsPanel() {
       <div className="flex flex-wrap gap-2 mb-2">
         <button onClick={copy} disabled={!diag} className={btn}>{copied ? <Check size={13} className="text-[var(--color-accent)]" /> : <Copy size={13} />}{copied ? t("prefs.copied") : t("diag.copy")}</button>
         <button onClick={() => void makePack()} disabled={packing} className={btn}>{packing ? <Loader2 size={13} className="animate-spin" /> : <Package size={13} />}{t("diag.pack")}</button>
-        <a href={issueReportUrl(appVersion(), diag?.report.gpu)} target="_blank" rel="noreferrer" className={btn}><Bug size={13} />{t("diag.report")}</a>
+        <ProblemReportButton label={t("diag.report")} className={btn} gpu={diag?.report.gpu} />
         <button onClick={() => postCoded("/diagnostics/logs/reveal", {}).catch((e: unknown) => setProblem(errorText(e)))} className={btn}><FolderOpen size={13} />{t("diag.logs")}</button>
         <button onClick={load} className={btn}><RefreshCw size={13} />{t("diag.refresh")}</button>
       </div>

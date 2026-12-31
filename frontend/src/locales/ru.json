@@ -304,6 +304,8 @@
       "Listening — распознавание речи и проверка озвучки",
       "Настройки (⚙) — модели, облако, сеть, агент, статистика"
     ],
+    "authorTitle": "Автор",
+    "authorLede": "Я делаю приложения, которые работают на вашем компьютере: музыка, озвучка, голос и не только. Весь исходный код открыт.",
     "donateTitle": "Поддержать автора",
     "donateIntro": "Я делаю open-source и занимаюсь AI-исследованиями. Почти всё, что создаю, — бесплатно и доступно всем. Ваши донаты помогают мне творить и исследовать дальше, не переживая, откуда возьмётся следующий обед =) Спасибо 🙏",
     "card": "Карта / PayPal",
@@ -314,7 +316,7 @@
     "madeBy": "Собрал",
     "founder": "основатель",
     "donateAnyCountry": "Весь мир, включая Китай",
-    "donateAnyCountryMeta": "Разово или ежемесячно",
+    "donateAnyCountryMeta": "Разовый донат",
     "donateAnyCountryMethods": "Visa · Mastercard · Apple Pay · PayPal · JCB · Diners Club · Discover · PIX · SEPA · iDEAL / Wero · Bancontact · MB WAY · «Мир» · СБП",
     "donateRussiaCis": "Россия, Беларусь и СНГ",
     "donateRussiaCisMeta": "Ежемесячная подписка",

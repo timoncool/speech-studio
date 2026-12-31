@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Help and Settings share the author links, direct one-time and monthly support options and a localized guide. Issues, ideas and questions can be reviewed and sent from either screen, diagnostics or an error. Drafts are separate, logs are opt-in, and a receipt must point to this project's issue. Narrow settings windows now use a labelled section picker with keyboard focus restoration.
+
 - Offer the verified native recognition profile in both files and Live. Report an idle CPU package as ready on demand, not as a running server.
 
 - Stream dictation through the selected TinyASR language pack, keep provisional text editable until the final result, and link missing languages to Settings. Use the same selection for Quick, listening projects and Live without overriding earlier choices. Verify the CPU library, Silero and language pack together against signed package metadata.

@@ -40,7 +40,7 @@ const LABEL = {
   about: ["prefs.sections.about", "prefs.sections.aboutHint"],
 } as const satisfies Record<SettingsSection, readonly [string, string]>;
 
-// Настройки разделами: навигация слева (на узком окне — ряд чипов), шапка активного раздела, Escape и клик
+// Настройки разделами: навигация слева (на узком окне — выбор в шапке), Escape и клик
 // по подложке закрывают. target — «раздел» или «раздел:часть»; часть — блок с data-settings-part, к нему
 // окно прокручивает и ставит фокус. request меняется с каждым новым запросом открыть цель, даже ту же самую.
 export default function SettingsModal({ target, request, panes, onClose }: { target: string; request: number; panes: SettingsPanes; onClose: () => void }) {
@@ -52,6 +52,7 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
   const [focus, setFocus] = useState<{ part: string } | null>(initial?.part ? { part: initial.part } : null);
   const [seenRequest, setSeenRequest] = useState(request);
   const body = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
   const titleId = useId();
 
   if (request !== seenRequest) {
@@ -60,7 +61,7 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
     if (next) { setSection(next.section); setFocus(next.part ? { part: next.part } : null); }
   }
 
-  useEscapeLayer(onClose);
+  useEscapeLayer(onClose, true, true, dialog);
 
   // Раздел может дорисоваться позже (ждёт ответа сервера): ждём появления блока, а не один кадр.
   useEffect(() => {
@@ -84,7 +85,7 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
 
   return (
     <div className="fixed inset-0 z-[68] flex items-center justify-center glass-scrim anim-fade" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-labelledby={titleId}
+      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId}
         className="[container-type:size] min-w-0 min-h-0 w-[94%] max-w-[900px] h-[88%] max-h-[760px] flex rounded-xl glass-panel anim-pop overflow-hidden" onClick={(e) => e.stopPropagation()}>
         <nav aria-label={t("prefs.title")} className="hidden @[680px]:flex w-56 shrink-0 flex-col gap-1 border-r border-[var(--color-border)] p-3 overflow-y-auto overscroll-contain wrap-anywhere">
           <h2 className="px-2 pt-1 pb-2 font-semibold">{t("prefs.title")}</h2>
@@ -99,22 +100,20 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">
           <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--color-border)] px-3 py-2 @[420px]:px-5 @[420px]:py-3.5 wrap-anywhere">
-            <div className="min-w-0">
-              <h3 id={titleId} className="font-semibold">{t(label)}</h3>
-              <p className="text-[11px] text-[var(--color-muted)]">{t(hint)}</p>
+            <div className="min-w-0 flex-1">
+              <h3 id={titleId} className="sr-only @[680px]:not-sr-only font-semibold">{t(label)}</h3>
+              <label className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0 @[680px]:hidden">
+                <span className="shrink-0 text-[12px] font-semibold">{t("prefs.title")}</span>
+                <select value={section} onChange={(event) => choose(event.target.value as SettingsSection)}
+                  className="min-w-0 max-w-full basis-full flex-1 @[360px]:basis-auto rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2 py-1 text-[13px] text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]">
+                  {available.map(({ id }) => <option key={id} value={id}>{t(LABEL[id][0])}</option>)}
+                </select>
+              </label>
+              <p className="min-h-[2lh] @[360px]:min-h-0 text-[11px] text-[var(--color-muted)]">{t(hint)}</p>
             </div>
             <button type="button" onClick={onClose} aria-label={t("prefs.close")} title={t("prefs.close")}
               className="shrink-0 p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors"><X size={16} /></button>
           </div>
-
-          <nav aria-label={t("prefs.title")} className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--color-border)] px-3 py-2 @[680px]:hidden">
-            {available.map(({ id }) => (
-              <button key={id} type="button" onClick={() => choose(id)} aria-current={section === id ? "page" : undefined}
-                className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-medium border ${section === id ? "border-[var(--color-accent)] text-[var(--color-text)] bg-[var(--color-surface-2)]" : "border-[var(--color-border)] text-[var(--color-muted)]"}`}>
-                {t(LABEL[id][0])}
-              </button>
-            ))}
-          </nav>
 
           <div ref={body} className="min-h-0 min-w-0 flex-1 overflow-y-auto [@container(max-height:360px)]:flex-none px-2 py-3 @[420px]:px-5 @[420px]:py-4">
             {section === "models" && panes.models}

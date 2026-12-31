@@ -4,7 +4,7 @@ import ResourceMonitor from "../src/components/ResourceMonitor";
 import TopBar from "../src/components/shell/TopBar";
 import { coveringLayerOpen } from "../src/lib/escape";
 import i18n, { LANGS } from "../src/lib/i18n";
-import { DONATE } from "../src/lib/links";
+import { AUTHOR_LINKS, DONATE, LINKS } from "../src/lib/links";
 import type { EngineCaps } from "../src/lib/speech";
 import { pageZoom, setUiScale } from "../src/lib/uiScale";
 import { useStore } from "../src/store";
@@ -161,7 +161,19 @@ function help() {
   expect(scroll.classList.contains("overflow-x-auto")).toBe(true);
   expect(scroll.getAttribute("aria-label")).toBe(i18n.t("engineTable.title"));
   const last = Array.from(body.querySelectorAll("a")).at(-1)!;
-  expect(last.href).toBe(DONATE.x);
+  const page = new URL(DONATE.page);
+  page.searchParams.set("from", "app");
+  page.searchParams.set("lang", i18n.resolvedLanguage ?? i18n.language);
+  expect(last.href).toBe(page.href);
+  expect(last.textContent).toBe(i18n.t("help.supportPageButton"));
+  const author = body.querySelector('[aria-labelledby="help-about-author"]')!;
+  expect(author.textContent).toContain(i18n.t("help.authorLede"));
+  expect(Array.from(author.querySelectorAll("a"), a => [a.href, a.textContent])).toEqual(
+    AUTHOR_LINKS.map(link => [link.url, link.network + " · " + link.name]),
+  );
+  expect(body.querySelector(`a[href="${LINKS.repo}"]`)).not.toBeNull();
+  expect(body.querySelector(`a[href="${DONATE.lava}"]`)?.textContent).toContain(i18n.t("help.donateAnyCountryMeta"));
+  expect(body.querySelector(`a[href="${DONATE.boosty}"]`)?.textContent).toContain(i18n.t("help.donateRussiaCisMeta"));
   return { dialog, close, scrim, body, scroll, table, last };
 }
 
@@ -243,7 +255,18 @@ describe("HelpModal", () => {
     expect(dialog.isConnected).toBe(true);
     expect(document.activeElement).toBe(download);
     await key("Tab");
-    expect(document.activeElement).toBe(body.querySelector(`a[href="${DONATE.lava}"]`));
+    const launch = document.activeElement as HTMLButtonElement;
+    expect(launch.textContent).toBe(i18n.t("prefs.reportProblem"));
+    await key("Enter");
+    const report = document.querySelector<HTMLFormElement>('form[role="dialog"]')!;
+    expect(report.getAttribute("aria-label")).toBe(i18n.t("report.title"));
+    expect(report.querySelector("a")?.href).toBe(LINKS.issues + "/new?template=1-bug.yml");
+    expect(dialog.contains(report)).toBe(false);
+    expect(report.contains(document.activeElement)).toBe(true);
+    await key("Escape");
+    expect(report.isConnected).toBe(false);
+    expect(dialog.isConnected).toBe(true);
+    expect(document.activeElement).toBe(launch);
     await key("Tab", true);
     expect(document.activeElement).toBe(download);
     await key("Escape");
@@ -293,11 +316,10 @@ describe("HelpModal", () => {
         expect(document.activeElement).toBe(close);
       }
       expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
-      const address = DONATE.crypto[1][1];
-      const row = Array.from(body.querySelectorAll("button")).find((el) => el.textContent.includes(address))!;
-      await click(row, "mouse");
-      expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(address);
-      await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+      // All other payment methods and the wallet instructions live on the localized page.
+      expect(last.href).toContain("from=app&lang=");
+      expect(body.querySelectorAll('[aria-labelledby="help-about-support"] a')).toHaveLength(3);
+      expect(body.textContent).not.toContain("ERC20");
       await click(close, "mouse");
       expect(dialog.isConnected).toBe(false);
       expect(document.activeElement).toBe(trigger);

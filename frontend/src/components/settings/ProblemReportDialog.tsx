@@ -2,8 +2,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Bug, CheckCircle2, ExternalLink, HelpCircle, Lightbulb, Loader2, X } from "lucide-react";
 import { apiFetch, BASE, type GpuReport } from "../../lib/api";
-import { reportTemplate } from "../../lib/links";
-import { previewRequest, validPreview, type Kind, type Preview } from "../../lib/reportPreview";
+import { LINKS, reportTemplate } from "../../lib/links";
+import { previewRequest, validPreview, type Draft, type Kind, type Preview } from "../../lib/reportPreview";
 import { appVersion } from "../../lib/appVersion";
 import { useEscapeLayer } from "../../lib/escape";
 import { named } from "../../lib/a11y";
@@ -20,13 +20,21 @@ const KINDS: { id: Kind; icon: typeof Bug }[] = [
 ];
 
 const MIN_CHARS = 10;
+const empty = { what: "", steps: "", expected: "" };
+type DraftText = Omit<Draft, "kind">;
+const initialDrafts = { bug: empty, idea: empty, question: empty };
+
+function validReceipt(data: Partial<Filed> | null): data is Filed {
+  return typeof data?.number === "number" && Number.isSafeInteger(data.number) && data.number > 0
+    && data.url === `${LINKS.issues}/${data.number}`;
+}
 
 export default function ProblemReportDialog({ open, onClose: requestClose, gpu }: { open: boolean; onClose: () => void; gpu?: GpuReport | null }) {
   const { t, i18n } = useTranslation();
   const [kind, setKind] = useState<Kind>("bug");
-  const [what, setWhat] = useState("");
-  const [steps, setSteps] = useState("");
-  const [expected, setExpected] = useState("");
+  // Separate local drafts like Art Studio. Consent and review tokens never follow a draft.
+  const [drafts, setDrafts] = useState<Record<Kind, DraftText>>(initialDrafts);
+  const { what, steps, expected } = drafts[kind];
   const whatArea = useRef<HTMLTextAreaElement>(null);
   const stepsArea = useRef<HTMLTextAreaElement>(null);
   const expectedArea = useRef<HTMLTextAreaElement>(null);
@@ -68,9 +76,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
     if (filed) {
       setFiled(null);
       setKind("bug");
-      setWhat("");
-      setSteps("");
-      setExpected("");
+      setDrafts(initialDrafts);
       setError(null);
     }
     return null;
@@ -85,8 +91,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
   const switchKind = (next: Kind) => {
     if (next === kind) return;
     setKind(next);
-    setSteps("");
-    setExpected("");
+    revision.current++;
     setIncludeLog(false);
     setPrefill(false);
     setError(null);
@@ -107,12 +112,12 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
       if (opened !== session.current || (!preview && started !== revision.current)) return;
       if (r.ok) {
         if (preview) {
-          if (!Number.isSafeInteger(data?.number) || typeof data?.url !== "string" || !/^https:\/\//.test(data.url)) {
+          if (!validReceipt(data)) {
             setPreview(null);
             setError({ code: "hub_unreachable" });
             return;
           }
-          setFiled(data as Filed);
+          setFiled(data);
         } else if (validPreview(data, kind, includeLog)) {
           setPreview(data);
           setPrefill(false);
@@ -140,22 +145,20 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
   };
 
   const box = "w-full resize-y bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[13px] text-[var(--color-text)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-accent)] focus:outline-none";
-  const fields = {
-    what: { area: whatArea, value: what, setValue: setWhat },
-    steps: { area: stepsArea, value: steps, setValue: setSteps },
-    expected: { area: expectedArea, value: expected, setValue: setExpected },
-  };
-  const field = (key: keyof typeof fields, label: string, rows: number, placeholder: string) => {
-    const { area, value, setValue } = fields[key];
+  const fields = { what: whatArea, steps: stepsArea, expected: expectedArea };
+  const field = (key: keyof DraftText, label: string, rows: number, placeholder: string) => {
+    const area = fields[key];
+    const value = drafts[kind][key];
     const change = (text: string) => {
       revision.current++;
-      setValue(text);
+      setDrafts(current => ({ ...current, [kind]: { ...current[kind], [key]: text } }));
+      setError(null);
       setPrefill(false);
     };
     return <div className="flex items-end gap-1">
       <label className="min-w-0 flex-1 space-y-1 text-[12px]">
         <span className="text-[var(--color-muted)]">{label}{key === "what" && <span className="text-[var(--color-warn)]"> *</span>}</span>
-        <textarea ref={area} value={value} rows={rows} disabled={busy} placeholder={placeholder}
+        <textarea ref={area} aria-required={key === "what"} value={value} rows={rows} disabled={busy} placeholder={placeholder}
           onChange={e => change(e.target.value)} className={box} />
       </label>
       <span {...PERSON_ONLY} className="contents" onClickCapture={event => { if (!byPerson(event)) event.stopPropagation(); }}>
@@ -184,13 +187,29 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
           </div>
         </div>
       ) : (
-        <form role="dialog" aria-modal="true" aria-label={t("report.title")} className="w-[94%] max-w-[560px] max-h-[94%] overflow-y-auto overscroll-contain rounded-xl glass-panel anim-pop p-5 space-y-3" onClick={(e) => e.stopPropagation()}
-          onSubmit={(e) => { e.preventDefault(); if (!preview) void submit(); }}>
+        <form role="dialog" aria-modal="true" aria-label={t("report.title")} className="w-[94%] max-w-[560px] max-h-[94%] overflow-y-auto overscroll-contain rounded-xl glass-panel anim-pop p-3 sm:p-5 space-y-3 [&_:focus-visible]:outline-2 [&_:focus-visible]:outline-[var(--color-accent)]" onClick={(e) => e.stopPropagation()}
+          onSubmit={(e) => { e.preventDefault(); e.stopPropagation(); if (!preview) void submit(); }}>
           <div className="flex items-center gap-2">
-            <h2 className="font-semibold">{t("report.title")}</h2>
-            <span className="mono text-[11px] text-[var(--color-muted)]">v{version}</span>
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+              <h2 className="font-semibold">{t("report.title")}</h2>
+              <span className="mono whitespace-nowrap text-[11px] text-[var(--color-muted)]">v{version}</span>
+            </div>
             <button ref={closeButton} type="button" onClick={onClose} disabled={busy} className="ml-auto shrink-0 p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40" {...named(t("a11y.close"))}><X size={16} /></button>
           </div>
+          {error && (
+            <div className="rounded-lg border border-[var(--color-bad)]/40 bg-[var(--color-bad)]/10 px-3 py-2 space-y-1">
+              <p role="alert" className="text-[12px] font-medium" style={{ color: "var(--color-bad)" }}>
+                {error.code === "report_refused" && t("report.error.refused")}
+                {error.code === "report_rate_limited" && t("report.error.rateLimited", { minutes: Math.max(1, Math.ceil((error.retryAfterS ?? 0) / 60)) })}
+                {error.code === "hub_not_configured" && t("report.error.hubNotConfigured")}
+                {error.code === "hub_busy" && t("report.error.hubBusy")}
+                {error.code === "hub_unreachable" && t("report.error.hubUnreachable")}
+                {error.code === "report_stale" && t("report.stale")}
+                {error.code === "report_forbidden" && t("report.forbidden")}
+                {error.code.startsWith("http_") && t("report.error.unknown", { code: error.code })}
+              </p>
+            </div>
+          )}
           {preview ? (
             <div className="space-y-3 text-[13px]">
               <h3 className="font-semibold">{t("report.publicContent")}</h3>
@@ -220,8 +239,18 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
           ) : (
           <>
           <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={t("report.kindLabel")}>
-            {KINDS.map(({ id, icon: Icon }) => (
-              <button key={id} type="button" role="radio" aria-checked={kind === id} disabled={busy} onClick={() => switchKind(id)}
+            {KINDS.map(({ id, icon: Icon }, index) => (
+              <button key={id} type="button" role="radio" aria-checked={kind === id} disabled={busy}
+                tabIndex={kind === id ? 0 : -1} onClick={() => switchKind(id)}
+                onKeyDown={event => {
+                  const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+                  if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const next = (index + step + KINDS.length) % KINDS.length;
+                  switchKind(KINDS[next].id);
+                  event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+                }}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[12px] transition-colors disabled:opacity-40 ${kind === id ? "border-[var(--color-accent)] bg-[var(--color-accent)]/15 text-[var(--color-text)]" : "border-[var(--color-border)] bg-[var(--color-surface-2)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>
                 <Icon size={13} />{t(`report.kind.${id}`)}
               </button>
@@ -249,23 +278,9 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
           {github.omitted && <p role="status" className="text-[12px] text-[var(--color-warn)]">{t("report.cleanTemplate")}</p>}
           </>
           )}
-          {error && (
-            <div className="rounded-lg border border-[var(--color-bad)]/40 bg-[var(--color-bad)]/10 px-3 py-2 space-y-1">
-              <p role="alert" className="text-[12px] font-medium" style={{ color: "var(--color-bad)" }}>
-                {error.code === "report_refused" && t("report.error.refused")}
-                {error.code === "report_rate_limited" && t("report.error.rateLimited", { minutes: Math.max(1, Math.ceil((error.retryAfterS ?? 0) / 60)) })}
-                {error.code === "hub_not_configured" && t("report.error.hubNotConfigured")}
-                {error.code === "hub_busy" && t("report.error.hubBusy")}
-                {error.code === "hub_unreachable" && t("report.error.hubUnreachable")}
-                {error.code === "report_stale" && t("report.stale")}
-                {error.code === "report_forbidden" && t("report.forbidden")}
-                {error.code.startsWith("http_") && t("report.error.unknown", { code: error.code })}
-              </p>
-            </div>
-          )}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <a href={busy ? undefined : github.url} aria-disabled={busy} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[11px] text-[var(--color-muted)] hover:text-[var(--color-accent)] transition-colors">
-              <ExternalLink size={11} />{t("report.githubFallback")}
+            <a href={busy ? undefined : github.url} aria-disabled={busy} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 min-h-9 text-[12px] underline underline-offset-4 text-[var(--color-text)] hover:text-[var(--color-accent)] transition-colors">
+              <ExternalLink className="shrink-0" size={13} aria-hidden="true" />{t("report.githubFallback")}
             </a>
             <div className="flex flex-wrap gap-2">
               <button type="button" onClick={onClose} disabled={busy} className="px-3.5 py-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[13px] text-[var(--color-text)] hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors">{t("common.cancel")}</button>

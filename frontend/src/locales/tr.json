@@ -304,6 +304,8 @@
       "Dinleme: Konuşmayı tanıma ve seslendirmeyi denetleme",
       "Ayarlar (⚙): Modeller, bulut, ağ, ajan, istatistikler"
     ],
+    "authorTitle": "Geliştirici",
+    "authorLede": "Müzik, dublaj, ses ve daha fazlası için kendi bilgisayarınızda çalışan uygulamalar geliştiriyorum. Kaynak kodunun tamamı açık.",
     "donateTitle": "Geliştiriciyi destekleyin",
     "donateIntro": "Açık kaynaklı yazılımlar geliştiriyor ve yapay zekâ araştırmaları yapıyorum. Ürettiklerimin çoğu ücretsiz ve herkese açık. Bağışlarınız geçim kaygısı olmadan üretmeme ve araştırmalarıma devam etmeme yardımcı oluyor =) Teşekkürler 🙏",
     "card": "Kart / PayPal",
@@ -314,7 +316,7 @@
     "madeBy": "Geliştiren",
     "founder": "kurucusu",
     "donateAnyCountry": "Çin dahil tüm dünya",
-    "donateAnyCountryMeta": "Tek seferlik veya aylık",
+    "donateAnyCountryMeta": "Tek seferlik bağış",
     "donateAnyCountryMethods": "Visa · Mastercard · Apple Pay · PayPal · JCB · Diners Club · Discover · PIX · SEPA · iDEAL / Wero · Bancontact · MB WAY · Mir · SBP",
     "donateRussiaCis": "Rusya, Belarus ve BDT",
     "donateRussiaCisMeta": "Aylık abonelik",

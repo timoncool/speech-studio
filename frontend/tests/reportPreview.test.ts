@@ -76,6 +76,12 @@ it.each(kinds)("maps %s to the actual template without a log or identifiers", ki
   });
 });
 
+it("can prefill an explicitly approved Turkish question without app identifiers", () => {
+  const result = reportTemplate({ kind: "question", what: "Ses yok", steps: "", expected: "" }, true, "1.0.0");
+  expect(result.omitted).toBe(false);
+  expect(new URL(result.url).searchParams.get("question")).toBe("Ses yok");
+});
+
 it("falls back to the clean template as a whole and never adds arbitrary hardware strings", () => {
   for (const value of [
     "alice@example.com", "sk-or-123456789", "Bearer abc", "password: foo", "user Alice", "10.1.2.3",

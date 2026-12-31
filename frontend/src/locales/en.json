@@ -304,6 +304,8 @@
       "Listening: recognising speech and checking a voicing",
       "Settings (⚙): models, cloud, network, agent, statistics"
     ],
+    "authorTitle": "Author",
+    "authorLede": "I build apps that run on your own computer: music, dubbing, voice and more. All the source code is open.",
     "donateTitle": "Support the author",
     "donateIntro": "I build open-source software and do AI research. Most of what I create is free and available to everyone. Your donations help me keep creating and researching without worrying about where the next meal comes from =) Thank you 🙏",
     "card": "Card / PayPal",
@@ -314,7 +316,7 @@
     "madeBy": "Built by",
     "founder": "founder of",
     "donateAnyCountry": "Worldwide, including China",
-    "donateAnyCountryMeta": "One-time or monthly",
+    "donateAnyCountryMeta": "One-time donation",
     "donateAnyCountryMethods": "Visa · Mastercard · Apple Pay · PayPal · JCB · Diners Club · Discover · PIX · SEPA · iDEAL / Wero · Bancontact · MB WAY · Mir · SBP",
     "donateRussiaCis": "Russia, Belarus and the CIS",
     "donateRussiaCisMeta": "Monthly subscription",

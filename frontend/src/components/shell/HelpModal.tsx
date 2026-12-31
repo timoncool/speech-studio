@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Copy, HelpCircle, Star, X } from "lucide-react";
-import { DONATE } from "../../lib/links";
+import { Check, HelpCircle, X } from "lucide-react";
+import AboutBlocks from "./AboutBlocks";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import EngineTable from "./EngineTable";
@@ -17,20 +17,6 @@ function HelpSection({ title, children }: { title: string; children: React.React
   );
 }
 
-function CryptoRow({ coin, addr }: { coin: string; addr: string }) {
-  const { t } = useTranslation();
-  const [done, setDone] = useState(false);
-  return (
-    <button title={t("help.copy")}
-      onClick={async () => { try { await navigator.clipboard.writeText(addr); setDone(true); setTimeout(() => setDone(false), 1200); } catch { /* clipboard blocked */ } }}
-      className="w-full grid grid-cols-[1fr_auto] @[480px]:grid-cols-[92px_1fr_auto] items-center gap-x-2 gap-y-1 px-2.5 py-1.5 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] hover:border-[var(--color-accent)] transition-colors text-left">
-      <span className="text-[11px] uppercase tracking-[0.1em] text-[var(--color-muted)]">{coin}</span>
-      <span className="mono text-[11px] col-span-full row-start-2 @[480px]:col-auto @[480px]:row-auto">{addr}</span>
-      {done ? <Check size={13} className="text-[var(--color-accent)] shrink-0" /> : <Copy size={13} className="text-[var(--color-muted)] shrink-0" />}
-    </button>
-  );
-}
-
 export default function HelpModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const dialog = useRef<HTMLDivElement>(null);
@@ -38,8 +24,6 @@ export default function HelpModal({ onClose }: { onClose: () => void }) {
   const how = t("help.how", { returnObjects: true }) as unknown as string[];
   const features = t("help.features", { returnObjects: true }) as unknown as string[];
   const sections = t("help.sections", { returnObjects: true }) as unknown as string[];
-  const pay = "flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[13px] font-medium text-[var(--color-text)] hover:border-[var(--color-accent)] transition-colors";
-  const chip = "inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[11px] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] transition-colors";
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center glass-scrim anim-fade" onClick={onClose}>
       <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="help-title"
@@ -92,27 +76,9 @@ export default function HelpModal({ onClose }: { onClose: () => void }) {
             </ul>
           </HelpSection>
 
-          <HelpSection title={t("help.donateTitle")}>
-            <p className="text-[13px] leading-relaxed text-[var(--color-muted)] mb-3">{t("help.donateIntro")}</p>
-            <div className="grid @[520px]:grid-cols-2 gap-2 mb-2.5">
-              <a href={DONATE.lava} target="_blank" rel="noreferrer" className={pay}>🌍 {t("help.lava")}</a>
-              <a href={DONATE.lavaMonthly} target="_blank" rel="noreferrer" className={pay}>🌍 {t("help.lavaMonthly")}</a>
-              <a href={DONATE.dalink} target="_blank" rel="noreferrer" className={pay}>💳 {t("help.card")}</a>
-              <a href={DONATE.boosty} target="_blank" rel="noreferrer" className={pay}>🚀 {t("help.boostySub")}</a>
-            </div>
-            <div className="space-y-1.5">
-              {DONATE.crypto.map(([c, a]) => <CryptoRow key={c} coin={c} addr={a} />)}
-            </div>
-            <div className="mt-4 pt-3 border-t border-[var(--color-border)] text-[12px] leading-relaxed text-[var(--color-muted)]">
-              {t("help.madeBy")} <a className="text-[var(--color-text)] hover:text-[var(--color-accent)] transition-colors" href={DONATE.telegram} target="_blank" rel="noreferrer">Nerual Dreming</a> — {t("help.founder")} <a className="text-[var(--color-text)] hover:text-[var(--color-accent)] transition-colors" href="https://artgeneration.me" target="_blank" rel="noreferrer">ArtGeneration.me</a>
-              <div className="flex flex-wrap gap-1.5 mt-2">
-                <a href="https://t.me/neuroport" target="_blank" rel="noreferrer" className={chip}>Нейро-Софт</a>
-                <a href={DONATE.github} target="_blank" rel="noreferrer" className={chip}><Star size={11} />GitHub</a>
-                <a href={DONATE.telegram} target="_blank" rel="noreferrer" className={chip}>Telegram</a>
-                <a href={DONATE.x} target="_blank" rel="noreferrer" className={chip}>X</a>
-              </div>
-            </div>
-          </HelpSection>
+          <div className="mt-5 border-t border-[var(--color-border)] pt-4">
+            <AboutBlocks prefix="help-" />
+          </div>
         </div>
       </div>
     </div>

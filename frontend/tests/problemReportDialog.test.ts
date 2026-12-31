@@ -184,9 +184,9 @@ it("keeps a refused draft through cancellation and starts fresh after success", 
   apiFetch.mockResolvedValueOnce(preview("idea"))
     .mockResolvedValueOnce(Response.json({ error: "report_refused" }, { status: 400 }))
     .mockResolvedValueOnce(preview("idea", "second", "stage=tts"))
-    .mockResolvedValueOnce(Response.json({ number: 42, url: "https://example.invalid/42" }))
+    .mockResolvedValueOnce(Response.json({ number: 42, url: "https://github.com/timoncool/speech-studio/issues/42" }))
     .mockResolvedValueOnce(preview("bug", "third"))
-    .mockResolvedValueOnce(Response.json({ number: 43, url: "https://example.invalid/43" }));
+    .mockResolvedValueOnce(Response.json({ number: 43, url: "https://github.com/timoncool/speech-studio/issues/43" }));
   await render(true);
   act(() => container.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1].click());
   const draft = ["  Add a shortcut  ", "Press F2", "Rename"];
@@ -206,7 +206,7 @@ it("keeps a refused draft through cancellation and starts fresh after success", 
   await act(async () => button("report.submit").click());
   const link = container.querySelector("a")!;
   expect(link.textContent).toBe("#42");
-  expect(link.href).toBe("https://example.invalid/42");
+  expect(link.href).toBe("https://github.com/timoncool/speech-studio/issues/42");
   link.addEventListener("click", event => event.preventDefault());
   act(() => {
     link.click();
@@ -220,12 +220,12 @@ it("keeps a refused draft through cancellation and starts fresh after success", 
   expect(container.querySelector('[aria-checked="true"]')?.textContent).toBe("report.kind.bug");
   expect(Array.from(container.querySelectorAll("textarea"), field => field.value)).toEqual(["", "", ""]);
   expect(boxes()[0].checked).toBe(false);
-  expect(container.querySelector('[role="alert"], a[href="https://example.invalid/42"]')).toBeNull();
+  expect(container.querySelector('[role="alert"], a[href="https://github.com/timoncool/speech-studio/issues/42"]')).toBeNull();
   fill("Playback stops", "", "");
   await act(async () => submit());
   await act(async () => button("report.submit").click());
   expect(container.querySelector("a")?.textContent).toBe("#43");
-  expect(container.querySelector("a")?.href).toBe("https://example.invalid/43");
+  expect(container.querySelector("a")?.href).toBe("https://github.com/timoncool/speech-studio/issues/43");
   const first = { kind: "idea", what: "Add a shortcut", steps: "Press F2", expected: "Rename" };
   expect(requests()).toEqual([
     { action: "preview", ...first, includeLog: false }, { action: "confirm", token: "first" },
@@ -275,7 +275,7 @@ it.each(["done", "background", "Escape"])("blocks actions while pending, then cl
   expect(apiFetch).toHaveBeenCalledTimes(2);
   expect(onClose).not.toHaveBeenCalled();
   expect(parentClose).not.toHaveBeenCalled();
-  await act(async () => { resolve(Response.json({ number: 42, url: "https://example.invalid/42" })); });
+  await act(async () => { resolve(Response.json({ number: 42, url: "https://github.com/timoncool/speech-studio/issues/42" })); });
   expect(container.querySelector("a")?.textContent).toBe("#42");
   expect(document.activeElement).toBe(container.querySelector('button[aria-label="a11y.close"]'));
   act(() => {
@@ -285,6 +285,40 @@ it.each(["done", "background", "Escape"])("blocks actions while pending, then cl
   });
   expect(onClose).toHaveBeenCalledTimes(1);
   expect(parentClose).not.toHaveBeenCalled();
+});
+
+it("keeps each kind's own draft with keyboard navigation, never its log or URL consent", async () => {
+  await render(true);
+  fill("Playback stops", "Press play", "Sound");
+  act(() => boxes().forEach(box => box.click()));
+  const move = (name: string, key: string) => act(() => {
+    button("report.kind." + name).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+  move("bug", "ArrowRight");
+  expect(document.activeElement).toBe(button("report.kind.idea"));
+  expect(Array.from(container.querySelectorAll("textarea"), t => t.value)).toEqual(["", "", ""]);
+  fill("Add a shortcut", "Press F2", "Rename");
+  move("idea", "ArrowLeft");
+  expect(document.activeElement).toBe(button("report.kind.bug"));
+  expect(Array.from(container.querySelectorAll("textarea"), t => t.value)).toEqual(["Playback stops", "Press play", "Sound"]);
+  expect(Array.from(boxes()).every(box => !box.checked)).toBe(true);
+  expect(requests()).toHaveLength(0);
+});
+
+it.each([
+  { number: 42, url: "https://example.invalid/42" },
+  { number: 42, url: "https://github.com/timoncool/art-studio/issues/42" },
+  { number: 42, url: "https://github.com/timoncool/speech-studio/issues/41" },
+  { number: 0, url: "https://github.com/timoncool/speech-studio/issues/0" },
+])("never presents a false success for $url", async receipt => {
+  apiFetch.mockResolvedValueOnce(preview()).mockResolvedValueOnce(Response.json(receipt));
+  await render(true);
+  fill("Playback stops", "Press play", "Sound");
+  await act(async () => button("report.review").click());
+  await act(async () => button("report.submit").click());
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("report.error.hubUnreachable");
+  expect(container.querySelector("textarea")?.value).toBe("Playback stops");
+  expect(container.querySelector("a")?.href).toBe("https://github.com/timoncool/speech-studio/issues/new?template=1-bug.yml");
 });
 
 it("reviews the selected excerpt, allows removal, and resets irrelevant fields on kind changes", async () => {
@@ -353,7 +387,9 @@ it.each([
   fill("Playback stops", "Press play", "Sound");
   await act(async () => button("report.review").click());
   await act(async () => button("report.submit").click());
-  expect(container.querySelector('[role="alert"]')?.textContent).toBe(message);
+  const alert = container.querySelector('[role="alert"]')!;
+  expect(alert.textContent).toBe(message);
+  expect(alert.compareDocumentPosition(container.querySelector("textarea")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(container.textContent).not.toContain("private");
   expect(requests()).toHaveLength(2);
   await render(false);

@@ -304,6 +304,8 @@
       "Listening: reconocer el habla y comprobar una locución",
       "Ajustes (⚙): modelos, nube, red, agente, estadísticas"
     ],
+    "authorTitle": "Autor",
+    "authorLede": "Hago aplicaciones que funcionan en tu propio ordenador: música, doblaje, voz y más. Todo el código fuente es abierto.",
     "donateTitle": "Apoya al autor",
     "donateIntro": "Hago software de código abierto e investigación en IA. Casi todo lo que creo es gratis y está disponible para todos. Tus donaciones me ayudan a seguir creando e investigando sin preocuparme de dónde saldrá la próxima comida =) ¡Gracias! 🙏",
     "card": "Tarjeta / PayPal",
@@ -314,7 +316,7 @@
     "madeBy": "Hecho por",
     "founder": "fundador de",
     "donateAnyCountry": "Todo el mundo, incluida China",
-    "donateAnyCountryMeta": "Puntual o mensual",
+    "donateAnyCountryMeta": "Donación puntual",
     "donateAnyCountryMethods": "Visa · Mastercard · Apple Pay · PayPal · JCB · Diners Club · Discover · PIX · SEPA · iDEAL / Wero · Bancontact · MB WAY · Mir · SBP",
     "donateRussiaCis": "Rusia, Bielorrusia y la CEI",
     "donateRussiaCisMeta": "Suscripción mensual",
