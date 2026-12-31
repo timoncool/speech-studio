@@ -231,20 +231,61 @@ impl BaseServer for Server {
     }
 }
 
+struct Catalogue {
+    root: PathBuf,
+    quant: String,
+    adapter: Option<PathBuf>,
+}
+
 thread_local! {
     // audio.cpp builds the catalogue synchronously. A generation has no active.json.
-    static CATALOGUE: std::cell::RefCell<Option<(PathBuf, String)>> = const { std::cell::RefCell::new(None) };
+    static CATALOGUE: std::cell::RefCell<Option<Catalogue>> = const { std::cell::RefCell::new(None) };
 }
 
 pub(super) fn catalogue_quant(root: &Path) -> Option<String> {
-    CATALOGUE.with_borrow(|slot| slot.as_ref().filter(|(path, _)| path == root).map(|(_, q)| q.clone()))
+    CATALOGUE.with_borrow(|slot| slot.as_ref().filter(|c| c.root == root).map(|c| c.quant.clone()))
+}
+
+pub(super) fn catalogue_adapter(root: &Path) -> Option<PathBuf> {
+    CATALOGUE.with_borrow(|slot| slot.as_ref().filter(|c| c.root == root).and_then(|c| c.adapter.clone()))
+}
+
+type Weights = (PathBuf, Arc<crate::app::component_sessions::Lease>);
+
+fn base_generation(root: &Path, unit: &str, member: &str) -> Result<Option<Weights>, String> {
+    // UI/preview can have a prepared binding but no queue controller.
+    let snapshot = match crate::jobs::current_components() {
+        Some(snapshot) => snapshot,
+        None => {
+            let data = super::PREPARED.with_borrow(|slot| slot.as_ref()
+                .filter(|binding| binding.models == root).map(|binding| binding.data.clone()));
+            let data = match data {
+                Some(data) => data,
+                None if root.file_name().is_some_and(|name| name == "models") => repo_root(root)?,
+                None => return Ok(None),
+            };
+            acpp::audio_snapshot(&data)?
+        }
+    };
+    models::pinned_tts_generation(&snapshot, unit, member)
+}
+
+pub(super) fn stress_generation(models_root: &Path) -> Result<Option<Weights>, String> {
+    let member = format!("{DIR}/{STRESS_LORA}");
+    let Some((root, lease)) = base_generation(models_root, STRESS_UNIT, &member)? else { return Ok(None) };
+    let path = lease.lookup(&format!("models/{member}")).map_err(|e| format!("{STRESS_UNIT}: {e:#}"))?;
+    if !lease.includes(STRESS_UNIT) || path != root.join(member) {
+        return Err("generation_changed".into());
+    }
+    Ok(Some((path, lease)))
 }
 
 /// Both quantisations share the same model id. Only the server process may change between phrases.
 struct ServerSide<S: BaseServer = Server> {
     root: PathBuf,
     models_root: PathBuf,
-    generation: Option<(PathBuf, Arc<crate::app::component_sessions::Lease>)>,
+    generation: Option<Weights>,
+    adapter: Option<Weights>,
     build: Build,
     id: &'static str,
     quant: String,
@@ -253,10 +294,20 @@ struct ServerSide<S: BaseServer = Server> {
 
 impl ServerSide<Server> {
     fn connect(&self, weights: &Path, held: &MutexGuard<'_, ()>) -> Result<Arc<Server>, String> {
-        if self.generation.is_some() {
+        if self.generation.is_some() || self.adapter.is_some() {
             // The prepared binding names the selection root, not the leased catalogue.
             let data = acpp::server_root(&self.root, &self.models_root, self.build, self.id)?;
-            acpp::open_under_gate(&data, weights, self.build, self.id, held)
+            let snapshot = acpp::audio_snapshot(&data)?;
+            let check = |unit, expected: &Option<Weights>| -> Result<(), String> {
+                let current = acpp::selected(&snapshot, unit)?;
+                if current.as_ref().map(|l| l.generation()) != expected.as_ref().map(|(_, l)| l.generation()) {
+                    return Err("generation_changed".into());
+                }
+                Ok(())
+            };
+            check(if self.quant == "Q8_0" { "qwen3-tts-q8_0" } else { ENGINE }, &self.generation)?;
+            if self.id == ENGINE_STRESS { check(STRESS_UNIT, &self.adapter)?; }
+            acpp::open_pinned(&data, weights, self.build, self.id, held, &snapshot)
         } else {
             acpp::server_under_gate(&self.root, weights, self.build, self.id, held)
         }
@@ -268,14 +319,10 @@ impl<S: BaseServer> ServerSide<S> {
         let base = talker(models_root, quant, true)
             .ok_or_else(|| format!("qwen3-tts: no quantisation {quant}"))?;
         let generation = talker_generation(quant, &base, "base")?;
-        if let Some((_, lease)) = &generation {
-            if stress {
-                lease.lookup(&format!("models/{DIR}/{STRESS_LORA}"))
-                    .map_err(|e| format!("qwen3-tts: incompatible Base stress adapter: {e:#}"))?;
-            }
-        }
+        let adapter = if stress { stress_generation(models_root)? } else { None };
         Ok(Self {
             generation,
+            adapter,
             root: repo_root(models_root)?,
             models_root: models_root.to_path_buf(),
             build,
@@ -302,18 +349,22 @@ impl<S: BaseServer> ServerSide<S> {
         }
         self.check_quant()?;
         let weights = self.generation.as_ref().map_or(&self.models_root, |(root, _)| root);
-        let server = if self.generation.is_some() {
-            struct Restore(Option<(PathBuf, String)>);
+        let adapter = (self.id == ENGINE_STRESS).then(|| self.adapter.as_ref()
+            .map_or_else(|| dir(&self.models_root).join(STRESS_LORA), |(path, _)| path.clone()));
+        let server = if self.generation.is_some() || self.adapter.is_some() {
+            struct Restore(Option<Catalogue>);
             impl Drop for Restore {
                 fn drop(&mut self) { CATALOGUE.replace(self.0.take()); }
             }
-            let _restore = Restore(CATALOGUE.replace(Some((weights.clone(), self.quant.clone()))));
+            let _restore = Restore(CATALOGUE.replace(Some(Catalogue {
+                root: weights.clone(), quant: self.quant.clone(), adapter: adapter.clone(),
+            })));
             get(self, weights, held)?
         } else {
             get(self, weights, held)?
         };
         // Settings can change and change back while the server builds its catalogue.
-        let expected = server_model(weights, &self.quant, self.id == ENGINE_STRESS)
+        let expected = base_model(weights, &self.quant, adapter.as_deref())
             .ok_or_else(|| format!("{}: missing model files for {}", self.id, self.quant))?;
         let actual = server.models().iter().find(|m| m.id == self.id)
             .ok_or_else(|| format!("{}: missing from the server catalogue", self.id))?;
@@ -325,7 +376,7 @@ impl<S: BaseServer> ServerSide<S> {
                 self.id, self.quant, expected.path.display(), actual.path.display()));
         }
         let rate = server.rate(self.id)?;
-        if let Some((_, lease)) = &self.generation {
+        for (_, lease) in self.generation.iter().chain(&self.adapter) {
             lease.confirm(lease.generation(), false).map_err(|e| format!("qwen3-tts: {e:#}"))?;
         }
         if rate != SAMPLE_RATE {
@@ -471,10 +522,13 @@ pub fn installed(models_root: &Path, quant: &str, clone: bool, stress: bool) -> 
         return !stress && library_installed(models_root) && talker(models_root, quant, false)
             .is_some_and(|path| native_weights_installed(quant, &path, "custom_voice"));
     }
-    let d = dir(models_root);
-    d.join(CODEC).is_file()
-        && talker(models_root, quant, clone).is_some_and(|t| t.is_file())
-        && (!stress || d.join(STRESS_LORA).is_file())
+    let Some(base) = talker(models_root, quant, true) else { return false };
+    native_weights_installed(quant, &base, "base")
+        && (!stress || match stress_generation(models_root) {
+            Ok(Some((path, _))) => path.is_file(),
+            Ok(None) => dir(models_root).join(STRESS_LORA).is_file(),
+            Err(_) => false,
+        })
 }
 
 fn native_weights_installed(quant: &str, path: &Path, role: &str) -> bool {
@@ -630,7 +684,14 @@ pub(super) fn talker_generation(quant: &str, path: &Path, role: &str)
         _ => return Err(format!("qwen3-tts: unknown role {role}")),
     };
     let name = path.file_name().and_then(|s| s.to_str()).ok_or("invalid Qwen talker path")?;
-    let generation = super::models::tts_generation(&format!("{prefix}{suffix}"), &format!("{DIR}/{name}"))?;
+    let unit = format!("{prefix}{suffix}");
+    let member = format!("{DIR}/{name}");
+    let generation = if role == "base" {
+        let root = path.parent().and_then(Path::parent).ok_or("invalid Qwen talker path")?;
+        base_generation(root, &unit, &member)?
+    } else {
+        super::models::tts_generation(&unit, &member)?
+    };
     if let Some((_, lease)) = &generation {
         let codec = lease.lookup(&format!("models/{DIR}/{CODEC}")).map_err(|e| format!("qwen3-tts codec: {e:#}"))?;
         verify_codec(&codec)?;

@@ -28,6 +28,19 @@
       "mirrors": []
     },
     {
+      "file_id": "qwen3-tts-ru-stress-stress",
+      "url": "https://huggingface.co/siriusfreak/qwen3-tts-12hz-1.7b-ru-stress-cf/resolve/c16b3af3db3095120efc1ebb73f6522442bcb3b1/lora/adapter.safetensors",
+      "bytes": 34908456,
+      "sha256": "88a94c0fbe85800d309f94bb9c28d698bf9c86d9494617b6cf4dd996cc13648b",
+      "marker": "qwen3-tts/qwen-talker-1.7b-base-ru-stress-lora.safetensors",
+      "contents": [],
+      "role": "stress",
+      "root": "models",
+      "path": "qwen3-tts/qwen-talker-1.7b-base-ru-stress-lora.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
       "file_id": "qwen3-tts-customvoice-customvoice",
       "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-customvoice-Q4_K_M.gguf",
       "bytes": 1182631296,
@@ -1969,6 +1982,14 @@
       "contents": []
     },
     {
+      "file_id": "qwen3-tts-ru-stress-stress",
+      "url": "https://huggingface.co/siriusfreak/qwen3-tts-12hz-1.7b-ru-stress-cf/resolve/c16b3af3db3095120efc1ebb73f6522442bcb3b1/lora/adapter.safetensors",
+      "bytes": 34908456,
+      "sha256": "88a94c0fbe85800d309f94bb9c28d698bf9c86d9494617b6cf4dd996cc13648b",
+      "marker": "qwen3-tts/qwen-talker-1.7b-base-ru-stress-lora.safetensors",
+      "contents": []
+    },
+    {
       "file_id": "qwen3-tts-customvoice-customvoice",
       "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-customvoice-Q4_K_M.gguf",
       "bytes": 1182631296,
@@ -3289,6 +3310,43 @@
                   "optional": false
                 }
               ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "qwen3-tts-ru-stress",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "Qwen3-TTS Base · Russian stress",
+        "ru": "Qwen3-TTS Base · Русские ударения",
+        "zh": "Qwen3-TTS Base · 俄语重音",
+        "fr": "Qwen3-TTS Base · Accent tonique russe",
+        "pt": "Qwen3-TTS Base · Acento tônico em russo",
+        "es": "Qwen3-TTS Base · Acento tónico ruso"
+      },
+      "releases": [
+        {
+          "release_id": "c16b3af3db3095120efc1ebb73f6522442bcb3b1",
+          "version": "c16b3af3db30",
+          "order": 1,
+          "protocol": "audiocpp-qwen",
+          "abi": "base-1.7b-lora-r16-alpha32",
+          "builds": [
+            {
+              "variant": "ru-stress",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "stress",
+                  "file_id": "qwen3-tts-ru-stress-stress"
+                }
+              ],
+              "needs": []
             }
           ]
         }
@@ -6376,6 +6434,17 @@
       "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
       "variant": "q4_k_m",
       "file_id": "qwen3-tts-base",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "all",
+      "id": "qwen3-tts-ru-stress",
+      "dest_rel": "models/qwen3-tts/qwen-talker-1.7b-base-ru-stress-lora.safetensors",
+      "alias": "qwen3-tts-ru-stress",
+      "unit_id": "qwen3-tts-ru-stress",
+      "release_id": "c16b3af3db3095120efc1ebb73f6522442bcb3b1",
+      "variant": "ru-stress",
+      "file_id": "qwen3-tts-ru-stress-stress",
       "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {

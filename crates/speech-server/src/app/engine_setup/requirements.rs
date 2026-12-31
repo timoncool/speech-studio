@@ -42,6 +42,8 @@ pub struct Plan {
     pub(super) external_server: Option<std::path::PathBuf>,
     #[serde(skip)]
     pub(super) external_identity: Option<speech_setup::FileIdentity>,
+    #[serde(skip)]
+    pub(super) isolated: Vec<(&'static str, String, speech_setup::FileIdentity)>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -85,6 +87,36 @@ impl Snapshot<'_> {
 }
 
 impl Plan {
+    // An independently installed Base owns the adjacent 12 Hz codec. The
+    // optional LoRA is a different slot shared by both quantisations.
+    pub(super) fn pin_base(&mut self, inspect: impl Fn(&str, &str) -> Result<Option<(String, std::path::PathBuf)>, ()>)
+        -> Result<(), ()>
+    {
+        let base = self.parts.iter().find(|p| p.role == "talker").ok_or(())?.component_id;
+        for part in &mut self.parts {
+            let unit = match part.role {
+                "codec" | "talker" => base,
+                "stress" => qwen::STRESS_UNIT,
+                _ => continue,
+            };
+            let member = part.dest_rel.ok_or(())?;
+            let Some((generation, path)) = inspect(unit, member)? else { continue };
+            let file = std::fs::File::open(&path).map_err(|_| ())?;
+            let identity = speech_setup::opened_identity(&file).map_err(|_| ())?;
+            self.isolated.push((part.role, generation, identity));
+            // Do not schedule a second transfer to the legacy models root.
+            part.dest_rel = None;
+            part.missing = false;
+        }
+        let generation = |role: &str| self.isolated.iter().find(|p| p.0 == role).map(|p| &p.1);
+        if generation("talker") != generation("codec") { return Err(()); }
+        self.download_bytes = self.parts.iter().filter(|p| p.missing).map(|p| p.bytes).sum();
+        if self.state == State::Missing && !self.parts.iter().any(|p| p.missing) {
+            self.state = State::Ready;
+        }
+        Ok(())
+    }
+
     fn block(&mut self, reason: &'static str) {
         self.state = State::Blocked;
         self.reason.get_or_insert(reason);
@@ -169,7 +201,17 @@ fn resolve(repo_root: &Path, models_root: &Path, snapshot: Snapshot<'_>) -> Vec<
     let mut plans = resolved_plans(snapshot, device.as_ref().map(|(build, _)| (*build, acpp::component(*build)))
         .map_err(|reason| reason.to_string()), independent.map(|p| p.path.as_path()),
         actual.is_some_and(|p| p.managed), program.is_err());
+    let pinned = std::cell::OnceCell::new();
     for plan in &mut plans {
+        if plan.key.starts_with("qwen-base") && plan.state != State::Blocked
+            && plan.pin_base(|unit, member| {
+                let snapshot = pinned.get_or_init(|| acpp::audio_snapshot(repo_root)).as_ref().map_err(|_| ())?;
+                if snapshot.studio_root() != repo_root { return Err(()); }
+                snapshot.inspect_member(unit, member).map_err(|_| ())
+            }).is_err()
+        {
+            plan.block("verification_failed");
+        }
         match &device {
             Ok((_, target)) => plan.target_id = target.clone(),
             Err(reason) => plan.reason = Some(reason),
@@ -270,7 +312,7 @@ fn resolved_plans(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), 
             key, backend, state: State::Ready, reason: None, parts: Vec::new(), download_bytes: 0,
             build: device.as_ref().ok().map(|(build, _)| *build),
             submitted_blocks: Vec::new(), target: None, target_id: None, external_server: None,
-            external_identity: None,
+            external_identity: None, isolated: Vec::new(),
             verified: Vec::new(),
         };
         let Ok((build, server)) = device else {
@@ -334,7 +376,7 @@ fn resolved_plans(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), 
             plan.direct(&snapshot, QWEN_ENGINE, "codec", &dir.join(qwen::CODEC));
             plan.direct(&snapshot, component, "talker", &path);
             if mode == "qwen-base-ru" {
-                plan.direct(&snapshot, "qwen3-tts-ru-stress", "stress", &dir.join(qwen::STRESS_LORA));
+                plan.direct(&snapshot, qwen::STRESS_UNIT, "stress", &dir.join(qwen::STRESS_LORA));
             }
             plans.push(plan);
         }

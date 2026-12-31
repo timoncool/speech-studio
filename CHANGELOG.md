@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Reuse the existing Qwen Base Russian stress adapter with either quantisation and pin both assets when they come from independently updated packages. Do not download a second copy into the legacy models folder.
+
 - Drop the unused transcribe.cpp loader from the server and desktop dependency graphs. Retain the existing recognition weights, language detection and VAD through audio.cpp, and keep migration of earlier installations.
 
 - Quick Speak and batch saving now check the latest takes before exporting. Retry unsaved files without voicing or copying successful items again; changing the format or starting a new export includes every ready project.

@@ -13,7 +13,7 @@ pub(crate) enum Readiness<'a> {
 
 fn same_target(old: &Plan, new: &Plan) -> bool {
     old.key == new.key && old.backend == new.backend && old.external_server == new.external_server
-        && old.external_identity == new.external_identity
+        && old.external_identity == new.external_identity && old.isolated == new.isolated
         && old.parts.iter().map(|p| (p.component_id, p.dest_rel, p.bytes, p.pin))
             .eq(new.parts.iter().map(|p| (p.component_id, p.dest_rel, p.bytes, p.pin)))
 }
@@ -141,12 +141,15 @@ impl Plan {
             (p.component_id, p.dest_rel, p.bytes, p.pin.map(|(sha, extract)| (sha, format!("{extract:?}"))))
         }).collect();
         // Never publish the override path or include transient missing/installed state.
-        let target = json!([
+        let mut target = json!([
             mode.key, mode.backend, pins,
             mode.external_server.as_ref().map(|p| p.as_os_str().as_encoded_bytes()),
             mode.external_identity,
             mode.key.starts_with("qwen-").then(|| selection.get("qwen_tts_quant")),
         ]);
+        if !mode.isolated.is_empty() {
+            target.as_array_mut().unwrap().push(json!(mode.isolated));
+        }
         blake3::hash(target.to_string().as_bytes()).to_hex().to_string()
     }
 }
@@ -184,22 +187,98 @@ impl Prepared {
         Ok(Self { data: data.into(), models: models.into(), transfer, choices, before, modes: Vec::new(), generation: None })
     }
 
+    #[cfg(test)]
     pub(in crate::app) fn requirements(data: &Path, models: &Path, keys: &[String]) -> Result<Self, DlError> {
         Self::from_modes(data, models, manifest(), keys)
     }
 
     pub(in crate::app) fn from_modes(data: &Path, models: &Path, all: Vec<Component>, keys: &[String]) -> Result<Self, DlError> {
-        let before = models::try_load_selection(models)?;
-        if keys.iter().any(|key| key.starts_with("qwen-")) {
-            selected_quant(&before)?;
+        match prepare_modes(data, models, all, keys)? {
+            ModePlan::Transfer(prepared) => Ok(prepared),
+            ModePlan::Local(_) => Err(DlError::new("nothing_to_download", t!("downloads-nothing-to-download"))),
         }
-        let modes = modes(data, models, &all, keys)?;
-        let addresses: Vec<_> = modes.iter().flat_map(|p| &p.parts)
-            .filter_map(|part| part.dest_rel.map(|path| (part.component_id, path))).collect();
-        let transfer = TransferPlan::addressed(data, models, all, &addresses)?;
-        Ok(Self { data: data.into(), models: models.into(), transfer, choices: Vec::new(), before, modes, generation: None })
     }
+}
 
+enum ModePlan {
+    Local(Vec<Plan>),
+    Transfer(Prepared),
+}
+
+// Never synthesize an empty TransferPlan. A fully local Base can skip
+// transfer only after all its pins and the actual server have been checked.
+fn local_base(plan: &Plan) -> bool {
+    let pinned = |role: &str| plan.isolated.iter().any(|pin| pin.0 == role);
+    plan.key.starts_with("qwen-base") && plan.state == State::Ready
+        && plan.external_server.is_some() && plan.external_identity.is_some()
+        && pinned("talker") && pinned("codec") && (!plan.key.starts_with("qwen-base-ru:") || pinned("stress"))
+        && plan.parts.iter().all(|p| !p.missing && p.dest_rel.is_none() && (p.role == "server" || pinned(p.role)))
+}
+
+#[test]
+fn no_transfer_requires_a_complete_verified_base_and_pinned_stress() {
+    use requirements::Part;
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("weight");
+    std::fs::write(&marker, b"pin").unwrap();
+    let identity = speech_setup::opened_identity(&std::fs::File::open(&marker).unwrap()).unwrap();
+    let part = |role, component_id, dest_rel| Part {
+        role, component_id, dest_rel: Some(dest_rel), bytes: 3, missing: true, external: false, pin: None,
+    };
+    let initial = Plan {
+        submitted_blocks: Vec::new(), target: None, target_id: None, key: "qwen-base-ru:Q4_K_M".into(),
+        backend: Some("cpu"), build: None, state: State::Missing, reason: None, verified: Vec::new(),
+        parts: vec![
+            Part { role: "server", component_id: "audiocpp-cpu", dest_rel: None, bytes: 0, missing: false, external: false, pin: None },
+            part("talker", "qwen3-tts", "base"),
+            part("codec", "qwen3-tts-engine", "codec"),
+            part("stress", "qwen3-tts-ru-stress", "adapter"),
+        ],
+        download_bytes: 9, external_server: Some(marker.clone()), external_identity: Some(identity), isolated: Vec::new(),
+    };
+    let mut partial = initial.clone();
+    partial.pin_base(|unit, _| Ok((unit == "qwen3-tts").then(|| ("base".into(), marker.clone())))).unwrap();
+    assert_eq!(partial.download_bytes, 3);
+    assert!(!local_base(&partial));
+    partial.parts.last_mut().unwrap().dest_rel = None;
+    assert!(!local_base(&partial), "empty addresses are not proof of a local installation");
+    assert!(initial.clone().pin_base(|_, _| Err(())).is_err());
+    let resolve = |version: &str| {
+        let mut plan = initial.clone();
+        plan.pin_base(|unit, _| Ok(Some((
+            if unit == "qwen3-tts" { "base" } else { version }.to_owned(), marker.clone(),
+        )))).unwrap();
+        assert_eq!(plan.download_bytes, 0);
+        assert!(local_base(&plan));
+        plan
+    };
+    let old = resolve("old");
+    let new = resolve("new");
+    assert!(!same_target(&old, &new));
+    assert_ne!(old.fingerprint(&Value::Null), new.fingerprint(&Value::Null));
+    assert!(same_target(&old, &resolve("old")));
+    let mut missing = old.clone();
+    missing.external_identity = None;
+    assert!(!local_base(&missing));
+}
+
+fn prepare_modes(data: &Path, models: &Path, all: Vec<Component>, keys: &[String]) -> Result<ModePlan, DlError> {
+    let before = models::try_load_selection(models)?;
+    if keys.iter().any(|key| key.starts_with("qwen-")) {
+        selected_quant(&before)?;
+    }
+    let modes = modes(data, models, &all, keys)?;
+    let addresses: Vec<_> = modes.iter().flat_map(|p| &p.parts)
+        .filter_map(|part| part.dest_rel.map(|path| (part.component_id, path))).collect();
+    if addresses.is_empty() && !modes.is_empty() && modes.iter().all(local_base) {
+        if models::try_load_selection(models)? != before { return Err(changed()); }
+        return Ok(ModePlan::Local(modes));
+    }
+    let transfer = TransferPlan::addressed(data, models, all, &addresses)?;
+    Ok(ModePlan::Transfer(Prepared { data: data.into(), models: models.into(), transfer, choices: Vec::new(), before, modes, generation: None }))
+}
+
+impl Prepared {
     pub(in crate::app) fn check_admission(&self) -> Result<(), DlError> {
         let _guard = models::selection_writes();
         self.selection()?;
@@ -219,7 +298,7 @@ impl Prepared {
         if qwen && current.get("qwen_tts_quant") != self.before.get("qwen_tts_quant") {
             return Err(changed());
         }
-        if self.modes.iter().any(|p| p.external_server.is_some()
+        if self.modes.iter().any(|p| p.external_server.is_some() || !p.isolated.is_empty()
             || (p.parts.iter().any(|part| part.role == "server") && std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some()))
             || (!self.modes.is_empty() && ["tts_backend", "local_backend"].iter()
                 .any(|slot| current.get(*slot) != self.before.get(*slot))) {
@@ -344,10 +423,17 @@ fn check_selection(models: &Path, keys: &[String]) -> Result<(), String> {
 pub(super) fn ready_plans(data: &Path, models: &Path, keys: &[String], all: Vec<Component>)
     -> Result<Vec<Plan>, (&'static str, String)> {
     check_selection(models, keys).map_err(|e| ("model_missing", e))?;
-    let prepared = Prepared::from_modes(data, models, all, keys).map_err(|e| {
+    let prepared = prepare_modes(data, models, all, keys).map_err(|e| {
         let code = if e.detail.ends_with("backend_unavailable") { "no_device" } else { "model_missing" };
         (code, e.detail)
     })?;
+    let prepared = match prepared {
+        ModePlan::Local(plans) => {
+            jobs::check_cancelled().map_err(|e| ("model_missing", e))?;
+            return Ok(plans);
+        }
+        ModePlan::Transfer(prepared) => prepared,
+    };
     let mut plans = prepared.modes.clone();
     check_plans(&plans, Readiness::Ready)?;
     let ctl = jobs::current();
@@ -405,11 +491,22 @@ fn ensure_selected(data: &Path, models: &Path, keys: &[String], expected: &[Plan
     jobs::check_cancelled()?;
     if keys.is_empty() { return Ok(Vec::new()); }
     let _permit = crate::model_storage::writer(data).map_err(|e| e.detail)?;
-    let prepared = Prepared::requirements(data, models, keys).map_err(|e| e.detail)?;
+    let prepared = prepare_modes(data, models, manifest(), keys).map_err(|e| e.detail)?;
     check_selection(models, keys)?;
-    if prepared.modes.iter().any(|plan| !expected.iter().any(|old| same_target(old, plan))) {
+    let plans = match &prepared {
+        ModePlan::Local(plans) => plans,
+        ModePlan::Transfer(prepared) => &prepared.modes,
+    };
+    if plans.iter().any(|plan| !expected.iter().any(|old| same_target(old, plan))) {
         return Err(changed().detail);
     }
+    let prepared = match prepared {
+        ModePlan::Local(plans) => {
+            jobs::check_cancelled()?;
+            return Ok(plans);
+        }
+        ModePlan::Transfer(prepared) => prepared,
+    };
     let ctl = jobs::current();
     let cancel = || ctl.as_ref().is_some_and(|c| c.is_cancelled());
     let verified = prepared.ensure_modes(&cancel, progress).map_err(|e| {

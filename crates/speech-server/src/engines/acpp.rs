@@ -446,7 +446,9 @@ fn catalogue(models_root: &Path, higgs: Option<(&Path, Option<&str>)>) -> Vec<Mo
     }
     let quant = crate::engines::models::qwen_quant(models_root);
     for stress in [false, true] {
-        if let Some(qwen) = speech_engines::qwen::server_model(models_root, &quant, stress) {
+        let adapter = stress.then(|| super::qwen_runtime::catalogue_adapter(models_root)
+            .unwrap_or_else(|| speech_engines::qwen::dir(models_root).join(speech_engines::qwen::STRESS_LORA)));
+        if let Some(qwen) = speech_engines::qwen::base_model(models_root, &quant, adapter.as_deref()) {
             models.push(qwen);
         }
     }
@@ -695,15 +697,14 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
         config.models.retain(|entry| entry.id == model);
         config.data_dir.push("turn-detector");
     }
+    if matches!(model, speech_engines::qwen::ENGINE | speech_engines::qwen::ENGINE_STRESS)
+        || (placement.is_some() && model == SUPERTONIC)
+    {
+        let entry = config.models.iter().find(|entry| entry.id == model).ok_or("model_missing")?;
+        leases.extend(voice_leases(entry, |unit| selected(snapshot, unit),
+            |lease, member| lease.lookup(member).map_err(|e| e.to_string()))?);
+    }
     if let Some(placement) = placement {
-        if matches!(model, SUPERTONIC | speech_engines::qwen::ENGINE | speech_engines::qwen::ENGINE_STRESS) {
-            let entry = config.models.iter().find(|entry| entry.id == model).ok_or("model_missing")?;
-            if let Some(lease) = voice_lease(entry, |unit| selected(snapshot, unit),
-                |lease, member| lease.lookup(member).map_err(|e| e.to_string()))?
-            {
-                leases.push(lease);
-            }
-        }
         validate_config(repo, &config, build, model)?;
         return placement.start(config, model, snapshot, leases, call);
     }
@@ -720,6 +721,31 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
         lease.confirm(lease.generation(), lease.isolated_audio()).map_err(|e| e.to_string())?;
     }
     Ok(server)
+}
+
+// Stress is independent of the quantisation. Validate the exact option the
+// server will see, and retain both pins even when only the LoRA changed.
+fn voice_leases<L>(entry: &ModelEntry, mut acquire: impl FnMut(&str) -> Result<Option<L>, String>,
+    lookup: impl Fn(&L, &str) -> Result<PathBuf, String>) -> Result<Vec<L>, String>
+{
+    use speech_engines::qwen;
+    if entry.id != qwen::ENGINE_STRESS {
+        return Ok(voice_lease(entry, acquire, lookup)?.into_iter().collect());
+    }
+    let &(quant, _, _) = qwen::QUANTS.iter().find(|(_, _, base)| entry.path.ends_with(*base))
+        .ok_or("generation_changed")?;
+    let root = entry.path.parent().and_then(Path::parent).ok_or("generation_changed")?;
+    let adapter = acquire(qwen::STRESS_UNIT)?;
+    let path = match &adapter {
+        Some(lease) => lookup(lease, &format!("models/{}/{}", qwen::DIR, qwen::STRESS_LORA))?,
+        None => super::qwen_runtime::catalogue_adapter(root)
+            .unwrap_or_else(|| qwen::dir(root).join(qwen::STRESS_LORA)),
+    };
+    let expected = qwen::base_model(root, quant, Some(&path)).ok_or("model_missing")?;
+    if *entry != expected { return Err("generation_changed".into()); }
+    let plain = qwen::base_model(root, quant, None).ok_or("model_missing")?;
+    let base = voice_lease(&plain, acquire, lookup)?;
+    Ok(base.into_iter().chain(adapter).collect())
 }
 
 // These voices already build their catalogue from the leased directory. Never
@@ -760,6 +786,46 @@ fn voice_lease<L>(entry: &ModelEntry, acquire: impl FnOnce(&str) -> Result<Optio
     };
     if entry != &expected { return Err("generation_changed".into()); }
     Ok(Some(lease))
+}
+
+#[test]
+fn russian_base_pins_both_generations_and_rejects_a_substituted_adapter() {
+    use speech_engines::qwen;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("base");
+    let old = tmp.path().join("previous");
+    let new = tmp.path().join("active");
+    let root = base.join("models");
+    let adapter = |p: &Path| qwen::dir(&p.join("models")).join(qwen::STRESS_LORA);
+    for folder in [&base, &old, &new] {
+        std::fs::create_dir_all(adapter(folder).parent().unwrap()).unwrap();
+        std::fs::write(adapter(folder), b"adapter").unwrap();
+    }
+    std::fs::write(qwen::dir(&root).join(qwen::CODEC), b"codec").unwrap();
+    for (quant, unit) in [("Q4_K_M", qwen::ENGINE), ("Q8_0", "qwen3-tts-q8_0")] {
+        std::fs::write(qwen::talker(&root, quant, true).unwrap(), b"base").unwrap();
+        let pins = |entry: &ModelEntry, active: &Path| voice_leases(entry, |id| match id {
+            qwen::STRESS_UNIT => Ok(Some(active.to_owned())),
+            id if id == unit => Ok(Some(base.clone())),
+            _ => panic!("unrelated module {id}"),
+        }, |p, member| Ok(p.join(member)));
+        let plain = qwen::server_model(&root, quant, false).unwrap();
+        assert_eq!(pins(&plain, &new).unwrap(), [base.clone()]);
+        let before = qwen::base_model(&root, quant, Some(&adapter(&old))).unwrap();
+        let mut active = qwen::base_model(&root, quant, Some(&adapter(&new))).unwrap();
+        assert_eq!(active.path, plain.path);
+        assert_eq!(active.session_options["qwen3_tts.lora_scale"], "2");
+        assert_eq!(pins(&active, &new).unwrap(), [base.clone(), new.clone()]);
+        assert!(pins(&active, &old).is_err());
+        assert!(pins(&active, &tmp.path().join("missing")).is_err());
+        assert_eq!(pins(&before, &old).unwrap(), [base.clone(), old.clone()]);
+        active.session_options.insert("qwen3_tts.lora_scale".into(), "3".into());
+        assert!(pins(&active, &new).is_err());
+        let colocated = qwen::server_model(&root, quant, true).unwrap();
+        assert!(pins(&colocated, &new).is_err());
+        assert!(voice_leases::<PathBuf>(&colocated, |_| Err("pin_mismatch".into()),
+            |_, _| unreachable!()).is_err());
+    }
 }
 
 pub(crate) fn bind_model(config: &mut ServerConfig, model: &str, path: &Path) -> Result<(), String> {

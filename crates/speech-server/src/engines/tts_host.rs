@@ -341,7 +341,7 @@ impl Model {
         };
         let mut weights = Vec::new();
         // External Higgs already has a content digest and a directory observer.
-        if physical_higgs.is_none() {
+        if physical_higgs.is_none() && !matches!(talker, Talker::Qwen { clone: true, .. }) {
             weights.push(revision(&path)?);
         }
         let mut generation = None;
@@ -357,10 +357,19 @@ impl Model {
             if let Some((_, lease)) = pinned {
                 generation = Some(lease.generation().to_owned());
                 weights.push(revision(&dir.join(path.file_name().ok_or_else(|| t!("render-model-changed"))?))?);
+            } else if matches!(talker, Talker::Qwen { clone: true, .. }) {
+                weights.push(revision(&path)?);
             }
             weights.push(revision(&dir.join(qwen_tts::CODEC))?);
             if matches!(talker, Talker::Qwen { stress: true, .. }) {
-                weights.push(revision(&dir.join(qwen_tts::STRESS_LORA))?);
+                let adapter = match super::qwen_runtime::stress_generation(root)? {
+                    Some((path, lease)) => {
+                        generation = Some(format!("{}:{}", generation.as_deref().unwrap_or("legacy"), lease.generation()));
+                        path
+                    }
+                    None => qwen_tts::dir(root).join(qwen_tts::STRESS_LORA),
+                };
+                weights.push(revision(&adapter)?);
             }
         }
         let destination = Destination::capture(root, build, talker, &quant)?;

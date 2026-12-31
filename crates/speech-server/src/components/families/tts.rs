@@ -9,6 +9,40 @@ mod qwen_native;
 #[cfg(test)]
 mod tests;
 
+#[test]
+fn russian_adapter_is_one_independent_base_pin_and_rejects_a_foreign_layout() {
+    use serde_json::{json, Value};
+    use speech_engines::qwen::STRESS_UNIT;
+    let mut doc: Value = serde_json::from_str(include_str!(
+        "../../../../../distribution/components-src/tts.json"
+    )).unwrap();
+    for key in ["bindings", "extensions", "proofs"] { doc.as_object_mut().unwrap().remove(key); }
+    let resolve = |source: &Value, ids: &[&str]| -> anyhow::Result<_> {
+        let catalogue = speech_setup::package_catalogue::parse(&serde_json::to_vec(source)?)?;
+        Snapshot::fixture(catalogue).resolve(
+            if cfg!(target_os = "macos") { Build::Metal } else { Build::Cpu },
+            &ids.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &Default::default(), Default::default())
+    };
+    let selected = resolve(&doc, &[STRESS_UNIT]).unwrap();
+    assert_eq!(selected.files().len(), 1);
+    let file = &selected.files()[0];
+    assert_eq!(file.bytes, 34_908_456);
+    assert_eq!(file.sha256, "88a94c0fbe85800d309f94bb9c28d698bf9c86d9494617b6cf4dd996cc13648b");
+    for base in ["qwen3-tts", "qwen3-tts-q8_0"] {
+        let pair = resolve(&doc, &[base, STRESS_UNIT]).unwrap();
+        assert_eq!(pair.files().len(), 3);
+        assert_eq!(pair.files().iter().filter(|f| f.role == "codec").count(), 1);
+    }
+    let mut changed = doc.clone();
+    let unit = changed["units"].as_array_mut().unwrap().iter_mut().find(|u| u["unit_id"] == STRESS_UNIT).unwrap();
+    unit["releases"][0]["abi"] = json!("gguf");
+    assert!(resolve(&changed, &[STRESS_UNIT]).is_err());
+    let other = doc["files"].as_array_mut().unwrap().iter_mut().find(|f| f["file_id"] == file.file_id).unwrap();
+    other["path"] = json!("qwen3-tts/other.safetensors");
+    other["marker"] = other["path"].clone();
+    assert!(resolve(&doc, &[STRESS_UNIT]).is_err());
+}
+
 type Model = (&'static str, &'static str, &'static str, &'static str, &'static [(&'static str, &'static str)]);
 
 const MODELS: &[Model] = &[
@@ -134,6 +168,9 @@ const MODELS: &[Model] = &[
     ]),
     ("qwen3-tts", "audiocpp-qwen", "gguf", "q4_k_m", &[
             ("base", "qwen3-tts/qwen-talker-1.7b-base-Q4_K_M.gguf"),
+    ]),
+    ("qwen3-tts-ru-stress", "audiocpp-qwen", "base-1.7b-lora-r16-alpha32", "ru-stress", &[
+            ("stress", "qwen3-tts/qwen-talker-1.7b-base-ru-stress-lora.safetensors"),
     ]),
     ("qwen3-tts-customvoice", "qwentts", "7", "q4_k_m", &[
             ("customvoice", "qwen3-tts/qwen-talker-1.7b-customvoice-Q4_K_M.gguf"),
