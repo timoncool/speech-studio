@@ -103,7 +103,7 @@ async function split() {
   await act(async () => item.click());
 }
 const cast = () => act(async () => button("speech.castCharactersHint").click());
-const speaker = (id: string) => container.querySelector<HTMLInputElement>("#block-" + id + ' input[list="speech-speakers"]')!;
+const speaker = (id: string) => container.querySelector<HTMLInputElement>(`#block-${id} input[aria-label="speech.speaker"]`)!;
 function deferred<T>() {
   let resolve!: (answer: T) => void;
   const promise = new Promise<T>(done => { resolve = done; });
