@@ -69,7 +69,7 @@ it.each([
   };
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     if (url.includes("/v1/hub/state")) return Response.json({
-      items: [], privacyError: null, news: { enabled: false },
+      items: [], privacyError: null, local_only: false, news: { enabled: false },
       telemetry: { enabled: false, acknowledged: false, disabledByEnv: false, install: null },
     });
     if (url.endsWith("/engine/presets")) return Response.json(inventory);
@@ -117,7 +117,7 @@ it.each([
     expect(heading.textContent).toBe(i18n.t("setup.title"));
     expect(heading.closest('[hidden], [inert], [aria-hidden="true"]')).toBeNull();
     await vi.waitFor(() => expect(getComputedStyle(heading.parentElement!).opacity).toBe("1"));
-    const button = (key: "setup.download" | "setup.continue" | "settings.browseFolder") => {
+    const button = (key: "setup.download" | "setup.continue" | "settings.browseFolder" | "uxcomponents.apply") => {
       const matches = Array.from(view.container.querySelectorAll("button")).filter(node =>
         Array.from(node.childNodes).some(child => child.nodeType === Node.TEXT_NODE && child.textContent?.trim() === i18n.t(key)));
       expect(matches).toHaveLength(1);
@@ -136,12 +136,16 @@ it.each([
     const preset = first.container.querySelector<HTMLSelectElement>("select")!;
     expect(preset.disabled).toBe(false);
     expect(preset.value).toBe("custom");
-    expect(preset.querySelector<HTMLOptionElement>('option[value="cuda"]')!.disabled).toBe(platform === "macos-arm64");
+    expect(preset.querySelector<HTMLOptionElement>('option[value="cuda"]')!.disabled).toBe(true);
     poll.mockClear();
     await act(async () => {
       preset.value = "cpu";
       preset.dispatchEvent(new Event("change", { bubbles: true }));
     });
+    expect(inventory.current).toBe("custom");
+    expect(poll).not.toHaveBeenCalled();
+    await activate(first.button("uxcomponents.apply"));
+    expect(inventory.current).toBe("cpu");
     expect(poll).toHaveBeenCalled();
     expect(preset.value).toBe("cpu");
     expect(preference.matches).toBe(mode === "reduce");

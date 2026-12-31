@@ -31,7 +31,7 @@ vi.mock("../src/components/speech/BookImport", async original => ({
 vi.mock("../src/components/speech/PodcastWriter", () => ({ default: () => null }));
 vi.mock("../src/components/speech/RenderLibrary", () => ({ default: () => null }));
 vi.mock("../src/components/listening/QuickListen", () => ({ default: () => null }));
-vi.mock("../src/components/listening/WatchFolder", () => ({ default: () => null }));
+vi.mock("../src/components/listening/WatchFolder", () => ({ default: () => null, StartProfile: () => null }));
 vi.mock("../src/components/UrlImport", () => ({ default: () => null }));
 
 type HomeModule = { default: ComponentType<{ onOpen: (pid: string) => void }> };
