@@ -5,9 +5,8 @@ import { PERSON_ONLY, byPerson } from "../../lib/person";
 import { api } from "../../lib/api";
 import { listenApi, clock, MEDIA, prepare, TRANSCRIPT_FORMATS, type ListenCard, type ListenProject, type Start, type TranscriptFormat } from "../../lib/listen";
 import QuickListen from "./QuickListen";
-import WatchFolder from "./WatchFolder";
+import WatchFolder, { StartProfile } from "./WatchFolder";
 import BatchList, { type BatchItem } from "../BatchList";
-import ListeningProfile from "./ListeningProfile";
 import { tasks, useListeningRoutes } from "./engines";
 import { ASR_LANGUAGES, asrLanguageChoices } from "../../lib/asrLanguageChoices";
 import { speechApi } from "../../lib/speech";
@@ -28,7 +27,10 @@ function savedStart(): Start {
     for (const task of tasks) {
       const entry = s.profiles?.[task];
       if (entry && typeof entry.route_id === "string") {
-        profiles[task] = { route_id: entry.route_id, targetId: typeof entry.targetId === "string" ? entry.targetId : undefined };
+        profiles[task] = {
+          route_id: entry.route_id, targetId: typeof entry.targetId === "string" ? entry.targetId : undefined,
+          session: entry.session, request: entry.request,
+        };
       }
     }
     return {
@@ -93,8 +95,16 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
     ? selection : { ...selection, lang: "auto" };
   const unsupported = !languages.includes(start.lang);
   const [source, setSource] = useState<Source>(savedSource);
+  const [visited, setVisited] = useState(() => new Set([source]));
+  const [micActive, setMicActive] = useState(false);
+  const [downloaded, setDownloaded] = useState<string>();
+  const main = useRef<HTMLElement>(null);
+  const blocked = busy || batchRunning || routes.invalid || unsupported;
   const pickSource = (next: Source) => {
+    if (micActive) return;
+    setVisited(previous => new Set(previous).add(next));
     setSource(next);
+    if (main.current) main.current.scrollTop = 0;
     try { localStorage.setItem(SOURCE, next); } catch { /* the pick holds for this screen only */ }
   };
   const pickStart = (next: Start) => {
@@ -103,7 +113,7 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
   };
 
   const upload = async (files: File[]) => {
-    if (!files.length || routes.invalid || unsupported) return;
+    if (!files.length || blocked) return;
     setBusy(true);
     setError(null);
     try {
@@ -150,25 +160,37 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
   const when = (s: number) => new Date(s * 1000).toLocaleString(i18n.language, { dateStyle: "medium", timeStyle: "short" });
 
   return (
-    <main className="flex-1 min-h-0 overflow-y-auto">
+    <main ref={main} className="flex-1 min-h-0 overflow-y-auto scroll-pt-20">
       {quick && <QuickListen start={start} onClose={() => setQuick(false)} onOpen={(pid) => { setQuick(false); onOpen(pid); }} />}
       <div className="max-w-5xl mx-auto px-6 py-8 grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <section aria-labelledby="listen-new" className="space-y-4">
-          <div className="flex items-center gap-2">
+        <section aria-labelledby="listen-new" className="min-w-0 space-y-4 wrap-anywhere">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 id="listen-new" className="text-xl font-bold tracking-tight flex items-center gap-2"><Ear size={20} className="text-[var(--color-accent)]" />{t("listen.newTitle")}</h1>
-            <Tip text={t("listen.quickHint")} className="ml-auto inline-flex"><button onClick={() => setQuick(true)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]"><Sparkles size={13} className="text-[var(--color-accent)]" />{t("listen.quickTitle")}</button></Tip>
+            <Tip text={t("listen.quickHint")} className="ml-auto inline-flex"><button disabled={micActive} onClick={() => setQuick(true)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Sparkles size={13} className="text-[var(--color-accent)]" />{t("listen.quickTitle")}</button></Tip>
           </div>
-          <p className="text-[13px] text-[var(--color-muted)] leading-relaxed">{t("listen.newHint")}</p>
-          {source !== "folder" && <ListeningProfile value={start} onChange={pickStart} routes={routes} disabled={busy || batchRunning} />}
-          <div role="tablist" aria-label={t("listen.sources")} className="flex gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
-            {SOURCES.map(({ id, icon: Icon }) => (
+          <div role="tablist" aria-label={t("listen.sources")} className="sticky top-0 z-10 flex gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
+            {SOURCES.map(({ id, icon: Icon }, index) => (
               <button key={id} role="tab" id={`listen-source-${id}`} aria-selected={source === id} aria-controls="listen-source-panel" onClick={() => pickSource(id)}
+                disabled={micActive && id !== source} tabIndex={source === id ? 0 : -1}
+                onKeyDown={event => {
+                  if (micActive) return;
+                  const next = event.key === "Home" ? 0 : event.key === "End" ? SOURCES.length - 1
+                    : event.key === "ArrowRight" ? (index + 1) % SOURCES.length
+                    : event.key === "ArrowLeft" ? (index + SOURCES.length - 1) % SOURCES.length : null;
+                  if (next === null) return;
+                  event.preventDefault();
+                  pickSource(SOURCES[next].id);
+                  document.getElementById(`listen-source-${SOURCES[next].id}`)?.focus();
+                }}
                 className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors ${source === id ? "bg-[var(--color-accent)] text-[var(--color-on-accent)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"}`}>
                 <Icon size={14} />{t(`listen.source_${id}`)}
               </button>
             ))}
           </div>
-          <div role="tabpanel" id="listen-source-panel" aria-labelledby={`listen-source-${source}`}>
+          <div role="tabpanel" id="listen-source-panel" aria-labelledby={`listen-source-${source}`} className="space-y-3">
+            <div hidden={source === "folder" || source === "link"}>
+              <StartProfile value={start} onChange={pickStart} routes={routes} disabled={busy || batchRunning || micActive} />
+            </div>
             {source === "file" && (
             <div
               onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
@@ -178,16 +200,28 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
             >
               {busy ? <Loader2 size={22} className="animate-spin text-[var(--color-accent)]" /> : <FileAudio size={22} className="text-[var(--color-accent)]" />}
               <p className="text-[13px]">{busy ? t("listen.uploading") : t("listen.drop")}</p>
-              <button onClick={() => file.current?.click()} disabled={busy || routes.invalid || unsupported} className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">{t("listen.pickFile")}</button>
+              <button onClick={() => file.current?.click()} disabled={blocked} className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">{t("listen.pickFile")}</button>
               <input ref={file} type="file" accept={MEDIA} multiple hidden onChange={(e) => { const all = [...(e.target.files ?? [])]; e.target.value = ""; void upload(all); }} />
               <p className="text-[11px] text-[var(--color-muted)]">{t("listen.formats")}</p>
             </div>
             )}
-            {source === "link" && <UrlImport onReady={(f) => onOpen(f.pid)} />}
-            {source === "mic" && <MicRecorder disabled={unsupported} lang={start.lang} onDone={(pid, project) => { void prepare(pid, project, start).then(() => onOpen(pid), (e: unknown) => setError(errorText(e))); }} onError={setError} />}
-            {source === "folder" && <WatchFolder start={start} onOpen={onOpen} />}
+            {visited.has("link") && <div hidden={source !== "link"}>
+              <UrlImport onReady={({ pid }) => {
+                if (source === "link") onOpen(pid);
+                else { setDownloaded(pid); void load(); }
+              }} />
+              {downloaded && <button className="text-sm text-accent underline" onClick={() => onOpen(downloaded)}>{t("batch.open")}</button>}
+            </div>}
+            {visited.has("mic") && <div hidden={source !== "mic"}>
+              <MicRecorder disabled={blocked || source !== "mic"} lang={start.lang} onActive={setMicActive} onDone={async (pid, project) => {
+                void load();
+                await prepare(pid, project, start);
+                onOpen(pid);
+              }} onError={setError} />
+            </div>}
+            {visited.has("folder") && <div hidden={source !== "folder"}><WatchFolder start={start} onOpen={onOpen} /></div>}
           </div>
-          {batch && (
+          {batch && <div inert={micActive}>
             <BatchList title={t("batch.listenTitle")} items={batch} running={batchRunning} onOpen={onOpen} onSaveAll={saveBatch} onClose={() => setBatch(null)}
               options={
                 <fieldset className="flex flex-wrap items-center gap-2 text-[12px]">
@@ -201,10 +235,10 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
                   ))}
                 </fieldset>
               } />
-          )}
+          </div>}
           {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
         </section>
-        <section aria-labelledby="listen-list" className="space-y-3">
+        <section inert={micActive} aria-labelledby="listen-list" className="min-w-0 space-y-3">
           <h2 id="listen-list" className="text-[13px] font-semibold">{t("listen.projects")}</h2>
           {(projects?.length ?? 0) > 5 && (
             <input value={find} onChange={(e) => setFind(e.target.value)} placeholder={t("speech.findProject")} aria-label={t("speech.findProject")}
@@ -225,7 +259,7 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
               {projects.filter((p) => !find.trim() || p.name.toLowerCase().includes(find.trim().toLowerCase())).map((p) => (
                 <li key={p.pid} className="group flex items-center gap-2 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-accent)] transition-colors">
                   <button onClick={() => onOpen(p.pid)} className="flex-1 min-w-0 text-left px-3 py-2">
-                    <span className="block text-[13px] font-medium truncate">{p.name}</span>
+                    <span title={p.name} className="block text-[13px] font-medium truncate">{p.name}</span>
                     <span className="block text-[11px] text-[var(--color-muted)] tabnum">
                       {[clock(p.duration), p.transcribed ? t("listen.cardLines", { n: p.lines, speakers: p.speakers }) : t("listen.cardNew"), when(p.created || p.mtime)].join(" · ")}
                     </span>
@@ -247,11 +281,20 @@ function nowMs(): number {
   return performance.now();
 }
 
-function MicRecorder({ lang, disabled, onDone, onError }: { lang: string; disabled: boolean; onDone: (pid: string, project: ListenProject) => void; onError: (e: string) => void }) {
+function MicRecorder({ lang, disabled, onActive, onDone, onError }: {
+  lang: string; disabled: boolean; onActive: (active: boolean) => void;
+  onDone: (pid: string, project: ListenProject) => Promise<void>; onError: (e: string | null) => void;
+}) {
   const { t } = useTranslation();
   const [devices, setDevices] = useState<string[] | null>(null);
   const [device, setDevice] = useState("");
   const [recording, setRecording] = useState(false);
+  const [pending, setPending] = useState(false);
+  const retryAllowed = useRef(false);
+  useEffect(() => {
+    if (disabled) retryAllowed.current = false;
+    return () => { retryAllowed.current = false; };
+  }, [disabled, lang]);
   const [level, setLevel] = useState(0);
   const [seconds, setSeconds] = useState(0);
   const [live, setLive] = useState(true);
@@ -260,13 +303,20 @@ function MicRecorder({ lang, disabled, onDone, onError }: { lang: string; disabl
   const timer = useRef<number | null>(null);
   const polls = useRef(0);
   useEffect(() => {
-    api.recordDevices().then((d) => { setDevices(d.devices); setDevice(d.devices[0] ?? ""); }, () => setDevices([]));
+    api.recordDevices().then((d) => { setDevices(d.devices); setDevice(d.devices[0] ?? ""); }, (e: unknown) => {
+      setDevices([]);
+      onError(errorText(e));
+    });
     return () => { if (timer.current) window.clearInterval(timer.current); };
-  }, []);
+  }, [onError]);
   const { waiting: fetching, caught } = useAfterDownload(onError);
   const start = async () => {
+    onActive(true);
+    setPending(true);
+    onError(null);
     try {
       await listenApi.recordStart(device || undefined, live, lang);
+      setSeconds(0);
       setRecording(true);
       setHeard([]);
       setPartial(null);
@@ -279,39 +329,48 @@ function MicRecorder({ lang, disabled, onDone, onError }: { lang: string; disabl
           listenApi.recordLive().then((s) => { setHeard(s.lines); setPartial(s.partial); if (s.error) onError(s.error); }, (e: unknown) => onError(errorText(e)));
         }
       }, 120);
-    } catch (e) { if (!caught(e, () => { void start(); })) onError(errorText(e)); }
+    } catch (e) {
+      onActive(false);
+      retryAllowed.current = true;
+      if (!caught(e, () => { if (retryAllowed.current) void start(); })) onError(errorText(e));
+    } finally { setPending(false); }
   };
   const stop = async () => {
-    if (timer.current) window.clearInterval(timer.current);
-    timer.current = null;
-    setRecording(false);
-    setLevel(0);
-    try { const r = await listenApi.recordStop(); onDone(r.pid, r.project); } catch (e) { onError(errorText(e)); }
+    setPending(true);
+    onError(null);
+    try {
+      const r = await listenApi.recordStop();
+      if (timer.current) window.clearInterval(timer.current);
+      timer.current = null;
+      setRecording(false);
+      setLevel(0);
+      try { await onDone(r.pid, r.project); } finally { onActive(false); }
+    } catch (e) { onError(errorText(e)); } finally { setPending(false); }
   };
   return (
     <div className="rounded-xl border border-[var(--color-border)] px-4 py-3 space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <Mic size={15} className="text-[var(--color-accent)]" />
         <span className="text-[13px] font-medium">{t("listen.mic")}</span> <Hint text={t("hint.mic")} />
-        <select value={device} onChange={(e) => setDevice(e.target.value)} disabled={recording || !devices?.length} aria-label={t("voices.device")}
+        <select value={device} onChange={(e) => setDevice(e.target.value)} disabled={pending || fetching !== null || recording || !devices?.length} aria-label={t("voices.device")}
           className="ml-auto max-w-[55%] bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]">
           {devices === null && <option>…</option>}
           {devices?.length === 0 && <option value="">{t("voices.noDevices")}</option>}
           {devices?.map((d) => <option key={d} value={d}>{d}</option>)}
         </select>
       </div>
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <div className="flex-1 h-1.5 rounded-full bg-[var(--color-surface-2)] overflow-hidden" role="meter" aria-label={t("voices.level")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(1, level * 1.4) * 100)}>
           <div className="h-full bg-[var(--color-accent)] transition-[width] duration-100" style={{ width: `${Math.min(100, level * 140)}%` }} />
         </div>
         <label className="inline-flex items-center gap-1.5 text-[12px] cursor-pointer">
-          <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} disabled={recording} className="w-3.5 h-3.5 accent-[var(--color-accent)]" />{t("listen.live")} <Hint text={t("listen.liveHint")} />
+          <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} disabled={recording || pending || fetching !== null} className="w-3.5 h-3.5 accent-[var(--color-accent)]" />{t("listen.live")} <Hint text={t("listen.liveHint")} />
         </label>
         <span className="mono text-[12px] tabnum w-12 text-right text-[var(--color-muted)]">{clock(seconds)}</span>
         {recording ? (
-          <button onClick={() => void stop()} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-warn)] text-[var(--color-on-accent)] text-[12px] font-semibold"><Square size={12} />{t("listen.micStop")}</button>
+          <button disabled={pending} onClick={() => void stop()} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-warn)] text-[var(--color-on-accent)] text-[12px] font-semibold"><Square size={12} />{t("uxlisten.save")}</button>
         ) : (
-          <button onClick={(e) => { if (byPerson(e)) void start(); }} {...PERSON_ONLY} disabled={disabled || !devices?.length} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Mic size={12} />{t("listen.micStart")}</button>
+          <button onClick={(e) => { if (byPerson(e)) void start(); }} {...PERSON_ONLY} disabled={disabled || pending || fetching !== null || !devices?.length} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Mic size={12} />{t("listen.micStart")}</button>
         )}
       </div>
       {fetching && <p role="status" className="text-[12px] text-[var(--color-muted)]">{fetching}</p>}

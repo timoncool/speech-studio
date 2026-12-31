@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState, type ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
 import { FolderOpen, FolderSearch, Loader2, Play, Square } from "lucide-react";
 import { api } from "../../lib/api";
@@ -7,6 +7,24 @@ import { errorText } from "../../lib/voices";
 import Hint from "../Hint";
 import ListeningProfile from "./ListeningProfile";
 import { useListeningRoutes } from "./engines";
+
+export function StartProfile(props: ComponentProps<typeof ListeningProfile>) {
+  const { t } = useTranslation();
+  const id = useId();
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="space-y-1">
+      {/* The shared profile grid puts the recogniser first and language last. Keep alerts outside the disclosure. */}
+      <div id={id} className={expanded ? "" : "[&>fieldset>div:first-child>label:not(:first-child):not(:last-child)]:hidden [&>fieldset>fieldset]:hidden"}>
+        <ListeningProfile {...props} />
+      </div>
+      <button type="button" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(!expanded)}
+        className="text-xs text-[var(--color-accent)] hover:underline">
+        {t(expanded ? "uxlisten.less" : "uxlisten.more")}
+      </button>
+    </div>
+  );
+}
 
 /** A folder of recordings recognised in the background into subtitle or text files next to them, once or watching it
  * for new files; the studio goes on with it after a restart. */
@@ -66,11 +84,26 @@ export default function WatchFolder({ start, onOpen }: { start: Start; onOpen: (
         {on && <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-[var(--color-accent)]"><Loader2 size={12} className="animate-spin" />{status?.running && !status.queued && status.config.keep ? t("listen.watchWatching") : t("listen.watchWorking")}</span>}
       </div>
       <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">{t("listen.watchHint")}</p>
-      <ListeningProfile value={config} routes={routes} onChange={setConfig} disabled={on || busy || !status} />
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5 text-[12px]">
         <span className="text-[var(--color-muted)]">{t("listen.watchFolder")}</span>
         <span className={`truncate ${folder ? "mono text-[11px]" : "text-[var(--color-muted)]"}`} title={folder}>{folder || t("listen.watchNoFolder")}</span>
-        <button onClick={() => void pick(setFolder)} disabled={on} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--color-border)] hover:border-[var(--color-accent)] disabled:opacity-40"><FolderOpen size={12} />{t("listen.watchPick")}</button>
+        <button onClick={() => void pick(dir => {
+          if (dir !== folder) setKeep(false);
+          setFolder(dir);
+        })} disabled={on || busy || !status} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--color-border)] hover:border-[var(--color-accent)] disabled:opacity-40"><FolderOpen size={12} />{t("listen.watchPick")}</button>
+      </div>
+      <fieldset disabled={on || busy || !status || !folder} className="flex flex-wrap gap-3 text-xs disabled:opacity-60">
+        <legend className="sr-only">{t("listen.watchTitle")}</legend>
+        {[false, true].map(watch => (
+          <label key={String(watch)} className="inline-flex items-center gap-1">
+            <input type="radio" name="folder-mode" checked={keep === watch} onChange={() => setKeep(watch)} className="accent-[var(--color-accent)]" />
+            {t(watch ? "listen.watchKeep" : "uxlisten.once")}
+          </label>
+        ))}
+        <Hint text={t("listen.watchKeepHint")} />
+      </fieldset>
+      <StartProfile value={config} routes={routes} onChange={setConfig} disabled={on || busy || !status} />
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 text-xs">
         <span className="text-[var(--color-muted)]">{t("listen.watchOut")}</span>
         <span className={`truncate ${out ? "mono text-[11px]" : ""}`} title={out}>{out || t("listen.watchOutSame")}</span>
         <span className="flex gap-1">
@@ -88,9 +121,6 @@ export default function WatchFolder({ start, onOpen }: { start: Start; onOpen: (
         ))}
         <label className="inline-flex items-center gap-1 cursor-pointer">
           <input type="checkbox" checked={digits} onChange={(e) => setDigits(e.target.checked)} className="accent-[var(--color-accent)]" />{t("listen.digits")} <Hint text={t("listen.digitsHint")} />
-        </label>
-        <label className="inline-flex items-center gap-1 cursor-pointer">
-          <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} className="accent-[var(--color-accent)]" />{t("listen.watchKeep")} <Hint text={t("listen.watchKeepHint")} />
         </label>
       </fieldset>
       {subtitles && (

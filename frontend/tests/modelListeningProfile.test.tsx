@@ -92,6 +92,12 @@ it("keeps offline stages independent through Auto and language changes", async (
 
 it("sends watch selections without editor-only controls", async () => {
   const { container } = await mount(<WatchFolder start={{ engine: "", lang: "auto" }} onOpen={vi.fn()} />);
+  const modes = container.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+  expect([...modes].map(mode => mode.checked)).toEqual([false, true]);
+  await act(async () => modes[0].click());
+  expect([...modes].map(mode => mode.checked)).toEqual([true, false]);
+  await act(async () => modes[1].click());
+  expect(calls).toHaveLength(0);
   await choose(select(container, i18n.t("listen.engine")), "asroffline");
   await choose(select(container, i18n.t("speech.lang")), "fr");
   expect(container.textContent).not.toContain(i18n.t("modelAsr.preview"));
