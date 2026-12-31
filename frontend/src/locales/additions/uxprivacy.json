@@ -1,0 +1,114 @@
+{
+  "en": {
+    "uxprivacy": {
+      "loading": "Loading…",
+      "saving": "Saving…",
+      "unsaved": "Not saved. Online activity is restricted until you retry.",
+      "local": "On · No background update checks.",
+      "online": "Off · Background update checks are allowed.",
+      "statsOn": "On · Anonymous usage and error reports go to Studio Hub.",
+      "statsOff": "Off · No usage or error reports are sent.",
+      "newsOn": "On · Studio Hub downloads news and notices.",
+      "newsOff": "Off · Only built-in news is available.",
+      "example": "Illustrative excerpt only. Opening it sends nothing.",
+      "sample": "Speech synthesis: 3 tasks · Audio: 45 s · Engine time: 12 s",
+      "allowed": "Cloud access allowed without asking again."
+    }
+  },
+  "ru": {
+    "uxprivacy": {
+      "loading": "Загрузка…",
+      "saving": "Сохранение…",
+      "unsaved": "Не сохранено. До повторной попытки доступ к сети ограничен.",
+      "local": "Включено · Фоновой проверки обновлений нет.",
+      "online": "Выключено · Разрешена фоновая проверка обновлений.",
+      "statsOn": "Включено · В Studio Hub отправляются анонимная статистика и сведения об ошибках.",
+      "statsOff": "Выключено · Статистика и сведения об ошибках не отправляются.",
+      "newsOn": "Включено · Новости и уведомления загружаются из Studio Hub.",
+      "newsOff": "Выключено · Доступны только встроенные новости.",
+      "example": "Условный фрагмент отчёта. При просмотре ничего не отправляется.",
+      "sample": "Синтез речи: 3 задачи · Аудио: 45 с · Работа движка: 12 с",
+      "allowed": "Отправка в облако разрешена без повторного запроса."
+    }
+  },
+  "zh": {
+    "uxprivacy": {
+      "loading": "加载中…",
+      "saving": "保存中…",
+      "unsaved": "未保存。重试前网络访问受限。",
+      "local": "已开启 · 不在后台检查更新。",
+      "online": "已关闭 · 允许在后台检查更新。",
+      "statsOn": "已开启 · 向 Studio Hub 发送匿名使用统计和错误报告。",
+      "statsOff": "已关闭 · 不发送使用统计或错误报告。",
+      "newsOn": "已开启 · 从 Studio Hub 下载新闻和通知。",
+      "newsOff": "已关闭 · 仅显示内置新闻。",
+      "example": "虚构的报告片段。查看时不会发送任何数据。",
+      "sample": "语音合成：3 个任务 · 音频：45 秒 · 引擎运行时间：12 秒",
+      "allowed": "已允许发送到云端，无需再次询问。"
+    }
+  },
+  "es": {
+    "uxprivacy": {
+      "loading": "Cargando…",
+      "saving": "Guardando…",
+      "unsaved": "Sin guardar. El acceso a la red se limita hasta que lo intentes de nuevo.",
+      "local": "Activado · No se buscan actualizaciones en segundo plano.",
+      "online": "Desactivado · Se permite buscar actualizaciones en segundo plano.",
+      "statsOn": "Activado · Se envían estadísticas de uso e informes de errores anónimos a Studio Hub.",
+      "statsOff": "Desactivado · No se envían estadísticas ni informes de errores.",
+      "newsOn": "Activado · Se descargan noticias y avisos de Studio Hub.",
+      "newsOff": "Desactivado · Solo se muestran las noticias integradas.",
+      "example": "Extracto ficticio. Al abrirlo no se envía nada.",
+      "sample": "Síntesis de voz: 3 tareas · Audio: 45 s · Tiempo del motor: 12 s",
+      "allowed": "Se permite el envío a la nube sin volver a preguntar."
+    }
+  },
+  "pt": {
+    "uxprivacy": {
+      "loading": "Carregando…",
+      "saving": "Salvando…",
+      "unsaved": "Não salvo. O acesso à rede fica limitado até você tentar novamente.",
+      "local": "Ativado · Não há busca de atualizações em segundo plano.",
+      "online": "Desativado · É permitido buscar atualizações em segundo plano.",
+      "statsOn": "Ativado · Estatísticas de uso e relatórios de erros anônimos são enviados ao Studio Hub.",
+      "statsOff": "Desativado · Não são enviados dados de uso nem relatórios de erros.",
+      "newsOn": "Ativado · Notícias e avisos são baixados do Studio Hub.",
+      "newsOff": "Desativado · Apenas as notícias integradas estão disponíveis.",
+      "example": "Trecho fictício. Nada é enviado ao abrir o exemplo.",
+      "sample": "Síntese de voz: 3 tarefas · Áudio: 45 s · Tempo do mecanismo: 12 s",
+      "allowed": "Envio à nuvem permitido sem perguntar novamente."
+    }
+  },
+  "fr": {
+    "uxprivacy": {
+      "loading": "Chargement…",
+      "saving": "Enregistrement…",
+      "unsaved": "Non enregistré. L’accès au réseau reste limité jusqu’à la prochaine tentative.",
+      "local": "Activé · Aucune recherche de mises à jour en arrière-plan.",
+      "online": "Désactivé · La recherche de mises à jour en arrière-plan est autorisée.",
+      "statsOn": "Activé · Les statistiques d’utilisation et les rapports d’erreurs anonymes sont envoyés à Studio Hub.",
+      "statsOff": "Désactivé · Aucun envoi de statistiques ni de rapports d’erreurs.",
+      "newsOn": "Activé · Les actualités et avis sont téléchargés depuis Studio Hub.",
+      "newsOff": "Désactivé · Seules les actualités intégrées sont disponibles.",
+      "example": "Extrait fictif. Son ouverture n’envoie aucune donnée.",
+      "sample": "Synthèse vocale : 3 tâches · Audio : 45 s · Temps moteur : 12 s",
+      "allowed": "Envoi dans le cloud autorisé sans nouvelle confirmation."
+    }
+  },
+  "tr": {
+    "uxprivacy": {
+      "loading": "Yükleniyor…",
+      "saving": "Kaydediliyor…",
+      "unsaved": "Kaydedilmedi. Yeniden deneyene kadar ağ erişimi sınırlıdır.",
+      "local": "Açık · Arka planda güncelleme kontrolü yapılmaz.",
+      "online": "Kapalı · Arka planda güncelleme kontrolüne izin verilir.",
+      "statsOn": "Açık · Anonim kullanım istatistikleri ve hata raporları Studio Hub’a gönderilir.",
+      "statsOff": "Kapalı · Kullanım istatistikleri ve hata raporları gönderilmez.",
+      "newsOn": "Açık · Haberler ve bildirimler Studio Hub’dan indirilir.",
+      "newsOff": "Kapalı · Yalnızca yerleşik haberler gösterilir.",
+      "example": "Kurgusal rapor örneği. Açıldığında hiçbir veri gönderilmez.",
+      "sample": "Konuşma sentezi: 3 görev · Ses: 45 sn · Motor süresi: 12 sn",
+      "allowed": "Tekrar sormadan buluta göndermeye izin verildi."
+    }
+  }
+}
