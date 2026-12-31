@@ -140,36 +140,71 @@ it("blocks English and unverified engines, including a reopened project on an ol
   expect(host.querySelector('option[value="happy"]')).toBeNull();
 });
 
-it("uses remaining package bytes, consent and the real queue controls for cancellation and reinstallation", async () => {
+it("installs directly and uses the real queue controls for cancellation and reinstallation", async () => {
   const queuePanel = createRef<HTMLDivElement>();
-  const status = { packages: [release(MAT3, 123), release(MAT_CAM, 42)], components: [],
+  let status = { packages: [release(MAT3, 123), release(MAT_CAM, 42)], components: [],
     queue: { revision: 1, items: [] } } as unknown as SetupStatus;
-  const settlePackage = vi.fn().mockResolvedValue(false);
+  const job = { id: "job", attempt: 1, ids: [MAT3], status: "queued", position: 1 } as const;
+  const settlePackage = vi.fn(async () => {
+    status = { ...status, queue: { ...status.queue!, items: [job as unknown as NonNullable<typeof status.queue>["items"][number]] } };
+    render();
+    return false;
+  });
   const setup = { catalogue: { digest, status: "ok" }, settlePackage } as unknown as ComponentProps<typeof MatTts>["setup"];
-  const render = (accepted: boolean) => root.render(<>
+  const render = () => root.render(<>
     <div ref={queuePanel}><DownloadQueuePanel status={status} refresh={async () => status} onResume={vi.fn()} /></div>
-    <MatTts status={status} setup={setup} accepted={accepted} disabled={false} reload={vi.fn()} queuePanel={queuePanel} />
+    <MatTts status={status} setup={setup} disabled={false} queuePanel={queuePanel} />
   </>);
-  await act(async () => render(false));
+  const consent = vi.spyOn(api, "setSelection");
+  await act(async () => render());
   expect(host.textContent).toContain("123");
   expect(host.textContent).toContain("42");
-  expect(host.textContent).toContain("OpenRAIL");
+  expect(host.textContent).not.toContain("OpenRAIL");
   expect(host.textContent).toContain("CAM++");
-  expect(host.querySelector("button")!.disabled).toBe(true);
-  const consent = vi.spyOn(api, "setSelection").mockResolvedValue({} as never);
-  await act(async () => host.querySelector("input")!.click());
-  expect(consent).toHaveBeenCalledWith("mat3_openrail", "1");
-  await act(async () => render(true));
+  expect(host.querySelector("input[type=checkbox]")).toBeNull();
+  expect(host.querySelector("button")!.disabled).toBe(false);
   await act(async () => host.querySelector("button")!.click());
   expect(settlePackage).toHaveBeenCalledTimes(1);
-  const job = { id: "job", attempt: 1, ids: [MAT3], status: "queued", position: 1 } as const;
-  status.queue!.items.push(job as unknown as NonNullable<typeof status.queue>["items"][number]);
-  await act(async () => render(true));
+  expect(consent).not.toHaveBeenCalled();
+  const section = queuePanel.current!.querySelector("section")!;
+  const cancelButton = section.querySelector("button")!;
+  expect(section.getAttribute("aria-label")).toBe(i18n.t("queue84.title"));
+  expect(cancelButton.getAttribute("aria-label")).toContain(i18n.t("queue84.remove"));
+  expect(document.activeElement).toBe(section);
+  expect(JSON.parse(String(request.mock.calls.find(([url]) => String(url).endsWith("/setup/download"))?.[1]?.body)).package)
+    .toMatchObject({ unitId: MAT3, action: "install", offline: false });
   const cancel = vi.spyOn(api, "setupQueueAction").mockResolvedValue({} as never);
-  await act(async () => queuePanel.current!.querySelector("button")!.click());
+  await act(async () => cancelButton.click());
   expect(cancel).toHaveBeenCalledWith(job, "cancel");
   status.queue!.items.length = 0;
-  await act(async () => render(true));
+  await act(async () => render());
   await act(async () => host.querySelector("button")!.click());
   expect(settlePackage).toHaveBeenCalledTimes(2);
+});
+
+it("selects installed releases and blocks unavailable package actions", async () => {
+  const queuePanel = createRef<HTMLDivElement>();
+  const row = { ...release(MAT3, 0), selectedReleaseId: null, actions: ["select"] };
+  const cam = release(MAT_CAM, 42);
+  const status = { packages: [row, cam], components: [], queue: { revision: 1, items: [] } } as unknown as SetupStatus;
+  const settlePackage = vi.fn().mockResolvedValue(true);
+  const setup = { catalogue: { digest, status: "ok" }, settlePackage } as unknown as ComponentProps<typeof MatTts>["setup"];
+  const render = () => root.render(<MatTts status={status} setup={setup} disabled={false} queuePanel={queuePanel} />);
+  await act(async () => render());
+  await act(async () => host.querySelector("button")!.click());
+  expect(JSON.parse(String(request.mock.calls.find(([url]) => String(url).endsWith("/setup/download"))?.[1]?.body)).package)
+    .toMatchObject({ unitId: MAT3, action: "select", offline: true });
+  for (const field of ["held", "busy"] as const) {
+    row[field] = true;
+    await act(async () => render());
+    expect(host.querySelector("button")!.disabled).toBe(true);
+    row[field] = false;
+  }
+  status.queue = null;
+  await act(async () => render());
+  expect(host.querySelectorAll("button")[0].disabled).toBe(false);
+  expect(host.querySelectorAll("button")[1].disabled).toBe(true);
+  setup.catalogue = null;
+  await act(async () => render());
+  expect(host.querySelectorAll("button")).toHaveLength(0);
 });

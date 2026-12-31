@@ -752,8 +752,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
             {rowOf("supertonic3")}
             <SetupRequirements key={"supertonic:" + requirementVersion} {...requirementsProps} />
             {rowOf("audio8")}
-            {status !== initialStatus && hasMat && <MatTts status={status} setup={setup} accepted={selv("mat3_openrail") === "1"}
-              reload={loadCap} disabled={requirementsDisabled || !!capError || !cap || !!asking} queuePanel={queuePanel} />}
+            {status !== initialStatus && hasMat && <MatTts status={status} setup={setup}
+              disabled={requirementsDisabled || !!capError || !cap || !!asking} queuePanel={queuePanel} />}
             {statusErr !== null && get("voxcpm2") ? (
               <div role="alert" className="px-1 text-[11px] text-[var(--color-bad)]">
                 {get("voxcpm2")?.name} · {t("setup.catalogError")}{" "}

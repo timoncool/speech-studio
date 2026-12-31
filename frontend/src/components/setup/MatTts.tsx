@@ -1,6 +1,6 @@
-import { useState, type RefObject } from "react";
+import { useLayoutEffect, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { api, SELECTION_CHANGED, type SetupStatus } from "../../lib/api";
+import { SELECTION_CHANGED, type SetupStatus } from "../../lib/api";
 import { packagesFor, submitPackage, type Release } from "../../lib/componentUpdates";
 import { refreshEngines, useEngines } from "../../lib/engines";
 import { MAT3, MAT_CAM, matReady } from "../../lib/speech";
@@ -10,16 +10,15 @@ import { queueItems } from "../../lib/setupQueue";
 type Props = {
   status: SetupStatus;
   setup: ReturnType<typeof useSetupStatus>;
-  accepted: boolean;
   disabled: boolean;
-  reload: () => Promise<void>;
   queuePanel: RefObject<HTMLDivElement | null>;
 };
 
-export default function MatTts({ status, setup, accepted, disabled, reload, queuePanel }: Props) {
+export default function MatTts({ status, setup, disabled, queuePanel }: Props) {
   const { t, i18n } = useTranslation();
   const engine = useEngines()?.find(e => e.id === MAT3);
   const [pending, setPending] = useState(false);
+  const [focusPending, setFocusPending] = useState(false);
   const [error, setError] = useState("");
   const catalog = setup.catalogue;
   const groups = catalog && catalog.status !== "error" && !setup.catalogueErr
@@ -30,21 +29,24 @@ export default function MatTts({ status, setup, accepted, disabled, reload, queu
   const reason = engine?.unavailable || (!matReady(engine) && t("mat3.blocked"));
   const button = "rounded-md border border-border px-2 py-1 text-accent disabled:text-muted focus-visible:outline-accent";
   const focusQueue = () => queuePanel.current?.querySelector("section")?.focus();
-  async function apply(row?: Release) {
+  useLayoutEffect(() => {
+    if (!focusPending) return;
+    const section = queuePanel.current?.querySelector("section");
+    if (section) {
+      section.focus();
+      setFocusPending(false);
+    }
+  }, [focusPending, queuePanel, status]);
+  async function apply(row: Release) {
     setPending(true);
     setError("");
     try {
-      if (!row) {
-        await api.setSelection("mat3_openrail", accepted ? "0" : "1");
-        await reload();
-      } else {
-        const action = row.actions.includes("install") ? "install" : "select";
-        const result = await submitPackage({ row, action, local: false }, !row.downloadBytes, () => true);
-        if (!result) throw new Error(t("up08.failed"));
-        if (!await setup.settlePackage(status, result)) {
-          focusQueue();
-          return;
-        }
+      const action = row.actions.includes("install") ? "install" : "select";
+      const result = await submitPackage({ row, action, local: false }, !row.downloadBytes, () => true);
+      if (!result) throw new Error(t("up08.failed"));
+      if (!await setup.settlePackage(status, result)) {
+        setFocusPending(true);
+        return;
       }
       refreshEngines();
       window.dispatchEvent(new Event(SELECTION_CHANGED));
@@ -57,10 +59,6 @@ export default function MatTts({ status, setup, accepted, disabled, reload, queu
   return <section className="space-y-2 rounded-lg border border-border p-3 text-xs wrap-anywhere">
     <h4 className="font-medium">{t("mat3.title")}</h4>
     {reason && <p role="status" className="text-warn">{reason}</p>}
-    <label className="flex items-center gap-2">
-      <input type="checkbox" checked={accepted} disabled={busy || !engine || !base?.length}
-        onChange={() => void apply()} />{t("mat3.license")}
-    </label>
     {[base, cam].map((rows, index) => <div key={index} className="space-y-1">
       {index === 1 && <p>{t("mat3.wav")}</p>}
       {!rows?.length && <p className="text-warn">{t("mat3.blocked")}</p>}
@@ -71,7 +69,7 @@ export default function MatTts({ status, setup, accepted, disabled, reload, queu
           <span>{row.version} · {t("up08.size", { size: t("ru2.bytes", { size: row.downloadBytes.toLocaleString(i18n.language) }) })}</span>
           {row.reason && <span className="text-warn">{row.reason}</span>}
           {active ? t("up08.selected") :
-            <button type="button" className={button} disabled={busy || !accepted || !engine || !!row.reason || row.busy || row.held
+            <button type="button" className={button} disabled={busy || !engine || !!row.reason || row.busy || row.held
               || (install ? !status.queue : !row.actions.includes("select"))}
               onClick={() => void apply(row)}>{t(install ? "up08.install" : "up08.select")}</button>}
         </div>;

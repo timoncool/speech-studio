@@ -3,7 +3,6 @@
     "mat3": {
       "title": "Mat-TTS v3 · Russian",
       "blocked": "Mat-TTS requires Russian and a verified server build.",
-      "license": "I accept the Mat-TTS OpenRAIL license",
       "wav": "Personal WAV, 3–10 s · CAM++ is optional for generated voices.",
       "noCam": "Select CAM++ to use a recording.",
       "generated": "Generate by seed and gender",
@@ -41,7 +40,6 @@
     "mat3": {
       "title": "Mat-TTS v3 · Русский",
       "blocked": "Для Mat-TTS нужны русский язык и проверенная сборка сервера.",
-      "license": "Я принимаю условия лицензии OpenRAIL для Mat-TTS",
       "wav": "Личный WAV, 3–10 с · Для генерации без записи CAM++ не нужен.",
       "noCam": "Для записи выберите CAM++.",
       "generated": "Создать голос по сиду и полу",
@@ -79,7 +77,6 @@
     "mat3": {
       "title": "Mat-TTS v3 · 俄语",
       "blocked": "Mat-TTS 需要俄语和经过验证的服务器版本。",
-      "license": "我接受 Mat-TTS 的 OpenRAIL 许可协议",
       "wav": "个人 WAV 录音，3–10 秒 · 生成声音无需 CAM++。",
       "noCam": "要使用录音，请选择 CAM++。",
       "generated": "按种子和性别生成声音",
@@ -117,7 +114,6 @@
     "mat3": {
       "title": "Mat-TTS v3 · Ruso",
       "blocked": "Mat-TTS requiere el idioma ruso y una versión verificada del servidor.",
-      "license": "Acepto la licencia OpenRAIL de Mat-TTS",
       "wav": "WAV personal de 3 a 10 s · Las voces generadas no requieren CAM++.",
       "noCam": "Selecciona CAM++ para usar una grabación.",
       "generated": "Generar por semilla y género",
@@ -155,7 +151,6 @@
     "mat3": {
       "title": "Mat-TTS v3 · Russo",
       "blocked": "O Mat-TTS requer o idioma russo e uma versão verificada do servidor.",
-      "license": "Aceito a licença OpenRAIL do Mat-TTS",
       "wav": "WAV pessoal de 3 a 10 s · Vozes geradas dispensam o CAM++.",
       "noCam": "Selecione CAM++ para usar uma gravação.",
       "generated": "Gerar por semente e gênero",
@@ -193,7 +188,6 @@
     "mat3": {
       "title": "Mat-TTS v3 · Russe",
       "blocked": "Mat-TTS nécessite le russe et une version vérifiée du serveur.",
-      "license": "J’accepte la licence OpenRAIL de Mat-TTS",
       "wav": "WAV personnel de 3 à 10 s · CAM++ est facultatif pour les voix générées.",
       "noCam": "Sélectionnez CAM++ pour utiliser un enregistrement.",
       "generated": "Générer selon la graine et le genre",
@@ -231,7 +225,6 @@
     "mat3": {
       "title": "Mat-TTS v3 · Rusça",
       "blocked": "Mat-TTS için Rusça dil seçimi ve doğrulanmış bir sunucu derlemesi gerekir.",
-      "license": "Mat-TTS OpenRAIL lisansını kabul ediyorum",
       "wav": "Kişisel WAV dosyası, 3–10 sn · Üretilen sesler için CAM++ isteğe bağlıdır.",
       "noCam": "Kayıt kullanmak için CAM++ seçin.",
       "generated": "Tohum değerine ve cinsiyete göre ses üret",
