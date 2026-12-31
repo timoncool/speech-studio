@@ -19,18 +19,28 @@ export default function DownloadQueuePanel({ status, refresh, onResume, onResume
   const [error, setError] = useState("");
   const jobs = queueItems(status).filter(job => job.status !== "completed" && job.status !== "cancelled");
   const legacy = !queueSupported(status) && status.active?.status !== "completed" && status.active;
-  const [focused, setFocused] = useState(false);
+  const [focused, setFocused] = useState<{ element: HTMLElement; jobId?: string } | null>(null);
   const empty = !jobs.length && !legacy && !error && !pending;
   useLayoutEffect(() => {
     const section = panel.current;
-    if (!empty || !focused || !section) return;
-    // Keep the queue in the tab order until its last action has handed focus on.
-    if (document.activeElement === section) {
+    if (!focused || !section) return;
+    // Polling can remove a focused button without a blur event.
+    if (!focused.element.isConnected && (document.activeElement === document.body || document.activeElement === focused.element)) {
+      const row = Array.from(section.querySelectorAll<HTMLElement>("[data-job-id]"))
+        .find(item => item.dataset.jobId === focused.jobId);
+      const action = row?.querySelector<HTMLButtonElement>("button:not(:disabled)")
+        ?? section.querySelector<HTMLButtonElement>("button:not(:disabled)");
+      if (action) {
+        action.focus();
+        return;
+      }
+      section.focus({ preventScroll: true });
+    }
+    if (empty && document.activeElement === section) {
       const root = section.closest<HTMLElement>('[role="dialog"],[role="alertdialog"],main') ?? document.body;
       tabInDialog(root, false);
     }
-    setFocused(false);
-  }, [empty, focused]);
+  });
   if (empty && !focused) return null;
 
   async function actOn(send: () => Promise<unknown>) {
@@ -67,7 +77,7 @@ export default function DownloadQueuePanel({ status, refresh, onResume, onResume
     const shared = subscribers !== undefined && subscribers > 1;
     const ownOnly = shared && subscription === "joined";
     const readOnly = subscription === "cancelled" || (subscription === "other" && shared);
-    return <li key={JSON.stringify([job.id, job.attempt])} className="space-y-1">
+    return <li key={JSON.stringify([job.id, job.attempt])} data-job-id={job.id} className="space-y-1">
       <div className="font-medium">{name} · {t("queue84.attempt", { n: job.attempt.toLocaleString(i18n.language) })}</div>
       {subscribers !== undefined && <div>
         {t("packageSubscribers.count", { n: subscribers.toLocaleString(i18n.language) })}
@@ -93,7 +103,8 @@ export default function DownloadQueuePanel({ status, refresh, onResume, onResume
   }
 
   return <section ref={panel} tabIndex={0} aria-label={t("queue84.title")}
-    onFocus={event => setFocused(event.target === event.currentTarget)} onBlur={() => setFocused(false)}
+    onFocus={event => setFocused({ element: event.target, jobId: event.target.closest<HTMLElement>("[data-job-id]")?.dataset.jobId })}
+    onBlur={() => setFocused(null)}
     className="mb-3 min-w-0 max-w-full space-y-2 text-[12px] [overflow-wrap:anywhere]">
     {error && <p role="alert" className="text-[var(--color-warn)]">{t("queue84.failed")} {error}</p>}
     {legacy && <DownloadProgress job={legacy} onPause={() => actOn(() => api.setupCancel())}

@@ -337,6 +337,70 @@ it("adds B then C on first run without declaring readiness", async () => {
   expect(stage).not.toHaveBeenCalled();
 });
 
+function SettingsDialog({ resume }: { resume: (ids: string[]) => void }) {
+  const dialog = useRef<HTMLDivElement>(null);
+  useEscapeLayer(vi.fn(), true, true, dialog);
+  return <div role="dialog" ref={dialog}>
+    <button type="button">Before</button>
+    <DownloadQueuePanel status={status} refresh={refresh} onResume={resume} />
+    <button type="button">After</button>
+  </div>;
+}
+
+async function tab() {
+  const event = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+  await act(async () => { document.activeElement!.dispatchEvent(event); });
+  expect(event.defaultPrevented).toBe(true);
+}
+
+it("follows a queued action through polling, completion and removal without stealing outside focus", async () => {
+  const resume = vi.fn();
+  status.queue!.items = [a, b];
+  const { container, rerender } = await mount(<SettingsDialog resume={resume} />);
+  const before = container.querySelector("button")!;
+  const after = container.querySelector('[role="dialog"] > button:last-child')!;
+  before.focus();
+  await tab();
+  await tab();
+  await tab();
+  await tab();
+  expect(document.activeElement).toBe(action(container, i18n.t("queue84.remove"), q8));
+  const paused: QueueJob = { ...a, status: "paused" };
+  const running: QueueJob = { ...b, status: "downloading", position: null };
+  status = { ...status, active: running, queue: { revision: 2, items: [paused, running] } };
+  await rerender(<SettingsDialog resume={resume} />);
+  expect(document.activeElement).toBe(action(container, i18n.t("downloads.pause"), q8));
+  await tab();
+  expect(document.activeElement).toBe(action(container, i18n.t("queue84.stop"), q8));
+  status = { ...status, active: null, queue: { revision: 3, items: [paused] } };
+  await rerender(<SettingsDialog resume={resume} />);
+  expect(document.activeElement).toBe(action(container, i18n.t("downloads.resume"), "audio8"));
+  status = { ...status, active: a, queue: { revision: 4, items: [a] } };
+  await rerender(<SettingsDialog resume={resume} />);
+  expect(document.activeElement).toBe(action(container, i18n.t("downloads.pause"), "audio8"));
+  status = { ...status, active: null, queue: { revision: 5, items: [{ ...a, status: "completed" }] } };
+  await rerender(<SettingsDialog resume={resume} />);
+  expect(document.activeElement).toBe(after);
+  expect(container.querySelector("section")).toBeNull();
+  await tab();
+  expect(document.activeElement).toBe(before);
+  status = { ...status, active: a, queue: { revision: 6, items: [a] } };
+  await rerender(<SettingsDialog resume={resume} />);
+  expect(document.activeElement).toBe(before);
+  await tab();
+  await tab();
+  expect(document.activeElement).toBe(action(container, i18n.t("downloads.pause"), "audio8"));
+  await tab();
+  await tab();
+  expect(document.activeElement).toBe(after);
+  status = { ...status, active: null, queue: { revision: 7, items: [] } };
+  await rerender(<SettingsDialog resume={resume} />);
+  expect(document.activeElement).toBe(after);
+  expect(container.querySelector("section")).toBeNull();
+  expect(api.setupQueueAction).not.toHaveBeenCalled();
+  expect(resume).not.toHaveBeenCalled();
+});
+
 it("tabs to retry and replacement actions, then past the queue after final cancellation", async () => {
   const name = "audio8".repeat(100);
   const detail = "https://example.invalid/" + "segment".repeat(100);
@@ -347,21 +411,7 @@ it("tabs to retry and replacement actions, then past the queue after final cance
   const retryError = "retry:" + detail;
   vi.mocked(api.setupQueueAction).mockRejectedValueOnce(new Error(retryError));
   const resume = vi.fn();
-  function SettingsDialog() {
-    const dialog = useRef<HTMLDivElement>(null);
-    useEscapeLayer(vi.fn(), true, true, dialog);
-    return <div role="dialog" ref={dialog}>
-      <button type="button">Before</button>
-      <DownloadQueuePanel status={status} refresh={refresh} onResume={resume} />
-      <button type="button">After</button>
-    </div>;
-  }
-  const tab = async () => {
-    const event = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
-    await act(async () => { document.activeElement!.dispatchEvent(event); });
-    expect(event.defaultPrevented).toBe(true);
-  };
-  const { container, rerender } = await mount(<SettingsDialog />);
+  const { container, rerender } = await mount(<SettingsDialog resume={resume} />);
   const panel = container.querySelector("section")!;
   expect(panel.textContent).toContain(detail);
   const retry = action(panel, i18n.t("url.retry"), name);
@@ -379,7 +429,7 @@ it("tabs to retry and replacement actions, then past the queue after final cance
   await act(async () => retry.click());
   const running = { ...a, attempt: 2, downloaded: 45 };
   status = { ...status, active: running, queue: { revision: 2, items: [running] } };
-  await rerender(<SettingsDialog />);
+  await rerender(<SettingsDialog resume={resume} />);
   expect(retry.isConnected).toBe(false);
   expect(document.activeElement).toBe(panel);
   expect(panel.querySelector('[role="alert"]')).toBeNull();
@@ -396,7 +446,7 @@ it("tabs to retry and replacement actions, then past the queue after final cance
   expect(document.activeElement).toBe(stop);
   await act(async () => stop.click());
   status = { ...status, active: null, queue: { revision: 3, items: [] } };
-  await rerender(<SettingsDialog />);
+  await rerender(<SettingsDialog resume={resume} />);
   expect(panel.isConnected).toBe(false);
   expect(document.activeElement).toBe(container.querySelector('[role="dialog"] > button:last-child'));
   expect(vi.mocked(api.setupQueueAction).mock.calls).toEqual([
