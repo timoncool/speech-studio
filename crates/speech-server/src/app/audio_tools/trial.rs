@@ -18,28 +18,27 @@ fn private_model(root: &Path, selection: &Value) -> Result<ModelEntry, String> {
 
 pub(crate) struct Plan {
     batch: BatchConfig,
-    build: Build,
 }
 
 impl Plan {
     pub(crate) fn capture(repo: &Path, root: &Path, build: Build, selection: &Value) -> Result<Self, String> {
         let entry = private_model(root, selection)?;
-        Ok(Self { batch: config(repo, build, entry)?, build })
+        Ok(Self { batch: config(repo, build, entry)? })
     }
 
     pub(crate) fn exe(&self) -> &Path {
-        &self.batch.0.exe
+        &self.batch.server.exe
     }
 
     pub(crate) fn generate(
         &self, request: &tts_host::Request<'_>, work: &Path, recipe: &mut Value,
         verify: impl Fn() -> Result<(), String>,
     ) -> Result<Recording, String> {
-        let mut config = self.batch.0.clone();
+        let mut config = self.batch.server.clone();
         config.data_dir = work.join("server");
         recipe["params"] = json!({
             "seed":request.params.seed, "seed_mode":"fixed", "max_tokens":MAX_TOKENS,
-            "build":self.build.folder(), "device":config.device, "cache":false,
+            "build":self.batch.build.folder(), "device":config.device, "cache":false,
             "codec_window":config.models[0].session_options["fish_audio.codec_window_frames"],
             "quantization":"Q8_0"
         });
@@ -48,8 +47,9 @@ impl Plan {
         let intent = DeviceIntent::default();
         let _guard = acpp::one_at_a_time_or_cancel(acpp::backend_key(config.backend), &intent.cancelled)?;
         verify()?;
-        let _child_pin = self.batch.1.as_ref().filter(|lease| lease.isolated_audio())
-            .map(|lease| lease.child_pin().map_err(|e| e.to_string())).transpose()?;
+        let _child_pins = self.batch.program.iter().chain(&self.batch.weights)
+            .filter(|lease| lease.isolated_audio())
+            .map(|lease| lease.child_pin().map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
         // A private registry provides interruptible startup without sharing a resident server.
         let servers = Servers::new();
         let key = DeviceKey { physical: NonZeroU64::MIN, mapping: NonZeroU64::MIN, package: NonZeroU64::MIN };
@@ -71,6 +71,10 @@ impl Plan {
         });
         jobs::check_cancelled()?;
         let server = started.map_err(|e| format!("Fish S2 Pro: {e}"))?;
+        if self.batch.weights.is_some() {
+            crate::components::capabilities::check_voice(server.config(), &config.models[0], self.batch.build,
+                &intent.cancelled)?;
+        }
         let port = server_port(&server)?;
         verify()?;
         exchange(port, request, work)

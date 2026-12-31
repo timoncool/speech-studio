@@ -269,6 +269,14 @@ The first-run panel fetches all of this with a button. Behind a proxy, or where 
 | llama.cpp server (CPU) | optional | [llama-b13132-bin-win-cpu-x64.zip](https://github.com/ggml-org/llama.cpp/releases/download/b13132/llama-b13132-bin-win-cpu-x64.zip) | 26 MB | unzip the files, without subfolders, into `tools\llama-cpu\` |
 <!-- downloads:end -->
 
+### Optional model terms
+
+Speech Studio's code license does not replace model licenses. Optional voice models are downloaded separately from the original provider. A model file is not an engine update.
+
+- **Built with Fish Audio.** Fish Audio S2 Pro is offered for research and non-commercial use under the [Fish Audio Research License](https://huggingface.co/fishaudio/s2-pro/blob/1de9996b6be38b745688de084d87a5633f714e4e/LICENSE.md). Commercial use requires a separate written license from Fish Audio. Keep the [attribution notice](distribution/components-src/voice-notices/Notice.txt) with the model.
+- **VoxCPM2** is released by [OpenBMB](https://huggingface.co/openbmb/VoxCPM2/tree/7936080b41163874f38610f46f438e2c0757f9fd) under [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0).
+- **IndexTTS2** is subject to the [bilibili Model Use License](https://huggingface.co/IndexTeam/IndexTTS-2/blob/740dcaff396282ffb241903d150ac011cd4b1ede/LICENSE.txt). Review those terms before using the [provider's GGUF conversion](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/0dc9c9307387635eb7731ae879671026c6994824/IndexTTS2-GGUF). “Any modifications made to the original model in this Derivative Work are not endorsed, warranted, or guaranteed by the original right-holder of the original model, and the original right-holder disclaims all liability related to this Derivative Work.”
+
 ## What runs where
 
 Each stage has its own device in Settings → Models: Auto, GPU (CUDA), Vulkan or CPU. Auto takes the card's CUDA build — CUDA 13, or CUDA 12.9 on an older card or driver.

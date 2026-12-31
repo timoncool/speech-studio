@@ -107,19 +107,35 @@ fn model(root: &Path, selection: &Value) -> Result<ModelEntry, String> {
     })
 }
 
-type BatchConfig = (ServerConfig, Option<Arc<super::component_sessions::Lease>>);
+struct BatchConfig {
+    server: ServerConfig,
+    build: Build,
+    program: Option<Arc<super::component_sessions::Lease>>,
+    weights: Option<Arc<super::component_sessions::Lease>>,
+}
 
-fn config(repo: &Path, build: Build, model: ModelEntry) -> Result<BatchConfig, String> {
+fn config(repo: &Path, build: Build, mut model: ModelEntry) -> Result<BatchConfig, String> {
     if !matches!(build, Build::Cuda12 | Build::Cuda13) {
         return Err(cuda());
     }
     let mut exe = acpp::exe(repo, build);
-    let pin = acpp::bind_program(&acpp::audio_snapshot(repo)?, build, &mut exe)?;
+    let snapshot = acpp::audio_snapshot(repo)?;
+    let program = acpp::bind_program(&snapshot, build, &mut exe)?;
+    let weights = acpp::selected(&snapshot, ID)?;
+    if let Some(lease) = &weights {
+        if !program.as_ref().is_some_and(|p| p.is_audio_server(build)) {
+            return Err(cuda());
+        }
+        model.path = lease.lookup(FISH_AUDIO_FILE.dest_rel).map_err(|e| e.to_string())?;
+    }
+    if !model.path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == FISH_AUDIO_FILE.size) {
+        return Err(t!("audio-tools-missing", model = "Fish Audio S2 Pro".to_string()));
+    }
     if !exe.is_file() || (std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none()
         && !acpp::missing_beside(repo, build, &exe).is_empty()) {
         return Err(cuda());
     }
-    Ok((ServerConfig {
+    let server = ServerConfig {
         exe,
         backend: build.backend(),
         device: 0,
@@ -127,7 +143,8 @@ fn config(repo: &Path, build: Build, model: ModelEntry) -> Result<BatchConfig, S
         models: vec![model],
         data_dir: repo.join("logs").join(ID).join(build.folder()),
         log: false,
-    }, pin))
+    };
+    Ok(BatchConfig { server, build, program, weights })
 }
 
 struct Lease {
@@ -171,11 +188,16 @@ fn server_port(server: &Server) -> Result<u16, String> {
     cfg["port"].as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| *n != 0).ok_or_else(incomplete)
 }
 
-async fn stream((config, pin): BatchConfig, body: Value, tx: &tokio::sync::mpsc::Sender<String>) -> Result<(), String> {
-    let (_lease, port) = acquire(acpp::backend_key(config.backend), move || {
+async fn stream(batch: BatchConfig, body: Value, tx: &tokio::sync::mpsc::Sender<String>) -> Result<(), String> {
+    let (_lease, port) = acquire(acpp::backend_key(batch.server.backend), move || {
+        let BatchConfig { server: config, build, program, weights } = batch;
         let server = Server::start(&config, Duration::from_secs(60), &|_| {}).map_err(|_| cuda())?;
+        if weights.is_some() {
+            crate::components::capabilities::check_voice(server.config(), &config.models[0], build,
+                &AtomicBool::new(false))?;
+        }
         let port = server_port(&server)?;
-        Ok(((server, pin), port))
+        Ok(((server, program, weights), port))
     }).await?;
     let response = post(port, &body).await?;
     forward(response.bytes_stream(), body["requests"].as_array().expect("validated batch").len(), tx).await
@@ -240,9 +262,6 @@ pub(super) async fn batch(
         let unavailable = |e| (StatusCode::SERVICE_UNAVAILABLE, e);
         let selection = models::try_load_selection(&state.models_root).map_err(|_| unavailable(invalid()))?;
         let model = model(&state.models_root, &selection).map_err(unavailable)?;
-        if !model.path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == FISH_AUDIO_FILE.size) {
-            return Err(unavailable(t!("audio-tools-missing", model = "Fish Audio S2 Pro".to_string())));
-        }
         let build = acpp::build_for("gpu").map_err(|_| unavailable(cuda()))?;
         Ok((config(&state.repo_root, build, model).map_err(unavailable)?, body))
     })).await;

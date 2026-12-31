@@ -648,7 +648,21 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
         config.data_dir = repo.join("logs").join(build.folder());
     }
     let mut leases = Vec::new();
-    leases.extend(bind_program(snapshot, build, &mut config.exe)?);
+    let program = bind_program(snapshot, build, &mut config.exe)?;
+    let mut managed_voice = None;
+    if model == VOXCPM2 {
+        if let Some(lease) = selected(snapshot, VOXCPM2)? {
+            if !program.as_ref().is_some_and(|p| p.is_audio_server(build)) {
+                return Err("compatible_server_required".into());
+            }
+            let path = lease.lookup(speech_setup::VOXCPM2_FILE.dest_rel).map_err(|e| e.to_string())?;
+            bind_model(&mut config, model, &path)?;
+            managed_voice = Some(config.models.iter().find(|m| m.id == model && m.path == path)
+                .ok_or("generation_changed")?.clone());
+            leases.push(lease);
+        }
+    }
+    leases.extend(program);
     if let Some(source) = super::profiles::analysis::asset(model) {
         let (mut registered, lease) = source.leased(snapshot)?;
         let entry = config.models.iter().find(|entry| entry.id == model).ok_or("model_missing")?;
@@ -725,9 +739,20 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
         leases.extend(voice_leases(entry, |unit| selected(snapshot, unit),
             |lease, member| lease.lookup(member).map_err(|e| e.to_string()))?);
     }
+    let checked_voice = |server: Arc<Server>| -> Result<Arc<Server>, String> {
+        if let Some(entry) = managed_voice.as_ref() {
+            let fallback = AtomicBool::new(false);
+            let job = crate::jobs::current();
+            let stop = job.as_ref().and_then(|j| j.probe_stop()).unwrap_or(&fallback);
+            instance_config(&server).and_then(|config|
+                crate::components::capabilities::check_voice(&config, entry, build, stop))
+                .inspect_err(|_| defer_unload(server.clone(), &[VOXCPM2]))?;
+        }
+        Ok(server)
+    };
     if let Some(placement) = placement {
         validate_config(repo, &config, build, model)?;
-        return placement.start(config, model, snapshot, leases, call);
+        return placement.start(config, model, snapshot, leases, call).and_then(checked_voice);
     }
     // Private programs and GGUFs run in a separate process. Registry::get now
     // swaps only an idle child, and only after its replacement reports ready.
@@ -741,7 +766,7 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
     for lease in leases {
         lease.confirm(lease.generation(), lease.isolated_audio()).map_err(|e| e.to_string())?;
     }
-    Ok(server)
+    checked_voice(server)
 }
 
 // Stress is independent of the quantisation. Validate the exact option the

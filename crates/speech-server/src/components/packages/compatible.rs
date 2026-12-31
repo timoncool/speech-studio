@@ -83,6 +83,7 @@ pub(super) fn register(registry: &mut Registry, doc: &pkg::Catalogue, build: Bui
     ffmpeg::register(registry, doc);
     // The environment override is a developer's explicit choice, not a managed server.
     if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
+        registry.register_voice_extras(doc, build);
         let os = registry.host.os.clone();
         let archive = if os == "windows" { "_server.zip" } else { "_server.tar.gz" };
         let template = format!("{MODULES}/{os}-{}/{}/{archive}", registry.host.arch, build.folder());
@@ -116,6 +117,7 @@ pub(super) fn register(registry: &mut Registry, doc: &pkg::Catalogue, build: Bui
 
 pub(super) fn check(plan: &pkg::Plan<'_>, host: &pkg::Host, build: Build) -> Result<()> {
     llama::check(plan, host, build)?;
+    Registry::check_voice_slots(plan)?;
     for entry in &plan.units {
         let b = &entry.build;
         if llama::reserved(entry.unit_id) && entry.protocol != "llama-server" {

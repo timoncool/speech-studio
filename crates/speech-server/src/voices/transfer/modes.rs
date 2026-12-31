@@ -146,6 +146,13 @@ impl Capability {
                 let rel = file.dest_rel.strip_prefix("models/").ok_or_else(|| t!("render-model-changed"))?;
                 let path = if component_id == audio8::ENGINE {
                     audio8::resolved(&p.repo_root, root)?
+                } else if component_id == FISH {
+                    let snapshot = acpp::audio_snapshot(&p.repo_root)?;
+                    match snapshot.inspect(&p.repo_root, FISH, file.dest_rel).map_err(|e| e.to_string())? {
+                        Some(path) if snapshot.belongs_to(&p.repo_root, root) => path,
+                        Some(_) => return Err(t!("render-model-changed")),
+                        None => root.join(rel),
+                    }
                 } else {
                     root.join(rel)
                 };

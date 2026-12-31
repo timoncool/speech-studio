@@ -444,6 +444,83 @@ pub(crate) fn check_speech(config: &ServerConfig, expected: &ModelEntry, row: &m
     Ok(())
 }
 
+/// The installed package authorizes bytes, not a voice. Check the selected
+/// server instance before sending it any text, paths or reference audio.
+pub(crate) fn check_voice(config: &ServerConfig, expected: &ModelEntry, build: Build,
+    cancel: &std::sync::atomic::AtomicBool) -> Result<(), String>
+{
+    let observation = speech_observation(config, cancel)?;
+    voice_contract(&observation, expected, build).map_err(str::to_owned)
+}
+
+fn voice_contract(observation: &Observation, entry: &ModelEntry, build: Build) -> Check<()> {
+    inspect(&mut json!({}), entry, build, Ok(observation))?;
+    let required: &[&str] = match (entry.id.as_str(), entry.family.as_str()) {
+        ("voxcpm2", "voxcpm2") => &["max_tokens", "seed", "num_inference_steps", "guidance_scale",
+            "retry_badcase", "ultimate_clone", "reference_text"],
+        ("fish-audio", "fish_audio") if matches!(build, Build::Cuda12 | Build::Cuda13) =>
+            &["max_tokens", "seed", "reference_text"],
+        _ => return Err("unsupported_voice"),
+    };
+    let model = observation.models["data"].as_array().and_then(|rows|
+        rows.iter().find(|row| row["id"] == entry.id)).ok_or("model_missing")?;
+    // A lazy server can truthfully report loaded=false. The configured entry,
+    // device and advertised session/request surface must already match.
+    if observation.health["status"] != "ok" || model["configured"] != true
+        || model["device"] != observation.config.device || model["family"] != entry.family
+        || model["mode"] != "offline" || model["task"] != "tts"
+        || model["path"].as_str().map(Path::new) != Some(entry.path.as_path())
+    {
+        return Err("generation_changed");
+    }
+    let advertises = |group: &str, name: &str| model[group].as_array().is_some_and(|params|
+        params.iter().filter(|p| p["name"] == name).count() == 1);
+    if !required.iter().all(|name| advertises("params", name))
+        || !entry.session_options.keys().all(|key| key.strip_prefix("fish_audio.")
+            .is_some_and(|name| advertises("session_params", name)))
+    {
+        return Err("unsupported_mode");
+    }
+    Ok(())
+}
+
+#[test]
+fn voice_requires_the_configured_offline_model_and_its_options_before_synthesis() {
+    for (id, family, build) in [("voxcpm2", "voxcpm2", Build::Cpu), ("fish-audio", "fish_audio", Build::Cuda13)] {
+        let mut entry = ModelEntry {
+            id: id.into(), family: family.into(), task: "tts".into(), mode: Mode::Offline,
+            path: "reviewed.gguf".into(), load_options: Default::default(), session_options: Default::default(),
+            default_request_options: Default::default(), busy_timeout_ms: None, output_rate: None,
+        };
+        if family == "fish_audio" {
+            entry.session_options.insert("fish_audio.codec_window_frames".into(), json!("32"));
+        }
+        let mut evidence = Observation {
+            config: acpp::config(Path::new("fixture"), vec![entry.clone()], build),
+            health: json!({"backend":acpp::backend_key(build.backend()),"status":"ok"}),
+            models: json!({"data":[{"id":id,"family":family,"mode":"offline","task":"tts",
+                "configured":true,"device":0,"loaded":false,"path":"reviewed.gguf",
+                "params":[{"name":"seed"},{"name":"max_tokens"},{"name":"reference_text"},
+                    {"name":"ultimate_clone"},{"name":"num_inference_steps"},{"name":"guidance_scale"},
+                    {"name":"retry_badcase"}],"session_params":[{"name":"codec_window_frames"}]}]}),
+        };
+        voice_contract(&evidence, &entry, build).unwrap();
+        for (field, value) in [("family",json!("other")), ("mode",json!("streaming")), ("device",json!(1)),
+            ("configured",json!(false)), ("path",json!("other.gguf")), ("params",json!([]))]
+        {
+            let old = std::mem::replace(&mut evidence.models["data"][0][field], value);
+            assert!(voice_contract(&evidence, &entry, build).is_err(), "{id}: {field}");
+            evidence.models["data"][0][field] = old;
+        }
+        if family == "fish_audio" {
+            evidence.models["data"][0]["session_params"] = json!([]);
+            assert!(voice_contract(&evidence, &entry, build).is_err());
+        }
+        evidence.health["backend"] = json!("vulkan");
+        assert_eq!(voice_contract(&evidence, &entry, build), Err("backend_conflict"));
+    }
+}
+
 pub(crate) fn check_mat3(server: &Arc<acpp_server::Server>, expected: &ModelEntry, build: Build,
     cancel: &std::sync::atomic::AtomicBool) -> Result<(), String>
 {

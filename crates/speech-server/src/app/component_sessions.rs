@@ -74,6 +74,11 @@ fn hash(value: impl Serialize) -> Result<String> {
 pub(crate) mod tinyasr;
 
 impl Receipt {
+    fn is_audio_server(&self, build: acpp_server::asset::Build) -> bool {
+        self.binding.as_ref().is_some_and(|b| b.slot == crate::engines::acpp::server_unit(build)
+            && b.logical.starts_with("tools/") && self.variant.starts_with("bundle-"))
+    }
+
     fn slot(&self) -> &String {
         self.binding.as_ref().map_or(&self.unit, |b| &b.slot)
     }
@@ -85,6 +90,12 @@ impl Receipt {
             acpp_server::asset::Build::Cuda13
         } else if variant.starts_with("bundle-") {
             compatible::backend(variant)?
+        } else if unit == "fish-audio" && variant == "q8_0" {
+            let gpu = speech_setup::build::build_for("gpu").map_err(anyhow::Error::msg)?;
+            ensure!(matches!(gpu, acpp_server::asset::Build::Cuda12 | acpp_server::asset::Build::Cuda13), "backend_unavailable");
+            gpu
+        } else if unit == "voxcpm2" && variant == "q8_0" {
+            acpp_server::asset::Build::for_this_mac().unwrap_or(acpp_server::asset::Build::Cpu)
         } else if unit.starts_with("qwen3-tts") && matches!(variant, "codec" | "q4_k_m" | "q8_0") {
             // The shared codec is a CPU inventory slot (Metal on macOS),
             // independent of the accelerator that will execute inference.
@@ -983,6 +994,10 @@ impl JobSnapshot {
         Ok(Some((receipt.key.clone(), receipt.lookup(&self.0.owner.root, logical)?)))
     }
 
+    pub(crate) fn has_voice_server(&self, build: acpp_server::asset::Build) -> bool {
+        self.0.selected.get(crate::engines::acpp::server_unit(build)).is_some_and(|r| r.is_audio_server(build))
+    }
+
     pub(crate) fn studio_root(&self) -> &Path { &self.0.owner.root }
 
     pub(crate) fn belongs_to(&self, root: &Path, models: &Path) -> bool {
@@ -1038,6 +1053,10 @@ impl Drop for ChildPin {
 }
 
 impl Lease {
+    pub(crate) fn is_audio_server(&self, build: acpp_server::asset::Build) -> bool {
+        self.receipt.is_audio_server(build)
+    }
+
     pub(crate) fn isolated_audio(&self) -> bool {
         // GGUF weights opened in the child are no more resident in Speech
         // than the server executable itself. Keep both until the child exits.

@@ -1,34 +1,57 @@
 use super::*;
-use speech_setup::{FileSpec, FISH_AUDIO_FILE, VOXCPM2_FILE};
+use speech_setup::{package_catalogue as pkg, FileSpec, FISH_AUDIO_FILE, VOXCPM2_FILE};
 
 const MODELS: &[(&str, &FileSpec)] = &[
     ("fish-audio", &FISH_AUDIO_FILE),
     ("voxcpm2", &VOXCPM2_FILE),
 ];
 
-pub(super) fn register(registry: &mut Registry, build: Build) {
-    for &(unit, pin) in MODELS {
-        #[cfg(test)]
-        let local = tests::LOCAL_SERVER.get() == Some((unit, build));
-        #[cfg(not(test))]
-        let local = false;
-        // Receipt::resolve uses CPU for q8_0 transport. An offline import never runs synthesis.
-        #[cfg(test)]
-        let transport = tests::OFFLINE_IMPORT.get() && build == Build::Cpu;
-        #[cfg(not(test))]
-        let transport = false;
+// A catalogue can authorize a new delivery, not restore the withdrawn revision
+// or change what the Q8_0 reader will open. Check the unexpanded declaration:
+// optional needs are otherwise discarded by the generic resolver.
+fn approved(doc: &pkg::Catalogue, id: &str, pin: &FileSpec) -> bool {
+    let Some(unit) = doc.units().iter().find(|u| u.unit_id == id) else { return false };
+    let withdrawn = pin.url.split_once("/resolve/").and_then(|(_, s)| s.split_once('/'))
+        .expect("pinned revision").0;
+    let path = pin.dest_rel.strip_prefix("models/").expect("model root");
+    let mut active = unit.releases.iter().filter(|r| !r.withdrawn).peekable();
+    unit.kind == Kind::Model && unit.family == "audio" && active.peek().is_some() && active.all(|r| {
+        let [b] = r.builds.as_slice() else { return false };
+        let [role] = b.roles.as_slice() else { return false };
+        r.release_id != withdrawn && r.order > 1 && r.protocol == id && r.abi == "gguf"
+            && b.variant == "q8_0" && b.os == "any" && b.arch == "any" && b.backend == "any"
+            && b.needs.is_empty() && role.role == "weights"
+            && doc.files().iter().any(|f| f.file_id == role.file_id && f.role == "weights"
+                && f.root == Root::Models && f.path == path && f.marker.as_deref() == Some(path)
+                && f.extract == Extract::None && f.contents.is_empty() && f.mirrors.is_empty()
+                && f.bytes == pin.size && f.sha256 == pin.sha256 && f.url == pin.url)
+    })
+}
 
-        if !transport && unit == "fish-audio" && !matches!(build, Build::Cuda12 | Build::Cuda13) {
-            continue;
+impl Registry {
+    pub(in crate::components) fn register_voice_extras(&mut self, doc: &pkg::Catalogue, build: Build) {
+        if super::release_acpp::descriptor(&self.host, build).is_none() { return; }
+        #[cfg(test)]
+        tests::register_fixtures(self, build);
+        for &(unit, pin) in MODELS {
+            if unit == "fish-audio" && !matches!(build, Build::Cuda12 | Build::Cuda13) { continue; }
+            if !approved(doc, unit, pin) { continue; }
+            self.register(Some(unit), Kind::Model, "audio", unit, "gguf", "q8_0",
+                file("weights", Root::Models, pin.dest_rel.strip_prefix("models/").expect("model root"),
+                    Extract::None, &[]));
         }
-        if !local && !transport {
-            tracing::debug!(unit, ?build, reason = "missing_release", rights = "rights_unconfirmed",
-                "No approved audio.cpp model and server pair");
-            continue;
+    }
+
+    pub(in crate::components) fn check_voice_slots(plan: &pkg::Plan<'_>) -> anyhow::Result<()> {
+        for entry in &plan.units {
+            // The wildcard provider adapter may never take a reserved model slot,
+            // even when no model adapter was eligible on this host.
+            if MODELS.iter().any(|&(id, _)| entry.unit_id == id || entry.protocol == id) {
+                anyhow::ensure!(entry.unit_id == entry.protocol && entry.kind == Kind::Model
+                    && entry.family == "audio" && entry.abi == "gguf", "unsupported_voice");
+            }
         }
-        registry.register(Some(unit), Kind::Model, "audio", unit, "gguf", "q8_0",
-            file("weights", Root::Models, pin.dest_rel.strip_prefix("models/").expect("model root"),
-                Extract::None, &[]));
+        Ok(())
     }
 }
 
@@ -46,6 +69,19 @@ mod tests {
         pub(super) static LOCAL_SERVER: std::cell::Cell<Option<(&'static str, Build)>> = const { std::cell::Cell::new(None) };
     }
 
+    // Keep the miniature legacy dependency/rollback fixtures on their own
+    // variant. They cannot authorize a real q8_0 release.
+    pub(super) fn register_fixtures(registry: &mut Registry, build: Build) {
+        for &(unit, pin) in MODELS {
+            let local = LOCAL_SERVER.get() == Some((unit, build))
+                && (unit != "fish-audio" || matches!(build, Build::Cuda12 | Build::Cuda13));
+            if local || (OFFLINE_IMPORT.get() && build == Build::Cpu) {
+                registry.register(Some(unit), Kind::Model, "audio", unit, "gguf", "cpu",
+                    file("weights", Root::Models, pin.dest_rel.strip_prefix("models/").unwrap(), Extract::None, &[]));
+            }
+        }
+    }
+
     fn source() -> Value {
         serde_json::from_str(include_str!(
             "../../../../../../distribution/components-src/audio.json"
@@ -58,6 +94,9 @@ mod tests {
             doc.as_object_mut().unwrap().remove(field).unwrap();
         }
         doc["units"].as_array_mut().unwrap().retain(|u| MODELS.iter().any(|&(id, _)| u["unit_id"] == id));
+        for unit in doc["units"].as_array_mut().unwrap() {
+            unit["releases"].as_array_mut().unwrap().retain(|r| r["withdrawn"] == true);
+        }
         doc["files"] = json!([]);
         doc
     }
@@ -103,6 +142,97 @@ mod tests {
         }
     }
 
+    fn releases(id: &str, pin: &FileSpec) -> Value {
+        let mut doc = document();
+        doc["units"].as_array_mut().unwrap().retain(|u| u["unit_id"] == id);
+        let path = pin.dest_rel.strip_prefix("models/").unwrap();
+        doc["files"] = json!([{
+            "file_id":"delivery","role":"weights","root":"models","path":path,"marker":path,
+            "url":pin.url,"extract":"none","bytes":pin.size,"sha256":pin.sha256
+        }]);
+        for order in [2, 3] {
+            let version = format!("delivery-{order}");
+            doc["units"][0]["releases"].as_array_mut().unwrap().push(json!({
+                "release_id":version,"version":version,"order":order,"protocol":id,"abi":"gguf",
+                "builds":[{"os":"any","arch":"any","backend":"any","variant":"q8_0","needs":[],
+                    "roles":[{"role":"weights","file_id":"delivery"}]}]
+            }));
+        }
+        doc
+    }
+
+    #[test]
+    fn only_a_new_pinned_model_revision_can_be_selected_without_a_server() {
+        for &(id, pin) in MODELS {
+            let doc = releases(id, pin);
+            let snap = snapshot(&doc);
+            for build in [Build::Cpu, Build::Cuda12, Build::Cuda13, Build::Vulkan, Build::Metal] {
+                let resolve = |revision: &str| snap.resolve(build, &[id.into()],
+                    &std::collections::BTreeMap::from([(id.into(), revision.to_owned())]), Default::default());
+                assert!(resolve(doc["units"][0]["releases"][0]["release_id"].as_str().unwrap()).is_err());
+                let supported = build.server().is_some()
+                    && std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none()
+                    && (id != "fish-audio" || matches!(build, Build::Cuda12 | Build::Cuda13));
+                for version in ["delivery-2", "delivery-3"] {
+                    let plan = resolve(version);
+                    if !supported { assert!(plan.is_err()); continue; }
+                    let plan = plan.unwrap();
+                    assert_eq!(plan.choices().len(), 1);
+                    assert_eq!(plan.choices()[0].unit_id, id);
+                    assert_eq!(plan.choices()[0].variant, "q8_0");
+                    assert_eq!(plan.files().len(), 1);
+                    assert_eq!(plan.files()[0].sha256, pin.sha256);
+                    assert_eq!(plan.bytes(), pin.size);
+                }
+            }
+            let parsed = |value: Value| serde_json::from_value::<pkg::Catalogue>(value)
+                .is_ok_and(|catalogue| approved(&catalogue, id, pin));
+            assert!(parsed(doc.clone()));
+            let mut revoked = doc.clone();
+            let old = revoked["units"][0]["releases"].as_array_mut().unwrap().remove(0);
+            revoked["units"][0]["releases"][0]["release_id"] = old["release_id"].clone();
+            assert!(!parsed(revoked));
+            for (pointer, value) in [
+                ("/units/0/releases/1/protocol", json!("audio8")),
+                ("/units/0/releases/1/abi", json!("v1")),
+                ("/units/0/releases/1/builds/0/variant", json!("bundle-cuda13")),
+                ("/units/0/releases/1/builds/0/roles/0/role", json!("server")),
+                ("/units/0/releases/1/builds/0/needs", json!([{
+                    "unit_id":"hidden","release_id":"older","abi":"v1","optional":true
+                }])),
+                ("/files/0/path", json!("other/model.gguf")),
+                ("/files/0/marker", Value::Null),
+                ("/files/0/role", json!("program")),
+                ("/files/0/sha256", json!(digest(b"not the reviewed file"))),
+                ("/files/0/bytes", json!(pin.size - 1)),
+                ("/files/0/url", json!("https://example.org/other.gguf")),
+            ] {
+                let mut bad = doc.clone();
+                *bad.pointer_mut(pointer).unwrap() = value;
+                assert!(!parsed(bad), "accepted {id}: {pointer}");
+            }
+        }
+    }
+
+    #[test]
+    fn model_only_receipt_does_not_select_or_install_a_server() {
+        if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some()
+            || Build::for_this_mac().unwrap_or(Build::Cpu).server().is_none() { return; }
+        let root = tempfile::tempdir().unwrap();
+        let sessions = crate::model_storage::sessions(root.path());
+        sessions.set_fixture(snapshot(&releases("voxcpm2", &VOXCPM2_FILE)));
+        let plan = sessions.prepare(Request {
+            unit_id: "voxcpm2".into(), release_id: "delivery-2".into(), variant: "q8_0".into(),
+            digest: sessions.catalogue().digest(), action: Action::Install, offline: true,
+        }).unwrap();
+        assert_eq!(plan.selection().files().len(), 1);
+        assert_eq!(plan.selection().bytes(), VOXCPM2_FILE.size);
+        let job = sessions.pin().unwrap();
+        assert!(!job.has_voice_server(Build::Cpu));
+        assert!(job.acquire("voxcpm2").is_err());
+        assert!(!crate::engines::voxcpm::available(root.path(), &root.path().join("models")));
+    }
+
     fn digest(bytes: &[u8]) -> String {
         Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -133,6 +263,9 @@ mod tests {
     fn with_server(build: Build, backend: &str) -> Value {
         let mut doc = local_document();
         let asset = build.server().unwrap();
+        for unit in doc["units"].as_array_mut().unwrap() {
+            unit["releases"][0]["builds"][0]["variant"] = json!("cpu");
+        }
         let engine = format!("audiocpp-{backend}");
         let program = if cfg!(windows) { "audiocpp_server.exe" } else { "audiocpp_server" };
         let archive = if cfg!(windows) { "_server.zip" } else { "_server.tar.gz" };
@@ -229,7 +362,7 @@ mod tests {
         OFFLINE_IMPORT.set(true);
         sessions.set_fixture(snapshot(&doc));
         let prepare = |id: &str, release: &str, action| sessions.prepare(Request {
-            unit_id: id.into(), release_id: release.into(), variant: "q8_0".into(),
+            unit_id: id.into(), release_id: release.into(), variant: "cpu".into(),
             digest: sessions.catalogue().digest(), action, offline: true,
         }).unwrap();
 
@@ -286,7 +419,7 @@ mod tests {
         sessions.set_fixture(snapshot(&doc));
         assert_ne!(sessions.catalogue().digest(), previous_digest);
         let stale = sessions.prepare(Request {
-            unit_id: id.into(), release_id: "next".into(), variant: "q8_0".into(),
+            unit_id: id.into(), release_id: "next".into(), variant: "cpu".into(),
             digest: previous_digest, action: Action::Update, offline: true,
         });
         assert_eq!(stale.err().unwrap().to_string(), "digest_changed");

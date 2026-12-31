@@ -509,7 +509,8 @@ pub(crate) fn ready_binding_fixture(data: &std::path::Path, key: &str, backend: 
 /// Движки для окна: у Higgs, Drama 3, Supertonic, Audio8 и Qwen3-TTS — почему они здесь не пойдут (видеокарта или
 /// нескачанные файлы).
 pub fn for_window(models_root: &std::path::Path) -> Vec<Engine> {
-    window_with_audio8(models_root, crate::engines::audio8::installed(models_root)).0
+    window_with_models(models_root, crate::engines::audio8::installed(models_root),
+        speech_engines::voxcpm::installed(models_root)).0
 }
 
 pub(crate) fn for_window_at(repo: &std::path::Path, models_root: &std::path::Path) -> Vec<Engine> {
@@ -523,7 +524,9 @@ pub(crate) struct QwenVoiceModes {
 }
 
 pub(crate) fn window_snapshot(repo: &std::path::Path, models_root: &std::path::Path) -> (Vec<Engine>, QwenVoiceModes) {
-    let mut window = window_with_audio8(models_root, crate::engines::audio8::resolved(repo, models_root).is_ok_and(|p| p.is_file()));
+    let mut window = window_with_models(models_root,
+        crate::engines::audio8::resolved(repo, models_root).is_ok_and(|p| p.is_file()),
+        voxcpm::available(repo, models_root));
     #[cfg(speech_profile = "index_tail")]
     if let Some(engine) = window.0.iter_mut().find(|e| e.id == profiles::INDEX_MODEL) {
         let ready = crate::components::capabilities::index_ready(repo, models_root);
@@ -532,7 +535,7 @@ pub(crate) fn window_snapshot(repo: &std::path::Path, models_root: &std::path::P
     window
 }
 
-fn window_with_audio8(models_root: &std::path::Path, audio8_ready: bool) -> (Vec<Engine>, QwenVoiceModes) {
+fn window_with_models(models_root: &std::path::Path, audio8_ready: bool, vox_ready: bool) -> (Vec<Engine>, QwenVoiceModes) {
     let quant = models::qwen_quant(models_root);
     let modes = QwenVoiceModes {
         presets: qwen_tts::installed(models_root, &quant, false, false),
@@ -552,7 +555,7 @@ fn window_with_audio8(models_root: &std::path::Path, audio8_ready: bool) -> (Vec
             e.unavailable = Some(t!("render-audio8-missing"));
         } else if e.id == "index_tts2" {
             e.unavailable = Some(t!("audio-tools-missing", model = "IndexTTS2".to_string()));
-        } else if e.id == speech_engines::voxcpm::ENGINE && !speech_engines::voxcpm::installed(models_root) {
+        } else if e.id == speech_engines::voxcpm::ENGINE && !vox_ready {
             e.unavailable = Some(t!("render-voxcpm-missing"));
         } else if e.id == qwen_tts::ENGINE && !modes.presets && !modes.library {
             e.unavailable = Some(t!("render-qwen-missing"));

@@ -36,6 +36,21 @@ fn source_error(models_root: &Path, error: String) -> String {
     }
 }
 
+/// Window readiness is not an authorization to start a process. Reacquire
+/// both selections and check the live server capabilities on every launch.
+pub(crate) fn available(repo: &Path, models_root: &Path) -> bool {
+    let Ok(snapshot) = acpp::audio_snapshot(repo) else { return false };
+    match snapshot.inspect(repo, acpp::VOXCPM2, speech_setup::VOXCPM2_FILE.dest_rel) {
+        Err(_) => false,
+        Ok(None) => speech_engines::voxcpm::installed(models_root),
+        Ok(Some(_)) => {
+            let Ok(build) = acpp::build_for(models::server_choice(models_root, "tts_backend")) else { return false };
+            snapshot.belongs_to(repo, models_root) && snapshot.has_voice_server(build)
+                && acpp::program_in(&snapshot, build).is_ok_and(|p| p.managed && p.ready(repo, build))
+        }
+    }
+}
+
 pub(crate) fn current_source(models_root: &Path) -> Result<VoxSource, String> {
     models::voxcpm_source(models_root).map_err(|error| source_error(models_root, error))
 }
@@ -201,6 +216,10 @@ impl Model {
     pub(crate) fn load_for(repo_root: &Path, models_root: &Path, source: VoxSource, build: Build) -> Result<Self, String> {
         let (connection, rate) = acpp::SpeechServer::load_on(repo_root, models_root, build, acpp::VOXCPM2)
             .map_err(load_failed)?;
+        let config = connection.current();
+        if !config.config().models.iter().any(|entry| entry.id == acpp::VOXCPM2 && entry.path == source.gguf) {
+            return Err(load_failed("generation_changed"));
+        }
         if rate != SAMPLE_RATE {
             return Err(load_failed(format!(
                 "VoxCPM2: audiocpp_server reports {rate} Hz, expected {SAMPLE_RATE} Hz"
@@ -246,6 +265,9 @@ impl Model {
                 };
             }
         };
+        if !server.config().models.iter().any(|entry| entry.id == acpp::VOXCPM2 && entry.path == self.source.gguf) {
+            return Err(load_failed("generation_changed"));
+        }
         self.verify_source()?;
         acpp::speech_session(&server, acpp::VOXCPM2)?;
         let config_path = server.config().config_path();

@@ -66,5 +66,19 @@ impl VoxSource {
 
 /// Capture once on the operation's blocking worker and share the result across blocks.
 pub(crate) fn voxcpm_source(mroot: &Path) -> Result<VoxSource, String> {
-    VoxSource::capture(gguf(mroot))
+    use crate::engines::{acpp, prepared_host};
+    let snapshot = if let Some(snapshot) = crate::jobs::current_components() {
+        snapshot
+    } else {
+        let root = prepared_host::service_profile(mroot)?.or_else(||
+            mroot.ends_with("models").then(|| mroot.parent().map(Path::to_path_buf)).flatten());
+        let Some(root) = root else { return VoxSource::capture(gguf(mroot)); };
+        acpp::audio_snapshot(&root)?
+    };
+    let Some(lease) = acpp::selected(&snapshot, acpp::VOXCPM2)? else {
+        return VoxSource::capture(gguf(mroot));
+    };
+    if !snapshot.belongs_to(snapshot.studio_root(), mroot) { return Err("selection_changed".into()); }
+    let path = lease.lookup(speech_setup::VOXCPM2_FILE.dest_rel).map_err(|e| e.to_string())?;
+    VoxSource::capture(path)
 }
