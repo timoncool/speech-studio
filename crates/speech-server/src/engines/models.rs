@@ -196,7 +196,7 @@ pub(crate) fn check_audio_target<'a>(saved: &Value, cards: &'a [VisibleCard])
 
 pub(crate) fn migrate_library(root: &Path, cards: &[VisibleCard]) -> std::io::Result<()> {
     let _held = selection_writes();
-    let mut selection = try_load_selection(root)?;
+    let mut selection = try_load_selection_live(root)?;
     let previous = selection.clone();
     migrate_devices(&mut selection, cards)?;
     if selection != previous {
@@ -210,8 +210,35 @@ pub fn load_selection(mroot: &Path) -> Value {
     try_load_selection(mroot).unwrap_or_else(|_| Value::Object(Default::default()))
 }
 
+thread_local! {
+    static SELECTION_SNAPSHOT: std::cell::RefCell<Option<(PathBuf, Value)>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn with_selection<T>(root: &Path, selection: &Value, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(PathBuf, Value)>);
+    impl Drop for Restore {
+        fn drop(&mut self) { SELECTION_SNAPSHOT.replace(self.0.take()); }
+    }
+    let _restore = Restore(SELECTION_SNAPSHOT.replace(Some((root.to_owned(), selection.clone()))));
+    run()
+}
+
+pub(crate) fn same_selection_except_dictation_language(a: &Value, b: &Value) -> bool {
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else { return false };
+    a.iter().filter(|(key, _)| key.as_str() != "tinyasr_dictation_lang")
+        .eq(b.iter().filter(|(key, _)| key.as_str() != "tinyasr_dictation_lang"))
+}
+
 /// A missing selection has defaults; an unreadable one must not route a conversation to the cloud.
 pub(crate) fn try_load_selection(mroot: &Path) -> std::io::Result<Value> {
+    if let Some(selection) = SELECTION_SNAPSHOT.with_borrow(|snapshot| snapshot.as_ref()
+        .filter(|(root, _)| root.as_path() == mroot).map(|(_, value)| value.clone())) {
+        return Ok(selection);
+    }
+    try_load_selection_live(mroot)
+}
+
+fn try_load_selection_live(mroot: &Path) -> std::io::Result<Value> {
     use std::io::{Error, ErrorKind};
     let text = match std::fs::read_to_string(mroot.join("active.json")) {
         Ok(text) => text,
@@ -261,7 +288,7 @@ pub(super) fn set_slots(mroot: &Path, slots: &[(&str, &str)]) -> std::io::Result
         Vec::new()
     };
     let _held = selection_writes();
-    let mut v = try_load_selection(mroot)?;
+    let mut v = try_load_selection_live(mroot)?;
     for &(key, value) in slots {
         if key == crate::speech::floor_settings::TURN_THRESHOLD_KEY && !is_selection_value(key, value) {
             return Err(Error::new(ErrorKind::InvalidInput, "invalid_live_turn_threshold"));
@@ -377,7 +404,7 @@ pub(crate) fn redact_selection(selection: &Value, or_key_set: bool, proxy_passwo
 /// Снять слот выбора, если он указывает на этот вариант (вариант удалён — резолв возьмёт установленный).
 pub fn clear_selection_if(mroot: &Path, engine: &str, variant: &str) -> std::io::Result<()> {
     let _held = selection_writes();
-    let mut v = try_load_selection(mroot)?;
+    let mut v = try_load_selection_live(mroot)?;
     let obj = v.as_object_mut().expect("load_selection returns object");
     if obj.get(engine).and_then(Value::as_str) != Some(variant) {
         return Ok(());
@@ -403,7 +430,7 @@ pub fn voice_clean_default(mroot: &Path) -> bool {
 pub fn is_selection_key(key: &str) -> bool {
     matches!(
         key,
-        "mat3_openrail" | "tts" | "higgs_model" | "asr" | "mt" | "sep" | "asr_engine" | "tinyasr_pack"
+        "mat3_openrail" | "tts" | "higgs_model" | "asr" | "mt" | "sep" | "asr_engine" | "tinyasr_pack" | "tinyasr_dictation_lang"
             // Backend КАЖДОЙ локальной стадии независимо (auto|gpu|cpu): любой движок на любой инстанс.
             // gpu = CUDA, cpu = без NVIDIA. sep=сепарация(BSRoformer CUDA/CPU-сборка), diar=диаризация
             // (Nemotron 3 Diarization в audiocpp_server), asr=локальный ASR (GGUF и CrisperWhisper в audiocpp_server).
@@ -472,6 +499,9 @@ pub fn is_selection_key(key: &str) -> bool {
 /// Допустимое значение слота, у которого значения — перечень. Для прочих слотов — любое непустое.
 pub fn is_selection_value(key: &str, value: &str) -> bool {
     match key {
+        "tinyasr_dictation_lang" => value == "auto" ||
+            crate::app::component_sessions::tinyasr::PACKS.iter().any(|(unit, _, _)|
+                crate::app::component_sessions::tinyasr::languages_for(unit).contains(&value)),
         "tinyasr_pack" => value == "auto" ||
             crate::app::component_sessions::tinyasr::PACKS.iter().any(|(unit, _, _)| *unit == value),
         "mat3_openrail" => matches!(value, "0" | "1"),

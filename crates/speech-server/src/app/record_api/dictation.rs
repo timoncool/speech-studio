@@ -85,7 +85,7 @@ impl Session {
     }
 }
 
-type Open = dyn Fn(&AppState, Option<String>, String, &str, Vec<String>) -> Result<(record::Dictation, Recognize), Failure> + Send + Sync;
+type Open = dyn Fn(&AppState, Option<String>, String, &str, Vec<String>, Value, bool) -> Result<(record::Dictation, Recognize), Failure> + Send + Sync;
 
 #[derive(Clone)]
 pub(in crate::app) struct Sessions {
@@ -97,8 +97,9 @@ impl Default for Sessions {
     fn default() -> Self {
         Self {
             active: Arc::default(),
-            open: Arc::new(|state, device, lang, engine, names| {
-                let recognize = local(state, lang, engine, names)?;
+            open: Arc::new(|state, device, lang, engine, names, selection, tinyasr| {
+                let recognize = local(state, lang, engine, names, selection.clone(), tinyasr)?;
+                check_selection(&state.models_root, &selection)?;
                 let recording = record::Dictation::start(device).map_err(|error| {
                     if error == t!("record-busy") { BUSY } else { CAPTURE }
                 })?;
@@ -134,8 +135,13 @@ pub(in crate::app) async fn handle(
         if let Action::Start { lang, .. } = &action { requested = Some(lang.clone()); }
         let start = requested.is_some();
         let worker = sessions.clone();
-        let value = tokio::task::spawn_blocking(move || worker.apply(&state, actor, action))
-            .await.map_err(|_| CAPTURE)??;
+        let (result, effective) = tokio::task::spawn_blocking(move || {
+            let mut effective = None;
+            let result = worker.apply_with_language(&state, actor, action, &mut effective);
+            (result, effective)
+        }).await.map_err(|_| CAPTURE)?;
+        if effective.is_some() { requested = effective; }
+        let value = result?;
         if start {
             say_api::guard_mic(workspace);
         }
@@ -144,7 +150,10 @@ pub(in crate::app) async fn handle(
     let response = match result {
         Ok(response) => response,
         Err(PACK) => {
-            let (language, packages) = app::asr::tinyasr_options(requested.as_deref().unwrap_or("auto"));
+            let language = requested.unwrap_or_default();
+            let packages: Vec<_> = crate::app::component_sessions::tinyasr::PACKS.iter()
+                .filter(|(unit, _, _)| crate::app::component_sessions::tinyasr::languages_for(unit).contains(&language.as_str()))
+                .map(|(unit, _, _)| *unit).collect();
             (PACK.0, Json(json!({"error":PACK.1,"args":{"language":language,"packages":packages}}))).into_response()
         }
         Err((status, code)) => (status, Json(json!({"error":code}))).into_response(),
@@ -157,7 +166,12 @@ fn base_language(lang: &str) -> bool {
 }
 
 impl Sessions {
+    #[cfg(test)]
     fn apply(&self, state: &AppState, actor: String, action: Action) -> Result<Response, Failure> {
+        self.apply_with_language(state, actor, action, &mut None)
+    }
+
+    fn apply_with_language(&self, state: &AppState, actor: String, action: Action, effective: &mut Option<String>) -> Result<Response, Failure> {
         let mut slot = self.active.lock().map_err(|_| CAPTURE)?;
         let token = match &action {
             Action::Start { device, lang, engine, names } => {
@@ -179,7 +193,22 @@ impl Sessions {
                 if slot.is_some() {
                     return Err(BUSY);
                 }
-                let (recording, recognize) = (self.open)(state, device.clone(), lang.clone(), engine, names.clone())?;
+                let selection = models::try_load_selection(&state.models_root).map_err(|_| MODEL)?;
+                let mut language = lang.clone();
+                let tinyasr = app::asr::tinyasr_requested(&selection, engine);
+                if tinyasr {
+                    if lang == "auto" {
+                        if let Some(value) = selection.get("tinyasr_dictation_lang") {
+                            let saved = value.as_str().filter(|value| models::is_selection_value("tinyasr_dictation_lang", value)).ok_or(MODEL)?;
+                            language = saved.to_owned();
+                        }
+                    }
+                    language = app::asr::tinyasr_options(&language).0;
+                    *effective = Some(language.clone());
+                    if language.is_empty() { return Err(PACK); }
+                }
+                *effective = Some(language.clone());
+                let (recording, recognize) = (self.open)(state, device.clone(), language, engine, names.clone(), selection, tinyasr)?;
                 let streaming = matches!(recognize, Recognize::Stream(_));
                 let token = Uuid::new_v4().to_string();
                 let now = Instant::now();
@@ -271,32 +300,56 @@ impl Sessions {
     }
 }
 
-fn local(state: &AppState, lang: String, engine: &str, names: Vec<String>) -> Result<Recognize, Failure> {
+fn local(state: &AppState, lang: String, engine: &str, names: Vec<String>, selection: Value, tinyasr: bool) -> Result<Recognize, Failure> {
+    if !tinyasr { check_selection(&state.models_root, &selection)?; }
+    models::with_selection(&state.models_root, &selection, ||
+        local_pinned(state, lang, engine, names, selection.clone(), tinyasr))
+}
+
+fn local_pinned(state: &AppState, lang: String, engine: &str, names: Vec<String>, selection: Value, tinyasr: bool) -> Result<Recognize, Failure> {
     let repo = &state.repo_root;
     let root = &state.models_root;
-    let selection = models::try_load_selection(root).map_err(|_| MODEL)?;
-    let choice = if app::asr::tinyasr_requested(&selection, engine) {
+    let resolved_engine = if !tinyasr && engine.is_empty() && selection.get("asr_engine").is_none() {
+        "parakeet"
+    } else { engine };
+    let choice = if tinyasr {
         if engine.is_empty() && lang != "auto" && app::asr::tinyasr_language(&lang).is_none() {
             return Err(INVALID);
         }
-        app::asr::choose_pack(repo, root, &selection, &lang).map_err(|_| MODEL)?.ok_or(PACK)?
+        let (_, units) = app::asr::tinyasr_options(&lang);
+        let preferred = selection.get("tinyasr_pack").map(|value| value.as_str()
+            .filter(|unit| models::is_selection_value("tinyasr_pack", unit)).ok_or(MODEL)).transpose()?;
+        let snapshot = crate::engines::tinyasr::snapshot(repo, root).map_err(|_| MODEL)?;
+        let active = |unit: &&String| crate::app::component_sessions::tinyasr::active(&snapshot, unit);
+        let selected = if let Some(unit) = units.iter().find(|unit| Some(unit.as_str()) == preferred) {
+            active(&unit).then_some(unit)
+        } else {
+            let mut choices = units.iter().filter(active);
+            let first = choices.next();
+            if choices.next().is_some() { return Err(PACK); }
+            first
+        };
+        let unit = selected.ok_or(PACK)?;
+        snapshot.acquire(unit).map_err(pack_acquire_failure)?;
+        models::AsrChoice::TinyAsr(crate::engines::tinyasr::Choice::resolve(&snapshot, lang.clone(), &units, preferred)
+            .map_err(|_| MODEL)?.ok_or(PACK)?)
     } else {
         if lang != "auto" && !base_language(&lang) {
             return Err(INVALID);
         }
-        app::asr::choice_of(repo, root, &lang, "", engine).map_err(|_| MODEL)?
+        app::asr::choice_of(repo, root, &lang, "", resolved_engine).map_err(|_| MODEL)?
     };
     if let models::AsrChoice::TinyAsr(choice) = choice {
         // choice_of already resolved the explicit language and its pack.
         let root = root.clone();
-        let selected = move || models::try_load_selection(&root).is_ok_and(|s| s == selection);
+        let selected = move || models::try_load_selection(&root).is_ok_and(|s| same_selection(&s, &selection));
         return stream::Stream::open(choice, selected, names).map(Recognize::Stream);
     }
     let whisper = matches!(choice, models::AsrChoice::CrisperWhisper { .. });
     if whisper && matches!(engine, "parakeet" | "nemotron") {
         return Err(MODEL);
     }
-    let selected = if whisper { "whisper" } else { engine };
+    let selected = if whisper { "whisper" } else { resolved_engine };
     if !app::asr::missing_parts(repo, root, selected).is_empty() {
         return Err(MODEL);
     }
@@ -305,7 +358,7 @@ fn local(state: &AppState, lang: String, engine: &str, names: Vec<String>) -> Re
         if samples.is_empty() {
             return Ok(String::new());
         }
-        if models::try_load_selection(&root).map_err(|_| MODEL)? != selection {
+        if !same_selection(&models::try_load_selection(&root).map_err(|_| MODEL)?, &selection) {
             return Err(MODEL);
         }
         let work = tempfile::tempdir().map_err(|_| CAPTURE)?;
@@ -317,6 +370,22 @@ fn local(state: &AppState, lang: String, engine: &str, names: Vec<String>) -> Re
         let text = dub_asr::join_text(segments.iter().map(|s| s.text.as_str()));
         Ok(spell(&text, &names))
     })))
+}
+
+fn pack_acquire_failure(error: anyhow::Error) -> Failure {
+    if error.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        PACK
+    } else {
+        MODEL
+    }
+}
+
+fn same_selection(a: &Value, b: &Value) -> bool {
+    models::same_selection_except_dictation_language(a, b)
+}
+
+fn check_selection(root: &std::path::Path, selection: &Value) -> Result<(), Failure> {
+    if same_selection(&models::try_load_selection(root).map_err(|_| MODEL)?, selection) { Ok(()) } else { Err(MODEL) }
 }
 
 fn spell(text: &str, names: &[String]) -> String {
@@ -397,6 +466,11 @@ mod tests {
         })));
         assert_eq!(send(&api, body, WINDOW, Some(ORIGIN), true).await,
             (FORBIDDEN.0, json!({"error":FORBIDDEN.1})));
+        models::set_selection(&temp.path().join("models"), "tinyasr_dictation_lang", "zh-Hant").unwrap();
+        let (language, packages) = app::asr::tinyasr_options("zh-Hant");
+        assert_eq!(post_json(&api, json!({"op":"start","lang":"auto","engine":"tinyasr"})).await,
+            (PACK.0, json!({"error":PACK.1,"args":{"language":language,"packages":packages}})));
+        assert!(record::in_use().is_none());
         let (_, data) = post_json(&api, json!({"op":"start","lang":"en","engine":"tinyasr"})).await;
         let options = data["args"]["packages"].as_array().unwrap();
         assert!(options.len() > 1 && options.iter().all(|id| crate::app::component_sessions::tinyasr::languages_for(id.as_str().unwrap()).contains(&"en")));
@@ -434,7 +508,7 @@ mod tests {
             open: Arc::new({
                 let opens = opens.clone();
                 let reads = reads.clone();
-                move |_, device, lang, engine, names| {
+                move |_, device, lang, engine, names, _, _| {
                     if engine == "tinyasr" {
                         let stream = stream::fixture(names)?;
                         let recording = record::Dictation::synthetic(
