@@ -518,7 +518,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           <ul className="space-y-1.5">
             {projects?.filter((p) => !find.trim() || (p.name || "").toLowerCase().includes(find.trim().toLowerCase())).map((p) => (
               <li key={p.pid} className="group flex items-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-accent)] transition-colors">
-                <button disabled={batchSaving} onClick={() => onOpen(p.pid)} className="flex-1 min-w-0 text-left px-3 py-2">
+                <button disabled={batchSaving} onClick={() => onOpen(p.pid)} title={p.name || t("speech.untitled")} className="flex-1 min-w-0 text-left px-3 py-2">
                   <div className="text-[13px] font-medium truncate">{p.name || t("speech.untitled")}</div>
                   <div className="text-[11px] text-[var(--color-muted)]">{when(p.mtime)} · {t("speech.readyOf", { ready: p.ready ?? 0, total: p.blocks ?? 0 })}</div>
                   {p.dictionary_error && <div title={p.dictionary_error} className="text-[11px] text-[var(--color-warn)] break-words">{t("speech.dictionaryBroken")}</div>}

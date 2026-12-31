@@ -14,6 +14,7 @@ const { default: Combobox } = await vi.importActual<{
     label: string;
     options: typeof options;
     onChange: (value: string) => void;
+    inputClassName?: string;
   }>;
 }>("../src/components/Combobox");
 
@@ -33,7 +34,7 @@ function Dialog() {
   return createElement("div", { role: "dialog" },
     createElement("input"),
     createElement(Combobox, {
-      options, value, label: "Voice",
+      options, value, label: "Voice", inputClassName: "w-full px-2",
       onChange(next: string) {
         changed(next);
         setValue(next);
@@ -167,4 +168,27 @@ it("does not reclaim focus moved by the change handler", () => {
   key("Enter");
   expectClosed("Alina");
   expect(document.activeElement).toBe(after);
+});
+
+
+it("shows a noninteractive directional indicator without taking the input gutter or a tab stop", () => {
+  const wrapper = input.parentElement!;
+  const icon = wrapper.querySelector("svg")!;
+  expect(icon.getAttribute("aria-hidden")).toBe("true");
+  expect(icon.classList.contains("pointer-events-none")).toBe(true);
+  expect(icon.classList.contains("rotate-180")).toBe(true);
+  expect(input.classList.contains("px-2")).toBe(true);
+  expect(input.classList.contains("!pr-8")).toBe(true);
+  expect(wrapper.querySelectorAll("button, [tabindex]")).toHaveLength(0);
+  expect(document.activeElement).toBe(input);
+  key("Escape");
+  expect(icon.classList.contains("rotate-180")).toBe(false);
+  expectClosed("Emma");
+  expect(document.activeElement).toBe(input);
+  key("ArrowDown");
+  expect(icon.classList.contains("rotate-180")).toBe(true);
+  key("Enter");
+  expect(icon.classList.contains("rotate-180")).toBe(false);
+  expectClosed("Alina");
+  expect(document.activeElement).toBe(input);
 });

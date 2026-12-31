@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
+import { ChevronDown } from "lucide-react";
 import { useEscapeLayer } from "../lib/escape";
 import { listPlacement, watchPopup } from "../lib/popupPlacement";
 
@@ -94,7 +95,8 @@ export default function Combobox({ value, options, onChange, label, placeholder,
             if (pick) commit(pick.value);
           }
         }}
-        className={inputClassName ?? "w-full text-[var(--color-text)] bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px] focus:border-[var(--color-accent)] focus:outline-none"} />
+        className={`${inputClassName ?? "w-full text-[var(--color-text)] bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px] focus:border-[var(--color-accent)] focus:outline-none"} !pr-8`} />
+      <ChevronDown aria-hidden="true" size={14} className={`pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[var(--color-muted)] ${open ? "rotate-180" : ""}`} />
       {open && place && createPortal(
         <div ref={listBox} id={list} role="listbox" aria-label={label}
           onMouseDown={(e) => e.preventDefault()}

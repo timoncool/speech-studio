@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Make the voice picker recognizable as a dropdown across projects and quick speech, and show full recent project names on hover.
+
 - Reuse the existing Qwen Base Russian stress adapter with either quantisation and pin both assets when they come from independently updated packages. Do not download a second copy into the legacy models folder.
 
 - Drop the unused transcribe.cpp loader from the server and desktop dependency graphs. Retain the existing recognition weights, language detection and VAD through audio.cpp, and keep migration of earlier installations.
