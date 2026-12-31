@@ -1,0 +1,9 @@
+{
+  "en": { "uxautovoice": { "none": "No local voice is ready without a sample" } },
+  "ru": { "uxautovoice": { "none": "Нет готовых локальных голосов без образца" } },
+  "zh": { "uxautovoice": { "none": "暂无无需样本即可使用的本地语音" } },
+  "es": { "uxautovoice": { "none": "No hay voces locales listas para usar sin muestra" } },
+  "pt": { "uxautovoice": { "none": "Nenhuma voz local está pronta para uso sem amostra" } },
+  "fr": { "uxautovoice": { "none": "Aucune voix locale disponible sans échantillon" } },
+  "tr": { "uxautovoice": { "none": "Örnek olmadan kullanılabilecek yerel ses yok" } }
+}

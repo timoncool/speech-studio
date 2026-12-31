@@ -87,7 +87,13 @@ export function useEngines(): EngineCaps[] | null {
     let mounted = true;
     const read = () => {
       const started = generation;
-      load().then((e) => { if (mounted && started === generation) setEngines(e); }, () => undefined);
+      if (!cache) setEngines(null);
+      load().then((e) => { if (mounted && started === generation) setEngines(e); }, (error: unknown) => {
+        if (!mounted || started !== generation) return;
+        cache = null;
+        setEngines(null);
+        console.error("/engines", error);
+      });
     };
     read();
     const stop = subscribeEngines(read);

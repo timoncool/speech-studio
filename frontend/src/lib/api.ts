@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import i18n from "./i18n";
 import type { EngineCaps } from "./speech";
+import { autoSpeechChoice, speechSupported } from "./autoSpeechChoice";
 import type en from "../locales/en.json";
 // Speech Studio API client. dev: Vite (5173) -> speech-server (8797, SPEECH_STUDIO_PORT). desktop/portable: the
 // server serves the SPA itself, so calls are same-origin (""). VITE_API overrides both.
@@ -778,7 +779,7 @@ export const llmProviderOf = (sel: Selection | undefined, stage: "llm" | "vision
 
 /** Fired after the server took a new engine, model or device choice. */
 export const SELECTION_CHANGED = "speech:selection-changed";
-export function useSpeechChoice(engines: EngineCaps[] | null, isCloud: (id: string) => boolean, key: string) {
+export function useSpeechChoice(engines: EngineCaps[] | null, isCloud: (id: string) => boolean, key: string, lang = "auto") {
   const inventory = usePresetInventory();
   const { mac, data, error, loading } = inventory;
   const { load } = inventory;
@@ -791,13 +792,27 @@ export function useSpeechChoice(engines: EngineCaps[] | null, isCloud: (id: stri
     catch (e) { return { id: null, error: String(e) }; }
   });
   const [picked, setPicked] = useState<string | null>(null);
-  const engine = picked ?? (!data || mac ? saved.id ?? "" : "higgs");
-  const supported = (item: EngineCaps) => !item.unavailable &&
-    (!mac || isCloud(item.id) || data?.hardware.ready_tts?.includes(item.id) === true);
-  const confirmed = engines?.some((item) => item.id === engine && supported(item)) === true;
-  const blocked = loading || !!error || !data || (mac && (!confirmed || data.hardware.ffmpeg_available !== true));
+  const hardware = data?.hardware;
+  const engine = picked ?? (mac ? saved.id ?? "" : autoSpeechChoice(engines, hardware, isCloud, lang));
+  const selected = engines?.find(item => item.id === engine);
+  const supported = (option: Pick<EngineCaps, "id">) => {
+    const item = engines?.find(candidate => candidate.id === option.id);
+    return !!item && speechSupported(item, hardware, isCloud, lang);
+  };
+  const confirmed = !!selected && supported(selected);
+  const blocked = loading || !!error || !confirmed ||
+    (mac ? hardware?.ffmpeg_available !== true : hardware?.ffmpeg_available === false);
+  // Quick hides unavailable rows. Keep a disabled selected row so the browser never displays the first cloud provider instead.
+  let options: Pick<EngineCaps, "id" | "name" | "unavailable">[] | null = engines;
+  if (!mac && !confirmed) {
+    const name = engine ? `${selected?.name ?? engine} · ${i18n.t("appleSetup.unavailable")}`
+      : hardware?.ffmpeg_available === false ? i18n.t("appleSetup.media")
+      : engines && hardware ? i18n.t("uxautovoice.none") : i18n.t("appleSetup.choose");
+    options = [{ id: engine, name, unavailable: null }];
+    if (engines) options.push(...engines.filter(item => item.id !== engine));
+  }
   const choose = (id: string) => {
-    if (!engines?.some((item) => item.id === id && supported(item))) return false;
+    if (loading || error || !supported({ id })) return false;
     if (mac) {
       try {
         localStorage.setItem(key, id);
@@ -809,7 +824,7 @@ export function useSpeechChoice(engines: EngineCaps[] | null, isCloud: (id: stri
     setPicked(id);
     return true;
   };
-  return { ...inventory, engines, engine, supported, confirmed, blocked, choose, storageError: mac && saved.error };
+  return { ...inventory, engines: options, engine, supported, confirmed, blocked, choose, storageError: mac && saved.error };
 }
 
 export type HardwarePresets = {
