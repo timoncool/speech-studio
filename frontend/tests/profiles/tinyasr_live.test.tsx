@@ -39,13 +39,35 @@ function route(live = true): ModelRoute {
     route_id, model, engine: "tinyasr", family: "tinyasr", task: "asr", mode: live ? "streaming" : "offline",
     profile_slug: "tinyasr", profile_stage: live ? "live" : "asr", profile_params: { session: {}, request: {} },
     requested_backend: "auto", planned_backend: "cpu", backend: "cpu", requested_device: null, actual_device: null,
-    running: true, usable: true, selectable: true, reason: null, selection_reason: null, identity_reason: null,
-    release_id: "fixture", generation: "g1", languages: ["ru", "en", "uk"],
-    packages: [{ route_id, unitId: model, release_id: "fixture", variant: "cpu", generation: "g1",
+    protocol: "tinyasr", abi: "gguf", acppOnDemand: true,
+    running: false, usable: true, selectable: true, reason: null, selection_reason: null, identity_reason: null,
+    release_id: "a".repeat(40), generation: "g1", languages: ["ru", "en", "uk"],
+    packages: [{ route_id, unitId: model, release_id: "a".repeat(40), variant: "q4_0", generation: "g1",
+      protocol: "tinyasr", abi: "gguf", session: {}, request: {},
       installed: true, selected: true, busy: false, downloadBytes: 0, package: null,
-      files: [{ fileId: "int4", bytes: 32, missing: false }] }],
+      files: [{ fileId: "weights", role: "weights", bytes: 32, missing: false }] }],
   };
 }
+
+test("Live binds a second pack independently and checks its language on cold startup", async () => {
+  const row = route();
+  row.route_id = row.packages[0].route_id = "r1-" + "3".repeat(64);
+  row.model = row.packages[0].unitId = "tinyasr-fr-de";
+  row.languages = ["fr", "de"];
+  row.backend = row.planned_backend = "cuda";
+  const routes = [route(), row];
+  expect(liveAvailable(routes[0], routes)).toBe(true);
+  const binding = liveBinding(routes, row);
+  expect(binding?.model).toBe(row.model);
+  setTalkPrefs({ lang: "ru" });
+  const { container } = await mount(<ProfileSlot binding={binding} allowed onChange={vi.fn()}
+    values={{ route_id: row.route_id, session: {}, request: {} }} />);
+  expect(container.textContent).toContain(i18n.t("modelTinyAsrLive.language"));
+  await act(async () => setTalkPrefs({ lang: "de" }));
+  expect(container.textContent).toContain(i18n.t("modelTinyAsrLive.session", { lang: "DE" }));
+  row.packages[0].generation = "stale";
+  expect(liveAvailable(row, routes)).toBe(false);
+});
 
 test("the same profile keeps the file slot when Live cannot open", async () => {
   const file = route(false);

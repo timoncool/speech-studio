@@ -1,37 +1,37 @@
 {
   "en": {
     "modelTinyAsr": {
-      "file": "TinyASR INT4 runs on the CPU. Choose English, Russian or Ukrainian for the whole file. Automatic detection is unavailable. The final pass uses the full context."
+      "file": "Choose one language from the TinyASR pack for the whole file. Automatic detection is unavailable."
     }
   },
   "ru": {
     "modelTinyAsr": {
-      "file": "TinyASR INT4 работает на процессоре. Выберите один язык для всего файла: английский, русский или украинский. Автоопределения нет. Финальный проход учитывает весь контекст."
+      "file": "Выберите один язык из пакета TinyASR для всего файла. Автоопределения нет."
     }
   },
   "zh": {
     "modelTinyAsr": {
-      "file": "TinyASR INT4 在 CPU 上运行。请为整个文件选择英语、俄语或乌克兰语，不支持自动检测。最后一次识别会参考完整上下文。"
+      "file": "请从 TinyASR 语言包中为整个文件选择一种语言。不支持自动检测。"
     }
   },
   "fr": {
     "modelTinyAsr": {
-      "file": "TinyASR INT4 utilise le processeur. Choisissez une seule langue pour tout le fichier : anglais, russe ou ukrainien. La détection automatique est indisponible. La passe finale tient compte de tout le contexte."
+      "file": "Choisissez une langue du pack TinyASR pour tout le fichier. La détection automatique est indisponible."
     }
   },
   "es": {
     "modelTinyAsr": {
-      "file": "TinyASR INT4 usa la CPU. Elige un solo idioma para todo el archivo: inglés, ruso o ucraniano. No hay detección automática. La pasada final tiene en cuenta todo el contexto."
+      "file": "Elige un idioma del paquete TinyASR para todo el archivo. No hay detección automática."
     }
   },
   "pt": {
     "modelTinyAsr": {
-      "file": "O TinyASR INT4 usa a CPU. Escolha um único idioma para todo o arquivo: inglês, russo ou ucraniano. Não há detecção automática. A etapa final considera todo o contexto."
+      "file": "Escolha um idioma do pacote TinyASR para todo o arquivo. Não há detecção automática."
     }
   },
   "tr": {
     "modelTinyAsr": {
-      "file": "TinyASR INT4 CPU’da çalışır. Dosyanın tamamı için İngilizce, Rusça veya Ukraynaca seçin. Otomatik dil algılama yoktur. Son geçişte bağlamın tamamı kullanılır."
+      "file": "Dosyanın tamamı için TinyASR paketinden bir dil seçin. Otomatik dil algılama yoktur."
     }
   }
 }

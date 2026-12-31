@@ -17,15 +17,17 @@ afterEach(() => {
 function probe(): ModelRoute {
   const route_id = "r1-" + "1".repeat(64);
   const pkg: Package = {
-    route_id, unitId: "tinyasr-en-ru-uk", release_id: "fixture", variant: "cpu", generation: "g1",
+    route_id, unitId: "tinyasr-en-ru-uk", release_id: "a".repeat(40), variant: "q4_0", generation: "g1",
+    protocol: "tinyasr", abi: "gguf",
     installed: true, selected: true, busy: false, downloadBytes: 0, package: null,
-    files: [{ fileId: "int4", bytes: 32, missing: false }], session: {}, request: {},
+    files: [{ fileId: "weights", role: "weights", bytes: 32, missing: false }], session: {}, request: {},
   };
   return {
     route_id, model: pkg.unitId, family: "tinyasr", engine: "tinyasr", task: "asr", mode: "offline",
     profile_slug: "tinyasr", profile_stage: "asr", profile_params: { session: {}, request: {} },
     requested_backend: "cpu", planned_backend: "cpu", backend: "cpu", requested_device: null, actual_device: null,
-    running: true, usable: true, selectable: true, reason: null, selection_reason: null, identity_reason: null,
+    protocol: "tinyasr", abi: "gguf", acppOnDemand: true, languages: ["en", "ru", "uk"],
+    running: false, usable: true, selectable: true, reason: null, selection_reason: null, identity_reason: null,
     release_id: pkg.release_id, generation: pkg.generation, packages: [pkg],
   };
 }
@@ -146,23 +148,42 @@ test("Quick refuses a changed CPU target and retries the saved selection only wh
   expect(saved.profiles?.asr?.targetId).toBe(first);
 });
 
-test("an installed on-demand CPU pack needs all three verified members, not a running server", () => {
+test.each(["cpu", "cuda", "metal", "vulkan"])("cold GGUF startup on %s requires on-demand readiness", backend => {
   const row = probe();
-  row.nativeOnDemand = true;
-  row.running = false;
-  row.abi = "10";
+  row.requested_backend = row.planned_backend = row.backend = backend;
+  const pkg = row.packages[0];
+  expect(resolveProfile([row], row, pkg, "asr")?.stage).toBe("asr");
+  row.acppOnDemand = false;
+  expect(resolveProfile([row], row, pkg, "asr")).toBeNull();
+});
+
+test.each([false, true])("rejects damaged weights, foreign packs and native ABI when running=%s", running => {
+  const row = probe();
+  row.running = running;
+  if (running) row.runningReleaseId = row.release_id;
   const pkg = row.packages[0];
   const resolve = () => resolveProfile([row], row, pkg, "asr");
-  expect(resolve()).toBeNull();
-  pkg.files = ["library", "int4", "vad"].map(fileId => ({ fileId, bytes: 10, missing: false }));
   expect(resolve()?.stage).toBe("asr");
-  pkg.files[1].missing = true;
+  const weights = pkg.files[0];
+  for (const change of [{ missing: true }, { bytes: 0 }, { bytes: 1.5 }, { role: "vad" }, { fileId: "int4" }]) {
+    pkg.files = [{ ...weights, ...change }];
+    expect(resolve()).toBeNull();
+  }
+  pkg.files = [weights, weights];
   expect(resolve()).toBeNull();
-  pkg.files[1].missing = false;
-  row.nativeOnDemand = false;
+  pkg.files = [weights];
+  pkg.unitId = "tinyasr-fr-de";
   expect(resolve()).toBeNull();
-  row.nativeOnDemand = true;
+  row.model = pkg.unitId = "tinyasr-unknown";
+  expect(resolve()).toBeNull();
+  row.model = pkg.unitId = "tinyasr-en-ru-uk";
   row.engine = "audio.cpp";
+  expect(resolve()).toBeNull();
+  row.engine = "tinyasr";
+  row.abi = "10";
+  expect(resolve()).toBeNull();
+  pkg.variant = "cpu";
+  pkg.files = ["library", "int4", "vad"].map(fileId => ({ fileId, bytes: 10, missing: false }));
   expect(resolve()).toBeNull();
 });
 

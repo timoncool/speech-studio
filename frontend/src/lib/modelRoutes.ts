@@ -1,6 +1,7 @@
 import { ApiError, postCoded, type SetupStatus } from "./api";
 import type { Release } from "./componentUpdates";
 import type { FunctionComponent } from "react";
+import tinyAsrLanguages from "./tinyAsrPackLanguages.json";
 
 export type Fields = Record<string, boolean | number | string | string[]>;
 export type ProfileSelection = { route_id: string; session: Fields; request: Fields };
@@ -13,6 +14,7 @@ export type Target = {
   requiredBytes: number | null; availableBytes: number | null; build?: string;
 };
 export type Package = Partial<ProfileSelection> & {
+  protocol?: string; abi?: string;
   unitSelected?: boolean;
   unitId: string; release_id: string; variant: string; generation: string; installed: boolean; selected: boolean;
   busy: boolean; targetId?: string | null; revision?: string | null; downloadBytes: number; restartRequired?: boolean;
@@ -20,7 +22,7 @@ export type Package = Partial<ProfileSelection> & {
   package: null | Pick<Release, "unitId" | "releaseId" | "variant" | "digest"> & { action: string; offline: boolean };
 };
 export type ModelRoute = {
-  analysisProfile?: boolean; canActivate?: boolean; nativeOnDemand?: boolean;
+  analysisProfile?: boolean; canActivate?: boolean; acppOnDemand?: boolean; protocol?: string;
   abi?: string | null;
   family?: string;
   live_stage?: string | null; live_reason?: string | null;
@@ -446,14 +448,32 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
     || (pkg.revision ?? null) !== (route.revision ?? null))) return null;
   const listening = mode === "offline" && ["asr", "vad", "align", "diar", "paired"].includes(task);
-  const nativeReady = route.nativeOnDemand === true && route.running === false && slug === "tinyasr"
-    && route.engine === "tinyasr" && route.family === "tinyasr" && task === "asr"
-    && route.backend === "cpu" && route.abi === "10" && pkg.variant === "cpu"
-    && route.model === "tinyasr-en-ru-uk" && pkg.unitId === route.model && pkg.selected
-    && !route.restartRequired && !pkg.restartRequired && !route.runningReleaseId
-    && Array.isArray(pkg.files) && pkg.files.length === 3
-    && ["library", "int4", "vad"].every(role => pkg.files.some(file =>
-      file.fileId === role && file.missing === false && file.bytes > 0));
+  const tiny = slug === "tinyasr";
+  if (tiny || route.engine === "tinyasr" || route.family === "tinyasr" || route.protocol === "tinyasr"
+    || Object.hasOwn(tinyAsrLanguages, route.model) || Object.hasOwn(tinyAsrLanguages, pkg.unitId)) {
+    if (!tiny || route.engine !== "tinyasr" || route.family !== "tinyasr" || task !== "asr"
+      || route.protocol !== "tinyasr" || route.abi !== "gguf" || pkg.variant !== "q4_0"
+      || (pkg.protocol !== undefined && pkg.protocol !== route.protocol)
+      || (pkg.abi !== undefined && pkg.abi !== route.abi)
+      || !Object.hasOwn(tinyAsrLanguages, route.model) || pkg.unitId !== route.model
+      || !/^[a-f0-9]{40}$/.test(pkg.release_id) || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
+      || !(mode === "offline" && stage === "asr" || mode === "streaming" && stage === "live" && !route.live_reason)
+      || !["cpu", "cuda", "metal", "vulkan"].includes(route.backend ?? "")
+      || !pkg.selected || pkg.busy !== false || route.packages.filter(p => p.selected).length !== 1
+      || pkg.restartRequired || route.restartRequired || route.pendingTargetId || route.runningReason
+      || (!route.running && (route.runningReleaseId || route.runningTargetId))
+      || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
+      || (pkg.revision ?? null) !== (route.revision ?? null)
+      || route.targets?.some(t => [route.requestedTargetId, route.plannedTargetId].includes(t.targetId) && t.state !== "ready")
+      || pkg.downloadBytes !== 0 || pkg.package !== null
+      || !Array.isArray(pkg.files) || pkg.files.length !== 1 || pkg.files[0]?.fileId !== "weights"
+      || pkg.files[0].role !== "weights" || pkg.files[0].missing !== false
+      || !size(pkg.files[0].bytes) || pkg.files[0].bytes === 0
+      || [pkg.session, pkg.request].some(
+        fields => fields !== undefined && (!fields || typeof fields !== "object" || Array.isArray(fields)
+          || Object.keys(fields).length))) return null;
+  }
+  const acppReady = tiny && route.acppOnDemand === true && route.running === false;
   const expected = beat || sidon || instruments ? "ops" : task === "clon" ? "tts" : listening ? "asr"
     : task === "turn" || (task === "asr" && mode === "streaming") ? "live" : task;
   if (!slug || !stage || route.profile_stage !== stage || expected !== stage
@@ -468,8 +488,8 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || routes.filter(r => r.route_id === route.route_id).length !== 1
     || route.packages.filter(p => p.release_id === pkg.release_id).length !== 1
     || routes.filter(r => r.profile_slug === slug && r.profile_stage === stage
-      && (!listening || r.task === task) && (!(beat || giga || sidon || instruments || small || cohere) || r.model === route.model)).length !== 1
-    || route.selectable !== true || (route.running !== true && !nativeReady) || route.usable !== true
+      && (!listening || r.task === task) && (!(beat || giga || sidon || instruments || small || cohere || tiny) || r.model === route.model)).length !== 1
+    || route.selectable !== true || (route.running !== true && !acppReady) || route.usable !== true
     || !id(route.backend) || route.backend !== route.planned_backend || route.selection_reason
     || route.reason || route.packageReason || route.identity_reason || targetProblem(route)
     || !pkg.installed || !id(pkg.release_id) || pkg.release_id !== route.release_id
