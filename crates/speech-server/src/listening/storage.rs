@@ -54,6 +54,12 @@ pub(super) fn commit_recognition(workspace: &Path, pid: &str, revision: u64, mut
     project.recognition_generation += 1;
     project.speaker_marks.clear();
     project.speaker_marks_pid.clear();
+    // Serialize the final write with cancellation, not the recognition work.
+    if let Some(job) = crate::jobs::current().filter(|job| job.analysis_id.is_some()) {
+        let mut result = None;
+        job.commit_preview(|| result = Some(save_exact(workspace, pid, revision, &project)))?;
+        return result.expect("commit_preview ran the publication");
+    }
     save_exact(workspace, pid, revision, &project)
 }
 
@@ -286,6 +292,31 @@ mod tests {
         assert_eq!(fresh.lines, marked.lines);
         assert!(save(ws, PID, &marked).is_err());
         assert_eq!(load(ws, PID).unwrap(), fresh);
+    }
+
+    #[tokio::test]
+    async fn cancellation_before_transcript_publication_preserves_revision_and_marks() {
+        use crate::jobs::{JobKind, JobMeta, JobQueue};
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        save(ws, PID, &interview(ws)).unwrap();
+        let original = snapshot(ws, PID).unwrap();
+        let (project, rev) = original.clone();
+        let path = ws.to_owned();
+        let queue = JobQueue::new();
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let id = queue.enqueue(JobMeta::new(JobKind::Analyze, Some(PID)), Box::new(move |_| {
+            ready.send(()).unwrap();
+            gate.recv().unwrap();
+            commit_recognition(&path, PID, rev, project)?;
+            Ok(Value::Null)
+        })).await.unwrap();
+        started.await.unwrap();
+        assert_eq!(queue.cancel(&id).await.unwrap()["status"], "cancelling");
+        release.send(()).unwrap();
+        assert_eq!(queue.wait(&id, 10).await.unwrap()["status"], "cancelled");
+        assert_eq!(snapshot(ws, PID).unwrap(), original);
     }
 
     #[test]

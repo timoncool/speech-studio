@@ -3,7 +3,8 @@ import { act, createElement, useEffect, type ComponentType } from "react";
 import i18n from "../src/lib/i18n";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { resetProjectRevisions } from "../src/lib/api";
+import { api, JobCancelledError, resetProjectRevisions } from "../src/lib/api";
+import * as following from "../src/lib/followJob";
 import { PROJECT_CHANGED, type ChangeNotice } from "../src/lib/mcpBridge";
 import { type ListenProject, VAD_DEFAULTS } from "../src/lib/listen";
 import { useListenProject } from "../src/lib/useSpeechProject";
@@ -202,6 +203,28 @@ it("undo saves a legacy draft at its acknowledged revision and ignores a late re
   await act(async () => late.resolve(reply(3, recording("late", 1))));
   expect(editor.project).toEqual(recording("q"));
   expect(editor.conflict).toBeNull();
+});
+
+it("stops the active transcription and waits for cancellation without replacing the transcript", async () => {
+  vi.stubGlobal("__APP_VERSION__", "0.3.5");
+  const { default: ListenEditor } = await import("../src/components/listening/ListenEditor");
+  const container = document.createElement("div");
+  await act(async () => { root?.unmount(); });
+  root = createRoot(container);
+  const done = deferred<unknown>();
+  vi.spyOn(following, "followJob").mockReturnValueOnce(done.promise);
+  const stop = vi.spyOn(api, "cancelJob").mockResolvedValue({ id: "asr1", status: "cancelling" });
+  request.mockResolvedValueOnce(reply(1, recording("original"))).mockResolvedValueOnce(Response.json({ job_id: "asr1" }));
+  await act(async () => root!.render(createElement(ListenEditor, { pid: "p", onBack: vi.fn(), onOpen: vi.fn() })));
+  const button = (label: string) => Array.from(container.querySelectorAll("button")).find(b => b.textContent === label)!;
+  await act(async () => button(i18n.t("listen.retranscribe")).click());
+  await act(async () => button(i18n.t("voices.asrCancel")).click());
+  expect(stop).toHaveBeenCalledWith("asr1");
+  expect(button(i18n.t("jobs.cancelling")).disabled).toBe(true);
+  await act(async () => done.reject(new JobCancelledError()));
+  expect(button(i18n.t("listen.retranscribe")).disabled).toBe(false);
+  expect(container.textContent).toContain("original");
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 it("keeps the editor open and blocks dependent actions when a draft cannot save", async () => {

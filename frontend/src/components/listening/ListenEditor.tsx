@@ -36,7 +36,7 @@ import SpeakerBoundary from "./SpeakerBoundary";
 import ProcessPreview from "./ProcessPreview";
 import DialogueLanes from "./DialogueLanes";
 import { currentBase, validDialogue } from "../../lib/listenProcess";
-import { api, requestSetupDetails, SELECTION_CHANGED, snapshotRev } from "../../lib/api";
+import { api, JobCancelledError, requestSetupDetails, SELECTION_CHANGED, snapshotRev } from "../../lib/api";
 import { checkBeatPreview, type BeatPreview } from "../../lib/listen";
 import { modelRoutes, resolveProfile, type ModelRoute } from "../../lib/modelRoutes";
 import ProfileSlot from "../ProfileSlot";
@@ -173,6 +173,20 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   }
   const [selection, setSelection] = useState<Selection>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const analysis = useRef<string | null>(null);
+  const [recognition, setRecognition] = useState<"running" | "stopping" | null>(null);
+  const stopRecognition = async () => {
+    const id = analysis.current;
+    if (!id || recognition !== "running") return;
+    setRecognition("stopping");
+    try {
+      await api.cancelJob(id);
+    } catch (error) {
+      if (analysis.current !== id) return;
+      setRecognition("running");
+      setFailure(errorText(error));
+    }
+  };
   const [notice, setNotice] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"settings" | "export" | "check" | "stats" | "bounds" | "compare" | "speakers" | "process" | "region" | null>(null);
@@ -341,7 +355,18 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
         const track = editor.trackJob();
         const { job_id } = await listenApi.transcribe(pid);
         track(job_id);
-        await followJob(job_id, "analyze");
+        analysis.current = job_id;
+        setRecognition("running");
+        try {
+          await followJob(job_id, "analyze");
+        } catch (error) {
+          if (!(error instanceof JobCancelledError)) throw error;
+          setNotice(t("jobs.cancelledKind", { kind: t("jobs.kind.analyze") }));
+          return;
+        } finally {
+          analysis.current = null;
+          setRecognition(null);
+        }
         editor.reload();
       } else {
         await flushStrict();
@@ -482,9 +507,11 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
               seek(start);
               if (play) await player.play();
             }} />
-          <button onClick={() => void run("transcribe")} disabled={!!busy} className={`${bar} ${project.made ? "" : "bg-[var(--color-accent)] text-[var(--color-on-accent)] border-transparent font-semibold"}`}>
+          {recognition ? <button onClick={() => void stopRecognition()} disabled={recognition === "stopping"} className={bar}>
+            <X size={13} />{t(recognition === "stopping" ? "jobs.cancelling" : "voices.asrCancel")}
+          </button> : <button onClick={() => void run("transcribe")} disabled={!!busy} className={`${bar} ${project.made ? "" : "bg-[var(--color-accent)] text-[var(--color-on-accent)] border-transparent font-semibold"}`}>
             {busy === "transcribe" ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}{project.made ? t("listen.retranscribe") : t("listen.transcribe")}
-          </button>
+          </button>}
           <button onClick={() => { setSearching((v) => !v); setTimeout(() => searchBox.current?.focus(), 0); }} disabled={!shown} className={bar}><Search size={13} />{t("listen.find")}</button>
           <button onClick={() => setDialog("export")} disabled={!shown} className={`${bar} max-md:hidden`}><Download size={13} />{t("listen.export")}</button>
           <button onClick={() => setDialog("check")} disabled={!shown} className={`${bar} max-md:hidden`}><FileCheck2 size={13} />{t("listen.check")}</button>
