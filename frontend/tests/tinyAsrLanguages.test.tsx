@@ -45,14 +45,59 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function show(packages: Release[], check_status = "current", preferredPack = "auto", initialLanguage = "") {
+function show(packages: Release[], check_status = "current", preferredPack = "auto", initialLanguage = "", dictationLanguage = "auto") {
   const status = { components: [], packages } as unknown as SetupStatus;
   const setup = {
     catalogue: { revision: 1, check_status, digest, status: "ok" }, settlePackage,
   } as unknown as ComponentProps<typeof TinyAsrLanguages>["setup"];
   act(() => root.render(<TinyAsrLanguages setup={setup} status={status} selection="explicit-fr" preferredPack={preferredPack} initialLanguage={initialLanguage}
-    disabled={false} loadCap={loadCap} />));
+    dictationLanguage={dictationLanguage} disabled={false} loadCap={loadCap} />));
 }
+
+it("saves dictation languages independently of the catalog filter and restores the server preference", async () => {
+  const row = pack("en-ru-uk");
+  const installed = { ...row, installedReleaseId: row.releaseId, selectedReleaseId: row.releaseId };
+  const setSelection = vi.spyOn(api, "setSelection").mockResolvedValue({ tinyasr_pack: "auto" });
+  show([installed], "current", row.unitId);
+  const select = host.querySelector<HTMLSelectElement>('select[aria-label="tinyAsrLanguages.dictationLanguage"]')!;
+  expect(Array.from(select.options, option => option.value)).toEqual(["auto", "ru", "en", "uk"]);
+  choose("ru");
+  expect(setSelection).not.toHaveBeenCalled();
+  await act(async () => {
+    select.value = "en";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(setSelection).toHaveBeenCalledExactlyOnceWith("tinyasr_dictation_lang", "en");
+  expect(loadCap).toHaveBeenCalledOnce();
+  show([installed], "current", row.unitId, "", "en");
+  expect(select.value).toBe("en");
+  await act(async () => {
+    select.value = "auto";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(setSelection).toHaveBeenLastCalledWith("tinyasr_dictation_lang", "auto");
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("retains an unavailable language and exposes pending and failed saves", async () => {
+  const row = pack("fr-de");
+  const installed = { ...row, installedReleaseId: row.releaseId, selectedReleaseId: row.releaseId };
+  let rejectSave!: (error: Error) => void;
+  const setSelection = vi.spyOn(api, "setSelection").mockReturnValue(new Promise((_, reject) => { rejectSave = reject; }));
+  show([installed], "current", row.unitId, "", "en");
+  const select = host.querySelector<HTMLSelectElement>('select[aria-label="tinyAsrLanguages.dictationLanguage"]')!;
+  expect(select.value).toBe("en");
+  expect(select.selectedOptions[0].disabled).toBe(true);
+  expect(Array.from(select.options, option => option.value)).toEqual(["auto", "en", "fr", "de"]);
+  act(() => { select.value = "fr"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(select.disabled).toBe(true);
+  await act(async () => { rejectSave(new Error("save failed")); });
+  expect(select.disabled).toBe(false);
+  expect(select.value).toBe("en");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("save failed");
+  expect(setSelection).toHaveBeenCalledExactlyOnceWith("tinyasr_dictation_lang", "fr");
+  expect(loadCap).not.toHaveBeenCalled();
+});
 
 function choose(value: string, selector = "select") {
   const input = host.querySelector<HTMLInputElement | HTMLSelectElement>(selector === "select"

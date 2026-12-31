@@ -9,7 +9,7 @@ import availableLanguages from "../../lib/tinyAsrPackLanguages.json";
 
 const support = new Map<string, string[]>(Object.entries(availableLanguages));
 
-type Props = ComponentProps<typeof ComponentUpdates> & { preferredPack?: string; initialLanguage?: string };
+type Props = ComponentProps<typeof ComponentUpdates> & { preferredPack?: string; initialLanguage?: string; dictationLanguage?: string };
 
 export default function TinyAsrLanguages(props: Props) {
   const { t, i18n } = useTranslation();
@@ -61,12 +61,27 @@ export default function TinyAsrLanguages(props: Props) {
     return installed ? [{ unit, label: unit + " · " + support.get(unit)!.join(", ") }] : [];
   }) : [];
   const preferredPack = props.preferredPack || "auto";
+  const dictationLanguage = props.dictationLanguage || "auto";
+  const dictationCodes = preferredPack === "auto"
+    ? new Set(installedPacks.flatMap(pack => support.get(pack.unit)!))
+    : new Set(installedPacks.some(pack => pack.unit === preferredPack) ? support.get(preferredPack) : []);
+  const sortedDictationCodes = [...dictationCodes].sort((a, b) => rank(a) - rank(b) || label(a).localeCompare(label(b), i18n.language));
   async function setPreferredPack(value: string) {
     if (disabled || savingPreference || (value !== "auto" && !installedPacks.some(pack => pack.unit === value))) return;
     setSavingPreference(true);
     setError("");
     try {
       await api.setSelection("tinyasr_pack", value);
+      await loadCap();
+    } catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
+    finally { setSavingPreference(false); }
+  }
+  async function setDictationLanguage(value: string) {
+    if (disabled || savingPreference || (value !== "auto" && !dictationCodes.has(value))) return;
+    setSavingPreference(true);
+    setError("");
+    try {
+      await api.setSelection("tinyasr_dictation_lang", value);
       await loadCap();
     } catch (problem) { setError(problem instanceof Error ? problem.message : String(problem)); }
     finally { setSavingPreference(false); }
@@ -88,6 +103,16 @@ export default function TinyAsrLanguages(props: Props) {
           {preferredPack !== "auto" && !installedPacks.some(pack => pack.unit === preferredPack)
             && <option value={preferredPack} disabled>{t("tinyAsrLanguages.notInstalled", { unit: preferredPack })}</option>}
           {installedPacks.map(pack => <option key={pack.unit} value={pack.unit}>{pack.label}</option>)}
+        </select>
+      </label>
+      <label className="flex min-w-0 flex-wrap items-center gap-2">
+        <span>{t("tinyAsrLanguages.dictationLanguage")}</span>
+        <select className={field} aria-label={t("tinyAsrLanguages.dictationLanguage")} value={dictationLanguage}
+          disabled={disabled || savingPreference} onChange={event => { void setDictationLanguage(event.target.value); }}>
+          <option value="auto">{t("tinyAsrLanguages.interfaceLanguage")}</option>
+          {dictationLanguage !== "auto" && !dictationCodes.has(dictationLanguage)
+            && <option value={dictationLanguage} disabled>{t("tinyAsrLanguages.languageUnavailable", { language: label(dictationLanguage) })}</option>}
+          {sortedDictationCodes.map(code => <option key={code} value={code}>{label(code)}</option>)}
         </select>
       </label>
       {(codes.size > 0 || filtered) && <>

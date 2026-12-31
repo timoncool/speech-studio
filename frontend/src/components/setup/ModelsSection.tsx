@@ -644,6 +644,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       </div>}
       <TinyAsrLanguages key={tinyLanguage} initialLanguage={tinyLanguage} setup={setup} status={status} loadCap={loadCap}
         selection={JSON.stringify([cap?.selection, picks, tab])} preferredPack={slot(cap?.selection, "tinyasr_pack") ?? "auto"}
+        dictationLanguage={slot(cap?.selection, "tinyasr_dictation_lang") ?? "auto"}
         disabled={requirementsDisabled || !!capError || !cap || !!asking} />
       <div role="tablist" aria-label={t("engineTable.pageTitle")} className="flex gap-1 mb-3">
         {([["models", t("engineTable.modelsByTask")], ["engines", t("engineTable.engines")], ["storage", t("engineTable.storage")]] as const).map(([id, label]) => (
