@@ -1,0 +1,79 @@
+{
+  "en": {
+    "uxassist": {
+      "agent": "External agent (MCP)",
+      "noKey": "OpenRouter needs an API key. You can also choose a server or an external agent above.",
+      "live": "Live settings",
+      "proposal": "Suggested note",
+      "scope": "Project {{project}} · Item {{item}} · Range {{from}}–{{to}}",
+      "dismissed": "Note suggestion dismissed.",
+      "stopped": "Response stopped. Any partial text is a draft. This does not undo previous actions."
+    }
+  },
+  "ru": {
+    "uxassist": {
+      "agent": "Внешний агент (MCP)",
+      "noKey": "Для OpenRouter нужен ключ API. Выше можно выбрать сервер или внешнего агента.",
+      "live": "Настройки Live",
+      "proposal": "Предложение заметки",
+      "scope": "Проект {{project}} · Элемент {{item}} · Диапазон {{from}}–{{to}}",
+      "dismissed": "Предложение заметки отклонено.",
+      "stopped": "Ответ остановлен. Незавершённый текст — черновик. Уже выполненные действия не отменены."
+    }
+  },
+  "zh": {
+    "uxassist": {
+      "agent": "外部智能体 (MCP)",
+      "noKey": "OpenRouter 需要 API 密钥。也可在上方选择服务器或外部智能体。",
+      "live": "Live 设置",
+      "proposal": "建议的笔记",
+      "scope": "项目 {{project}} · 条目 {{item}} · 范围 {{from}}–{{to}}",
+      "dismissed": "已拒绝笔记建议。",
+      "stopped": "已停止回复。未完成的文本仅为草稿。之前的操作未撤销。"
+    }
+  },
+  "es": {
+    "uxassist": {
+      "agent": "Agente externo (MCP)",
+      "noKey": "OpenRouter requiere una clave API. También puedes elegir un servidor o un agente externo arriba.",
+      "live": "Ajustes de Live",
+      "proposal": "Nota sugerida",
+      "scope": "Proyecto {{project}} · Elemento {{item}} · Intervalo {{from}}–{{to}}",
+      "dismissed": "Sugerencia de nota descartada.",
+      "stopped": "Respuesta detenida. El texto parcial es un borrador. Las acciones anteriores no se han deshecho."
+    }
+  },
+  "pt": {
+    "uxassist": {
+      "agent": "Agente externo (MCP)",
+      "noKey": "O OpenRouter exige uma chave de API. Também pode escolher um servidor ou agente externo acima.",
+      "live": "Configurações do Live",
+      "proposal": "Nota sugerida",
+      "scope": "Projeto {{project}} · Item {{item}} · Intervalo {{from}}–{{to}}",
+      "dismissed": "Sugestão de nota descartada.",
+      "stopped": "Resposta interrompida. O texto parcial é um rascunho. As ações anteriores não foram desfeitas."
+    }
+  },
+  "fr": {
+    "uxassist": {
+      "agent": "Agent externe (MCP)",
+      "noKey": "OpenRouter nécessite une clé API. Vous pouvez aussi choisir un serveur ou un agent externe ci-dessus.",
+      "live": "Réglages de Live",
+      "proposal": "Note proposée",
+      "scope": "Projet {{project}} · Élément {{item}} · Plage {{from}}–{{to}}",
+      "dismissed": "Proposition de note refusée.",
+      "stopped": "Réponse interrompue. Le texte partiel est un brouillon. Les actions précédentes ne sont pas annulées."
+    }
+  },
+  "tr": {
+    "uxassist": {
+      "agent": "Harici ajan (MCP)",
+      "noKey": "OpenRouter için API anahtarı gerekir. Yukarıdan bir sunucu veya harici ajan da seçebilirsiniz.",
+      "live": "Live ayarları",
+      "proposal": "Önerilen not",
+      "scope": "Proje {{project}} · Öğe {{item}} · Aralık {{from}}–{{to}}",
+      "dismissed": "Not önerisi reddedildi.",
+      "stopped": "Yanıt durduruldu. Yarım kalan metin taslaktır. Önceki işlemler geri alınmadı."
+    }
+  }
+}

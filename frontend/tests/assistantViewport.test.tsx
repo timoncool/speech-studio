@@ -146,7 +146,7 @@ describe("Assistant viewport", () => {
     window.addEventListener(OPEN_SETTINGS_EVENT, opened);
     onTestFinished(() => window.removeEventListener(OPEN_SETTINGS_EVENT, opened));
     const { container } = await mount(<AssistantPanel onClose={vi.fn()} />);
-    expect(container.querySelector("p.leading-relaxed")!.textContent).toBe(i18n.t("chat.needsKey"));
+    expect(container.querySelector("p.leading-relaxed")!.textContent).toBe(i18n.t("uxassist.noKey"));
     expect(container.textContent).toContain(i18n.t("haru.install"));
     expect(container.querySelector("textarea")).toBeNull();
     for (const label of [i18n.t("chat.openKeys"), i18n.t("chat.useAgent")]) {
@@ -176,6 +176,10 @@ describe("Assistant viewport", () => {
     );
     const select = container.querySelector<HTMLSelectElement>(`select[aria-label="${i18n.t("chat.model")}"]`)!;
     const live = container.querySelector<HTMLSelectElement>('select[name="liveProfile"]')!;
+    const details = live.closest("details")!;
+    expect(details.open).toBe(false);
+    await act(async () => details.querySelector("summary")!.click());
+    expect(details.open).toBe(true);
     expect(live.labels![0]!.firstChild!.textContent).toBe(i18n.t("amphion.profile"));
     expect(container.querySelector("aside")!.style.width).toBe("250px");
     expect(container.textContent).toContain(i18n.t("haru.install"));
