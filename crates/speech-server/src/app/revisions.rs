@@ -513,7 +513,14 @@ pub(crate) fn save_with_revision(dir: &Path, write: impl FnOnce() -> Result<(), 
     }
     let rev = saves.record(&author);
     context::record_save(rev);
-    events::publish(json!({ "changed": "project", "pid": pid, "rev": rev, "by": actor, "job": job }));
+    let mut notice = json!({ "changed": "project", "pid": pid, "rev": rev, "by": actor, "job": job });
+    // Listening accepts a new transcript only from the exact job it started.
+    if job {
+        if let Some(id) = crate::jobs::current().and_then(|ctl| ctl.analysis_id.clone()) {
+            notice["job_id"] = id.into();
+        }
+    }
+    events::publish(notice);
     Ok(())
 }
 

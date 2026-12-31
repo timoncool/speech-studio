@@ -336,6 +336,7 @@ fn notify_completion(observer: Option<&CompletionObserver>, completion: &JobComp
 /// Управление джобой, общее для воркера, HTTP-ручек и тела джобы: флаг отмены, дочерние процессы,
 /// последнее событие, SSE-канал и запись стадии в job.json.
 pub struct JobCtl {
+    pub(crate) analysis_id: Option<String>,
     run_id: Option<String>,
     training: std::sync::Mutex<Option<TrainingObserver>>,
     pub(crate) accounting: crate::app::hub::device::Accounting,
@@ -369,6 +370,7 @@ impl JobCtl {
     fn new(store: Option<(PathBuf, String)>, probe: bool) -> Self {
         let (tx, _rx) = broadcast::channel(256);
         JobCtl {
+            analysis_id: None,
             run_id: None,
             training: Default::default(),
             accounting: Default::default(),
@@ -1012,6 +1014,9 @@ impl JobQueue {
             None => None,
         };
         let mut ctl = JobCtl::new(store_dir, meta.probe);
+        if matches!(meta.kind, JobKind::Analyze) {
+            ctl.analysis_id = Some(job_id.clone());
+        }
         ctl.training = std::sync::Mutex::new(training);
         ctl.run_id = run_id;
         ctl.sessions = self.sessions.clone();

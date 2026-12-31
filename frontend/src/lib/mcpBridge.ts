@@ -733,8 +733,9 @@ function changed(notice: ChangeNotice): void {
     return;
   }
   if (notice.changed === "project") {
-    const { changed, pid, by, rev, deleted, job } = notice;
+    const { changed, pid, by, rev, deleted, job, job_id } = notice;
     notice = { changed, pid, by, rev, deleted, job };
+    if (job && typeof job_id === "string") notice.job_id = job_id;
   }
   // a job this window started is followed by the window itself; its own list and settings changes it already shows
   if (isMine(notice) && notice.changed !== "project") return;

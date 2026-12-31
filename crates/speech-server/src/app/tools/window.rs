@@ -1690,6 +1690,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn analysis_save_identifies_the_exact_job_to_the_editor() {
+        let folder = tempfile::tempdir().unwrap();
+        let pid = "asrnotice";
+        let dir = folder.path().join(pid);
+        let queue = crate::jobs::JobQueue::new();
+        let mut page = events::subscribe();
+        let meta = crate::jobs::JobMeta::new(crate::jobs::JobKind::Analyze, Some(pid));
+        let id = queue.enqueue(meta, Box::new(move |_| {
+            save_with_revision(&dir, || Ok(())).map(|()| Value::Null)
+        })).await.unwrap();
+        assert_eq!(queue.wait(&id, 10).await.unwrap()["status"], "done");
+        let message = next_about(&mut page, pid).await;
+        assert_eq!(message["job"], true);
+        assert_eq!(message["job_id"], id);
+        assert_eq!(message["rev"], 1);
+    }
+
+    #[tokio::test]
     async fn a_job_s_save_is_its_author_s_whoever_queued_the_next_job_of_the_project() {
         use axum::extract::Path as Segment;
         use axum::routing::post;

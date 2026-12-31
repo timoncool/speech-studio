@@ -161,6 +161,9 @@ describe("the page's side of the bridge", () => {
     await stream.send({ changed: "settings", by: `window:${WINDOW_ID}` });
     await stream.send({ changed: "settings", by: "agent" });
     expect(projects).toEqual([{ changed: "project", pid: "p1", rev: 3, by: "agent" }]);
+    const own = { changed: "project", pid: "p1", rev: 4, by: `window:${WINDOW_ID}`, job: true, job_id: "asr1" };
+    await stream.send({ ...own, extra: "private" });
+    expect(projects.at(-1)).toEqual(own);
     expect(settings).toEqual([{ changed: "settings", by: "agent" }]);
   });
 });
