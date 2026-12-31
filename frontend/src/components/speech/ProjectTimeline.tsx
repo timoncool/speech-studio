@@ -1,10 +1,10 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FileAudio, FolderOpen, Minus, Music, Play, Plus, SlidersHorizontal, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { activeTake, FLAT_MIX, MIX_GAIN_DB, speechApi, type Mix, type SpeechProject, type TimelineBlock, type Track, type TrackClip } from "../../lib/speech";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
-import { Tip } from "../Hint";
+import Hint, { Tip } from "../Hint";
 import { pageZoom } from "../../lib/uiScale";
 import DirectorReviewPanel from "./DirectorReviewPanel";
 
@@ -13,7 +13,8 @@ export type OverlapChoice = "cut" | "join" | "keep";
  * pause after the block before it (`prev`), or with cue times a shift of its cue. */
 export type Montage = { cut?: [number, number] | null; mix?: Mix; pause?: { prev: string; ms: number }; shift?: number };
 
-const ZOOMS = [4, 8, 16, 32, 64, 128, 256] as const;
+const MAX_WIDTH = 1_000_000;
+const RULER_MARGIN = 40;
 const LANE = 28;
 const LANE_EDIT = 60;
 const RULER = 16;
@@ -35,8 +36,49 @@ type Row = TimelineBlock & { track?: string; file?: string; label?: string; medi
 export type ClipChange = { start?: number; cut?: [number, number] | null; mix?: Mix };
 const trackLane = (id: string) => `\u0000track:${id}`;
 const TRACK_TINT = "var(--color-accent-2)";
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+function Ruler({ scroller, viewport, pps, total }: {
+  scroller: React.RefObject<HTMLDivElement | null>; viewport: number; pps: number; total: number;
+}) {
+  const [scroll, setScroll] = useState(0);
+  useEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    const update = () => setScroll(element.scrollLeft);
+    update();
+    element.addEventListener("scroll", update);
+    return () => element.removeEventListener("scroll", update);
+  }, [scroller, viewport, total, pps]);
+  const ticks = [1, 2, 5, 10, 30, 60, 120, 300, 600, 1800].find(step => step * pps >= 60)
+    ?? Math.ceil(60 / pps / 3600) * 3600;
+  const first = Math.max(0, Math.floor(scroll / (ticks * pps)) - 1);
+  const last = Math.min(Math.floor(total / ticks), Math.ceil((scroll + viewport) / (ticks * pps)) + 1);
+  return Array.from({ length: last - first + 1 }, (_, index) => {
+    const seconds = (first + index) * ticks;
+    return <span key={seconds} className="absolute top-0 text-[9px] tabnum text-[var(--color-muted)] border-l border-[var(--color-border)] pl-0.5 h-full"
+      style={{ left: seconds * pps }}>{clock(seconds)}</span>;
+  });
+}
 
 type Wave = Awaited<ReturnType<typeof speechApi.takePeaks>>;
+const Waveform = memo(function Waveform({ wave, start, end, width, gain, tint }: {
+  wave: Wave; start: number; end: number; width: number; gain: number; tint: string;
+}) {
+  const first = Math.floor(start * wave.per_second);
+  const count = Math.ceil(end * wave.per_second) - first;
+  const stride = Math.max(1, Math.ceil(count / Math.min(2048, Math.ceil(width))));
+  const scale = 10 ** (gain / 20);
+  const bars = [];
+  for (let i = 0; i < count && first + i < wave.peaks.length; i += stride) {
+    const limit = Math.min(i + stride, count, wave.peaks.length - first);
+    let peak = 0;
+    for (let j = i; j < limit; j++) peak = Math.max(peak, wave.peaks[first + j]);
+    const h = Math.min(1, peak * scale);
+    bars.push(<rect key={i} x={i} y={1 - h} width={0.8 * (limit - i)} height={Math.max(0.02, 2 * h)} fill={tint} opacity={0.75} />);
+  }
+  return <svg aria-hidden className="absolute inset-0 w-full h-full pointer-events-none" viewBox={`0 0 ${Math.max(1, count)} 2`} preserveAspectRatio="none">{bars}</svg>;
+});
 type PeakResult = { wave: Wave; error?: never } | { error: string; wave?: never };
 const mediaId = (clip: TrackClip) => JSON.stringify([clip.file, clip.source]);
 
@@ -113,7 +155,9 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
   const [layout, setLayout] = useState<{ saved: typeof saved; rows: TimelineBlock[] } | null>(null);
   const rows = layout?.saved.pid === pid ? layout.rows : null;
   const [error, setError] = useState<string | null>(null);
-  const [zoom, setZoom] = useState(2);
+  const [manualPps, setManualPps] = useState<number | null>(null);
+  const [viewport, setViewport] = useState(0);
+  const anchor = useRef<{ seconds: number; x: number } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -129,6 +173,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
     setSaved(savedSources(pid, refresh, tracks, saved));
     setError(null);
     if (saved.pid !== pid) {
+      setManualPps(null);
       setReviewOpen(false);
       setLayout(null);
       setLive(null);
@@ -166,7 +211,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
     if (layout?.saved.pid === pid) {
       for (const row of all) {
         const file = row.track ? row.file : row.take;
-        if (!file) continue;
+        if (!row.voiced || !file) continue;
         const take = saved.takes.get(row.block);
         const version = row.mediaId ? saved.media.get(row.mediaId)?.revision : take?.file === file ? take.version : undefined;
         // A pending layout can keep a known source in flight, but must not request a superseded take.
@@ -213,13 +258,22 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
     for (const r of rows ?? []) if (!seen.includes(r.speaker)) seen.push(r.speaker);
     return [...seen.filter((s) => rows?.some((r) => r.speaker === s)), ...tracks.map((tr) => trackLane(tr.id))];
   }, [rows, speakers, tracks]);
-  const pps = ZOOMS[zoom];
+  const loaded = rows !== null;
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    setViewport(element.clientWidth);
+    const observer = new ResizeObserver(([entry]) => setViewport(entry.contentRect.width));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [loaded, pid]);
+  const total = all.reduce((last, row) => Math.max(last, row.end), 0);
+  const fit = viewport > RULER_MARGIN && total > 0 ? (viewport - RULER_MARGIN) / total : 16;
+  const maximum = Math.min(MAX_WIDTH / Math.max(1, total), Math.max(256, fit * 8));
+  const pps = Math.min(manualPps ?? fit, maximum);
   const lane = editing ? LANE_EDIT : LANE;
-  const total = Math.max(1, ...all.map((r) => r.end));
   const overlaps = (rows ?? []).filter((r) => r.overlap);
   const chosen = rows?.find((r) => r.block === open);
-  const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-  const ticks = Math.max(1, [1, 5, 10, 30, 60, 300].find((step) => step * pps >= 60) ?? 600);
 
   const valueOf = (r: Row): Live => live?.block === r.block ? live.value : { start: r.start, cut: r.cut ?? [0, r.take_secs ?? r.end - r.start], mix: r.mix ?? FLAT_MIX };
   const commit = (r: Row, v: Live, kind: Drag["kind"]) => {
@@ -323,11 +377,32 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
     if (r.track) onTrackClip(r.track, r.block, { mix });
     else onMontage(r.block, { mix });
   };
-  const wheel = (e: React.WheelEvent) => {
-    if (!(e.ctrlKey || e.metaKey)) return;
-    e.preventDefault();
-    setZoom((z) => Math.max(0, Math.min(ZOOMS.length - 1, z + (e.deltaY < 0 ? 1 : -1))));
-  };
+  const zoom = useCallback((inward: boolean, x = viewport / 2) => {
+    const element = scroller.current;
+    if (!element || !total || (!inward && pps <= fit)) return;
+    const next = inward ? Math.min(maximum, pps * 2) : Math.max(fit, pps / 2);
+    if (next === pps) return;
+    anchor.current = { seconds: (element.scrollLeft + x) / pps, x };
+    setManualPps(next === fit ? null : next);
+  }, [viewport, total, pps, fit, maximum]);
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    if (manualPps === null) element.scrollLeft = 0;
+    else if (anchor.current) element.scrollLeft = Math.max(0, anchor.current.seconds * pps - anchor.current.x);
+    anchor.current = null;
+  }, [manualPps, pps, loaded, pid]);
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    const wheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return;
+      event.preventDefault();
+      zoom(event.deltaY < 0, (event.clientX - element.getBoundingClientRect().left) / pageZoom());
+    };
+    element.addEventListener("wheel", wheel, { passive: false });
+    return () => element.removeEventListener("wheel", wheel);
+  }, [zoom, loaded]);
   const readout = drag?.moved && live ? (() => {
     const v = live.value;
     switch (drag.kind) {
@@ -341,11 +416,11 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
 
   return (
     <section aria-label={t("timeline.title")} className="border-b border-[var(--color-border)] bg-[var(--color-surface)]/60 px-5 py-2 space-y-1.5">
-      <div className="flex items-center gap-2 text-[12px]">
+      <div className="flex flex-wrap items-center gap-2 text-[12px]">
         <span className="font-semibold">{t("timeline.title")}</span>
         <span className="text-[11px] text-[var(--color-muted)] tabnum">{clock(total)}{overlaps.length ? ` · ${t("timeline.overlaps", { n: overlaps.length })}` : ""}</span>
         {readout && <span className="text-[11px] tabnum text-[var(--color-accent)]">{readout}</span>}
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex flex-wrap items-center gap-1">
           <button aria-expanded={reviewOpen} onClick={() => setReviewOpen(!reviewOpen)}
             className="rounded-md border border-[var(--color-border)] px-2 py-1 text-[11px]">
             {t("directorReviewUi.open")}
@@ -366,12 +441,14 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
             className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] ${editing ? "border-[var(--color-accent)] text-[var(--color-accent)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>
             <SlidersHorizontal size={12} />{t("timeline.montage")}
           </button></Tip>
-          <button onClick={() => setZoom((z) => Math.max(0, z - 1))} disabled={zoom === 0} className="p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("timeline.zoomOut"))}><Minus size={13} /></button>
-          <button onClick={() => setZoom((z) => Math.min(ZOOMS.length - 1, z + 1))} disabled={zoom === ZOOMS.length - 1} className="p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("timeline.zoomIn"))}><Plus size={13} /></button>
+          {editing && <Hint text={t("timeline.montageHelp")} />}
+          <button onClick={() => setManualPps(null)} aria-pressed={manualPps === null}
+            className="rounded-md border border-[var(--color-border)] px-2 py-1 text-[11px] aria-pressed:text-[var(--color-accent)]">{t("uxtimeline.fit")}</button>
+          <button onClick={() => zoom(false)} disabled={!total || pps <= fit} className="p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("timeline.zoomOut"))}><Minus size={13} /></button>
+          <button onClick={() => zoom(true)} disabled={!total || pps >= maximum} className="p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("timeline.zoomIn"))}><Plus size={13} /></button>
           <button onClick={onClose} className="p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("a11y.close"))}><X size={13} /></button>
         </div>
       </div>
-      {editing && <p className="text-[11px] text-[var(--color-muted)]">{t("timeline.montageHelp")}</p>}
       {error && <p role="alert" className="text-[12px] text-[var(--color-warn)]">{error}</p>}
       {reviewOpen && <DirectorReviewPanel key={pid} pid={pid} refresh={refresh} textOf={textOf}
         onJump={onJump} onClose={() => setReviewOpen(false)} markers={markers} pps={pps} />}
@@ -411,12 +488,10 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
               );
             })}
           </div>
-          <div ref={scroller} onWheel={wheel} className="relative flex-1 min-w-0 overflow-x-auto pb-1">
+          <div ref={scroller} className="relative flex-1 min-w-0 overflow-x-auto pb-1">
             {reviewOpen && <div ref={setMarkers} className="relative h-5" />}
-            <div className="relative" style={{ width: total * pps + 40, height: RULER + lanes.length * lane }}>
-              {Array.from({ length: Math.floor(total / ticks) + 1 }, (_, k) => (
-                <span key={k} className="absolute top-0 text-[9px] tabnum text-[var(--color-muted)] border-l border-[var(--color-border)] pl-0.5 h-full" style={{ left: k * ticks * pps }}>{clock(k * ticks)}</span>
-              ))}
+            <div className="relative" style={{ width: total * pps + RULER_MARGIN, height: RULER + lanes.length * lane }}>
+              <Ruler scroller={scroller} viewport={viewport} pps={pps} total={total} />
               {all.map((r) => {
                 const top = RULER + lanes.indexOf(r.speaker) * lane + 4;
                 const v = valueOf(r);
@@ -436,14 +511,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
                         onPointerDown={(e) => begin(e, r, "move")} onPointerMove={(e) => move(e, r)} onPointerUp={(e) => end(e, r)}
                         className={`absolute rounded-[4px] border overflow-hidden select-none touch-none ${owner?.muted ? "opacity-40" : ""} ${drag?.block === r.block && drag.kind === "move" ? "cursor-grabbing z-10" : "cursor-grab"}`}
                         style={{ left, width, top, height, borderColor: tint, background: `color-mix(in oklab, ${tint} 22%, transparent)` }}>
-                        {wave && (
-                          <svg aria-hidden className="absolute inset-0 w-full h-full pointer-events-none" viewBox={`0 0 ${Math.max(1, Math.round(length * wave.per_second))} 2`} preserveAspectRatio="none">
-                            {wave.peaks.slice(Math.floor(v.cut[0] * wave.per_second), Math.ceil(v.cut[1] * wave.per_second)).map((p, i) => {
-                              const h = Math.min(1, p * 10 ** (v.mix.gain_db / 20));
-                              return <rect key={i} x={i} y={1 - h} width={0.8} height={Math.max(0.02, 2 * h)} fill={tint} opacity={0.75} />;
-                            })}
-                          </svg>
-                        )}
+                        {wave && <Waveform wave={wave} start={v.cut[0]} end={v.cut[1]} width={width} gain={v.mix.gain_db} tint={tint} />}
                         <svg aria-hidden className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 1000 100" preserveAspectRatio="none">
                           {v.mix.fade_in > 0 && <path d={`M0 0 L${(v.mix.fade_in / length) * 1000} 0 L0 100 Z`} fill="rgba(0,0,0,0.5)" />}
                           {v.mix.fade_out > 0 && <path d={`M${1000 - (v.mix.fade_out / length) * 1000} 0 L1000 0 L1000 100 Z`} fill="rgba(0,0,0,0.5)" />}
@@ -476,7 +544,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
                       <button onClick={() => { if (!r.track) onJump(r.block); }} title={`${who} · ${clock(r.start)}–${clock(r.end)}${r.voiced ? "" : ` · ${t("timeline.estimate")}`}`}
                         className={`absolute rounded-[4px] border ${r.voiced ? "" : "border-dashed"} ${owner?.muted ? "opacity-40" : ""} hover:brightness-125`}
                         style={{ left, width, top, height, borderColor: tint, background: r.voiced ? `color-mix(in oklab, ${tint} 35%, transparent)` : "transparent" }}
-                        aria-label={t("timeline.block", { speaker: who, at: clock(r.start) })}>
+                        aria-label={`${t("timeline.block", { speaker: who, at: clock(r.start) })}${r.voiced ? "" : ` · ${t("timeline.estimate")} · ${textOf(r.block)}`}`}>
                         <span aria-hidden className="block px-1 text-[10px] leading-[20px] text-left text-[var(--color-text)] truncate pointer-events-none">{r.track ? r.label : textOf(r.block)}</span>
                       </button>
                     )}
