@@ -47,21 +47,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function editor(project = false, enabled = true) {
+async function editor(project = false, enabled = true, previous?: Awaited<ReturnType<typeof mount>>) {
+  const source = previous ? block("c", "мы", [take(1)]) : row;
   const revision = project ? 4 : 3;
   const owner = ownerFor("p", currentWindow()!);
   open.mockResolvedValueOnce({ pid: "p", rev: revision, capture: true, lineEnabled: true,
-    linePrivateAuditionEnabled: enabled, blocks: [{ id: "b", role_id: null }] });
+    linePrivateAuditionEnabled: enabled, blocks: [{ id: source.id, role_id: null }] });
   await owner.open(revision);
-  const digest = await textDigest(row.text);
-  const selected = { id: "b", rev: 1, digest };
+  const digest = await textDigest(source.text);
+  const selected = { id: source.id, rev: 1, digest };
   const reading = { original: selected, selected, approved: true, requiresTranslation: false, preparedDigest: digest };
   const audio = { hash: digest, format: "pcm_s16le_mono", from: 0, to: 800, sampleRate: 16000 };
   const saved: PerformanceSample = { id: savedId, rev: 1, purpose: "line", audio, sampleLang: "ru",
     segments: [], quality: [], storage: "project", consent: true, availability: "available", reading: selected,
-    transcript: { text: row.text, rev: 1, confirmed: true } };
+    transcript: { text: source.text, rev: 1, confirmed: true } };
   const refresh = vi.fn();
-  const capture = owner.capture("b", null, revision, row.text, reading, () => true, row.text, refresh, project ? saved : undefined)!;
+  const capture = owner.capture(source.id, null, revision, source.text, reading, () => true, source.text, refresh, project ? saved : undefined)!;
   if (!project) {
     const recording = await capture.start({ purpose: "line", storage: "session", lang: "ru" }, new AbortController().signal);
     await recording.stop();
@@ -69,13 +70,16 @@ async function editor(project = false, enabled = true) {
   }
   const scope: ActingScope = { capture, line: capture.line, role: null, source: "inherit", linkedTakes: [], actions: [] };
   const review_id = crypto.randomUUID();
-  line.mockResolvedValueOnce({ review_id, transcript: row.text, canEditTranscript: !project, anchors: [], units,
+  const review = { review_id, transcript: source.text, canEditTranscript: !project, anchors: [], units,
     groups: [{ ...units[0], transcript: [0, 2] }],
-    context: { projectId: "p", blockId: "b", sampleId: project ? savedId : ticket, sampleRev: 1, audio,
+    context: { projectId: "p", blockId: source.id, sampleId: project ? savedId : ticket, sampleRev: 1, audio,
       transcriptRev: 1, transcriptDigest: digest, original: selected, selected, preparedDigest: digest,
-      languagePlanDigest: digest, languagePlanRev: revision } });
-  const ui = await mount(createElement(ActingContext.Provider, { value: { pid: "p", revision, scopes: new Map([["b", scope]]) } },
-    createElement(SampleCapture, { pid: "p", block: row, lang: "ru", locked: false })));
+      languagePlanDigest: digest, languagePlanRev: revision } };
+  line.mockResolvedValueOnce(review);
+  const view = createElement(ActingContext.Provider, { value: { pid: "p", revision, scopes: new Map([[source.id, scope]]) } },
+    createElement(SampleCapture, { pid: "p", block: source, lang: "ru", locked: false }));
+  const ui = previous ?? await mount(view);
+  if (previous) await previous.rerender(view);
   const find = (name: string) => ui.container.querySelector<HTMLInputElement>('[data-line="' + name + '"]');
   const click = async (name: string) => act(async () => find(name)!.click());
   await vi.waitFor(() => expect(find("open")).toBeTruthy());
@@ -86,7 +90,7 @@ async function editor(project = false, enabled = true) {
   await click("language");
   await click("check");
   await vi.waitFor(() => expect(find("group")).toBeTruthy());
-  return { ...ui, click, find, refresh, owner, review_id, selected, driver: scope.line! };
+  return { ...ui, click, find, refresh, owner, review, review_id, selected, driver: scope.line! };
 }
 
 const operations = () => line.mock.calls.map(call => call[4]);
@@ -111,7 +115,10 @@ it.each(["expiry", "edit", "close", "context", "replacement", "lease"])("release
   if (reason === "expiry") await act(async () => { vi.advanceTimersByTime(1); });
   if (reason === "edit") { await ui.click("group"); await ui.click("focus"); }
   if (reason === "context") await ui.rerender(null);
-  if (reason === "lease") await act(async () => ui.owner.close());
+  if (reason === "lease") await act(async () => {
+    ui.owner.close();
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+  });
   if (reason === "replacement") await act(async () => {
     const replacement = await ui.driver.capture.start({ purpose: "line", storage: "session", lang: "ru" }, new AbortController().signal);
     await replacement.stop();
@@ -119,10 +126,104 @@ it.each(["expiry", "edit", "close", "context", "replacement", "lease"])("release
   });
   if (reason === "close") await act(async () => ui.container.querySelector<HTMLButtonElement>("section > button")!.click());
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:private");
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+  expect(HTMLMediaElement.prototype.pause).toHaveBeenCalledTimes(1);
   expect(ui.find("play")).toBeNull();
   expect(ui.refresh).not.toHaveBeenCalled();
   await act(async () => ui.owner.close());
   await expect(ui.driver.request("audition/listen", {})).rejects.toThrow("stale_source");
+});
+
+it("discards a plan past its deadline even before the timer runs", async () => {
+  const ui = await editor();
+  vi.useFakeTimers();
+  let resolve!: (value: typeof plan) => void;
+  line.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  await ui.click("plan");
+  vi.setSystemTime(Date.now() + 120_000);
+  await act(async () => resolve(plan));
+  expect(ui.container.textContent).toContain("fk046.expired");
+  expect(ui.find("start")).toBeNull();
+  expect(operations()).toEqual(["analyze", "audition/plan"]);
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+});
+
+it.each(["close", "lease", "switch"])("discards late private audio after %s", async reason => {
+  const ui = await editor();
+  let resolve!: (value: Blob) => void;
+  const pending = new Promise<Blob>(done => { resolve = done; });
+  line.mockResolvedValueOnce(plan).mockResolvedValueOnce({ result_id }).mockReturnValueOnce(pending);
+  await ui.click("plan");
+  await ui.click("start");
+  expect(operations()).toEqual(["analyze", "audition/plan", "audition/start", "audition/listen"]);
+  if (reason === "close") {
+    await act(async () => ui.container.querySelector<HTMLButtonElement>("section > button")!.click());
+    await ui.click("open");
+  }
+  if (reason === "lease") await act(async () => ui.owner.close());
+  const next = reason === "switch" ? await editor(false, true, ui) : undefined;
+  await act(async () => resolve(new Blob(["late"], { type: "audio/wav" })));
+  expect(ui.find("play")).toBeNull();
+  expect(ui.find("start")).toBeNull();
+  if (reason === "close") {
+    expect(ui.find("draft")).toBeNull();
+    expect(ui.find("consent")).toBeNull();
+    expect(ui.find("reading")!.checked).toBe(false);
+  } else expect(ui.container.textContent).not.toContain(row.text);
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+  expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+  expect(ui.refresh).not.toHaveBeenCalled();
+  if (next) {
+    expect(next.find("draft")!.value).toBe("мы");
+    expect(next.find("retain")!.disabled).toBe(true);
+    line.mockResolvedValueOnce(plan);
+    await next.click("plan");
+    expect(line.mock.calls[5].slice(3)).toEqual(["c", "audition/plan", expect.objectContaining({ review_id: next.review_id })]);
+  }
+  expect(operations()).not.toContain("retain");
+  await ui.unmount();
+  ui.owner.close();
+  next?.owner.close();
+});
+
+it("does not restore a closed review when its recheck finishes after reopening", async () => {
+  const ui = await editor();
+  let resolve!: (value: unknown) => void;
+  line.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  await ui.click("check");
+  await act(async () => ui.container.querySelector<HTMLButtonElement>("section > button")!.click());
+  await ui.click("open");
+  await act(async () => resolve({ ...ui.review, review_id: crypto.randomUUID() }));
+  expect(operations()).toEqual(["analyze", "recheck"]);
+  expect(ui.find("reading")!.checked).toBe(false);
+  expect(ui.find("language")!.checked).toBe(false);
+  expect(ui.find("draft")).toBeNull();
+  expect(ui.find("retain")).toBeNull();
+  expect(ui.find("plan")).toBeNull();
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+});
+
+it("requires fresh consent after a rejected retain and retries only the reviewed source", async () => {
+  const ui = await editor();
+  await ui.click("consent");
+  line.mockRejectedValueOnce(Error("storage_failed"));
+  await ui.click("retain");
+  expect(ui.container.textContent).toContain("sample.failed");
+  expect(ui.find("consent")!.checked).toBe(false);
+  expect(ui.find("retain")!.disabled).toBe(true);
+  expect(ui.refresh).not.toHaveBeenCalled();
+  await ui.click("retain");
+  expect(operations()).toEqual(["analyze", "retain"]);
+  await ui.click("consent");
+  line.mockResolvedValueOnce({ sample_id: savedId, rev: 1, revision: 4, storage: "project", reopen_required: true });
+  await ui.click("retain");
+  expect(operations()).toEqual(["analyze", "retain", "retain"]);
+  const first = line.mock.calls[1][5] as { request_id: string };
+  expect(line.mock.calls[2][5]).toEqual({ ...first, request_id: expect.not.stringMatching(first.request_id) });
+  expect(first).toMatchObject({ sample_id: ticket, review_id: ui.review_id, consent: true });
+  expect(ui.refresh).toHaveBeenCalledExactlyOnceWith(4);
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
 });
 
 it("retains only the reviewed source and requires fresh analysis after restart before a non-rendering preview", async () => {

@@ -15,6 +15,7 @@ export default function PrivateLineAudition({ driver, review, project }: {
   const [protectedLine, setProtectedLine] = useState(false);
   const [status, setPhase] = useState<"idle" | "pending" | "ready" | "preview" | "failed" | "expired">("idle");
   const audio = useRef<HTMLAudioElement>(null);
+  const objectUrl = useRef<string | undefined>(undefined);
   const generation = useRef(0);
   const timer = useRef<number | undefined>(undefined);
   const deadline = useRef(0);
@@ -22,16 +23,19 @@ export default function PrivateLineAudition({ driver, review, project }: {
   function release() {
     generation.current++;
     window.clearTimeout(timer.current);
-    const player = audio.current;
-    const url = player?.getAttribute("src");
-    if (player && url) {
-      player.pause();
-      player.removeAttribute("src");
+    const url = objectUrl.current;
+    if (url) {
+      objectUrl.current = undefined;
+      audio.current?.pause();
+      audio.current?.removeAttribute("src");
       URL.revokeObjectURL(url);
     }
   }
 
-  useLayoutEffect(() => release, []);
+  useLayoutEffect(() => {
+    const unsubscribe = driver.onInvalidate?.(release);
+    return () => { unsubscribe?.(); release(); };
+  }, [driver]);
 
   function reset(next: "idle" | "expired" | "failed") {
     release();
@@ -67,6 +71,7 @@ export default function PrivateLineAudition({ driver, review, project }: {
         timer.current = window.setTimeout(() => reset("expired"), 120_000);
         const result = await driver.request("audition/plan", { ...request(), confirmed }) as Plan;
         if (!current()) return;
+        if (Date.now() >= deadline.current) return reset("expired");
         if (!uuid.test(result?.plan_id) || result.variant !== "line" || result.budget !== 1
           || !Array.isArray(result.losses) || !result.losses.every(loss => typeof loss === "string"))
           throw Error("acting_response");
@@ -83,7 +88,8 @@ export default function PrivateLineAudition({ driver, review, project }: {
       if (!current()) return;
       if (Date.now() >= deadline.current) return reset("expired");
       if (!(blob instanceof Blob) || !blob.size || blob.type !== "audio/wav" || !audio.current) throw Error("acting_response");
-      audio.current.src = URL.createObjectURL(blob);
+      objectUrl.current = URL.createObjectURL(blob);
+      audio.current.src = objectUrl.current;
       setPhase("ready");
     } catch {
       if (current()) reset("failed");
@@ -97,7 +103,7 @@ export default function PrivateLineAudition({ driver, review, project }: {
     {status === "ready" ? <button type="button" {...PERSON_ONLY} className={button} data-line="play"
       onClick={event => {
         if (!byPerson(event)) return;
-        if (!driver.current() || Date.now() >= deadline.current) return reset("expired");
+        if (!driver.current() || !objectUrl.current || Date.now() >= deadline.current) return reset("expired");
         const id = generation.current;
         void audio.current!.play().catch(() => { if (generation.current === id) reset("failed"); });
       }}>{t("fk046.play")}</button> : <>

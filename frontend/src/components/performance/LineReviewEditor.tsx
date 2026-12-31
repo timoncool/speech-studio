@@ -11,13 +11,42 @@ import VoiceConversionUnavailable from "./VoiceConversionUnavailable";
 const button = "rounded-md border border-[var(--color-border)] px-2 py-1 hover:border-[var(--color-accent)] disabled:opacity-40";
 
 export default function LineReviewEditor({ driver, lang }: { driver: LineDriver; lang: string }) {
-  return driver.current() ? <LineSession key={driver.key + lang} driver={driver} lang={lang} /> : null;
+  return driver.current() ? <LineSession key={JSON.stringify([driver.key, lang])} driver={driver} lang={lang} /> : null;
 }
 
 function LineSession({ driver, lang }: { driver: LineDriver; lang: string }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [entry, setEntry] = useState<{ driver: LineDriver; sample?: ConfirmedLine }>();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<LineDriver>();
+
+  useLayoutEffect(() => {
+    let active = true;
+    const unsubscribe = driver.onInvalidate?.(() => {
+      active = false;
+      setEntry(undefined);
+      setOpen(undefined);
+    });
+    driver.capture.openLine().then(sample => {
+      if (active && driver.current()) setEntry({ driver, sample });
+    }, () => {
+      if (active && driver.current()) setEntry({ driver });
+    });
+    return () => { active = false; unsubscribe?.(); };
+  }, [driver]);
+
+  if (entry?.driver !== driver || !driver.current()) return null;
+  if (!entry.sample) return <p role="alert">{t("sample.denied")}</p>;
+  const reopen = driver.linePrivateAuditionEnabled && entry.sample.storage === "project";
+  if (open !== driver) return <button className={button} type="button" data-line="open" onClick={() => setOpen(driver)}>
+    {reopen ? t("fk046.reopen") : t("lineReview.title")}
+  </button>;
+  return <OpenReview driver={driver} lang={lang} sample={entry.sample} reopen={!!reopen} close={() => setOpen(undefined)} />;
+}
+
+function OpenReview({ driver, lang, sample, reopen, close }: {
+  driver: LineDriver; lang: string; sample: ConfirmedLine; reopen: boolean; close(): void;
+}) {
+  const { t, i18n } = useTranslation();
   const [reading, setReading] = useState(false);
   const [language, setLanguage] = useState(false);
   const [review, setReview] = useState<Review>();
@@ -45,27 +74,13 @@ function LineSession({ driver, lang }: { driver: LineDriver; lang: string }) {
   }
 
   useLayoutEffect(() => {
-    const id = ++sequence.current;
-    const unsubscribe = driver.onInvalidate?.(() => {
+    function invalidate() {
       sequence.current++;
       stop();
-      setEntry(undefined);
-    });
-    driver.capture.openLine().then(sample => {
-      if (sequence.current === id && driver.current()) setEntry({ driver, sample });
-    }, () => {
-      if (sequence.current === id) setEntry({ driver });
-    });
-    return () => { unsubscribe?.(); sequence.current++; stop(); };
+    }
+    const unsubscribe = driver.onInvalidate?.(invalidate);
+    return () => { unsubscribe?.(); invalidate(); };
   }, [driver]);
-
-  if (entry?.driver !== driver || !driver.current()) return null;
-  const sample = entry.sample;
-  if (!sample) return <p role="alert">{t("sample.denied")}</p>;
-  const reopen = driver.linePrivateAuditionEnabled && sample.storage === "project";
-  if (!open) return <button className={button} type="button" data-line="open" onClick={() => setOpen(true)}>
-    {reopen ? t("fk046.reopen") : t("lineReview.title")}
-  </button>;
 
   const changed = review && draft !== review.transcript;
   const group = review && selected !== null ? review.groups[selected] : undefined;
@@ -195,7 +210,7 @@ function LineSession({ driver, lang }: { driver: LineDriver; lang: string }) {
       {review && reading && language && !busy && !changed && !consent && focus === null && pause === null &&
         review.anchors.length === 1 && <RhythmProposals key={JSON.stringify([review.review_id, selected])} driver={driver} review={review} />}
       {driver.linePrivateAuditionEnabled && review && reading && language && !busy && !changed && focus === null && pause === null && <>
-        {!consent && <PrivateLineAudition key={review.review_id} driver={driver} review={review} project={!!reopen} />}
+        {!consent && <PrivateLineAudition key={review.review_id} driver={driver} review={review} project={reopen} />}
         {!reopen && <div className="space-y-1 border-t pt-2">
           <label className="block"><input {...PERSON_ONLY} type="checkbox" data-line="consent" checked={consent}
             onChange={event => { if (byPerson(event)) { stop(); setConsent(event.target.checked); } }} /> {t("fk046.consent")}</label>
@@ -210,13 +225,8 @@ function LineSession({ driver, lang }: { driver: LineDriver; lang: string }) {
     {error && <p role="alert">{error}</p>}
     <button type="button" className={button} onClick={() => {
       sequence.current++;
-      clear();
-      setBusy(false);
-      setReview(undefined);
-      setReading(false);
-      setLanguage(false);
-      setError("");
-      setOpen(false);
+      stop();
+      close();
     }}>{t("a11y.close")}</button>
   </section>;
 }
