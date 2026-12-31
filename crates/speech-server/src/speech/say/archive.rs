@@ -1812,6 +1812,132 @@ pub(in crate::speech) mod tests {
     }
 
     #[tokio::test]
+    async fn mixed_library_and_live_history_survive_restart_and_only_expired_say_retires() {
+        // The usual enqueue stub adds a take without a file. Retention requires a real
+        // queue-owned save, a sealed file and confirmation through the last frame.
+        async fn day_session(st: &AppState, phrase: &str) -> (String, Marker) {
+            let reply = ok(say::start(State(st.clone()), Json(json!({"name":"Talk"}))).await).await;
+            let pid = reply["session"].as_str().unwrap().to_owned();
+            let workspace = st.workspace.clone();
+            let id = pid.clone();
+            let (send, receive) = std::sync::mpsc::channel::<String>();
+            let meta = jobs::JobMeta::new(jobs::JobKind::Synth, Some(&pid));
+            let (_, result) = st.jobs.enqueue_awaitable(meta, Box::new(move |_| {
+                let block = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+                let takes = workspace.join(&id).join("takes");
+                fs::create_dir_all(&takes).unwrap();
+                let file = format!("{block}-1.flac");
+                fs::write(takes.join(&file), b"fLaC").unwrap();
+                let line = speech::edit(&workspace, &id, |project| {
+                    let line = project.block_mut(&block).unwrap();
+                    line.takes.push(sp::Take { n: 1, file, created: sp::now(), ..Default::default() });
+                    line.active = Some(1);
+                    line.clone()
+                })?;
+                let playback = policy::playback(&workspace, &id).unwrap();
+                let track = playback.block(&block).unwrap();
+                {
+                    let mut stream = track.lock().unwrap();
+                    stream.begin(1, Some(7));
+                    stream.issued(1, 7, 0, &[0.1, 0.2]);
+                    stream.finish(1, 2, true);
+                }
+                playback.confirm(&line, 7, played::Receipt {
+                    attempt: 1, from: 0, to: 2, end: played::End::Finished,
+                }).unwrap();
+                Ok(Value::Null)
+            })).await.unwrap();
+            let voiced = text(st, &pid, phrase, true).await;
+            assert_eq!(voiced["voicing"], 1);
+            send.send(voiced["blocks"][0].as_str().unwrap().to_owned()).unwrap();
+            result.await.unwrap().unwrap();
+            let marker = closed_marker(st, &pid).await;
+            assert!(marker.ownership.is_some() && marker.expires_at.is_some());
+            (pid, marker)
+        }
+
+        async fn check(st: &AppState, library: &[(&str, &str)], live: &[(&str, &str)]) {
+            let all = [library, live].concat();
+            for (scope, expected) in [
+                ("", library), ("scope=library", library), ("scope=live", live), ("scope=all", all.as_slice()),
+            ] {
+                let projects = cards(st, scope).await;
+                let takes = history(st, scope).await;
+                assert_eq!(projects.len(), expected.len(), "{scope}: {projects:?}");
+                assert_eq!(takes.len(), expected.len(), "{scope}: {takes:?}");
+                for &(pid, phrase) in expected {
+                    let card = live_card(&projects, pid).unwrap();
+                    if live.iter().any(|&(id, _)| id == pid) {
+                        assert_eq!(card["live"]["session"], pid);
+                    } else {
+                        assert!(card.get("live").is_none());
+                    }
+                    assert!(takes.iter().any(|t| t["pid"] == pid && t["text"] == phrase), "{scope}: {takes:?}");
+                }
+            }
+        }
+
+        let _slot = crate::listening::recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
+        let _air = live::AIR_TEST.lock().unwrap_or_else(|p| p.into_inner());
+        let clock = policy::test_clock(1_750_000_000);
+        let root = tempfile::tempdir().unwrap();
+        let st = AppState::new(root.path());
+        let _window = live::events(Query(HashMap::new())).await;
+        let mut book = sp::from_text("Talk", "Book.", "Narrator");
+        let line = &mut book.chapters[0].blocks[0];
+        line.takes.push(sp::Take { n: 1, file: "book.flac".into(), created: sp::now(), ..Default::default() });
+        line.active = Some(1);
+        speech::save(&st.workspace, "book", &book).unwrap();
+        fs::create_dir_all(st.workspace.join("book/takes")).unwrap();
+        fs::write(st.workspace.join("book/takes/book.flac"), b"fLaC-book").unwrap();
+        let kept = start(&st).await;
+        text(&st, &kept, "Kept.", true).await;
+        closed_marker(&st, &kept).await;
+        assert!(policy::update(&st.workspace, "0", policy::Retention::Day).is_ok());
+        let (due, expires) = day_session(&st, "Temporary.").await;
+        let (saved, marker) = day_session(&st, "Saved.").await;
+        assert_eq!(marker.expires_at, expires.expires_at);
+        let ordinary = ("book", "Book.");
+        let permanent = (kept.as_str(), "Kept.");
+        let temporary = (due.as_str(), "Temporary.");
+        let promoted = (saved.as_str(), "Saved.");
+        check(&st, &[ordinary], &[permanent, temporary, promoted]).await;
+        assert_eq!(promote_request(&st, &saved, &marker.revision).await.0, StatusCode::OK);
+        let library = [ordinary, promoted];
+        check(&st, &library, &[permanent, temporary]).await;
+        let saved_takes = history(&st, &format!("pid={saved}")).await;
+        assert_eq!(saved_takes.len(), 1);
+        let protected = [
+            st.workspace.join("book/project.json"),
+            st.workspace.join("book/takes/book.flac"),
+            st.workspace.join(&saved).join("project.json"),
+            st.workspace.join(&saved).join(FILE),
+            st.workspace.join(&saved).join("takes").join(saved_takes[0]["file"].as_str().unwrap()),
+        ];
+        let before = protected.each_ref().map(|path| fs::read(path).unwrap());
+        for pid in [&kept, &due, &saved] {
+            forget_playback(&st, pid);
+        }
+        drop(st);
+        let restarted = AppState::new(root.path());
+        check(&restarted, &library, &[permanent, temporary]).await;
+        clock.set(expires.expires_at.unwrap());
+        let proof = restarted.workspace.join(format!(".live-proof-{due}"));
+        assert!(proof.is_file());
+        let worker = tokio::spawn(retention::run(restarted.workspace.clone(), restarted.jobs.clone()));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while proof.try_exists().unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
+        assert!(!restarted.workspace.join(&due).exists());
+        assert_eq!(protected.each_ref().map(|path| fs::read(path).unwrap()), before);
+        check(&restarted, &library, &[permanent]).await;
+    }
+
+    #[tokio::test]
     async fn only_the_server_marker_separates_cards_and_takes() {
         let _slot = crate::listening::recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
         let root = tempfile::tempdir().unwrap();
