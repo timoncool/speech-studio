@@ -364,9 +364,12 @@ it("renames a cast role across chapters with real editor undo and preserves reco
   const second = block("b", "two", [take(2)], { speaker: "Reader" });
   const original = project([], { chapters: [{ id: "c1", title: "one", blocks: [first] }, { id: "c2", title: "two", blocks: [second] }], cast: { Reader: "new", Other: "other" }, cast_fx: { Reader: "phone" }, characters: { Reader: {} } });
   await open(original);
+  const reader = document.querySelector('[title="Reader"]')!.closest<HTMLButtonElement>("button[aria-expanded]")!;
+  await act(async () => reader.click());
+  expect(reader.getAttribute("aria-expanded")).toBe("true");
   const renameLabel = model.t("castActions.renameRole", { role: "Reader" });
-  const button = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent === renameLabel)!;
-  expect(button).toBeTruthy();
+  const button = document.querySelector<HTMLButtonElement>('button[data-cast-action="Reader"]')!;
+  expect(button.textContent).toBe(renameLabel);
   await act(async () => button.click());
   const input = document.querySelector<HTMLInputElement>(`input[value="Reader"]`)!;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Narrator"); input.dispatchEvent(new Event("input", { bubbles: true })); });

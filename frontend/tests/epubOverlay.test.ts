@@ -7,6 +7,7 @@ import { JobCancelledError } from "../src/lib/api";
 import { speechApi, type SpeechProject } from "../src/lib/speech";
 import en from "../src/locales/en.json";
 import idea05 from "../src/locales/additions/idea05.json";
+import uxexport from "../src/locales/additions/uxexport.json";
 import { block, project, settings } from "./support/factories";
 import { mount } from "./support/mounted";
 
@@ -55,9 +56,10 @@ async function open(projectValue = bookProject()) {
 
 const buttons = (container: HTMLElement) => [...container.querySelectorAll<HTMLButtonElement>("button")];
 const runButton = (container: HTMLElement) => buttons(container).find((button) => button.textContent === t.speech.exportRun);
-const modeButton = (container: HTMLElement, name: string) => buttons(container).find((button) => button.textContent === name)!;
+const modeButton = (container: HTMLElement, mode: "epub" | "audio") =>
+  buttons(container).find(button => button.hasAttribute("aria-pressed") && button.textContent === uxexport.en.uxexport[mode])!;
 const formatButton = (container: HTMLElement, name: string) => buttons(container).find((button) => button.textContent === name)!;
-const splitSelect = (container: HTMLElement) => container.querySelector<HTMLSelectElement>('option[value="-1"]')!.parentElement as HTMLSelectElement;
+const splitSelect = (container: HTMLElement) => container.querySelector<HTMLOptionElement>('option[value="-1"]')?.closest("select");
 const scopeSelect = (container: HTMLElement) => container.querySelector<HTMLSelectElement>("select")!;
 const checkboxLabelled = (container: HTMLElement, text: string) => {
   const label = [...container.querySelectorAll("label")].find((item) => item.textContent?.includes(text));
@@ -101,21 +103,24 @@ afterEach(() => {
 });
 
 describe("synchronized EPUB export dialog", () => {
-  it("switches from MP3 with chapter splitting to EPUB, disables conflicting fields and restores the audio choice", async () => {
+  it("switches from MP3 with chapter splitting to EPUB, hides conflicting fields and restores the audio choice", async () => {
     vi.mocked(followJob)
       .mockResolvedValueOnce({ file: bookFile, manifest: manifestFile, duration: 2, sync: "word" })
       .mockResolvedValueOnce({ file: "Book.mp3", duration: 2 });
     const { container } = await open();
 
     await click(formatButton(container, "mp3"));
-    await select(splitSelect(container), "-1");
-    await click(modeButton(container, t.speech.epubBookMode));
+    await select(splitSelect(container)!, "-1");
+    expect(checkboxLabelled(container, t.speech.perBlock)).not.toBeNull();
+    expect(checkboxLabelled(container, t.speech.stems)).not.toBeNull();
+    expect(container.querySelector('input[name="export_name"]')).not.toBeNull();
+    await click(modeButton(container, "epub"));
 
-    expect(formatButton(container, "mp3").disabled).toBe(true);
-    expect(splitSelect(container).disabled).toBe(true);
-    expect(checkboxLabelled(container, t.speech.perBlock)?.disabled).toBe(true);
-    expect(checkboxLabelled(container, t.speech.stems)?.disabled).toBe(true);
-    expect(container.querySelector<HTMLInputElement>('input[name="export_name"]')?.disabled).toBe(true);
+    expect(formatButton(container, "mp3")).toBeUndefined();
+    expect(splitSelect(container)).toBeUndefined();
+    expect(checkboxLabelled(container, t.speech.perBlock)).toBeNull();
+    expect(checkboxLabelled(container, t.speech.stems)).toBeNull();
+    expect(container.querySelector('input[name="export_name"]')).toBeNull();
 
     await click(runButton(container)!);
     expect(exportPosts()).toEqual([{ format: "epub" }]);
@@ -123,11 +128,11 @@ describe("synchronized EPUB export dialog", () => {
     expect(container.textContent).toContain(bookFile);
     expect(container.textContent).toContain(manifestFile);
 
-    await click(modeButton(container, t.speech.epubAudioMode));
+    await click(modeButton(container, "audio"));
     expect(container.textContent).not.toContain(bookFile);
     expect(formatButton(container, "mp3").disabled).toBe(false);
-    expect(splitSelect(container).value).toBe("-1");
-    expect(splitSelect(container).disabled).toBe(false);
+    expect(splitSelect(container)!.value).toBe("-1");
+    expect(splitSelect(container)!.disabled).toBe(false);
 
     await click(runButton(container)!);
     expect(exportPosts()).toEqual([
@@ -142,11 +147,13 @@ describe("synchronized EPUB export dialog", () => {
     const { container } = await open();
 
     await select(scopeSelect(container), chapterTwo);
+    expect(flush).toHaveBeenCalledTimes(2);
     expect(request.mock.calls.at(-1)?.[0]).toMatch(/\/projects\/book\/export-check\?chapter=two%20%2B%2F%26%3F$/);
-    await click(modeButton(container, t.speech.epubBookMode));
+    await click(modeButton(container, "epub"));
+    expect(flush).toHaveBeenCalledTimes(3);
     await click(runButton(container)!);
     expect(exportPosts()).toEqual([{ format: "epub", chapter: chapterTwo }]);
-    expect(flush).toHaveBeenCalledTimes(3);
+    expect(flush).toHaveBeenCalledTimes(4);
 
     await select(scopeSelect(container), "");
     await act(async () => late({ file: "stale.epub", manifest: "stale.sha256", duration: 1, sync: "word" }));
@@ -158,7 +165,7 @@ describe("synchronized EPUB export dialog", () => {
     await click(runButton(container)!);
     expect(exportPosts()).toHaveLength(1);
     expect(container.textContent).toContain("save rejected");
-    expect(flush).toHaveBeenCalledTimes(5);
+    expect(flush).toHaveBeenCalledTimes(6);
   });
 
   it("shows honest phrase precision, resets old files on error and downloads the returned book through exportUrl", async () => {
@@ -170,7 +177,7 @@ describe("synchronized EPUB export dialog", () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
     const { container } = await open();
 
-    await click(modeButton(container, t.speech.epubBookMode));
+    await click(modeButton(container, "epub"));
     await click(runButton(container)!);
     expect(container.textContent).toContain(t.speech.epubDone.replace("{{file}}", bookFile));
     expect(container.textContent).toContain(t.speech.epubDuration.replace("{{time}}", clock(65.5)));
@@ -192,7 +199,7 @@ describe("synchronized EPUB export dialog", () => {
 
     await select(scopeSelect(container), chapterOne);
     expect(container.textContent).not.toContain(bookFile);
-    await click(modeButton(container, t.speech.epubBookMode));
+    await click(modeButton(container, "epub"));
     await click(runButton(container)!);
     expect(container.textContent).toContain("encoding failed");
     expect(container.textContent).not.toContain(bookFile);
@@ -211,7 +218,7 @@ describe("synchronized EPUB export dialog", () => {
       .mockResolvedValueOnce({ file: bookFile, manifest: manifestFile, duration: 2, sync: "word" })
       .mockRejectedValueOnce(new JobCancelledError());
     const { container, unmount } = await open();
-    await click(modeButton(container, t.speech.epubBookMode));
+    await click(modeButton(container, "epub"));
     await click(runButton(container)!);
     expect(container.textContent).toContain(bookFile);
 

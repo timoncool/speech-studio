@@ -108,10 +108,15 @@ it("keeps late completion out of the reopened dialog", async () => {
   expect(stops[1]).toEqual({ session_id: "B", clean: false, transcribe: true });
 });
 
-it("can stop from the owner indicator after leaving the dialog, ignoring older polls and stop replies", async () => {
+it("releases the active session without processing when leaving the dialog", async () => {
   const dialog = await mount(recorder(true));
   await click(dialog.container, "voices.recordStart");
   await dialog.unmount();
+  expect(stops).toEqual([{ session_id: "A", clean: false, transcribe: false }]);
+  expect(marks).toEqual(new Set([WINDOW_ID]));
+});
+
+it("can stop from the owner indicator, ignoring older polls and stop replies", async () => {
   const { container } = await mount(<MicIndicator />);
   expect(container.textContent).toContain("mic.what_voice 1:02");
   let finish!: (value: Response) => void;
