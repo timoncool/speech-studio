@@ -1,0 +1,9 @@
+{
+  "en": { "uxrenders": { "manual": "Play manually" } },
+  "ru": { "uxrenders": { "manual": "Запустить вручную" } },
+  "zh": { "uxrenders": { "manual": "手动播放" } },
+  "es": { "uxrenders": { "manual": "Reproducir manualmente" } },
+  "pt": { "uxrenders": { "manual": "Reproduzir manualmente" } },
+  "fr": { "uxrenders": { "manual": "Lancer la lecture manuellement" } },
+  "tr": { "uxrenders": { "manual": "Elle oynat" } }
+}

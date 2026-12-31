@@ -1,12 +1,16 @@
 import { useTranslation } from "react-i18next";
 import type { PlaybackState, RenderTransport } from "../../lib/renderPlayback";
 
+export function playbackTime(seconds: number, language: string) {
+  return [
+    Math.floor(seconds / 60).toLocaleString(language, { useGrouping: false }),
+    Math.floor(seconds % 60).toLocaleString(language, { minimumIntegerDigits: 2 }),
+  ].join(":");
+}
+
 export default function RenderPlayback({ state, transport, preview = false }: { state: PlaybackState; transport: RenderTransport; preview?: boolean }) {
   const { t, i18n } = useTranslation();
-  const time = (seconds: number) => [
-    Math.floor(seconds / 60).toLocaleString(i18n.language, { useGrouping: false }),
-    Math.floor(seconds % 60).toLocaleString(i18n.language, { minimumIntegerDigits: 2 }),
-  ].join(":");
+  const time = (seconds: number) => playbackTime(seconds, i18n.language);
   const duration = state.duration ? time(state.duration) : t("renderplay.unknown");
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
