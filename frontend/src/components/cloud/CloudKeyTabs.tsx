@@ -14,7 +14,7 @@ type Entry = {
   state?: KeyState;
   check?: KeyCheck | "pending";
   phase: "ready" | "checking" | "removing" | "removed";
-  error?: "loadError" | "rejected" | "verifyError" | "saveError" | "removeError" | "environment";
+  errorKey?: "loadError" | "rejected" | "verifyError" | "saveError" | "removeError" | "environment";
   balance?: number | null;
 };
 
@@ -38,7 +38,7 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
     const loaded = (id: Provider, state?: KeyState) => {
       if (!live) return;
       const entry: Entry = state ? { state, phase: "ready", check: state.configured ? "pending" : undefined }
-        : { phase: "ready", error: "loadError" };
+        : { phase: "ready", errorKey: "loadError" };
       setEntries(current => ({ ...current, [id]: entry }));
       if (!state?.configured) return;
       const finish = (check: KeyCheck) => {
@@ -67,8 +67,8 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
   }, []);
 
   const status = (id: Provider) => {
-    const { phase, state, check, error } = entries[id] ?? {};
-    if (!state) return error ? "error" : "loading";
+    const { phase, state, check, errorKey } = entries[id] ?? {};
+    if (!state) return errorKey ? "error" : "loading";
     if (phase === "checking" || phase === "removing") return phase;
     if (check === "pending") return "checking";
     if (check === "valid") return "verified";
@@ -85,8 +85,8 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
     if (!state || pending.current.has(active)) return false;
     pending.current.add(active);
     const update = (next: Entry) => setEntries(current => ({ ...current, [active]: next }));
-    const edit = (phase: Entry["phase"], error?: Entry["error"]) => setEntries(current => ({
-      ...current, [active]: { ...current[active], phase, error },
+    const edit = (phase: Entry["phase"], errorKey?: Entry["errorKey"]) => setEntries(current => ({
+      ...current, [active]: { ...current[active], phase, errorKey },
     }));
     edit(removing ? "removing" : "checking");
     try {
@@ -105,7 +105,7 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
       // Provider diagnostics can echo credentials. Only translate known codes.
       const code = error instanceof ApiError ? error.code : null;
       if (code === "environment_key") {
-        update({ state: { ...state, configured: true, source: "environment" }, phase: "ready", error: "environment" });
+        update({ state: { ...state, configured: true, source: "environment" }, phase: "ready", errorKey: "environment" });
         onSaved();
         return true;
       }
@@ -117,7 +117,7 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
       pending.current.delete(active);
     }
   };
-  const editor = state && { state, name, busy, run };
+  const editor = { name, busy, run };
   const hint = active === "openrouter" ? t("secrets.orHint") : active === "google" ? t("google.keyHint") : t("cloud2.providersHint");
   return (
     <div className="space-y-3 wrap-anywhere">
@@ -158,14 +158,14 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
             <h3 className="text-[13px] font-semibold">{name}</h3>
             <span role="status" className={`text-xs ${entry?.check === "rejected" ? "text-[var(--color-bad)]" : "text-[var(--color-muted)]"}`}>{t(`cloudTabs.${status(active)}`)}</span>
           </div>
-          {editor && <div key={editor.state.source} className="col-span-2" data-settings-part={active === "openrouter" ? "key" : undefined}>
-            {active === "google" ? <GoogleKey {...editor} /> : active === "openrouter"
-              ? <KeyEditor {...editor} save={async value => ({ state: await api.saveOpenrouterKey(value) })} remove={api.deleteOpenrouterKey} />
-              : <KeyEditor {...editor} save={value => cloudApi.setKey(active, value)} remove={() => cloudApi.deleteKey(active)} />}
+          {state && <div key={state.source} className="col-span-2" data-settings-part={active === "openrouter" ? "key" : undefined}>
+            {active === "google" ? <GoogleKey {...editor} state={state} /> : active === "openrouter"
+              ? <KeyEditor {...editor} state={state} save={async value => ({ state: await api.saveOpenrouterKey(value) })} remove={api.deleteOpenrouterKey} />
+              : <KeyEditor {...editor} state={state} save={value => cloudApi.setKey(active, value)} remove={() => cloudApi.deleteKey(active)} />}
           </div>}
           <div className="col-start-2 row-start-1"><Hint text={hint} /></div>
-          {entry?.error && <p role="alert" className="col-span-2 text-xs text-[var(--color-bad)]">
-            {entry.error === "environment" ? t("secrets.orEnvLocked", { name: state?.environment_variable }) : t(`cloudTabs.${entry.error}`)}
+          {entry?.errorKey && <p role="alert" className="col-span-2 text-xs text-[var(--color-bad)]">
+            {entry.errorKey === "environment" ? t("secrets.orEnvLocked", { name: state?.environment_variable }) : t(`cloudTabs.${entry.errorKey}`)}
           </p>}
           {entry?.phase === "removed" && <p role="status" className="text-xs">{t("cloudTabs.removed")}</p>}
           {entry?.balance != null && <p role="status" className="text-xs">{t("cloud2.keyOkBalance", {

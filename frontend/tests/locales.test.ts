@@ -258,6 +258,17 @@ describe.each(["base", "assembled"])("locales: %s", (source) => {
     });
   }
 
+  if (source === "assembled") it("keeps the exact provider names and shared Spanish and French spellings", () => {
+    for (const lang of LANGS) {
+      expect(BUNDLES[lang]).toMatchObject({
+        "cloudTabs.openrouter": "OpenRouter", "cloudTabs.google": "Google Gemini",
+        "cloudTabs.fal": "fal.ai", "cloudTabs.runware": "Runware",
+      });
+    }
+    expect(BUNDLES.es["cloudTabs.error"]).toBe("Error");
+    expect(BUNDLES.fr["oneInput.dialogue"]).toBe("Dialogue");
+  });
+
   it("ru is written in Cyrillic", () => {
     const missing = Object.entries(BUNDLES.ru).filter(([k, v]) => !CYRILLIC.test(v) && !(SAME_AS_EN["*"].includes(k) || SAME_AS_EN.ru.includes(k)));
     expect(missing.map(([k]) => k)).toEqual([]);
