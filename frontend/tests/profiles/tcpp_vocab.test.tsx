@@ -84,7 +84,7 @@ it("carries an ordered vocabulary through the real profile slot without coercing
   const values = { route_id: selected.route_id, session: {}, request: {} };
   const change = vi.fn();
   const { container } = await mount(<ProfileSlot binding={selected} values={values} allowed onChange={change} />);
-  expect(container.querySelector("span.relative.inline-flex button")).not.toBeNull();
+  expect(container.querySelector(".dictation-field button[aria-label]")).not.toBeNull();
   await edit(container.querySelector("textarea")!, "New Town\nТула\nNew Town");
   await act(async () => action(container, "tcppVocabulary.apply").click());
   expect(change).toHaveBeenCalledExactlyOnceWith({ ...values, request: { vocabulary: ["New Town", "Тула", "New Town"] } });
@@ -94,7 +94,7 @@ it("keeps vocabulary dictation unavailable with a disallowed profile", async () 
   const selected = vocabularyBinding();
   const values = { route_id: selected.route_id, session: {}, request: {} };
   const { container } = await mount(<ProfileSlot binding={selected} values={values} allowed={false} onChange={vi.fn()} />);
-  expect(container.querySelector<HTMLButtonElement>("span.relative.inline-flex button")?.disabled).toBe(true);
+  expect(container.querySelector<HTMLButtonElement>(".dictation-field button[aria-label]")?.disabled).toBe(true);
   expect(container.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
 });
 

@@ -170,7 +170,7 @@ for (const [name, screen] of [["project", Home], ["quick", Quick]] as const) {
 
 it("creates a project with the explicitly chosen engine only", async () => {
   await mount(Home);
-  const create = host.querySelector("textarea")!.parentElement!.querySelector<HTMLButtonElement>("button:has(svg.lucide-plus)")!;
+  const create = host.querySelector<HTMLButtonElement>('[role="tabpanel"] button:has(svg.lucide-plus)')!;
   expect(create.disabled).toBe(true);
   await change("qwen3-tts");
   vi.mocked(speechApi.create).mockRejectedValueOnce(new Error("stop after create"));

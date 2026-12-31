@@ -227,9 +227,11 @@ function Form({ choice, status, disabled, start }: {
     {dataset && !dataset.consent && <p role="alert">{t("voxdata.revoked")}</p>}
     {!devices.length && <p role="alert">{t("voxsetup.device")}</p>}
     <div className="space-y-1"><label className="block" htmlFor="voxcompare-text">{t("voxcompare.text")}</label>
-      <textarea ref={textArea} id="voxcompare-text" className={field} value={text} onChange={e => setText(e.target.value)} />
-      <FieldDictation area={textArea} value={text} onChange={setText}
-        targetKey={JSON.stringify([id, run.dataset_id, run.revision, run.profile_id])} disabled={disabled} />
+      <div className="dictation-field">
+        <textarea ref={textArea} id="voxcompare-text" className={field} value={text} onChange={e => setText(e.target.value)} />
+        <FieldDictation area={textArea} value={text} onChange={setText}
+          targetKey={JSON.stringify([id, run.dataset_id, run.revision, run.profile_id])} disabled={disabled} inset />
+      </div>
     </div>
     <label className="block">{t("voxrun.seed")}
       <input className={field} inputMode="numeric" value={seed} onChange={e => setSeed(e.target.value)} />

@@ -10,7 +10,7 @@ import { previewRequest } from "../src/lib/reportPreview";
 const keys = [
   "review", "publicContent", "formatNotice", "hubOnly", "identifiers", "editDraft",
   "includeLog", "emptyLog", "githubPrefill", "cleanTemplate", "stale", "forbidden",
-  "installId", "machineId", "included", "excluded",
+  "installId", "machineId", "included", "excluded", "versionLabel", "deviceInfo",
 ] as const;
 const langs = ["en", "ru", "zh", "es", "pt", "fr", "tr"] as const;
 const kinds = ["bug", "idea", "question"] as const;

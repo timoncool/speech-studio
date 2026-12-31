@@ -58,13 +58,15 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
             setEditing(false);
             if (draft.trim() && draft.trim() !== line.text) onText(index, draft.trim());
           }}>
-          <textarea ref={area} autoFocus value={draft} rows={Math.max(2, Math.ceil(draft.length / 90))} onChange={(e) => setDraft(e.target.value)} aria-label={t("listen.lineText")}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); setEditing(false); if (draft.trim() !== line.text) onText(index, draft.trim()); }
-              if (e.key === "Escape") { e.stopPropagation(); setEditing(false); setDraft(line.text); }
-            }}
-            className="w-full bg-[var(--color-surface-2)] border border-[var(--color-accent)] rounded-md px-2 py-1 text-[14px] leading-relaxed focus:outline-none resize-y" />
-          <FieldDictation area={area} value={draft} onChange={setDraft} targetKey={JSON.stringify([line.id, line.text])} />
+          <div className="dictation-field">
+            <textarea ref={area} autoFocus value={draft} rows={Math.max(2, Math.ceil(draft.length / 90))} onChange={(e) => setDraft(e.target.value)} aria-label={t("listen.lineText")}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); setEditing(false); if (draft.trim() !== line.text) onText(index, draft.trim()); }
+                if (e.key === "Escape") { e.stopPropagation(); setEditing(false); setDraft(line.text); }
+              }}
+              className="w-full bg-[var(--color-surface-2)] border border-[var(--color-accent)] rounded-md px-2 py-1 text-[14px] leading-relaxed focus:outline-none resize-y" />
+            <FieldDictation inset area={area} value={draft} onChange={setDraft} targetKey={JSON.stringify([line.id, line.text])} />
+          </div>
         </div>
       ) : (
         <p className="col-span-2 order-last sm:col-span-1 sm:order-none text-[14px] leading-relaxed select-none" onDoubleClick={() => { setDraft(line.text); setEditing(true); }}>

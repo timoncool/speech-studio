@@ -5,7 +5,8 @@
       "finish": "Durdur ve metni ekle",
       "empty": "Konuşma algılanmadı.",
       "limit": "Dikte edilen metin alanın karakter sınırını aşıyor.",
-      "changed": "Metin eklenemedi. Seçimi kontrol edin."
+      "changed": "Metin eklenemedi. Seçimi kontrol edin.",
+      "activeHint": "{{stop}} · İptal için Esc"
     }
   },
   "en": {
@@ -14,7 +15,8 @@
       "finish": "Stop and insert text",
       "empty": "No speech detected.",
       "limit": "The dictated text exceeds the field limit.",
-      "changed": "Could not insert text. Check the selection."
+      "changed": "Could not insert text. Check the selection.",
+      "activeHint": "{{stop}} · Esc to cancel"
     }
   },
   "ru": {
@@ -23,7 +25,8 @@
       "finish": "Остановить и вставить текст",
       "empty": "Речь не распознана.",
       "limit": "Распознанный текст не помещается в поле.",
-      "changed": "Не удалось вставить текст. Проверьте выделение."
+      "changed": "Не удалось вставить текст. Проверьте выделение.",
+      "activeHint": "{{stop}} · Esc — отменить диктовку"
     }
   },
   "zh": {
@@ -32,7 +35,8 @@
       "finish": "停止并插入文本",
       "empty": "未检测到语音。",
       "limit": "听写文本超过了此处的字数限制。",
-      "changed": "无法插入文本。请检查所选范围。"
+      "changed": "无法插入文本。请检查所选范围。",
+      "activeHint": "{{stop}} · 按 Esc 取消"
     }
   },
   "es": {
@@ -41,7 +45,8 @@
       "finish": "Detener e insertar texto",
       "empty": "No se detectó voz.",
       "limit": "El texto dictado supera el límite del campo.",
-      "changed": "No se pudo insertar el texto. Revisa la selección."
+      "changed": "No se pudo insertar el texto. Revisa la selección.",
+      "activeHint": "{{stop}} · Esc para cancelar"
     }
   },
   "fr": {
@@ -50,7 +55,8 @@
       "finish": "Arrêter et insérer le texte",
       "empty": "Aucune parole détectée.",
       "limit": "Le texte dicté dépasse la limite du champ.",
-      "changed": "Impossible d’insérer le texte. Vérifiez la sélection."
+      "changed": "Impossible d’insérer le texte. Vérifiez la sélection.",
+      "activeHint": "{{stop}} · Échap pour annuler"
     }
   },
   "pt": {
@@ -59,7 +65,8 @@
       "finish": "Parar e inserir texto",
       "empty": "Nenhuma fala detectada.",
       "limit": "O texto ditado excede o limite do campo.",
-      "changed": "Não foi possível inserir o texto. Verifique a seleção."
+      "changed": "Não foi possível inserir o texto. Verifique a seleção.",
+      "activeHint": "{{stop}} · Esc para cancelar a gravação"
     }
   }
 }

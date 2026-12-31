@@ -2,12 +2,16 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import FragmentRevoice from "../src/components/speech/FragmentRevoice";
+import messages from "../src/locales/additions/fieldDictation.json";
 import { askCloud } from "../src/lib/cloudConsent";
 import * as person from "../src/lib/person";
 import { charOffset, sourceOffsets, type Block, type Take } from "../src/lib/speech";
 
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({
+  t: (key: string, params?: { stop: string }) => key === "fieldDictation.activeHint" && params
+    ? messages.ru.fieldDictation.activeHint.replace("{{stop}}", params.stop) : key,
+}) }));
 vi.mock("../src/lib/cloudConsent", () => ({ askCloud: vi.fn(), CLOUD_ENGINE_NAMES: { google: "Gemini" } }));
 
 const symbol = "\u{1f600}";
@@ -91,7 +95,7 @@ it("starts dictation without revoicing and submits the literal selection only on
   select(0, 11);
   expect(field().value).toBe(symbol + "\nма\u0301ма\n中文");
   await act(async () => button("fieldDictation.start").click());
-  expect(button("fieldDictation.finish").getAttribute("title")).toBe("fieldDictation.finish · idea15.cancel (Esc)");
+  expect(button("fieldDictation.finish").getAttribute("title")).toBe("fieldDictation.finish · Esc — отменить диктовку");
   expect(container.querySelector('button[aria-label="fieldDictation.start"]')).toBeNull();
   expect(container.querySelector('button[aria-label="idea15.cancel"]')).toBeNull();
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });

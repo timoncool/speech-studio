@@ -305,9 +305,11 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
             {way === "text" && (
               <>
               <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("speech.namePlaceholder")} aria-label={t("speech.name")} className={field} maxLength={120} />
-              <textarea ref={area} value={text} onChange={(e) => setText(e.target.value)} rows={8} placeholder={t("speech.textPlaceholder")} aria-label={t("speech.text")}
-                className={`${field} resize-y leading-relaxed min-h-[160px]`} />
-              <FieldDictation area={area} value={text} onChange={setText} targetKey="new-project" lang={lang} disabled={busy} />
+              <div className="dictation-field">
+                <textarea ref={area} value={text} onChange={(e) => setText(e.target.value)} rows={8} placeholder={t("speech.textPlaceholder")} aria-label={t("speech.text")}
+                  className={`${field} resize-y leading-relaxed min-h-[160px]`} />
+                <FieldDictation inset area={area} value={text} onChange={setText} targetKey="new-project" lang={lang} disabled={busy} />
+              </div>
               {!text.trim() && (
                 <button onClick={() => { setText(t("speech.sample")); setSplit("paragraphs"); }} className="-mt-1 text-[12px] text-[var(--color-accent)] hover:underline">{t("speech.sampleInsert")}</button>
               )}

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ConversionRequest, RvcRequest, SeedVCRequest, TransferBinding } from "../../lib/api";
 import ConversionProfile from "./ConversionProfile";
 import ConfirmDialog from "../ConfirmDialog";
@@ -126,6 +126,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
   conversion: boolean; switchMode: () => void;
   reset: () => void;
 }) {
+  const sampleId = useId();
   const { t, i18n } = useTranslation();
   const label = voiceLabel(source);
   const display = new Intl.DisplayNames([i18n.resolvedLanguage ?? i18n.language], { type: "language" });
@@ -549,12 +550,12 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
             {languages.filter((code) => code !== source.card.lang).map((code) => <option key={code} value={code}>{display.of(code) ?? code}</option>)}
           </select>
         </label>
-        <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
-          <span>{t("voices.designSample")}</span>
-          <textarea ref={sampleArea} data-mcp-secret="" lang={lang} value={text} rows={3} maxLength={240} disabled={!!busy} className={`${field} resize-y`} onChange={e => editText(e.target.value)} />
-        </label>
-        <FieldDictation area={sampleArea} value={text} onChange={editText} targetKey={identity + lang}
-          lang={lang} disabled={!!busy} mcpRedactedSample />
+        <label className="block space-y-1 text-[12px] text-[var(--color-muted)]" htmlFor={sampleId}>{t("voices.designSample")}</label>
+        <div className="dictation-field">
+          <textarea ref={sampleArea} id={sampleId} data-mcp-secret="" lang={lang} value={text} rows={3} maxLength={240} disabled={!!busy} className={`${field} resize-y`} onChange={e => editText(e.target.value)} />
+          <FieldDictation area={sampleArea} value={text} onChange={editText} targetKey={identity + lang}
+            lang={lang} disabled={!!busy} mcpRedactedSample inset />
+        </div>
         {!busy && !editingClip && <TransferAssistant key={JSON.stringify([lang, fragment?.reference?.reference_id])}
           text={text} lang={lang} field={field} secondary={secondary} accept={editText}
           seconds={fragment?.reference && (fragment.reference.span.end - fragment.reference.span.start) / fragment.reference.rate} />}

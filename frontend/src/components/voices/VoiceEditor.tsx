@@ -618,13 +618,15 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
         </fieldset>
         <div>
           <div className="flex items-center justify-between mb-1">
-            <label className={label + " mb-0"} htmlFor="ve-text">{t("voices.transcript")} <Hint text={t("voices.transcriptHint")} /></label>
+            <div className="flex items-center gap-1"><label className={label + " mb-0"} htmlFor="ve-text">{t("voices.transcript")}</label><Hint text={t("voices.transcriptHint")} /></div>
             <span className="text-[10px] text-[var(--color-muted)]">{voice.transcript ? (voice.card.transcript_auto ? t("voices.transcriptAuto") : t("voices.transcriptManual")) : t("voices.transcriptNoneShort")}</span>
           </div>
-          <textarea ref={transcriptArea} id="ve-text" readOnly={busy === "rename"} value={transcript} onChange={(e) => editTranscript(e.target.value)} rows={4} placeholder={t("voices.transcriptHint")} className={`${field} resize-y leading-relaxed`} />
-          <FieldDictation area={transcriptArea} value={transcript} onChange={editTranscript} disabled={busy === "rename"}
-            targetKey={JSON.stringify([voice.name, voice.revision, voice.audio_revision, voice.size, voice.original,
-              voice.transcript, voice.card.lang, lang])} />
+          <div className="dictation-field">
+            <textarea ref={transcriptArea} id="ve-text" readOnly={busy === "rename"} value={transcript} onChange={(e) => editTranscript(e.target.value)} rows={4} placeholder={t("voices.transcriptHint")} className={`${field} resize-y leading-relaxed`} />
+            <FieldDictation area={transcriptArea} value={transcript} onChange={editTranscript} disabled={busy === "rename"}
+              targetKey={JSON.stringify([voice.name, voice.revision, voice.audio_revision, voice.size, voice.original,
+                voice.transcript, voice.card.lang, lang])} inset />
+          </div>
           <label className={label + " mt-2"} htmlFor="ve-asr">{t("voices.asrLabel")}</label>
           <select id="ve-asr" value={model} disabled={!!busy || searching || card.lang !== undefined}
             onChange={(e) => { setModel(e.target.value); clearPieces(); setError(null); }} className={field}>

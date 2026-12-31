@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useId, useRef } from "react";
 import FieldDictation from "../FieldDictation";
 import { useTranslation } from "react-i18next";
 import { Plus, Trash2, X } from "lucide-react";
@@ -37,6 +37,7 @@ export default function ListenSettings({ project, onChange, onClose, actions }: 
   const fixes = project.fixes;
   const setFixes = (next: ListenProject["fixes"]) => onChange({ ...project, fixes: next });
   const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[13px] focus:border-[var(--color-accent)] focus:outline-none";
+  const promptId = useId();
   const label = "block space-y-1 text-[12px] text-[var(--color-muted)]";
   const check = "flex items-start gap-2 text-[13px] cursor-pointer";
   return (
@@ -60,11 +61,15 @@ export default function ListenSettings({ project, onChange, onClose, actions }: 
         </div>
         {whisper && (
           <div>
-            <label className={label}>{t("listen.prompt")} <Hint text={t("listen.promptHint")} />
-              <textarea ref={promptArea} value={s.prompt ?? ""} onChange={(e) => set({ prompt: e.target.value })} rows={2} placeholder={t("listen.promptPlaceholder")} className={`${field} resize-y`} />
-            </label>
-            <FieldDictation area={promptArea} value={s.prompt ?? ""} onChange={prompt => set({ prompt })}
-              targetKey={JSON.stringify([project.source, project.created])} lang={s.lang} />
+            <div className={label}>
+              <label htmlFor={promptId}>{t("listen.prompt")}</label>{" "}
+              <Hint text={t("listen.promptHint")} />
+            </div>
+            <div className="dictation-field mt-1">
+              <textarea id={promptId} ref={promptArea} value={s.prompt ?? ""} onChange={(e) => set({ prompt: e.target.value })} rows={2} placeholder={t("listen.promptPlaceholder")} className={`${field} resize-y`} />
+              <FieldDictation inset area={promptArea} value={s.prompt ?? ""} onChange={prompt => set({ prompt })}
+                targetKey={JSON.stringify([project.source, project.created])} lang={s.lang} />
+            </div>
           </div>
         )}
         <div className="flex items-start gap-2">

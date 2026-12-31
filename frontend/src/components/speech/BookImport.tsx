@@ -184,12 +184,12 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
                 }} />}
               {expanded === c.index ? (
                 texts[c.index] === undefined ? <Loader2 size={13} className="m-2 animate-spin text-[var(--color-muted)]" /> : (
-                  <>
+                  <div className="dictation-field mx-2 mb-2">
                     <textarea ref={chapterArea} value={textareaText(texts[c.index])} onChange={(e) => editText(c.index, e.target.value)} rows={10} aria-label={t("book.chapterText")}
-                      className={`${field} mx-2 mb-2 w-[calc(100%-1rem)] resize-y leading-relaxed text-[12px]`} />
-                    <FieldDictation area={chapterArea} value={texts[c.index]} onChange={text => editText(c.index, text)}
+                      className={`${field} resize-y leading-relaxed text-[12px]`} />
+                    <FieldDictation inset area={chapterArea} value={texts[c.index]} onChange={text => editText(c.index, text)}
                       targetKey={`${preview.id}:${c.index}`} disabled={locked} />
-                  </>
+                  </div>
                 )
               ) : (
                 <p className="px-9 pb-1.5 text-[11px] text-[var(--color-muted)] line-clamp-2">{c.head}</p>

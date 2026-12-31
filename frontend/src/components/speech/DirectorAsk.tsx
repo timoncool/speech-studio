@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import FieldDictation from "../FieldDictation";
 import { useTranslation } from "react-i18next";
 import { Loader2, X } from "lucide-react";
@@ -30,6 +30,7 @@ export default function DirectorAsk({ mode, pid, blocks, selected, busy, error, 
   const targetKey = useMemo(() => `${selectionKey}:${scriptKey}`, [selectionKey, scriptKey]);
   const [text, setText] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
+  const dictationId = useId();
   const [minutes, setMinutes] = useState(3);
   useEscapeLayer(() => { if (!busy) onClose(); });
   const title = mode === "extend" ? t("enrich.extendTitle") : t("enrich.rewriteAskTitle", { n: count });
@@ -44,11 +45,13 @@ export default function DirectorAsk({ mode, pid, blocks, selected, busy, error, 
           <button type="button" onClick={onClose} disabled={busy} className="ml-auto p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
         <p className="text-[12px] text-[var(--color-muted)]">{t(mode === "extend" ? "enrich.extendHint" : "enrich.rewriteAskHint")}</p>
-        <label className="block space-y-1 text-[12px]">
-          <span className="text-[var(--color-muted)]">{t(mode === "extend" ? "enrich.extendDirection" : "enrich.rewriteHow")}</span>
-          <textarea ref={area} autoFocus value={text} onChange={(e) => setText(e.target.value)} rows={3} disabled={busy} placeholder={t(mode === "extend" ? "enrich.extendPlaceholder" : "enrich.rewritePlaceholder")} className={`w-full resize-y ${box}`} />
-        </label>
-        <FieldDictation area={area} value={text} onChange={setText} targetKey={targetKey} disabled={busy} />
+        <div className="space-y-1">
+          <label className="block text-[12px] text-[var(--color-muted)]" htmlFor={dictationId}>{t(mode === "extend" ? "enrich.extendDirection" : "enrich.rewriteHow")}</label>
+          <div className="dictation-field">
+            <textarea id={dictationId} ref={area} autoFocus value={text} onChange={(e) => setText(e.target.value)} rows={3} disabled={busy} placeholder={t(mode === "extend" ? "enrich.extendPlaceholder" : "enrich.rewritePlaceholder")} className={`w-full resize-y ${box}`} />
+            <FieldDictation inset area={area} value={text} onChange={setText} targetKey={targetKey} disabled={busy} />
+          </div>
+        </div>
         {mode === "extend" && (
           <label className="flex items-center gap-2 text-[12px]">
             <span className="text-[var(--color-muted)]">{t("enrich.extendMinutes")}</span>

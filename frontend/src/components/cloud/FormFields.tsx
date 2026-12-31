@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { CloudField } from "../../lib/cloud";
 import { byPerson, PERSON_ONLY } from "../../lib/person";
@@ -29,20 +29,21 @@ function LongField({ field, value, onChange, className }: {
   field: CloudField; value: string; onChange: (text: string) => void; className: string;
 }) {
   const area = useRef<HTMLTextAreaElement>(null);
+  const id = useId();
   const [schema, setSchema] = useState({ field, revision: 0 });
   if (schema.field !== field) setSchema({ field, revision: schema.revision + 1 });
   const musical = /^keys?$/i.test(field.key) && musicalKey.test(field.label.trim());
   const secret = (!musical && isCredential(field.key, false)) || isCredential(field.label, true)
     || (field.role && isCredential(field.role, false));
-  return <div className="flex items-end gap-1 text-[11px] text-[var(--color-muted)]">
-    <label className="min-w-0 flex-1 space-y-0.5" title={field.description}>
-      <span>{field.label}{field.required ? " *" : ""}</span>
-      <textarea ref={area} value={value} rows={2} maxLength={field.max_length ?? undefined}
+  return <div className="min-w-0 space-y-0.5 text-[11px] text-[var(--color-muted)]" title={field.description}>
+    <label htmlFor={id}>{field.label}{field.required ? " *" : ""}</label>
+    <div className={secret ? "" : "dictation-field"}>
+      <textarea id={id} ref={area} value={value} rows={2} maxLength={field.max_length ?? undefined}
         onChange={event => onChange(event.target.value)} className={className} />
-    </label>
     {!secret && <span {...PERSON_ONLY} className="contents" onClickCapture={event => { if (!byPerson(event)) event.stopPropagation(); }}>
-      <FieldDictation area={area} value={value} onChange={onChange} targetKey={field.key + ":" + schema.revision} />
+      <FieldDictation inset area={area} value={value} onChange={onChange} targetKey={field.key + ":" + schema.revision} />
     </span>}
+    </div>
   </div>;
 }
 

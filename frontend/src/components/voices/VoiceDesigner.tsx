@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, Pause, Play, Save, Wand2, X } from "lucide-react";
 import { api } from "../../lib/api";
@@ -17,6 +17,8 @@ type Candidate = { k: number; seconds: number; seed: number };
  * that fits as a library voice, the sample text becoming its reference transcript. */
 export default function VoiceDesigner({ onClose, onKept }: { onClose: () => void; onKept: (name: string) => void }) {
   const { t } = useTranslation();
+  const descriptionId = useId();
+  const sampleId = useId();
   const [description, setDescription] = useState("");
   const [attrs, setAttrs] = useState<VoiceAttrs>(NO_ATTRS);
   const [sample, setSample] = useState("");
@@ -101,14 +103,20 @@ export default function VoiceDesigner({ onClose, onKept }: { onClose: () => void
             <Wand2 size={12} />{t("voices.attrsBuild")}
           </button>
         </details>
-        <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">{t("voices.designDescription")} <Hint text={t("hint.designDescription")} />
-          <textarea ref={descriptionArea} value={description} onChange={(e) => setDescription(e.target.value)} rows={3} placeholder={t("voices.designDescriptionPlaceholder")} className={`${field} resize-y`} />
-        </label>
-        <FieldDictation area={descriptionArea} value={description} onChange={setDescription} targetKey="description" />
-        <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">{t("voices.designSample")} <Hint text={t("hint.designSample")} />
-          <textarea ref={sampleArea} value={sample} onChange={(e) => setSample(e.target.value)} rows={2} placeholder={t("voices.designSamplePlaceholder")} className={`${field} resize-y`} />
-        </label>
-        <FieldDictation area={sampleArea} value={sample} onChange={setSample} targetKey={`sample:${lang}`} lang={lang} />
+        <div className="space-y-1">
+          <div className="flex items-center gap-1"><label className="text-[12px] text-[var(--color-muted)]" htmlFor={descriptionId}>{t("voices.designDescription")}</label><Hint text={t("hint.designDescription")} /></div>
+          <div className="dictation-field">
+            <textarea ref={descriptionArea} id={descriptionId} value={description} onChange={(e) => setDescription(e.target.value)} rows={3} placeholder={t("voices.designDescriptionPlaceholder")} className={`${field} resize-y`} />
+            <FieldDictation area={descriptionArea} value={description} onChange={setDescription} targetKey="description" inset />
+          </div>
+        </div>
+        <div className="space-y-1">
+          <div className="flex items-center gap-1"><label className="text-[12px] text-[var(--color-muted)]" htmlFor={sampleId}>{t("voices.designSample")}</label><Hint text={t("hint.designSample")} /></div>
+          <div className="dictation-field">
+            <textarea ref={sampleArea} id={sampleId} value={sample} onChange={(e) => setSample(e.target.value)} rows={2} placeholder={t("voices.designSamplePlaceholder")} className={`${field} resize-y`} />
+            <FieldDictation area={sampleArea} value={sample} onChange={setSample} targetKey={`sample:${lang}`} lang={lang} inset />
+          </div>
+        </div>
         <div className="flex flex-wrap items-end gap-3">
           <label className="space-y-1 text-[12px] text-[var(--color-muted)]">{t("speech.lang")}
             <select value={lang} onChange={(e) => setLang(e.target.value)} className={`${field} w-28`}>

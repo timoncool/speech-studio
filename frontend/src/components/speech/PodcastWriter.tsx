@@ -45,8 +45,10 @@ export default function PodcastWriter({ onClose, onCreated }: { onClose: () => v
           <button onClick={onClose} disabled={busy} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
         <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">{t("podcast.hint")}</p>
-        <textarea ref={area} value={topic} onChange={(e) => setTopic(e.target.value)} rows={4} placeholder={t("podcast.topicPlaceholder")} aria-label={t("podcast.topic")} className={`${field} resize-y leading-relaxed`} />
-        <FieldDictation area={area} value={topic} onChange={setTopic} targetKey="podcast" lang={lang} disabled={busy} />
+        <div className="dictation-field">
+          <textarea ref={area} value={topic} onChange={(e) => setTopic(e.target.value)} rows={4} placeholder={t("podcast.topicPlaceholder")} aria-label={t("podcast.topic")} className={`${field} resize-y leading-relaxed`} />
+          <FieldDictation inset area={area} value={topic} onChange={setTopic} targetKey="podcast" lang={lang} disabled={busy} />
+        </div>
         <fieldset className="space-y-2">
           <legend className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] mb-1">{t("podcast.speakers")} <Hint text={t("hint.podcastSpeakers")} /></legend>
           {speakers.map((s, i) => (

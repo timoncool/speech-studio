@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, AudioLines, ChevronDown, Combine, Eye, EyeOff, GripVertical, Loader2, Pause, Pin, Play, Plus, RefreshCw, Scale, Scissors, SlidersHorizontal, SpellCheck, Square, Trash2, X } from "lucide-react";
@@ -817,6 +817,7 @@ export function StressReview({ doubts, disabled, pick }: {
 /** The block's own reference instead of a voice: a clip with its text; "whole" continues the clip's speech. */
 export function OwnRefField({ pid, block, a }: { pid: string; block: Block; a: Pick<BlockActions, "locked" | "patch" | "ownRef" | "recording" | "rereadRecording"> }) {
   const area = useRef<HTMLTextAreaElement>(null);
+  const dictationId = useId();
   const { t, i18n } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
   const [whole, setWhole] = useState(false);
@@ -849,11 +850,14 @@ export function OwnRefField({ pid, block, a }: { pid: string; block: Block; a: P
             <span className="mono truncate flex-1" title={r.file}>{r.file}</span>
             <button onClick={() => a.patch({ own_ref: null })} className="px-1.5 rounded border border-[var(--color-border)] text-[11px] hover:border-[var(--color-warn)] hover:text-[var(--color-warn)]">{t("speech.ownRefClear")}</button>
           </div>
-          <label className="block text-[11px] text-[var(--color-muted)]">{t("speech.ownRefText")}
-            <textarea ref={area} value={textareaText(r.text)} rows={2} onChange={(e) => a.patch({ own_ref: { ...r, text: e.target.value } })} className={`${field} resize-y`} />
-          </label>
-          <FieldDictation area={area} value={r.text} targetKey={JSON.stringify([pid, block.id, r.file, r.whole])}
-            onChange={text => a.patch({ own_ref: { ...r, text } })} />
+          <div className="space-y-1">
+            <label htmlFor={dictationId} className="block text-[11px] text-[var(--color-muted)]">{t("speech.ownRefText")}</label>
+            <div className="dictation-field">
+              <textarea id={dictationId} ref={area} value={textareaText(r.text)} rows={2} onChange={(e) => a.patch({ own_ref: { ...r, text: e.target.value } })} className={`${field} resize-y`} />
+              <FieldDictation inset area={area} value={r.text} targetKey={JSON.stringify([pid, block.id, r.file, r.whole])}
+                onChange={text => a.patch({ own_ref: { ...r, text } })} />
+            </div>
+          </div>
           <label className="flex items-center gap-1.5 text-[11px]">
             <input type="checkbox" checked={r.whole} onChange={(e) => a.patch({ own_ref: { ...r, whole: e.target.checked } })} className="accent-[var(--color-accent)]" />{t("speech.ownRefWhole")} <Hint text={t("hint.ownRefWhole")} />
           </label>

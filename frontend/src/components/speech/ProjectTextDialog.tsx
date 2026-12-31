@@ -144,11 +144,11 @@ export default function ProjectTextDialog({ hasBlocks, onClose, onReplace, block
             </>}
           </div>
         ) : (
-          <>
+          <div className="dictation-field">
             <textarea ref={input} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} spellCheck={false} rows={12}
               aria-label={t("speech.text")} placeholder={t("speech.textReplacePlaceholder")} className={`${field} mono resize-y min-h-40`} />
-            <FieldDictation area={input} value={text} onChange={setText} targetKey="replace-text" disabled={blocked || busy || !!confirming} />
-          </>
+            <FieldDictation inset area={input} value={text} onChange={setText} targetKey="replace-text" disabled={blocked || busy || !!confirming} />
+          </div>
         )}
         <div className="flex flex-wrap items-center gap-2 text-[12px]">
           <label className="inline-flex items-center gap-1.5">{t("speech.splitMode")}

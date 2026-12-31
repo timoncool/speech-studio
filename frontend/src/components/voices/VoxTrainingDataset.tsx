@@ -181,12 +181,14 @@ export default function VoxTrainingDataset({ saved, disabled, stale, latest, acc
             const known = warnings.find(w => w === code);
             return <p key={code} className="text-[var(--color-warn)]">{known ? t(`voxdata.${known}`) : code}</p>;
           })}
-          <textarea ref={activeClip === name ? textArea : undefined} className={field + " w-full"} aria-label={t("voxclips.text", { name })} value={row.text}
-            onFocus={() => setActiveClip(name)}
-            onChange={event => patch({ text: event.target.value })} />
-          {activeClip === name && <FieldDictation area={textArea} value={row.text}
-            onChange={text => patch({ text })} targetKey={JSON.stringify([saved.dataset_id, saved.revision, name])}
-            clipFilename={name} disabled={locked} />}
+          <div className="dictation-field">
+            <textarea ref={activeClip === name ? textArea : undefined} className={field + " w-full"} aria-label={t("voxclips.text", { name })} value={row.text}
+              onFocus={() => setActiveClip(name)}
+              onChange={event => patch({ text: event.target.value })} />
+            {activeClip === name && <FieldDictation area={textArea} value={row.text}
+              onChange={text => patch({ text })} targetKey={JSON.stringify([saved.dataset_id, saved.revision, name])}
+              clipFilename={name} disabled={locked} inset />}
+          </div>
           {invalid(row.text) && <p role="alert">{row.text.trim() ? t("voxclips.invalidText") : t("voxclips.missing")}</p>}
           <div className="flex flex-wrap gap-2">
             <label>{t("voxdata.group")} <select className={field} value={row.split}

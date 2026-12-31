@@ -122,6 +122,7 @@ export default function ReadingEditor({ bid, source, context, session, target, b
         onSelect={e => { selectedArea.current = e.currentTarget; }} />
     </label>
     <div className="space-y-1"><label className="block" htmlFor={selectedId}>{t("readingMode.selected")}</label>
+      <div className="dictation-field">
       <textarea ref={area} className={field} rows={4} value={textareaText(text)} readOnly={!!plan.segments.length}
         id={selectedId}
         onSelect={e => { selectedArea.current = e.currentTarget; }}
@@ -131,13 +132,14 @@ export default function ReadingEditor({ bid, source, context, session, target, b
           setConfirmed(false);
           setText(editTextareaSource(text, e.target.value, e.target.selectionStart));
         }} />
-      <FieldDictation area={area} value={text} onChange={value => {
+      <FieldDictation inset area={area} value={text} onChange={value => {
         reset();
         setApproved(false);
         setConfirmed(false);
         setText(value);
       }} targetKey={JSON.stringify([key, target, session?.recipe])}
         lang={plan.speechLang.effective} disabled={busy || saving || !!plan.segments.length} />
+      </div>
     </div>
     {(["sourceLang", "textLang", "speechLang"] as const).map(name => unresolved(base.plan[name]) &&
       <label key={name} className="block">{t(`readingMode.${name}`)}

@@ -81,9 +81,11 @@ function ReviewText({ id, label, value, disabled, targetKey, onChange }: {
   const area = useRef<HTMLTextAreaElement>(null);
   return <>
     <label htmlFor={id} className="block text-[11px] text-[var(--color-muted)]">{label}</label>
-    <textarea ref={area} id={id} className={`${field} w-full`} aria-label={label}
-      rows={2} value={textareaText(value)} disabled={disabled} onChange={event => onChange(event.target.value)} />
-    <FieldDictation area={area} value={value} targetKey={targetKey} disabled={disabled} onChange={onChange} />
+    <div className="dictation-field">
+      <textarea ref={area} id={id} className={`${field} w-full`} aria-label={label}
+        rows={2} value={textareaText(value)} disabled={disabled} onChange={event => onChange(event.target.value)} />
+      <FieldDictation inset area={area} value={value} targetKey={targetKey} disabled={disabled} onChange={onChange} />
+    </div>
   </>;
 }
 

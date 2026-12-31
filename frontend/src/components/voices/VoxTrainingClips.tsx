@@ -79,11 +79,13 @@ function ClipTranscript({ row, onChange, disabled }: { row: VoxClip; onChange: (
   const targetKey = JSON.stringify([row.id, transcript?.name, transcript?.size, transcript?.lastModified,
     row.original, row.textError]);
   return <>
-    <textarea ref={area} rows={2} value={value} aria-label={t("voxclips.text", { name: row.file.name })}
-      placeholder={t("voxclips.placeholder")} onChange={event => onChange(event.target.value)}
-      className="block w-full rounded-lg bg-[var(--color-surface-2)] p-2 focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]" />
-    <FieldDictation area={area} value={value} onChange={onChange} targetKey={targetKey}
-      clipFilename={row.file.name} disabled={disabled} />
+    <div className="dictation-field">
+      <textarea ref={area} rows={2} value={value} aria-label={t("voxclips.text", { name: row.file.name })}
+        placeholder={t("voxclips.placeholder")} onChange={event => onChange(event.target.value)}
+        className="block w-full rounded-lg bg-[var(--color-surface-2)] p-2 focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]" />
+      <FieldDictation area={area} value={value} onChange={onChange} targetKey={targetKey}
+        clipFilename={row.file.name} disabled={disabled} inset />
+    </div>
   </>;
 }
 

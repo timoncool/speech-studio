@@ -55,13 +55,15 @@ export const { identity, Renderer }: ProfileModule = {
     }}>
       <label htmlFor={id}>{t("tcppVocabulary.title")}</label>{" "}
       <Hint text={t("tcppVocabulary.hint")} />
+      <div className="dictation-field mt-1">
       <textarea ref={area} id={id} rows={3} value={draft} disabled={!allowed}
         aria-invalid={invalid || rejected} aria-describedby={invalid || rejected ? id + "-error" : undefined}
         className="block w-full resize-y rounded-md border border-border bg-surface-2 p-2 text-text focus-visible:outline-accent"
         onChange={event => { setEdit({ key, draft: event.currentTarget.value, rejected: false }); }} />
-      <FieldDictation area={area} value={draft}
+      <FieldDictation inset area={area} value={draft}
         onChange={value => setEdit({ key, draft: value, rejected: false })}
         targetKey={JSON.stringify([key, "vocabulary"])} disabled={!allowed} />
+      </div>
       {(invalid || rejected) && <p id={id + "-error"} role="alert" className="text-warn">
         {invalid ? t("tcppVocabulary.invalid") : t("speech.engineUnavailable")}
       </p>}

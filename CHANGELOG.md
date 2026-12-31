@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Put the dictation control inside long text fields without obscuring the caret or the scrollbar. Keep field labels accessible and leave protected credentials alone.
+
 - Protect unsaved text when inserting, replacing or removing expression tags. Keep test traffic away from running studio instances.
 
 - Speed up repeated searches in large pronunciation dictionaries and load user-supplied Russian ё forms without buffering the entire decompressed file.

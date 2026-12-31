@@ -44,10 +44,12 @@ export default function ReferenceCheck({ pid, reference, onReference, onAlign, o
           <button onClick={onClose} className="text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
         <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">{t("listen.checkHint")}</p>
+        <div className="dictation-field">
         <textarea ref={area} value={text} onChange={(e) => setText(e.target.value)} rows={6} placeholder={t("listen.referencePlaceholder")} aria-label={t("listen.reference")}
           className="w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[13px] leading-relaxed focus:border-[var(--color-accent)] focus:outline-none resize-y" />
+          <FieldDictation inset area={area} value={text} onChange={setText} targetKey={pid} disabled={busy} />
+        </div>
         <div className="flex items-center gap-3">
-          <FieldDictation area={area} value={text} onChange={setText} targetKey={pid} disabled={busy} />
           <button onClick={() => void compare()} disabled={busy || !text.trim()} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
             {busy && <Loader2 size={14} className="animate-spin" />}{t("listen.compare")}
           </button>

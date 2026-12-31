@@ -1,4 +1,4 @@
-import { useCallback, useContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useId, useCallback, useContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import ReadingEditor from "../performance/ReadingEditor";
 import { ActingContext, type ActingEditor } from "../../lib/performance/editor";
 import type { ReadingSession } from "../../lib/performance/readingEditor";
@@ -51,6 +51,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
   const { t } = useTranslation();
   const caps = useEngines()?.find(item => item.id === engine);
   const area = useRef<HTMLTextAreaElement>(null);
+  const dictationId = useId();
   const context: (ActingEditor & { reading?: ReadingSession }) | null = useContext(ActingContext);
   const session = context?.pid === pid ? context.reading : undefined;
   const target = session?.targets.get(block.id);
@@ -233,16 +234,19 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
             blocked={blocked || text !== before.text
               || JSON.stringify(block.params) !== JSON.stringify(before.params) || block.seed_override !== before.seed_override} />}
           <div hidden={reading} className="space-y-3">
-          <label className="block">{t("speech.blockText", { n: index + 1 })}
-            <textarea ref={area} rows={4} readOnly={blocked} value={textareaText(text)} onSelect={e => {
-              const el = e.currentTarget;
-              setCursor({ value: el.value, from: el.selectionStart, to: el.selectionEnd });
-            }} onChange={e => {
-              setSelectionError(false);
-              setText(editTextareaSource(text, e.target.value, e.target.selectionStart));
-            }} className={field} />
-          </label>
-          <FieldDictation area={area} value={text} onChange={setText} targetKey={JSON.stringify([pid, block.id])} disabled={blocked || reading} />
+          <div className="space-y-1">
+            <label htmlFor={dictationId} className="block">{t("speech.blockText", { n: index + 1 })}</label>
+            <div className="dictation-field">
+              <textarea id={dictationId} ref={area} rows={4} readOnly={blocked} value={textareaText(text)} onSelect={e => {
+                const el = e.currentTarget;
+                setCursor({ value: el.value, from: el.selectionStart, to: el.selectionEnd });
+              }} onChange={e => {
+                setSelectionError(false);
+                setText(editTextareaSource(text, e.target.value, e.target.selectionStart));
+              }} className={field} />
+              <FieldDictation inset area={area} value={text} onChange={setText} targetKey={JSON.stringify([pid, block.id])} disabled={blocked || reading} />
+            </div>
+          </div>
           {selectionError && <p role="alert" className="text-[var(--color-warn)]">{t("speech.wordNoteNone")}</p>}
           <div data-person-only="" data-mcp-secret="" className="space-y-2">
             <button type="button" className={button} disabled={!eligible} aria-expanded={!!trial}

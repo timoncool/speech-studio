@@ -254,15 +254,17 @@ function Guide({ draft, update, close }: { draft: Draft; update: (draft: Draft) 
               setReview(false);
             }}>{t("voices.usePiece")} · {candidate.text}</button>)}
           <div className="space-y-1"><label className="block" htmlFor="clone-transcript">{t("voices.transcript")}</label>
-            <textarea ref={transcriptArea} id="clone-transcript" className={control + " block w-full"} value={text} onChange={event => {
-              setReview(false);
-              update({ ...draft, text: event.target.value });
-            }} />
-            <FieldDictation area={transcriptArea} value={text} onChange={value => {
-              setReview(false);
-              update({ ...draft, text: value });
-            }} targetKey={JSON.stringify([voice?.name, voice?.revision, voice?.audio_revision,
-              file?.name, file?.size, file?.lastModified, created?.name, created?.revision])} disabled={busy} />
+            <div className="dictation-field">
+              <textarea ref={transcriptArea} id="clone-transcript" className={control + " block w-full"} value={text} onChange={event => {
+                setReview(false);
+                update({ ...draft, text: event.target.value });
+              }} />
+              <FieldDictation area={transcriptArea} value={text} onChange={value => {
+                setReview(false);
+                update({ ...draft, text: value });
+              }} targetKey={JSON.stringify([voice?.name, voice?.revision, voice?.audio_revision,
+                file?.name, file?.size, file?.lastModified, created?.name, created?.revision])} disabled={busy} inset />
+            </div>
           </div>
           <label className="block">{t("cloneGuide.name")} <input className={control} disabled={!!created} value={name}
             onChange={event => update({ ...draft, name: event.target.value })} /></label>

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Loader2 } from "lucide-react";
 import { activeTake, charOffset, sameRecording, sourceOffsets, speechApi, type Block } from "../../lib/speech";
@@ -71,6 +71,7 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
   const [error, setError] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement | null>(null);
   const phraseArea = useRef<HTMLTextAreaElement>(null);
+  const dictationId = useId();
   const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] focus:border-[var(--color-accent)] focus:outline-none";
   const tool = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40";
   useEscapeLayer(() => { if (!busy) onClose(); });
@@ -167,11 +168,14 @@ export default function FragmentRevoice({ pid, block, engine, follow, onClose, o
         <p className="text-[12px] leading-5 text-[var(--color-muted)]">{t("speech.fragmentRevoiceHint")}</p>
         <textarea ref={area} value={block.text} readOnly spellCheck={false} rows={8} className={`${field} mono resize-y text-[var(--color-muted)]`}
           onSelect={grab} onKeyUp={grab} onMouseUp={grab} />
-        <label className="block text-[11px] text-[var(--color-muted)] space-y-1">{t("speech.fragmentRevoicePhrase")}
-          <textarea ref={phraseArea} value={textareaText(phrase)} rows={2} spellCheck={false} disabled={!range || busy} onChange={(e) => setPhrase(e.target.value)} className={`${field} mono resize-y`} />
-        </label>
-        <FieldDictation area={phraseArea} value={phrase} onChange={setPhrase}
-          targetKey={JSON.stringify([pid, block.id, range])} disabled={!range || busy || stale} />
+        <div className="space-y-1">
+          <label htmlFor={dictationId} className="block text-[11px] text-[var(--color-muted)]">{t("speech.fragmentRevoicePhrase")}</label>
+          <div className="dictation-field">
+            <textarea id={dictationId} ref={phraseArea} value={textareaText(phrase)} rows={2} spellCheck={false} disabled={!range || busy} onChange={(e) => setPhrase(e.target.value)} className={`${field} mono resize-y`} />
+            <FieldDictation inset area={phraseArea} value={phrase} onChange={setPhrase}
+              targetKey={JSON.stringify([pid, block.id, range])} disabled={!range || busy || stale} />
+          </div>
+        </div>
         <p className="text-[11px] text-[var(--color-muted)] break-words">
           {range ? t("speech.fragmentRevoiceChosen", { words: selected }) : t("speech.fragmentRevoiceSelect")}
         </p>

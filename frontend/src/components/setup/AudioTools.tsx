@@ -1,4 +1,4 @@
-import { createRef, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createRef, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import FieldDictation from "../FieldDictation";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight } from "lucide-react";
@@ -54,6 +54,7 @@ const blank = (id: number): Draft => ({ id, text: "", seed: "", voice: "", area:
 
 function FishForm({ capabilities, loadError, cuda }: Pick<FishProps, "capabilities" | "loadError"> & { cuda: boolean }) {
   const { t } = useTranslation();
+  const textId = useId();
   const [drafts, setDrafts] = useState<Draft[]>(() => [blank(0)]);
   const nextId = useRef(1);
   const [voices, setVoices] = useState<VoiceEntry[]>([]);
@@ -178,12 +179,13 @@ function FishForm({ capabilities, loadError, cuda }: Pick<FishProps, "capabiliti
         const problem = validation?.id === row.id ? validation.reason : null;
         return (
           <fieldset key={row.id} disabled={running} className="space-y-1.5 min-w-0">
-            <label className="block">{t("settings.fishBatch.text", { n })}
-              <textarea ref={row.area} className={field + " block w-full"} value={row.text} aria-invalid={problem === "invalidText"}
+            <label className="block" htmlFor={`${textId}-${row.id}`}>{t("settings.fishBatch.text", { n })}</label>
+            <div className="dictation-field">
+              <textarea id={`${textId}-${row.id}`} ref={row.area} className={field + " block w-full"} value={row.text} aria-invalid={problem === "invalidText"}
                 onChange={(e) => update(row.id, { text: e.target.value })} />
-            </label>
-            <FieldDictation area={row.area} value={row.text} targetKey={String(row.id)} disabled={running}
+            <FieldDictation inset area={row.area} value={row.text} targetKey={String(row.id)} disabled={running}
               onChange={text => update(row.id, { text })} />
+            </div>
             <div className="flex flex-wrap gap-2 items-end">
               <label className="flex flex-col min-w-0 flex-1">{t("settings.fishBatch.voice", { n })}
                 <select className={field} value={row.voice} aria-invalid={problem === "noTranscript"}

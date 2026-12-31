@@ -16,7 +16,9 @@
       "installId": "Installation ID",
       "machineId": "Device ID",
       "included": "Will be sent",
-      "excluded": "Not sent"
+      "excluded": "Not sent",
+      "versionLabel": "Speech Studio version",
+      "deviceInfo": "Compute device"
     }
   },
   "ru": {
@@ -36,7 +38,9 @@
       "installId": "ID установки",
       "machineId": "ID устройства",
       "included": "будет передан",
-      "excluded": "не передаётся"
+      "excluded": "не передаётся",
+      "versionLabel": "Версия Speech Studio",
+      "deviceInfo": "Устройство обработки"
     }
   },
   "zh": {
@@ -56,7 +60,9 @@
       "installId": "安装 ID",
       "machineId": "设备 ID",
       "included": "是",
-      "excluded": "否"
+      "excluded": "否",
+      "versionLabel": "Speech Studio 版本",
+      "deviceInfo": "计算设备"
     }
   },
   "es": {
@@ -76,7 +82,9 @@
       "installId": "ID de instalación",
       "machineId": "ID de dispositivo",
       "included": "Se enviará",
-      "excluded": "No se envía"
+      "excluded": "No se envía",
+      "versionLabel": "Versión de Speech Studio",
+      "deviceInfo": "Dispositivo de cálculo"
     }
   },
   "pt": {
@@ -96,7 +104,9 @@
       "installId": "ID da instalação",
       "machineId": "ID do dispositivo",
       "included": "Sim",
-      "excluded": "Não"
+      "excluded": "Não",
+      "versionLabel": "Versão do Speech Studio",
+      "deviceInfo": "Dispositivo de processamento"
     }
   },
   "fr": {
@@ -116,7 +126,9 @@
       "installId": "ID d’installation",
       "machineId": "ID de l’appareil",
       "included": "Oui",
-      "excluded": "Non"
+      "excluded": "Non",
+      "versionLabel": "Version de Speech Studio",
+      "deviceInfo": "Périphérique de calcul"
     }
   },
   "tr": {
@@ -136,7 +148,9 @@
       "installId": "Kurulum kimliği",
       "machineId": "Cihaz kimliği",
       "included": "Evet",
-      "excluded": "Hayır"
+      "excluded": "Hayır",
+      "versionLabel": "Speech Studio sürümü",
+      "deviceInfo": "İşlem aygıtı"
     }
   }
 }

@@ -197,7 +197,7 @@ describe("AgentPanel MCP profiles", () => {
     const p = await panel();
     await p.choose(ui.view, "full");
     await p.click(ui.clone);
-    expect(p.editor().closest("label")?.textContent).toContain(ui.draft);
+    expect(p.editor().labels![0].textContent).toBe(ui.draft);
     expect(JSON.parse(p.editor().value)).toEqual({
       id: "", base: "full", tools: [...live, "studio_write"], instructions: "Private notes",
     });

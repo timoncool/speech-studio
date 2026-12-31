@@ -275,7 +275,7 @@ describe("Settings → Models → Fish S2 Pro", () => {
         expect(ui.panel().textContent).toContain(strings.hint);
         expect(ui.button("title").textContent).toBe(strings.title);
         expect(ui.button("start").textContent).toBe(strings.start);
-        expect(ui.text().parentElement?.textContent).toContain(strings.text.replace("{{n}}", "1"));
+        expect(ui.text().labels![0].textContent).toBe(strings.text.replace("{{n}}", "1"));
         expect(ui.alert()).toBe(strings.invalidText.replace("{{n}}", "1"));
       }
     } finally {

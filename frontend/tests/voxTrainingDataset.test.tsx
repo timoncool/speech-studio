@@ -133,13 +133,13 @@ it("catalog", async () => {
 it("mounts one dataset-row dictation control only for the focused editable row", async () => {
   const { container } = await enter();
   await click(button("A · version 1"));
-  expect(container.querySelectorAll("span.relative.inline-flex button")).toHaveLength(0);
+  expect(container.querySelectorAll(".dictation-field button[aria-label]")).toHaveLength(0);
   const [first, second] = container.querySelectorAll<HTMLTextAreaElement>("li textarea");
   await act(async () => first.focus());
-  expect(container.querySelectorAll("span.relative.inline-flex button")).toHaveLength(1);
+  expect(container.querySelectorAll(".dictation-field button[aria-label]")).toHaveLength(1);
   await act(async () => second.focus());
-  expect(container.querySelectorAll("span.relative.inline-flex button")).toHaveLength(1);
-  expect(container.querySelector("span.relative.inline-flex button")?.closest("li")).toBe(second.closest("li"));
+  expect(container.querySelectorAll(".dictation-field button[aria-label]")).toHaveLength(1);
+  expect(container.querySelector(".dictation-field button[aria-label]")?.closest("li")).toBe(second.closest("li"));
 });
 
 it("multipart", async () => {

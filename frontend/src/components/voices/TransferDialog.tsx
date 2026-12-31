@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { ClipDraft } from "./transferDraft";
 import { useTranslation } from "react-i18next";
 import type { TransferReference, VoiceEntry } from "../../lib/api";
@@ -19,6 +19,7 @@ type Props = {
 
 export default function TransferDialog({ source, lang, field, secondary, fragment, onChange, onReady }: Props) {
   const { t } = useTranslation();
+  const draftId = useId();
   const { kind, start, end, draft, reference } = fragment;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -76,11 +77,12 @@ export default function TransferDialog({ source, lang, field, secondary, fragmen
           <input type="number" min={1} className={field} value={end} onChange={e => edit({ end: e.target.value })} />
         </label>
       </div>
-      <label className="block">{t("clipCompare.draft")}
-        <textarea ref={draftArea} className={field} value={draft ?? ""} onChange={e => edit({ draft: e.target.value })} />
-      </label>
-      <FieldDictation area={draftArea} value={draft ?? ""} onChange={value => edit({ draft: value })}
-        targetKey={JSON.stringify([source.name, source.revision, source.audio_revision, lang, kind, start, end, reference?.reference_id])} />
+      <label className="block" htmlFor={draftId}>{t("clipCompare.draft")}</label>
+      <div className="dictation-field">
+        <textarea ref={draftArea} id={draftId} className={field} value={draft ?? ""} onChange={e => edit({ draft: e.target.value })} />
+        <FieldDictation area={draftArea} value={draft ?? ""} onChange={value => edit({ draft: value })}
+          targetKey={JSON.stringify([source.name, source.revision, source.audio_revision, lang, kind, start, end, reference?.reference_id])} inset />
+      </div>
       <button type="button" className={secondary} disabled={!valid || loading} onClick={() => void prepare()}>
         {t(loading ? "voices.transferWorking" : "clipCompare.prepare")}
       </button>

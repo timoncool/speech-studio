@@ -256,10 +256,10 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
                   <p className="whitespace-pre-wrap">{preview.public.expected}</p>
                 </div>}
                 <p className="border-t border-[var(--color-border)] pt-2 text-[12px] text-[var(--color-muted)]">
-                  Speech Studio v{preview.public.version} · {preview.public.os}
+                  {t("report.versionLabel")}: {preview.public.version} · {preview.public.os}
                 </p>
                 {Object.keys(preview.public.gpu).length > 0 && <p className="text-[12px] text-[var(--color-muted)]">
-                  GPU · {formatGpu(preview.public.gpu)}
+                  {t("report.deviceInfo")}: {formatGpu(preview.public.gpu)}
                 </p>}
                 {preview.public.log && <pre className="whitespace-pre-wrap text-[11px]">{preview.public.log}</pre>}
                 {includeLog && !preview.public.log && <p>{t("report.emptyLog")}</p>}
@@ -267,7 +267,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
               <h3 className="font-semibold">{t("report.hubOnly")}</h3>
               <div className="space-y-1 text-[12px] text-[var(--color-muted)]">
                 <p>{t("prefs.uiLanguage")}: {preview.technical.ui_lang.toUpperCase()} · {preview.technical.app}/{preview.technical.schema}
-                  {Object.keys(preview.technical.gpu).length > 0 && " · GPU · " + formatGpu(preview.technical.gpu)}
+                  {Object.keys(preview.technical.gpu).length > 0 && " · " + t("report.deviceInfo") + ": " + formatGpu(preview.technical.gpu)}
                 </p>
                 <p>{t("report.installId")}: {t(preview.technical.install ? "report.included" : "report.excluded")} · {t("report.machineId")}: {t(preview.technical.machine ? "report.included" : "report.excluded")}</p>
                 <p>{t("report.identifiers")}</p>

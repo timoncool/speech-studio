@@ -428,13 +428,15 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
         </div>
         <form onSubmit={(e) => { e.preventDefault(); send(draft); }} className="shrink-0 border-t border-[var(--color-border)] p-2">
           <div className="flex flex-wrap items-end gap-2">
+            <div className="dictation-field min-w-0 flex-1">
             <textarea ref={composer} value={draft} onChange={(e) => setDraft(e.target.value)} rows={2}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(draft); } }}
               placeholder={t("chat.placeholder")} aria-label={t("chat.placeholder")} className={`${box} min-w-0 max-h-40 min-h-[52px] flex-1 resize-none`} />
             <span {...PERSON_ONLY} className="contents" onClickCapture={event => { if (!byPerson(event)) event.stopPropagation(); }}>
-              <FieldDictation area={dictationArea} value={draft} onChange={setDraft} disabled={pending}
+              <FieldDictation inset area={dictationArea} value={draft} onChange={setDraft} disabled={pending}
                 targetKey={JSON.stringify([recipientKey(who), model, mode, fresh, generation])} />
             </span>
+            </div>
             {busy
               ? <button type="button" onClick={stopChat} {...named(t("chat.stop"))} className="h-9 w-9 shrink-0 grid place-items-center rounded-md border border-[var(--color-border)] hover:border-[var(--color-warn)]"><Square size={14} /></button>
               : <button type="submit" disabled={!draft.trim() || !available} {...named(t("chat.send"))} className="h-9 w-9 shrink-0 grid place-items-center rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] disabled:opacity-40"><Send size={14} /></button>}

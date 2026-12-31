@@ -321,7 +321,8 @@ it("dictates MCP instructions without saving and blocks recording on reload and 
     .find(item => item.textContent === "mcpProfiles." + action)!;
   expect(microphones(container)).toHaveLength(0);
   await click(button("edit"));
-  const area = container.querySelector<HTMLTextAreaElement>('label textarea[aria-describedby]')!;
+  const area = container.querySelector<HTMLTextAreaElement>('.dictation-field textarea[aria-describedby]')!;
+  expect(area.labels![0].htmlFor).toBe(area.id);
   area.focus();
   const start = area.value.indexOf("Before");
   area.setSelectionRange(start, start + 6);
@@ -367,11 +368,15 @@ it.each([["prompt", "Prompt"], ["key_changes", "Key changes"], ["token_instructi
   }
   const { container } = await mount(<Form />);
   expect(microphones(container)).toHaveLength(1);
-  const areas = Array.from(container.querySelectorAll<HTMLTextAreaElement>("label textarea"));
+  const areas = Array.from(container.querySelectorAll<HTMLTextAreaElement>("textarea"));
   expect(areas).toHaveLength(2);
   const area = areas.find(input => input.value === "A\n\u{1f600}old!")!;
-  expect(area.labels![0].querySelector("span")!.textContent).toBe(label + " *");
+  expect(area.labels![0].textContent).toBe(label + " *");
+  expect(area.labels![0].htmlFor).toBe(area.id);
+  expect(area.closest(".dictation-field")?.querySelector("button")).toBe(microphones(container)[0]);
   const protectedArea = areas.find(input => input.value === "unchanged")!;
+  expect(protectedArea.labels![0].htmlFor).toBe(protectedArea.id);
+  expect(protectedArea.closest(".dictation-field")).toBeNull();
   expect(area.maxLength).toBe(25);
   area.focus();
   area.setSelectionRange(4, 7);

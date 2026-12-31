@@ -292,7 +292,7 @@ export default function FieldDictation(props: Props) {
     onKeyDown={event => event.stopPropagation()} onMouseDown={event => event.preventDefault()}
     onClick={event => event.stopPropagation()}>
     <button ref={mic} type="button" {...PERSON_ONLY} aria-label={label}
-      title={phase && !waiting ? `${label} · ${t("idea15.cancel")} (Esc)` : label}
+      title={phase && !waiting ? t("fieldDictation.activeHint", { stop: label }) : label}
       className={button + " relative" + placement + (phase ? activeTone : idle)}
       disabled={disabled || waiting}
       onClick={event => { if (byPerson(event)) toggle(); }}>

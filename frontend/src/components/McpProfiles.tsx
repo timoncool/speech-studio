@@ -106,6 +106,7 @@ export default function McpProfiles() {
   const [invalid, setInvalid] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
   const validationId = useId();
+  const draftId = useId();
   useEscapeLayer(() => {
     if (!busy && !pending) setDraft(null);
   }, draft !== null, false);
@@ -265,15 +266,16 @@ export default function McpProfiles() {
             <summary className="cursor-pointer">{t("mcpProfiles.available")}</summary>
             <p className="mono">{data.available.filter(name => name !== "studio_batch").join(", ")}</p>
           </details>
-          <label className="block">{t("mcpProfiles.draft")}
-            <textarea autoFocus ref={editor} className={`${field} mono`} rows={9} spellCheck={false} readOnly={busy}
+          <label className="block" htmlFor={draftId}>{t("mcpProfiles.draft")}</label>
+          <div className="dictation-field mt-1">
+            <textarea id={draftId} autoFocus ref={editor} className={`${field} mono`} rows={9} spellCheck={false} readOnly={busy}
               aria-invalid={invalid && typeof parsed === "string"} aria-describedby={validationId}
               value={draft.text} onChange={e => editDraft(e.target.value)} />
-          </label>
           <span {...PERSON_ONLY} className="contents" onClickCapture={event => { if (!byPerson(event)) event.stopPropagation(); }}>
-            <FieldDictation area={editor} value={draft.text} onChange={editDraft}
+            <FieldDictation inset area={editor} value={draft.text} onChange={editDraft}
               targetKey={JSON.stringify([data.revision, draft.original])} disabled={busy || !!pending} />
           </span>
+          </div>
           <div id={validationId} role="alert" className={warning}>
             {invalid && typeof parsed === "string" && t(`mcpProfiles.${parsed}`)}
           </div>

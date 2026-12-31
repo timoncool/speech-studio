@@ -80,8 +80,10 @@ export default function QuickSpeak({ onOpen, onClose }: { onOpen: (pid: string) 
           <h2 className="font-semibold flex items-center gap-2"><Sparkles size={16} className="text-[var(--color-accent)]" />{t("quick.title")}</h2>
           <button onClick={onClose} disabled={busy} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
-        <textarea ref={area} value={text} onChange={(e) => setText(e.target.value)} rows={4} placeholder={t("quick.placeholder")} aria-label={t("quick.text")} className={`${field} resize-y`} />
-        <FieldDictation area={area} value={text} onChange={setText} targetKey="quick" disabled={busy} />
+        <div className="dictation-field">
+          <textarea ref={area} value={text} onChange={(e) => setText(e.target.value)} rows={4} placeholder={t("quick.placeholder")} aria-label={t("quick.text")} className={`${field} resize-y`} />
+          <FieldDictation inset area={area} value={text} onChange={setText} targetKey="quick" disabled={busy} />
+        </div>
         <div className="grid grid-cols-2 gap-2">
           <label className="text-[12px] text-[var(--color-muted)] space-y-1">{t("speech.voice")}
             {choice.data && engine && <VoicePicker engine={engine} value={voice} onChange={setVoice} label={t("speech.voice")} className={field} />}
