@@ -11,6 +11,10 @@ import { followJob } from "../../lib/followJob";
 
 type SavedTake = Pick<Awaited<ReturnType<typeof api.recordStop>>, "name" | "level_problem" | "processing_problem">;
 
+function releaseRecording(id: string) {
+  void api.recordStop({ session_id: id, clean: false, transcribe: false }).catch(console.error);
+}
+
 /** Record a voice from a microphone: device, level, name; on stop the voice gets cleaned (if chosen) and its text recognised. */
 export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: boolean; onClose: () => void; onRecorded: (name: string) => void }) {
   const { t } = useTranslation();
@@ -36,8 +40,11 @@ export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: b
     }, (e: unknown) => { if (active && live.current) { setDevices([]); setError(errorText(e)); } });
     return () => {
       active = live.current = false;
+      if (timer.current !== null) {
+        window.clearInterval(timer.current);
+        if (session.current) releaseRecording(session.current);
+      }
       session.current = null;
-      if (timer.current !== null) window.clearInterval(timer.current);
       timer.current = null;
     };
   }, []);
@@ -50,7 +57,10 @@ export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: b
     try {
       if (!(await askCloneTerms()) || !live.current) return;
       const r = await api.recordStart(name.trim(), device || undefined);
-      if (!live.current) return;
+      if (!live.current) {
+        if (r.ok && r.session_id?.trim()) releaseRecording(r.session_id);
+        return;
+      }
       if (!r.ok) { setError(r.error ?? t("voices.recordFailed")); return; }
       if (typeof r.session_id !== "string" || !r.session_id.trim()) {
         setError(t("voices.recordUnidentified"));
