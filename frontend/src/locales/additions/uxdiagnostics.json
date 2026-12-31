@@ -1,0 +1,9 @@
+{
+  "en": { "uxdiagnostics": { "help": "What’s included in diagnostics?", "more": "More actions", "loading": "Loading diagnostics…", "loadError": "Could not load diagnostics: {{reason}}", "copyError": "Could not copy diagnostics: {{reason}}" } },
+  "ru": { "uxdiagnostics": { "help": "Что входит в диагностику?", "more": "Дополнительные действия", "loading": "Загрузка диагностики…", "loadError": "Не удалось загрузить диагностику: {{reason}}", "copyError": "Не удалось скопировать диагностику: {{reason}}" } },
+  "zh": { "uxdiagnostics": { "help": "诊断信息包含哪些内容？", "more": "更多操作", "loading": "正在加载诊断信息…", "loadError": "无法加载诊断信息：{{reason}}", "copyError": "无法复制诊断信息：{{reason}}" } },
+  "es": { "uxdiagnostics": { "help": "¿Qué incluye el diagnóstico?", "more": "Más acciones", "loading": "Cargando el diagnóstico…", "loadError": "No se pudo cargar el diagnóstico: {{reason}}", "copyError": "No se pudo copiar el diagnóstico: {{reason}}" } },
+  "pt": { "uxdiagnostics": { "help": "O que o diagnóstico inclui?", "more": "Mais ações", "loading": "Carregando o diagnóstico…", "loadError": "Não foi possível carregar o diagnóstico: {{reason}}", "copyError": "Não foi possível copiar o diagnóstico: {{reason}}" } },
+  "fr": { "uxdiagnostics": { "help": "Que contient le diagnostic ?", "more": "Autres actions", "loading": "Chargement du diagnostic…", "loadError": "Impossible de charger le diagnostic : {{reason}}", "copyError": "Impossible de copier le diagnostic : {{reason}}" } },
+  "tr": { "uxdiagnostics": { "help": "Tanılama neleri içerir?", "more": "Diğer işlemler", "loading": "Tanılama bilgileri yükleniyor…", "loadError": "Tanılama bilgileri yüklenemedi: {{reason}}", "copyError": "Tanılama bilgileri kopyalanamadı: {{reason}}" } }
+}
