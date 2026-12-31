@@ -167,6 +167,13 @@ impl InventoryCache {
 
 static LOCAL: InventoryCache = InventoryCache(Mutex::new(None));
 
+// Mock routes must not observe a rescan made by an unrelated test's server.
+#[cfg(test)]
+pub(crate) fn fixture_inventory(refresh: bool) -> Arc<LocalInventory> {
+    static FIXTURE: InventoryCache = InventoryCache(Mutex::new(None));
+    FIXTURE.read(refresh, LocalInventory::probe)
+}
+
 pub fn local_inventory() -> Arc<LocalInventory> {
     LOCAL.read(false, LocalInventory::probe)
 }

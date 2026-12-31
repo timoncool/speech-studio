@@ -1318,6 +1318,7 @@ pub(super) mod tests {
 
     #[test]
     fn cancelling_a_waiting_base_phrase_skips_lookup_and_stream() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use std::sync::mpsc::{channel, RecvTimeoutError};
 
         let root = base_files();

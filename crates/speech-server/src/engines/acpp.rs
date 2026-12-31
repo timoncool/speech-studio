@@ -3155,6 +3155,7 @@ pub(crate) mod tests {
 
     #[test]
     fn higgs_reconnect_reconciles_selection_after_start_and_before_streaming() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, HiggsRender, Model, Mutex, SpeechServer};
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -3197,6 +3198,7 @@ pub(crate) mod tests {
 
     #[test]
     fn higgs_lazy_catalogue_uses_physical_directory_not_selection_alias() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, Model};
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -3233,6 +3235,7 @@ pub(crate) mod tests {
 
     #[test]
     fn higgs_installed_custom_prefix_uses_static_id_without_a_watcher() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, HiggsRender, Model, HIGGS};
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -3278,6 +3281,7 @@ pub(crate) mod tests {
     #[cfg(windows)]
     #[test]
     fn higgs_reconnect_and_rearm_survive_phrase_worker_exit() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, Flow, HiggsRender, Model, Mutex, SpeechServer};
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -3351,6 +3355,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn higgs_shared_mapping_invalidates_stream_and_reconnect_despite_private_copy() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, Flow, HiggsInputs, HiggsRender, HiggsWatch, Model, Mutex, SpeechServer};
         use std::os::fd::AsRawFd;
         let temp = tempfile::tempdir().unwrap();
@@ -3433,6 +3438,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn higgs_shared_sidecar_publication_does_not_read_protected_weights() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, Flow, HiggsInputs, HiggsRender, HiggsWatch, Model};
         use super::changes::COMPARISON_BYTES;
         use crate::engines::tts_host::{HIGGS_READS, VersionedSnapshot};
@@ -3486,6 +3492,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn higgs_lease_protected_phrases_read_neither_source_nor_private_copy() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, Flow, HiggsInputs, HiggsRender, HiggsWatch, Model};
         use crate::engines::tts_host::HIGGS_READS;
         let temp = tempfile::tempdir().unwrap();
@@ -3594,6 +3601,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn higgs_retained_dirty_shared_mapping_blocks_capture_and_lazy_load() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, HiggsRender, HiggsWatch, Model};
         use std::os::fd::AsRawFd;
         let temp = tempfile::tempdir().unwrap();
@@ -3628,6 +3636,7 @@ pub(crate) mod tests {
     #[test]
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn higgs_minimal_directory_ignores_unrelated_files_but_not_optional_sidecars() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, Flow, HiggsRender, HiggsWatch, Model};
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -3659,6 +3668,7 @@ pub(crate) mod tests {
 
     #[test]
     fn higgs_unrelated_files_do_not_interrupt_the_render() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, Flow, HiggsRender, HiggsWatch, Model};
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -3689,6 +3699,7 @@ pub(crate) mod tests {
 
     #[test]
     fn higgs_failed_unload_blocks_only_the_affected_session_until_cleanup() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, DirtyHiggs, Mutex, SUPERTONIC};
         let held = one_at_a_time(backend_key(Backend::Cpu));
         let dirty = DirtyHiggs(Mutex::new(Vec::new()));
@@ -3710,6 +3721,7 @@ pub(crate) mod tests {
     #[test]
     #[cfg(windows)]
     fn higgs_writers_are_excluded_only_while_loading_and_streaming() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, HiggsRender, HiggsWatch, Model};
         use std::fs::{self, OpenOptions};
         use std::io::{Seek, SeekFrom, Write};
@@ -3771,6 +3783,7 @@ pub(crate) mod tests {
     #[test]
     #[cfg(unix)]
     fn higgs_lazy_load_rejects_transient_optional_sidecars() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, Flow, HiggsRender, HiggsWatch, Model, Mutex};
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -3828,6 +3841,7 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     fn restored_directory_swap(depth: usize) {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, Flow, HiggsRender, HiggsWatch, Model, Mutex};
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("original/models");
@@ -3870,6 +3884,7 @@ pub(crate) mod tests {
 
     #[test]
     fn higgs_lazy_load_rejects_transient_weights_and_clears_the_actual_resident() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, Flow, HiggsRender, HiggsWatch, Model, Mutex};
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -3990,6 +4005,7 @@ pub(crate) mod tests {
 
     #[test]
     fn higgs_reconnect_and_deferred_unload_follow_the_loaded_session() {
+        let _fixture = crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK.blocking_lock();
         use super::{Arc, Model, Mutex, SpeechServer, HIGGS, SUPERTONIC};
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
