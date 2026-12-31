@@ -190,3 +190,110 @@ it("restricts search and selection edits to compatible unlocked rows", async () 
   await click(locked.wrap()!);
   expect(locked.input.value).toBe("Say hello");
 });
+
+function EditingRow({ caps, locked = false, initial, commits }: { caps: EngineCaps; locked?: boolean; initial: string; commits: string[] }) {
+  const area = useRef<HTMLTextAreaElement>(null);
+  const [value, setValue] = useState(initial);
+  return <section><textarea ref={area} value={value.replace(/\r\n?/g, "\n")} onChange={event => setValue(event.target.value)} />
+    <I18nextProvider i18n={i18n}><ExpressionLibrary caps={caps} area={area} value={value} locked={locked}
+      commit={text => { commits.push(text); setValue(text); }} /></I18nextProvider>
+  </section>;
+}
+
+function expressionButton(container: HTMLElement, name: string) {
+  const result = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === name);
+  if (!result) throw Error(name);
+  return result;
+}
+function occurrenceButton(container: HTMLElement, tag: string, name: string) {
+  const code = Array.from(container.querySelectorAll("code")).find(element =>
+    element.textContent === tag && element.parentElement?.querySelector("button"));
+  const result = Array.from(code?.parentElement?.querySelectorAll("button") ?? []).find(button => button.textContent === name);
+  if (!result) throw Error(`${tag} ${name}`);
+  return result;
+}
+async function chooseExpression(container: HTMLElement, key: string) {
+  const select = container.querySelector<HTMLSelectElement>('select[aria-label="speech.tagsTitle"]')!;
+  await act(() => { select.value = key; select.dispatchEvent(new Event("change", { bubbles: true })); });
+}
+
+it("inserts, replaces and removes next to adjacent and paired tags while preserving CRLF, emoji and selection", async () => {
+  const caps: EngineCaps = { ...drama, tags: [["emotion", ["fear", "anger"]], ["event", ["laugh"]], ["scope", ["whisper", "shout"]]] };
+  const tags = expressions(caps); const commits: string[] = [];
+  const { container } = await mount(<EditingRow caps={caps} initial={"[fear]<whisper>😀\r\nnext</whisper> tail"} commits={commits} />);
+  const { input } = panel(container);
+  await chooseExpression(container, tags[2].key);
+  input.focus(); input.setSelectionRange(6, 6);
+  await click(expressionButton(container, "expression.cursor"));
+  expect(commits.at(-1)).toBe("[fear][laugh] <whisper>😀\r\nnext</whisper> tail");
+  expect(input.selectionStart).toBe(14); expect(input.selectionEnd).toBe(14); expect(document.activeElement).toBe(input);
+  await chooseExpression(container, tags[1].key);
+  await click(occurrenceButton(container, "[fear]", "expression.replace"));
+  expect(commits.at(-1)).toBe("[anger][laugh] <whisper>😀\r\nnext</whisper> tail");
+  expect(input.selectionStart).toBe(7); expect(input.selectionEnd).toBe(7); expect(document.activeElement).toBe(input);
+  await chooseExpression(container, tags[4].key);
+  await click(occurrenceButton(container, "<whisper>", "expression.replace"));
+  expect(commits.at(-1)).toBe("[anger][laugh] <shout>😀\r\nnext</shout> tail");
+  expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe("😀\nnext");
+  expect(document.activeElement).toBe(input);
+  await click(occurrenceButton(container, "<shout>", "prosody.remove"));
+  expect(commits.at(-1)).toBe("[anger][laugh] 😀\r\nnext tail");
+  expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe("😀\nnext");
+  expect(input.selectionStart).toBe(15); expect(input.selectionEnd).toBe(22); expect(document.activeElement).toBe(input);
+  expect(input.dataset.expressionUndo).toBe("true");
+});
+
+it("refuses edits to an out-of-date textarea and respects locking and engine changes", async () => {
+  const caps: EngineCaps = { ...drama, tags: [["emotion", ["fear", "anger"]]] };
+  const commits: string[] = []; const ui = (engine: EngineCaps, locked = false) =>
+    <EditingRow caps={engine} initial="[fear]Old" locked={locked} commits={commits} />;
+  const { container, rerender } = await mount(ui(caps)); const { input } = panel(container);
+  await chooseExpression(container, expressions(caps)[1].key);
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "unsaved [fear]New");
+  await click(occurrenceButton(container, "[fear]", "expression.replace"));
+  expect(commits).toEqual([]); expect(input.value).toBe("unsaved [fear]New");
+  await click(expressionButton(container, "expression.cursor"));
+  expect(commits).toEqual([]); expect(input.value).toBe("unsaved [fear]New");
+  await rerender(ui(caps, true));
+  expect(expressionButton(container, "expression.cursor").disabled).toBe(true);
+  await rerender(ui(higgs)); panel(container);
+  expect(container.textContent).not.toContain("expression.replace");
+  expect(container.querySelector("code")?.textContent).toContain("<|emotion:");
+  expect(commits).toEqual([]);
+});
+
+
+it("wraps a CRLF/emoji selection and inserts a supported tag at the beginning without losing the selection", async () => {
+  const caps: EngineCaps = { ...drama, tags: [["emotion", ["fear"]], ["scope", ["whisper"]]] };
+  const tags = expressions(caps); const commits: string[] = [];
+  const { container } = await mount(<EditingRow caps={caps} initial={"Intro 😀\r\nnext"} commits={commits} />);
+  const { input } = panel(container);
+  await chooseExpression(container, tags[1].key);
+  input.focus(); input.setSelectionRange(6, 13);
+  await click(expressionButton(container, "expression.wrap"));
+  expect(commits.at(-1)).toBe("Intro <whisper>😀\r\nnext</whisper>");
+  expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe("😀\nnext");
+  expect(document.activeElement).toBe(input);
+  await chooseExpression(container, tags[0].key);
+  await click(expressionButton(container, "expression.start"));
+  expect(commits.at(-1)).toBe("[fear] Intro <whisper>😀\r\nnext</whisper>");
+  expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe("😀\nnext");
+  expect(document.activeElement).toBe(input);
+});
+
+it("keeps a committed manual edit when replacing its tag", async () => {
+  const caps: EngineCaps = { ...drama, tags: [["emotion", ["fear", "anger"]]] };
+  const commits: string[] = [];
+  const { container } = await mount(<EditingRow caps={caps} initial="[fear]Old" commits={commits} />);
+  const { input } = panel(container);
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "[fear]New 😀");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await chooseExpression(container, expressions(caps)[1].key);
+  await click(occurrenceButton(container, "[fear]", "expression.replace"));
+  expect(commits).toEqual(["[anger]New 😀"]);
+  expect(input.value).toBe("[anger]New 😀");
+  expect(input.selectionStart).toBe(7); expect(input.selectionEnd).toBe(7);
+  expect(document.activeElement).toBe(input);
+});

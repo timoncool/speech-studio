@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import AssistantPanel from "../src/components/AssistantPanel";
 import { useChatStore, type ChatEntry } from "../src/lib/chat";
-import { mount } from "./support/mounted";
+import { mount, unmountAll } from "./support/mounted";
 
 const original = "См. [сайт](https://hidden.invalid/path)\n\n- 1 < 2\n- 3 > 2\n\nX5\n\n```js\ncode()";
 const first: ChatEntry = { role: "assistant", id: "a", text: original, error: null,
@@ -44,7 +44,8 @@ beforeEach(() => {
   }));
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await unmountAll();
   vi.unstubAllGlobals();
   localStorage.removeItem("speech-studio:chat");
 });

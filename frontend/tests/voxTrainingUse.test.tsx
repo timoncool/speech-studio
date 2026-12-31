@@ -1,6 +1,6 @@
 import { act, useEffect } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { mount } from "./support/mounted";
+import { mount, unmountAll } from "./support/mounted";
 import { block, project, settings } from "./support/factories";
 import type { SpeechProject } from "../src/lib/speech";
 
@@ -81,6 +81,7 @@ beforeEach(async () => {
   requests.length = headers.length = writes.length = unexpected.length = 0;
 });
 afterEach(async () => {
+  await unmountAll();
   vi.unstubAllGlobals();
   const { WINDOW_ID } = await import("../src/lib/api");
   expect(headers.every(h => !!h && h === WINDOW_ID)).toBe(true);

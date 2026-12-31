@@ -9,7 +9,7 @@ import { speechApi, type SpeechProject } from "../src/lib/speech";
 import { followJob } from "../src/lib/followJob";
 import { askCloneTerms } from "../src/lib/cloudConsent";
 import { block, project, settings, take } from "./support/factories";
-import { mount } from "./support/mounted";
+import { mount, unmountAll } from "./support/mounted";
 
 let model: EditorModel;
 vi.mock("../src/components/speech/EditorView", async original => {
@@ -118,7 +118,8 @@ beforeEach(() => {
   }));
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await unmountAll();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();

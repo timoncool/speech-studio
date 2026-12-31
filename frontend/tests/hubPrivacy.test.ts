@@ -9,7 +9,8 @@ const setup = vi.hoisted(() => ({
 vi.mock("../src/lib/api", () => ({ BASE: "", api: { setupDownload: setup.download } }));
 vi.mock("../src/store", () => ({ useStore: () => setup.stage }));
 vi.mock("motion/react", () => ({ motion: { div: ({ children }: { children: ReactNode }) => children } }));
-vi.mock("react-i18next", () => ({
+vi.mock("react-i18next", async original => ({
+  ...await original<typeof import("react-i18next")>(),
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: setup.language } }),
   Trans: () => null,
 }));

@@ -1,7 +1,7 @@
 import "./support/initialLanguage";
 import { act, createElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mount } from "./support/mounted";
+import { mount, unmountAll } from "./support/mounted";
 import i18n from "../src/lib/i18n";
 import { api, resetProjectRevisions } from "../src/lib/api";
 import { PROJECT_CHANGED } from "../src/lib/mcpBridge";
@@ -56,7 +56,8 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
   vi.spyOn(api, "watchJob").mockResolvedValue(answer);
 });
-afterEach(() => {
+afterEach(async () => {
+  await unmountAll();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();

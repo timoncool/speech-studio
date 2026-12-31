@@ -1,6 +1,6 @@
 import "./support/initialLanguage";
 import { act, createRef } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mount } from "./support/mounted";
 import ListeningHome from "../src/components/listening/ListeningHome";
 import BlockDictation, { DictateButton } from "../src/components/speech/BlockDictation";
@@ -12,6 +12,20 @@ import { listenApi } from "../src/lib/listen";
 import * as person from "../src/lib/person";
 import { talkPrefs } from "../src/lib/talkPrefs";
 import i18n from "../src/lib/i18n";
+
+// useMatCam reads these two independent component-catalogue resources.
+beforeEach(() => {
+  const safetyFetch = globalThis.fetch;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url, location.href);
+    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+    if (["localhost", "127.0.0.1"].includes(url.hostname) && method === "GET" && url.pathname === "/setup/status")
+      return Response.json({ components: [], packages: [], ready: true });
+    if (["localhost", "127.0.0.1"].includes(url.hostname) && method === "GET" && url.pathname === "/setup/catalogue")
+      return Response.json({ revision: 1, digest: "a".repeat(64), status: "current", can_rollback: false });
+    return safetyFetch(input, init);
+  });
+});
 
 afterEach(() => {
   vi.useRealTimers();
@@ -115,18 +129,23 @@ it("uses the active Live recognizer rather than the draft or the legacy preferen
     route_id: "draft", reason: "not_running", packages: [], planned_backend: "cpu", languages: ["be", "ru"] };
   const active = { ...draft, route_id: "current", model: "gigaam-multilingual-live", languages: ["uk", "en"] };
   let running = false;
-  vi.stubGlobal("fetch", async (url: string) => {
-    if (url.includes("/setup/status")) return Response.json({ engine_capabilities: { schema: 1, routes: [draft, active] } });
-    if (url.endsWith("/listen/record/live")) return Response.json({
+  const safetyFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const url = new URL(input, location.href);
+    const method = init?.method ?? "GET";
+    if (!["localhost", "127.0.0.1"].includes(url.hostname) || method !== "GET") return safetyFetch(input, init);
+    if (url.pathname === "/setup/catalogue") return Response.json({ revision: 1, digest: "a".repeat(64), status: "current", can_rollback: false });
+    if (url.pathname === "/setup/status") return Response.json({ engine_capabilities: { schema: 1, routes: [draft, active] } });
+    if (url.pathname === "/listen/record/live") return Response.json({
       running, lines: [], muted: false, live_profile: running ? {
         generation: 7, input: "default", asr: active, turn: "timer", lang: "uk", label: "GigaAM",
       } : null,
     });
-    if (url.endsWith("/engine/capabilities")) return Response.json({ asr_label: "Parakeet" });
-    if (url.endsWith("/record/devices")) return Response.json({ devices: [] });
-    if (url.endsWith("/record/level")) return Response.json({ level: 0 });
-    if (url.endsWith("/mcp/status")) return Response.json({ agent_connected: false });
-    throw new Error(String(url));
+    if (url.pathname === "/engine/capabilities") return Response.json({ asr_label: "Parakeet" });
+    if (url.pathname === "/record/devices") return Response.json({ devices: [] });
+    if (url.pathname === "/record/level") return Response.json({ level: 0 });
+    if (url.pathname === "/mcp/status") return Response.json({ agent_connected: false });
+    return safetyFetch(input, init);
   });
   const view = await mount(<Conversation />);
   try {

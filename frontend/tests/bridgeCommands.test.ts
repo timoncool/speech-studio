@@ -16,7 +16,10 @@ vi.mock("../src/store", () => ({ MODES: ["speech", "listening"], useStore: Objec
   (select: (state: { mode: string; stage: string }) => unknown) => select({ mode: "speech", stage: "ready" }),
   { getState: () => ({ mode: "speech", stage: "ready" }) },
 ) }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", async original => ({
+  ...await original<typeof import("react-i18next")>(),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 
 const SERVER = join(import.meta.dirname, "..", "..", "crates", "speech-server", "src");
 const WINDOW_TOOLS = readFileSync(join(SERVER, "app", "tools", "window.rs"), "utf8");

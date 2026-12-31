@@ -1,5 +1,5 @@
 import "./support/initialLanguage";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LivePlayer } from "../src/lib/livePlayback";
 
 class Source {
@@ -45,6 +45,8 @@ const chunk = (attempt: number, from: number, ...values: number[]) => ({
 });
 const rewind = (attempt: number, from: number) => ({ kind: "rewind" as const, ...block, attempt, from });
 const end = (attempt: number) => ({ kind: "end" as const, ...block, attempt, ok: true, first_ms: 0 });
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 describe("live replay", () => {
   it("joins mid-block without padding and trims duplicate and overlapping samples", () => {
@@ -168,7 +170,22 @@ describe("live replay", () => {
     expect(queued()).toEqual([1, 2, 3, 6]);
   });
 
-  it("stops project A only and keeps B with the same block id across player changes", () => {
+  it("stops project A only and keeps B with the same block id across player changes", async () => {
+    const safetyFetch = globalThis.fetch;
+    const requests: { path: string; body: unknown }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url, location.href);
+      const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+      if (["localhost", "127.0.0.1"].includes(url.hostname) && method === "POST"
+        && ["/speech/live/archive/p/lease", "/speech/live/archive/other/lease"].includes(url.pathname)) {
+        const body = JSON.parse(String(init?.body));
+        expect(body).toEqual({ op: "acquire", kind: "player" });
+        requests.push({ path: url.pathname, body });
+        // These synthetic project IDs are ordinary sessions, not retained Live archives.
+        return Response.json({ error: "no_live_session" }, { status: 404 });
+      }
+      return safetyFetch(input, init);
+    });
     const { player, nodes, queued } = playback(null);
     const a = { aloud: true, player: 1 };
     const b = { aloud: true, project: "other", player: 2 };
@@ -190,6 +207,12 @@ describe("live replay", () => {
     player.stop();
     expect(player.speaking).toBe(false);
     expect(queued()).toEqual([]);
+    expect(requests).toEqual([
+      { path: "/speech/live/archive/p/lease", body: { op: "acquire", kind: "player" } },
+      { path: "/speech/live/archive/other/lease", body: { op: "acquire", kind: "player" } },
+    ]);
+    // Let the optional no_live_session responses and stop cleanup settle before restoring fetch.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
   });
 
   it("releases all scheduled nodes and the context on unmount", () => {

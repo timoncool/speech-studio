@@ -5,7 +5,7 @@ import ProcessPreview from "../../src/components/listening/ProcessPreview";
 import { listenApi } from "../../src/lib/listen";
 import { resetProjectRevisions, SELECTION_CHANGED } from "../../src/lib/api";
 import i18n from "../../src/lib/i18n";
-import { mount } from "../support/mounted";
+import { mount, unmountAll } from "../support/mounted";
 
 const route_id = "r1-" + "d".repeat(64);
 const model = "deformer_s_f16";
@@ -56,7 +56,7 @@ beforeEach(() => {
     HTMLDialogElement.prototype.close = function () { this.open = false; };
   }
 });
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(async () => { await unmountAll(); vi.unstubAllGlobals(); });
 
 async function open() {
   const project = await listenApi.get("p");

@@ -95,7 +95,8 @@ function EngineLibrary({ caps, area, value, commit, locked }: Props) {
   }, [value, area]);
 
   const apply = (edit: ReturnType<typeof insertExpression>) => {
-    if (locked || !area.current) return;
+    // Offsets belong to the committed block. Never apply them to a newer uncommitted draft.
+    if (locked || !area.current?.isConnected || area.current.value !== value.replace(/\r\n?/g, "\n")) return;
     if (!edit) {
       setWarning(true);
       area.current.focus();
@@ -109,8 +110,7 @@ function EngineLibrary({ caps, area, value, commit, locked }: Props) {
   const insert = (beginning: boolean) => {
     const input = area.current;
     if (!input || !current) return;
-    const source = input.value === value.replace(/\r\n?/g, "\n") ? value : input.value;
-    apply(insertExpression(source, input.selectionStart, input.selectionEnd, current, beginning));
+    apply(insertExpression(value, input.selectionStart, input.selectionEnd, current, beginning));
   };
   return (
     <details className="rounded-md border border-[var(--color-border)] p-2 text-[12px]">

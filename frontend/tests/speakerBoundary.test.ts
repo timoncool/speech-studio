@@ -15,7 +15,7 @@ import {
   reconcileSpeakerMarks, setBoundaryMark, speakerBoundaries, transferBoundaryWord,
 } from "../src/lib/speakerBoundary";
 import { useListenProject } from "../src/lib/useSpeechProject";
-import { mount } from "./support/mounted";
+import { mount, unmountAll } from "./support/mounted";
 
 const EMPTY_HIDDEN = new Set<string>();
 const word = (text: string, start: number, end: number, cut = false): ListenWord => ({ text, start, end, cut });
@@ -113,7 +113,8 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await unmountAll();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();

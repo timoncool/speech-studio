@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Protect unsaved text when inserting, replacing or removing expression tags. Keep test traffic away from running studio instances.
+
 - Speed up repeated searches in large pronunciation dictionaries and load user-supplied Russian ё forms without buffering the entire decompressed file.
 
 - Preview a report before publishing it on GitHub. Default the filtered log and safe GitHub template options on, preserve opt-outs while editing and pass the current window language to Studio Hub.

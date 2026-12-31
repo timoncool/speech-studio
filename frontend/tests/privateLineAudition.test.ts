@@ -8,7 +8,10 @@ import { mount } from "./support/mounted";
 import { block, take } from "./support/factories";
 
 vi.mock("../src/lib/api", () => ({}));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "ru" } }) }));
+vi.mock("react-i18next", async original => ({
+  ...await original<typeof import("react-i18next")>(),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "ru" } }),
+}));
 vi.mock("../src/lib/person", () => ({ PERSON_ONLY: { "data-person-only": "" }, byPerson: () => true }));
 
 const line = vi.fn<NonNullable<PerformanceIPC["line"]>>();
