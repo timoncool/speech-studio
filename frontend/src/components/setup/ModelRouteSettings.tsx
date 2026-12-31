@@ -14,7 +14,7 @@ import Hint from "../Hint";
 import ProfileSlot from "../ProfileSlot";
 import DeviceTargets from "./DeviceTargets";
 
-type Choice = { pick: string; language: string; backend: string };
+type Choice = { pick: string | null; language: string; backend: string };
 type Props = {
   task?: string;
   choice?: Choice;
@@ -42,7 +42,7 @@ export default function ModelRouteSettings(props: Props) {
   const { t, i18n } = useTranslation();
   const { status, setup } = props;
   const routes = modelRoutes(status);
-  const [local, setLocal] = useState<Choice>({ language: "", backend: "", pick: "" });
+  const [local, setLocal] = useState<Choice>({ language: "", backend: "", pick: null });
   const filter = props.choice ?? local;
   const { pick } = filter;
   const setChoice = props.onChoice ?? setLocal;
@@ -74,7 +74,8 @@ export default function ModelRouteSettings(props: Props) {
     return 4;
   };
   visible.sort((a, b) => rank(a) - rank(b));
-  const route = pick ? visible.find(r => r.route_id === pick) : visible[0];
+  // null selects the ranked default; an empty option explicitly clears the profile.
+  const route = pick === null ? visible[0] : visible.find(r => r.route_id === pick);
   const preferred = route && (route.packages.find(p => p.selected) ?? route.packages.find(p => p.unitSelected)
     ?? route.packages.find(p => p.installed)
     ?? route.packages.find(p => matchRelease(route, p, groups?.get(p.unitId))?.actions.includes("install"))
@@ -123,7 +124,7 @@ export default function ModelRouteSettings(props: Props) {
       {(["language", "backend"] as const).map(key => <label key={key} className="grid min-w-0 flex-1 basis-28 gap-1">
         {t(`modelSettings.${key}`)}
         <select className={field} value={filter[key]} onChange={e => {
-          setChoice({ ...filter, [key]: e.target.value, pick: "" });
+          setChoice({ ...filter, [key]: e.target.value, pick: null });
           setReturning(false);
         }}>
           <option value="">{t("modelSettings.all")}</option>

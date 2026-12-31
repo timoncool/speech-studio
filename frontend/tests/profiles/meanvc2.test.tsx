@@ -58,7 +58,8 @@ async function open(row: object) {
     expect(button(label).disabled).toBe(false);
     await act(async () => button(label).click());
   };
-  await click(i18n.t("conversion.convert"));
+  await click(i18n.t("uxtransfer.replace"));
+  const preview = () => container.querySelector<HTMLAudioElement>(`audio[aria-label="${i18n.t("voices.transferPreview")}"]`);
   async function choose() {
     for (const [index, value] of ["Two", route_id].entries()) {
       const select = container.querySelectorAll("select")[index];
@@ -69,7 +70,7 @@ async function open(row: object) {
     }
     return container.querySelector<HTMLInputElement>('input[type="number"]')!;
   }
-  return { choose, click, container, unmount, api, requests, JobCancelledError,
+  return { preview, choose, click, container, unmount, api, requests, JobCancelledError,
     generate: i18n.t("voices.transferGenerate"), cancel: i18n.t("jobs.cancel") };
 }
 
@@ -92,13 +93,13 @@ it("keeps the seed across cancellation and retry, scoped to the selected device"
   await ui.click(ui.generate);
   await ui.click(ui.cancel);
   expect(cancel).toHaveBeenCalledWith("mean-1");
-  expect(ui.container.querySelector("audio")).toBeNull();
+  expect(ui.preview()).toBeNull();
   await ui.click(ui.generate);
   expect(ui.requests[0]).toEqual({ mode: "conversion", method: route_id, generation: "one",
     source: "One", source_revision: "One1", target: "Two", target_revision: "Two1",
     meanvc2: { release_id: "isolated", targetId: first, plannedTargetId: first, revision: "1", seed: 17 } });
   expect(ui.requests[1]).toEqual(ui.requests[0]);
-  expect(ui.container.querySelector("audio")).not.toBeNull();
+  expect(ui.preview()).not.toBeNull();
   await ui.unmount();
   const reopened = await open(route(first));
   expect((await reopened.choose()).value).toBe("17");
@@ -115,7 +116,7 @@ it("supports routes without target fields and rejects a late generation", async 
   }));
   await ui.click(ui.generate);
   expect(ui.requests[0].meanvc2?.targetId).toBeNull();
-  expect(ui.container.querySelector("audio")).toBeNull();
+  expect(ui.preview()).toBeNull();
   expect(ui.container.querySelector('[role="alert"]')).not.toBeNull();
 });
 

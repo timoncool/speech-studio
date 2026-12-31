@@ -62,7 +62,8 @@ async function setup(row: object) {
     expect(button(label).disabled).toBe(false);
     await act(async () => button(label).click());
   };
-  await click(i18n.t("conversion.convert"));
+  await click(i18n.t("uxtransfer.replace"));
+  const preview = () => container.querySelector<HTMLAudioElement>(`audio[aria-label="${i18n.t("voices.transferPreview")}"]`);
   async function choose() {
     for (const [index, value] of ["B", route_id].entries()) {
       const control = container.querySelectorAll("select")[index];
@@ -79,12 +80,12 @@ async function setup(row: object) {
       number(i).dispatchEvent(new Event("input", { bubbles: true }));
     });
   };
-  return { choose, api, JobCancelledError, requests, button, click, i18n, number, edit, unmount, container,
+  return { preview, choose, api, JobCancelledError, requests, button, click, i18n, number, edit, unmount, container,
     generate: i18n.t("voices.transferGenerate") };
 }
 
 it("passes the slot values only to VC, cancels and retries with the same explicit seed", async () => {
-  const { choose, api, JobCancelledError, requests, button, click, i18n, edit, container, generate, unmount } =
+  const { choose, api, JobCancelledError, requests, button, click, i18n, edit, preview, generate, unmount } =
     await setup(route(cardA));
   await choose();
   await edit(1, "0");
@@ -103,7 +104,7 @@ it("passes the slot values only to VC, cancels and retries with the same explici
   await click(generate);
   await click(i18n.t("jobs.cancel"));
   expect(stop).toHaveBeenCalledWith("seed-1");
-  expect(container.querySelector("audio")).toBeNull();
+  expect(preview()).toBeNull();
   await click(generate);
   expect(requests[0]).toEqual({ mode: "conversion", method: route_id, generation: "g1", source: "A",
     target: "B", source_revision: "A1", target_revision: "B1",
@@ -111,9 +112,9 @@ it("passes the slot values only to VC, cancels and retries with the same explici
       options: { route: "v2_vc", num_inference_steps: 35, seed: 41,
         intelligibility_guidance_scale: 0.8, similarity_guidance_scale: 0.7 } } });
   expect(requests[1]).toEqual(requests[0]);
-  expect(container.querySelector("audio")).not.toBeNull();
+  expect(preview()).not.toBeNull();
   await edit(0, "42");
-  expect(container.querySelector("audio")).toBeNull();
+  expect(preview()).toBeNull();
   await unmount();
   const reopened = await setup(route(cardA));
   await reopened.choose();
@@ -121,14 +122,14 @@ it("passes the slot values only to VC, cancels and retries with the same explici
 });
 
 it("rejects a reply for another target on the same backend", async () => {
-  const { choose, api, requests, click, container, generate } = await setup(route(cardB));
+  const { choose, api, requests, click, container, preview, generate } = await setup(route(cardB));
   await choose();
   vi.spyOn(api, "watchJob").mockImplementation(async () => ({
     id: "old", recipe: { ...requests[0], reference_id: "old",
       seed_vc: { ...requests[0].seed_vc, plannedTargetId: cardA } },
   }));
   await click(generate);
-  expect(container.querySelector("audio")).toBeNull();
+  expect(preview()).toBeNull();
   expect(container.querySelector('[role="alert"]')).not.toBeNull();
 });
 

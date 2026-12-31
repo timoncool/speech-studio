@@ -207,7 +207,7 @@ export default function ModelsSection({ part = "models", focus, keyRequest }: { 
   // Сохранения по очереди: при быстрой смене (стрелками) последним на сервер приходит последнее значение.
   const dramaSaves = useRef<Promise<unknown>>(Promise.resolve());
   const [tab, setTab] = useState<string>(() => sectionFor(focus || ""));
-  const [routeChoices, setRouteChoices] = useState<Record<string, { language: string; backend: string; pick: string }>>({});
+  const [routeChoices, setRouteChoices] = useState<Record<string, { language: string; backend: string; pick: string | null }>>({});
   const [focusId, setFocusId] = useState(focus || "");
   const [previousFocus, setPreviousFocus] = useState(focus);
   if (previousFocus !== focus) {

@@ -80,7 +80,8 @@ async function setup(routes = [method("first"), method("second")], revoked = fal
     expect(button(label).disabled).toBe(false);
     await act(async () => button(label).click());
   };
-  await click(i18n.t("conversion.convert"));
+  await click(i18n.t("uxtransfer.replace"));
+  const preview = () => container.querySelector<HTMLAudioElement>(`audio[aria-label="${i18n.t("voices.transferPreview")}"]`);
   const select = async (index: number, value: string) => {
     const control = container.querySelectorAll("select")[index];
     await act(async () => {
@@ -89,11 +90,11 @@ async function setup(routes = [method("first"), method("second")], revoked = fal
     });
   };
   const generate = i18n.t("voices.transferGenerate");
-  return { api, button, click, select, generate, requests, kept, container, unmount, samples, closed, i18n };
+  return { preview, api, button, click, select, generate, requests, kept, container, unmount, samples, closed, i18n };
 }
 
 it("binds only authorized recordings and drops a played trial when switching methods", async () => {
-  const { api, select, requests, container, click, generate, kept, button } = await setup();
+  const { api, select, requests, container, preview, click, generate, kept, button } = await setup();
   vi.spyOn(api, "watchJob").mockImplementation(async () => ({
     id: "trial", recipe: { ...requests.at(-1), reference_id: "cut" },
   }));
@@ -108,10 +109,10 @@ it("binds only authorized recordings and drops a played trial when switching met
   await click(generate);
   expect(requests[0]).toEqual({ mode: "conversion", source: "Source", source_revision: "Source1",
     target: "Target", target_revision: "Target1", method: method("first").route_id, generation: "g1" });
-  await act(async () => { container.querySelector("audio")!.dispatchEvent(new Event("ended")); });
+  await act(async () => { preview()!.dispatchEvent(new Event("ended")); });
   await select(1, method("second").route_id);
   expect(container.querySelector("output")!.dataset.release).toBe("second-base");
-  expect(container.querySelector("audio")).toBeNull();
+  expect(preview()).toBeNull();
   expect(button(generate).disabled).toBe(false);
   expect(kept).not.toHaveBeenCalled();
 });
@@ -139,7 +140,7 @@ it("rejects reading, cloning, ambiguous, unprobed and unregistered routes", asyn
 });
 
 it("cancels the admitted conversion without fetching audio or switching to reading", async () => {
-  const { api, select, click, generate, samples, kept, i18n, container } = await setup();
+  const { api, select, click, generate, samples, kept, i18n, container, preview } = await setup();
   const { JobCancelledError } = await import("../src/lib/api");
   let cancel: () => void;
   vi.spyOn(api, "watchJob").mockImplementation(() => new Promise<never>((_, reject) => {
@@ -154,7 +155,8 @@ it("cancels the admitted conversion without fetching audio or switching to readi
   await click(generate);
   await click(i18n.t("jobs.cancel"));
   expect(stop).toHaveBeenCalledWith("slot-1");
-  expect(container.querySelector("textarea, audio")).toBeNull();
+  expect(container.querySelector("textarea")).toBeNull();
+  expect(preview()).toBeNull();
   expect(samples).toHaveLength(0);
   expect(kept).not.toHaveBeenCalled();
 });

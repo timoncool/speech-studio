@@ -63,7 +63,8 @@ async function setup(row: object) {
     expect(button(label).disabled).toBe(false);
     await act(async () => button(label).click());
   };
-  await click(i18n.t("conversion.convert"));
+  await click(i18n.t("uxtransfer.replace"));
+  const preview = () => container.querySelector<HTMLAudioElement>(`audio[aria-label="${i18n.t("voices.transferPreview")}"]`);
   async function choose() {
     for (const [index, value] of [route_id, "chocola"].entries()) {
       const control = container.querySelectorAll("select")[index];
@@ -80,12 +81,12 @@ async function setup(row: object) {
       number(i).dispatchEvent(new Event("input", { bubbles: true }));
     });
   };
-  return { choose, api, JobCancelledError, requests, button, click, i18n, number, edit, unmount, container,
+  return { preview, choose, api, JobCancelledError, requests, button, click, i18n, number, edit, unmount, container,
     generate: i18n.t("voices.transferGenerate") };
 }
 
 it("passes the slot values only to VC, cancels and retries with the same packaged voice", async () => {
-  const { choose, api, JobCancelledError, requests, button, click, i18n, edit, container, generate, unmount } =
+  const { choose, api, JobCancelledError, requests, button, click, i18n, edit, preview, generate, unmount } =
     await setup(route(cardA));
   await choose();
   await edit(1, "1.1");
@@ -104,7 +105,7 @@ it("passes the slot values only to VC, cancels and retries with the same package
   await click(generate);
   await click(i18n.t("jobs.cancel"));
   expect(stop).toHaveBeenCalledWith("rvc-1");
-  expect(container.querySelector("audio")).toBeNull();
+  expect(preview()).toBeNull();
   await click(generate);
   expect(requests[0]).toEqual({ mode: "conversion", method: route_id, generation: "g1", source: "A",
     target: "chocola", source_revision: "A1", target_revision: "isolated",
@@ -112,9 +113,9 @@ it("passes the slot values only to VC, cancels and retries with the same package
       options: { voice_id: "chocola", pitch_extractor: "rmvpe", semitone_shift: -2,
         unvoiced_protection: 0.4, retrieval_blend: 0.8 } } });
   expect(requests[1]).toEqual(requests[0]);
-  expect(container.querySelector("audio")).not.toBeNull();
+  expect(preview()).not.toBeNull();
   await edit(0, "3");
-  expect(container.querySelector("audio")).toBeNull();
+  expect(preview()).toBeNull();
   await unmount();
   const reopened = await setup(route(cardA));
   await reopened.choose();
@@ -122,14 +123,14 @@ it("passes the slot values only to VC, cancels and retries with the same package
 });
 
 it("rejects a reply for another target on the same backend", async () => {
-  const { choose, api, requests, click, container, generate } = await setup(route(cardB));
+  const { choose, api, requests, click, container, preview, generate } = await setup(route(cardB));
   await choose();
   vi.spyOn(api, "watchJob").mockImplementation(async () => ({
     id: "old", recipe: { ...requests[0], reference_id: "old",
       rvc: { ...requests[0].rvc, plannedTargetId: cardA } },
   }));
   await click(generate);
-  expect(container.querySelector("audio")).toBeNull();
+  expect(preview()).toBeNull();
   expect(container.querySelector('[role="alert"]')).not.toBeNull();
 });
 
@@ -141,7 +142,7 @@ it("accepts a verified route without device fields", async () => {
 });
 
 it("keeps only an explicitly named, heard preview", async () => {
-  const { choose, api, requests, click, container, generate, button, i18n } = await setup(route());
+  const { choose, api, requests, click, container, preview, generate, button, i18n } = await setup(route());
   await choose();
   vi.spyOn(api, "watchJob").mockImplementation(async () => ({
     id: "heard", recipe: { ...requests[0], reference_id: "reference" },
@@ -155,7 +156,7 @@ it("keeps only an explicitly named, heard preview", async () => {
   });
   expect(button(i18n.t("conversion.keep")).disabled).toBe(true);
   await act(async () => {
-    container.querySelector("audio")!.dispatchEvent(new Event("ended"));
+    preview()!.dispatchEvent(new Event("ended"));
   });
   expect(keep).not.toHaveBeenCalled();
   await click(i18n.t("conversion.keep"));
