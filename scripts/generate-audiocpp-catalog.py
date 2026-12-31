@@ -100,9 +100,11 @@ def mac_floor(data):
     return floor
 
 
-def inspect_archive(data, system, backend, requirements=None):
+def inspect_archive(data, system, backend, requirements=None, *, tag=None):
     program = "audiocpp_server.exe" if system == "windows" else "audiocpp_server"
     members, glibc, cuda, mac = {}, set(), set(), set()
+    sidecars = {"mat-server.txt", "LICENSE-onnxruntime", "ThirdPartyNotices.txt"}
+    runtime = {"windows": "onnxruntime.dll", "linux": "libonnxruntime.so", "macos": "libonnxruntime.dylib"}[system]
 
     def inspect(name, size, stream):
         key = name.lower()
@@ -110,21 +112,28 @@ def inspect_archive(data, system, backend, requirements=None):
                 and ".." not in name and not re.match(r"(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)", key),
                 f"unsafe member: {name!r}")
         require(key not in members and size > 0, f"duplicate or empty member: {name}")
-        require(name in (program, "LICENSE") or re.fullmatch(LIBRARY[system], key),
+        text = name in sidecars or name == "LICENSE"
+        require(name == program or text or re.fullmatch(LIBRARY[system], key),
                 f"unexpected {system} member: {name}")
+        if text:
+            require(size <= (127 if name == "mat-server.txt" else 16 * 1024 * 1024),
+                    f"oversized document: {name}")
         if key.startswith(("ggml-cuda.", "libggml-cuda.")):
             require(backend.startswith("cuda"), f"unexpected CUDA module for {backend}")
         if key.startswith(("ggml-vulkan.", "libggml-vulkan.")):
             require(backend == "vulkan", f"unexpected Vulkan module for {backend}")
         digest = hashlib.sha256()
         total, tail = 0, b""
+        document_bytes = bytearray()
         with stream:
             while chunk := stream.read(1024 * 1024):
-                if not total and name != "LICENSE":
+                if text:
+                    document_bytes.extend(chunk)
+                elif not total:
                     binary(chunk, system, name == program, name)
                     if system == "macos":
                         mac.add(mac_floor(chunk))
-                if system == "linux":
+                if not text and system == "linux":
                     # Conservative floor over the full set of linked ELF modules.
                     for version in re.findall(rb"GLIBC_(\d+\.\d+(?:\.\d+)?)\x00", tail + chunk):
                         glibc.add(tuple(map(int, version.split(b"."))))
@@ -136,6 +145,15 @@ def inspect_archive(data, system, backend, requirements=None):
                 total += len(chunk)
                 digest.update(chunk)
         require(total == size, f"incomplete member: {name}")
+        if text:
+            document_text = document_bytes.decode("utf-8")
+            require("\0" not in document_text and document_text.strip(), f"invalid document: {name}")
+            if name == "mat-server.txt":
+                match = re.fullmatch(r"mat_tts_v3 ([0-9a-f]{40}) (cpu|cuda|metal)\r?\n?", document_text)
+                expected = "cuda" if backend.startswith("cuda") else "cpu" if backend == "vulkan" else backend
+                require(match and match[2] == expected and match[1] != "0"*40
+                        and (tag is None or match[1].startswith(tag.removeprefix("server-"))),
+                        "Mat-TTS source or backend mismatch")
         members[key] = dict(path=name, role="program" if name == program else key,
                             bytes=total, sha256=digest.hexdigest())
 
@@ -168,6 +186,9 @@ def inspect_archive(data, system, backend, requirements=None):
             while padding := plain.read(65536):
                 require(not padding.strip(b"\0"), "unexpected data after tar terminator")
     require(program in members, f"missing {program}")
+    paths = {entry["path"] for entry in members.values()}
+    if paths & sidecars:
+        require(sidecars | {runtime} <= paths, "incomplete Mat-TTS runtime or notices")
     req = {} if requirements is None else requirements
     if backend.startswith("cuda") or backend == "vulkan":
         name = "ggml-" + ("cuda" if backend.startswith("cuda") else backend)
@@ -203,7 +224,7 @@ def measure(folder, tag, asset):
     digest = hashlib.sha256(data).hexdigest()
     require(len(data) == asset["size"] and asset["digest"] == "sha256:" + digest, f"bad archive pin: {name}")
     requirements = {}
-    contents = inspect_archive(data, system, backend, requirements)
+    contents = inspect_archive(data, system, backend, requirements, tag=tag)
     # A provider ID must not overlap the legacy runtime_ids of higgs-engine.
     # compatible.rs maps bundle-<backend> to the existing audiocpp-<backend> slot.
     unit = "timoncool-audiocpp-" + backend

@@ -787,6 +787,13 @@ function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
         $program = if ($Build.os -ceq 'windows') { "$bin.exe" } else { $bin }
         if ($layout -cne "server:tools:$directory/$archive`:flat" -or $File.marker -cne "$directory/$program" -or
             $program -cnotin $File.contents.path) { return $false }
+        $matDocs = 'mat-server.txt','LICENSE-onnxruntime','ThirdPartyNotices.txt'
+        if (!$llama -and ($File.contents.path | Where-Object { $_ -cin $matDocs })) {
+            $runtime = @{windows='onnxruntime.dll';linux='libonnxruntime.so';macos='libonnxruntime.dylib'}[$Build.os]
+            foreach ($requiredFile in ($matDocs + $runtime)) {
+                if ($requiredFile -cnotin $File.contents.path) { return $false }
+            }
+        }
         foreach ($member in $File.contents) {
             if ($member.path -ceq $program) {
                 if ($member.role -cne 'program') { return $false }
@@ -795,6 +802,10 @@ function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
             $leaf = $member.path.ToLowerInvariant()
             if ($leaf.Contains('/') -or $member.role -cne $leaf) { return $false }
             if ($member.path -ceq 'LICENSE') { continue }
+            if (!$llama -and $member.path -cin $matDocs) {
+                if ($member.bytes -gt 16MB -or ($leaf -ceq 'mat-server.txt' -and $member.bytes -ge 128)) { return $false }
+                continue
+            }
             if ($llama) {
                 if ($member.path -ceq 'LICENSE-LLVM-OpenMP') { continue }
                 $tool = if ($Build.os -ceq 'windows') {

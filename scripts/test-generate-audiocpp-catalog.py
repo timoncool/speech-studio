@@ -122,6 +122,27 @@ class Provider(unittest.TestCase):
         self.assertEqual({f["file_id"]: f for f in draft["packages"]["files"]},
                          {f["file_id"]: f for f in provider["files"]})
 
+    def test_mat_server_sidecars(self):
+        assets = self.root / "mat"
+        notices = [("LICENSE-onnxruntime", b"license"), ("ThirdPartyNotices.txt", b"notices")]
+        def metadata(backend):
+            return ("mat-server.txt", f"mat_tts_v3 {'a'*40} {backend}\n".encode())
+        items = [(EXE, pe()), ("onnxruntime.dll", pe(True)), *notices, metadata("cpu")]
+        archives = {
+            WIN: zipped(*items),
+            LINUX: tarred((PROGRAM, elf()), ("libonnxruntime.so", elf(True)), *notices, metadata("cpu")),
+            MAC: tarred((PROGRAM, mach()), ("libonnxruntime.dylib", mach(True)), *notices, metadata("metal")),
+        }
+        provider = generate(EMPTY, fixture(assets, "server-aaaaaaaa", archives), assets, 2)
+        self.strict(provider)
+        for bad in [items[:-1], items[:1] + items[2:], items[:-1] + [metadata("cuda")],
+                    items[:-1] + [("mat-server.txt", b"wrong")], items + [("extra.txt", b"extra")],
+                    items[:2] + [("LICENSE-onnxruntime", b"\xff")] + items[3:]]:
+            with self.assertRaises(ValueError):
+                inspect(zipped(*bad), "windows", "cpu")
+        with self.assertRaises(ValueError):
+            generate(EMPTY, fixture(self.root / "wrong", "server-bbbbbbbb", archives), self.root / "wrong", 2)
+
     def test_all_hosts_and_two_versions(self):
         assets = self.root / "first"
         artifacts = {}

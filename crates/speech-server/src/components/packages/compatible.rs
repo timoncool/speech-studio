@@ -68,14 +68,53 @@ fn library(os: &str, path: &str) -> bool {
 fn server_layout(file: &pkg::FileEntry, os: &str) -> bool {
     let executable = program(os);
     let Some((parent, _)) = file.path.rsplit_once('/') else { return false };
+    let documents = ["mat-server.txt", "LICENSE-onnxruntime", "ThirdPartyNotices.txt"];
+    let has = |path: &str| file.contents.iter().any(|m| m.path == path);
+    if documents.iter().any(|name| has(name)) {
+        let runtime = match os {
+            "windows" => "onnxruntime.dll",
+            "macos" => "libonnxruntime.dylib",
+            "linux" => "libonnxruntime.so",
+            _ => return false,
+        };
+        if !has(runtime) || !documents.iter().all(|name| has(name)) { return false; }
+    }
     file.role == "server" && file.root == Root::Tools && file.extract == Extract::Flat
         && file.marker.as_deref() == Some(format!("{parent}/{executable}").as_str())
         && file.contents.iter().any(|m| m.path == executable && m.role == "program")
         && file.contents.iter().all(|m| {
             if m.path == executable { return m.role == "program"; }
             !m.path.contains('/') && m.role == m.path.to_ascii_lowercase()
-                && (m.path == "LICENSE" || library(os, &m.path))
+                && (m.path == "LICENSE" || library(os, &m.path)
+                    || (documents.contains(&m.path.as_str()) && m.bytes <= 16 * 1024 * 1024
+                        && (m.path != "mat-server.txt" || m.bytes < 128)))
         })
+}
+
+#[test]
+fn mat_sidecars_require_exact_names_roles_and_matching_local_runtime() {
+    let mut archive = pkg::FileEntry {
+        file_id: "test".into(), role: "server".into(), root: Root::Tools,
+        path: "bundle/_server.zip".into(), url: String::new(), mirrors: vec![],
+        bytes: 1000, sha256: "a".repeat(64), extract: Extract::Flat,
+        contents: vec![], marker: Some("bundle/audiocpp_server.exe".into()),
+    };
+    let member = |path: &str, role: &str| pkg::Member {
+        path: path.into(), role: role.into(), bytes: 80, sha256: "b".repeat(64),
+    };
+    archive.contents.push(member("audiocpp_server.exe", "program"));
+    assert!(server_layout(&archive, "windows"));
+    for name in ["mat-server.txt", "LICENSE-onnxruntime", "ThirdPartyNotices.txt", "onnxruntime.dll"] {
+        archive.contents.push(member(name, &name.to_ascii_lowercase()));
+        assert_eq!(server_layout(&archive, "windows"), name == "onnxruntime.dll");
+    }
+    archive.contents[1].bytes = 128;
+    assert!(!server_layout(&archive, "windows"));
+    archive.contents[1].bytes = 80;
+    archive.contents[2].role = "program".into();
+    assert!(!server_layout(&archive, "windows"));
+    archive.contents[2] = member("license-onnxruntime", "license-onnxruntime");
+    assert!(!server_layout(&archive, "windows"));
 }
 
 pub(super) fn register(registry: &mut Registry, doc: &pkg::Catalogue, build: Build) {
