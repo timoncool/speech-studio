@@ -248,6 +248,10 @@ pub(crate) fn status(selection: &Value) -> Option<String> {
 }
 
 pub(crate) fn select(root: &Path, key: &str, value: &str, busy: impl Fn() -> bool) -> io::Result<()> {
+    select_on(root, key, value, busy, ["cpu", "cuda", "vulkan", "metal"])
+}
+
+fn select_on(root: &Path, key: &str, value: &str, busy: impl Fn() -> bool, lanes: [&str; 4]) -> io::Result<()> {
     if !matches!(key, "tts" | "higgs_model") || !super::is_selection_value(key, value) {
         return Err(invalid());
     }
@@ -268,7 +272,7 @@ pub(crate) fn select(root: &Path, key: &str, value: &str, busy: impl Fn() -> boo
     }
     // Live requests can hold the audio server outside the job queue. Never wait for
     // a device while holding selection_writes: loading a model takes both locks.
-    let _gates = ["cpu", "cuda", "vulkan", "metal"]
+    let _gates = lanes
         .into_iter()
         .map(crate::engines::acpp::try_one_at_a_time)
         .collect::<Option<Vec<_>>>()
@@ -295,6 +299,12 @@ mod tests {
     use super::*;
     use crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK;
     use std::io::Write;
+
+    // Real mutexes, private names: unrelated streaming tests can hold the process-wide CPU lane.
+    const LANES: [&str; 4] = ["custom-cpu", "custom-cuda", "custom-vulkan", "custom-metal"];
+    fn select(root: &Path, key: &str, value: &str, busy: impl Fn() -> bool) -> io::Result<()> {
+        select_on(root, key, value, busy, LANES)
+    }
 
     fn fixture() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -417,6 +427,11 @@ mod tests {
         select(root, "tts", "q8_0", || false).unwrap();
         let before = try_load_selection(root).unwrap();
         let checked = std::cell::Cell::new(false);
+        for lane in LANES {
+            let _occupied = crate::engines::acpp::one_at_a_time(lane);
+            assert_eq!(select(root, "higgs_model", value, || false).unwrap_err().kind(), ErrorKind::WouldBlock);
+            assert_eq!(try_load_selection(root).unwrap(), before);
+        }
         assert_eq!(select(root, "higgs_model", value, || checked.replace(true)).unwrap_err().kind(), ErrorKind::WouldBlock);
         checked.set(false);
         assert!(select(root, "higgs_model", value, || {
