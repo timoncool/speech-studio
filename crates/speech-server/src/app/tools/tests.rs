@@ -288,6 +288,150 @@ async fn voice_listen_mcp_keeps_final_lines_and_filters_gated_speech() {
 }
 
 #[tokio::test]
+async fn mcp_agent_edits_one_of_twenty_lines_and_reopens_the_project() {
+    const ROOT: &str = "SPEECH_TEST_ENSEMBLE_ROOT";
+    const NAME: &str = "Синтетические субтитры Speech 82";
+    let Some(root) = std::env::var_os(ROOT) else {
+        // The journal, router and agent port are process-wide. Restart with only the disk state.
+        let root = tempfile::tempdir().unwrap();
+        for phase in ["edit", "reopen"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "app::tools::tests::mcp_agent_edits_one_of_twenty_lines_and_reopens_the_project", "--nocapture"])
+                .env(ROOT, root.path())
+                .env("SPEECH_TEST_ENSEMBLE_PHASE", phase)
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"), "{phase}: {stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        }
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let edit = std::env::var("SPEECH_TEST_ENSEMBLE_PHASE").unwrap() == "edit";
+    let mut state = crate::AppState::new(&root);
+    state.models_root = root.join("test-models");
+    if edit {
+        std::fs::create_dir(&state.models_root).unwrap();
+        crate::engines::models::set_selection(&state.models_root, "llm_provider", "agent").unwrap();
+    }
+    let roles = ["Анна", "Борис", "Вера", "Глеб", "Дарья", "Егор", "Жанна", "Илья", "Кира", "Лев"];
+    let pid = "efa92db6ba";
+    if edit {
+        let lines = [
+            "Я нашла на столе ключ, но дверь уже заперта.",
+            "Сверю записи и вернусь до полудня.",
+            "Ветер стих, теперь слышно реку.",
+            "На карте остался только северный берег.",
+            "Письмо пришло раньше, чем мы ожидали.",
+            "Давайте сверим время по старым часам.",
+            "В витрине отражается вечерний свет.",
+            "Я оставил фонарь у лестницы.",
+            "Здесь пахнет яблоками и мокрым камнем.",
+            "Путь короткий, зато мост скользкий.",
+            "Ключ оказался в книге, между двумя листами.",
+            "Я отметил встречу карандашом на полях.",
+            "К реке мы спустимся после дождя.",
+            "Северный берег видно с верхней площадки.",
+            "В письме всего одна точная дата.",
+            "Часы идут верно, я проверил маятник.",
+            "Вечером витрина станет совсем тёмной.",
+            "Фонарь пригодится у каменных ступеней.",
+            "Яблоки можно оставить в корзине.",
+            "Мост открыт, но идите осторожно.",
+        ];
+        let cues: Vec<_> = lines.iter().enumerate().map(|(index, text)| {
+            let start = (2 + 180 * (index / 10) + 7 * (index % 10)) as f64;
+            crate::text::subimport::Cue {
+                start, end: start + 4.0, text: text.to_string(), speaker: Some(roles[index % 10].into()),
+            }
+        }).collect();
+        let book = crate::speech::from_cues(NAME, &cues, &t!("speech-narrator"));
+        for _ in 0..3 {
+            crate::speech::save(&state.workspace, pid, &book).unwrap();
+        }
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    crate::app::service::record_port(listener.local_addr().unwrap().port());
+    let api = crate::build_router(state.clone());
+    let server = api.clone();
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    let init = rpc(&api, "full", "initialize", json!({"clientInfo":{"name":"ensemble","version":"1"}})).await;
+    assert!(init["result"]["capabilities"]["tools"].is_object(), "{init}");
+    let call = |name: &str, arguments: Value| {
+        let reply = rpc(&api, "full", "tools/call", json!({"name":name,"arguments":arguments}));
+        async move {
+            let response = reply.await;
+            assert_eq!(response["result"]["isError"], false, "{response}");
+            response["result"]["structuredContent"].clone()
+        }
+    };
+    let read = json!({"pid":pid,"response_format":"detailed"});
+    let mut project = call("project_get", read.clone()).await;
+    let snapshot = root.join("expected.json");
+    if edit {
+        assert_eq!(project["_studio_rev"], 3);
+        let blocks = project["chapters"][0]["blocks"].as_array_mut().unwrap();
+        assert_eq!(blocks.len(), 20);
+        for (index, block) in blocks.iter().enumerate() {
+            assert_eq!(block["speaker"], roles[index % roles.len()]);
+        }
+        assert_eq!(blocks[0]["start"], 2.0);
+        assert_eq!(blocks[0]["end"], 6.0);
+        assert_eq!(blocks[0]["text"], "Я нашла на столе ключ, но дверь уже заперта.");
+        blocks[0]["text"] = json!("Я нашла на столе ключ, а дверь уже заперта.");
+        let saved = call("project_update", json!({"pid":pid,"project":project})).await;
+        assert_eq!(saved["_studio_rev"], 4);
+    }
+    let journal = call("journal_get", json!({})).await;
+    assert_eq!(journal.as_array().unwrap().len(), 1);
+    assert_eq!(journal[0]["source"], "agent");
+    assert_eq!(journal[0]["verb"], "update");
+    assert_eq!(journal[0]["kind"], "project");
+    assert_eq!(journal[0]["target"], NAME);
+    if edit {
+        let expected = json!({"chapters":project["chapters"],"cast":project["cast"],"journal":journal});
+        std::fs::write(snapshot, serde_json::to_vec(&expected).unwrap()).unwrap();
+        return;
+    }
+    let expected: Value = serde_json::from_slice(&std::fs::read(snapshot).unwrap()).unwrap();
+    assert_eq!(journal, expected["journal"]);
+    assert_eq!(project["_studio_rev"], 4);
+    assert_eq!(project["chapters"], expected["chapters"]);
+    assert_eq!(project["cast"], expected["cast"]);
+    let chapter = &project["chapters"][0];
+    let characters: Vec<_> = roles.iter().enumerate().map(|(i, name)| {
+        json!({"name":name,"gender":if i % 2 == 0 { "female" } else { "male" },"age":"adult"})
+    }).collect();
+    let lines: Vec<_> = chapter["blocks"].as_array().unwrap().iter().enumerate().map(|(i, block)| {
+        json!({"speaker":block["speaker"],"text":block["text"],"direction":if i == 0 { "спокойно" } else { "" }})
+    }).collect();
+    let answers = [json!({"characters":characters}), json!({"lines":lines})];
+    for cancel_at in 0..2 {
+        let job = call("project_cast_characters", json!({"pid":pid,"chapter":chapter["id"]})).await;
+        let id = job["job_id"].as_str().unwrap();
+        let args = json!({"job_id":id});
+        for (pass, answer) in answers.iter().enumerate() {
+            let pending = call("assistant_requests_wait", json!({"seconds":5})).await;
+            let question = &pending["requests"][0];
+            assert_eq!(question["kind"], "studio_model", "{pending}");
+            assert_eq!(call("job_get", args.clone()).await["status"], "running");
+            let reply = json!({"request_id":question["id"],"answer":answer});
+            if pass < cancel_at {
+                call("assistant_request_answer", reply).await;
+                continue;
+            }
+            assert_eq!(call("job_cancel", args.clone()).await["status"], "cancelling");
+            let late = rpc(&api, "full", "tools/call", json!({"name":"assistant_request_answer","arguments":reply})).await;
+            assert_eq!(late["result"]["isError"], true, "{late}");
+            assert_eq!(state.jobs.wait(id, 5).await.unwrap()["status"], "cancelled");
+            assert_eq!(call("assistant_requests_wait", json!({"seconds":1})).await["requests"], json!([]));
+            assert_eq!(call("project_get", read.clone()).await, project);
+            assert_eq!(crate::app::project_revision_at(&state.workspace.join(pid)).unwrap(), 4);
+            break;
+        }
+    }
+}
+
+#[tokio::test]
 async fn mcp_assistant_respects_profile_and_recipient_on_the_shared_router() {
     use dub_llm::test_http::{serve, Reply};
 
