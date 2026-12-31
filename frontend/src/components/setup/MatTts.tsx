@@ -28,7 +28,7 @@ export default function MatTts({ status, setup, disabled, queuePanel }: Props) {
   const busy = pending || disabled || !!setup.catalogueBusy || !!setup.error;
   const unavailable = engine?.unavailable;
   const reason = unavailable === "Mat-TTS requires a verified server" ? t("mat3.blocked")
-    : unavailable || ((!matReady(engine) || !base?.length) && t("mat3.blocked"));
+    : unavailable || (!matReady(engine) && t("mat3.blocked"));
   const button = "rounded-md border border-border px-2 py-1 text-accent disabled:text-muted focus-visible:outline-accent";
   const focusQueue = () => queuePanel.current?.querySelector("section")?.focus();
   useLayoutEffect(() => {
