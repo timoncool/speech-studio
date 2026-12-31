@@ -475,6 +475,7 @@ pub(super) fn export_check_sources(
     // Only the whole-book check accepts a problem without a block identity.
     let whole = chapter.is_none() && scope.is_none_or(|scope| scope.is_whole());
     match select_export(p, pid, project, chapter, scope, None) {
+        Ok(selected) if selected.blocks.is_empty() => Err(t!("speech-export-empty").into()),
         Ok(selected) => {
             let sources = export_sources::preview(&selected)?;
             Ok((selected.problems, sources))
@@ -954,6 +955,7 @@ mod silent_output_tests {
         assert!(timeline_for(&p, &pid, &project).unwrap().is_empty());
         assert!(lint(&p, &project).is_empty());
         assert_eq!(check_ready(&p, &pid, None, &progress).unwrap()["checked"], 0);
+        assert_eq!(export_check_sources(&p, &pid, &project, None, None).unwrap_err(), t!("speech-export-empty"));
         for per_block in [true, false] {
             let opts = ExportOpts { per_block, allow_unvoiced: true, ..options() };
             assert_eq!(export(&p, &pid, &opts, &progress).unwrap_err(), t!("speech-export-empty"));

@@ -517,6 +517,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn whole_book_with_no_exportable_blocks_is_refused_before_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let p = test_paths(root.path());
+        let pid = sp::new_id();
+        let mut project = sp::from_lines("Book", "(тихо)\n（小声）\nHidden", "N");
+        project.settings.engine = crate::engines::models::DRAMA_TTS.into();
+        project.chapters[0].blocks[2].hidden = true;
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let exports = p.workspace.join(&pid).join("exports");
+        std::fs::create_dir_all(&exports).unwrap();
+        std::fs::write(exports.join("Book.wav"), b"previous export").unwrap();
+
+        let response = export_check(State(p.clone()), AxPath(pid.clone()), Query(ExportQuery::default())).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        let error = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(error["error"], "bad_request");
+        assert_eq!(error["detail"], t!("speech-export-empty").to_string());
+        assert_eq!(crate::speech::load(&p.workspace, &pid).unwrap(), project);
+        assert_eq!(std::fs::read(exports.join("Book.wav")).unwrap(), b"previous export");
+        assert_eq!(std::fs::read_dir(exports).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
     async fn chapter_query_selects_only_the_named_id() {
         let root = tempfile::tempdir().unwrap();
         let p = test_paths(root.path());
