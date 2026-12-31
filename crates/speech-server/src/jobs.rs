@@ -1467,6 +1467,18 @@ mod tests {
         assert_eq!(next.await.unwrap().unwrap(), json!(false));
     }
 
+    #[test]
+    fn cancelled_ru2_job_stops_before_package_lookup() {
+        let root = tempfile::tempdir().unwrap();
+        let models = root.path().join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        crate::engines::models::set_selection(&models, "ruaccent_version", "v2").unwrap();
+        let ctl = Arc::new(JobCtl::new(None, false));
+        ctl.request_cancel().unwrap();
+        let _entered = enter(ctl);
+        assert_eq!(crate::engines::stress::shared(&models).err().unwrap(), CANCELLED);
+    }
+
     #[tokio::test]
     async fn cancel_running_job_is_cooperative() {
         let q = JobQueue::new();

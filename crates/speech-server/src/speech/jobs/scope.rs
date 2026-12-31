@@ -688,10 +688,14 @@ fn required_components(
     use crate::engines::{acpp, audio8, qwen_tts, supertonic};
     let mut components = std::collections::BTreeSet::new();
     let mut devices = std::collections::HashSet::new();
-    for &(_, b) in blocks {
-        if project.engine_of(b) != VOXCPM && sp::stress_applies(project, b, &b.text) {
-            components.extend([crate::engines::stress::COMPONENT, "onnxruntime"]);
+    if blocks.iter().any(|(_, b)| project.engine_of(b) != VOXCPM && sp::stress_applies(project, b, &b.text)) {
+        components.insert("onnxruntime");
+        // V2 loads its pinned generations, not the flat legacy installation.
+        if crate::engines::stress::selection(&p.models_root)?.is_none() {
+            components.insert(crate::engines::stress::COMPONENT);
         }
+    }
+    for &(_, b) in blocks {
         let id = project.engine_of(b);
         if project.voxcpm_adapter(b).is_some() { continue; }
         if !RenderChoice::uses_settings(id) || submitted_mode(&scope.submitted, &b.id).is_some() {

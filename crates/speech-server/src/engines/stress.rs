@@ -16,7 +16,7 @@ pub fn installed(repo_root: &Path) -> bool {
         .is_some_and(|c| crate::setup::component_status(repo_root, c).installed)
 }
 
-fn selection(models_root: &Path) -> Result<Option<bool>, String> {
+pub(crate) fn selection(models_root: &Path) -> Result<Option<bool>, String> {
     let settings = models::try_load_selection(models_root).map_err(|e| format!("RUAccent: {e}"))?;
     match settings.get("ruaccent_version") {
         None => Ok(None),
@@ -87,12 +87,14 @@ impl Package {
             staging = tempfile::tempdir().map_err(|e| e.to_string())?;
             root = staging.path();
             for (relative, path) in members {
+                crate::jobs::check_cancelled()?;
                 let target = root.join(relative);
                 std::fs::create_dir_all(target.parent().unwrap()).and_then(|_| std::fs::copy(path, target))
                     .map_err(|e| format!("ruaccent2: {relative}: {e}"))?;
             }
         }
         let options = v2_text::Options { use_dictionary: self.dictionary.is_some(), ..Default::default() };
+        crate::jobs::check_cancelled()?;
         let model = v2_text::Stresser::load(root, options, &crate::app::ort_session)?;
         for lease in std::iter::once(&self.small).chain(&self.dictionary) {
             lease.confirm(lease.generation(), true).map_err(|e| format!("ruaccent2: {e:#}"))?;
@@ -135,6 +137,7 @@ impl Selected {
         match self {
             Self::Legacy(model) => model.annotate(text),
             Self::Small(model) => {
+                crate::jobs::check_cancelled()?;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| model.annotate(text)))
                     .map_err(|_| "ruaccent2-small: inference panic".to_string()).and_then(|result| result);
                 if result.is_err() {
@@ -143,6 +146,7 @@ impl Selected {
                         *cache = None;
                     }
                 }
+                crate::jobs::check_cancelled()?;
                 result.map(v2_text::Analysis::into_stressed)
             }
         }
@@ -151,6 +155,7 @@ impl Selected {
 
 pub fn shared(models_root: &Path) -> Result<Selected, String> {
     if let Some(dictionary) = selection(models_root)? {
+        crate::jobs::check_cancelled()?;
         let package = Package::selected(models_root, dictionary)?;
         let tag = package.tag();
         let mut cache = CACHE.lock().map_err(|_| "ruaccent2-small: cache lock")?;

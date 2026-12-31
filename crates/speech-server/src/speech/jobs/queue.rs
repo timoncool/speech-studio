@@ -3301,6 +3301,23 @@ mod queued_selection_tests {
     }
 
     #[test]
+    fn ru2_render_does_not_request_the_legacy_download() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, scope) = fixture(root.path());
+        let mut project = crate::speech::load(&p.workspace, &pid).unwrap();
+        project.settings.lang = "ru".into();
+        project.settings.auto_stress = true;
+        project.block_mut("line").unwrap().text = "На горе стоит замок.".into();
+        let blocks: Vec<_> = project.blocks().enumerate().collect();
+        for version in ["v2", "v1"] {
+            crate::engines::models::set_selection(&p.models_root, "ruaccent_version", version).unwrap();
+            let required = required_components(&p, &project, &blocks, &scope).unwrap();
+            assert!(required.contains("onnxruntime"));
+            assert_eq!(required.contains(crate::engines::stress::COMPONENT), version == "v1");
+        }
+    }
+
+    #[test]
     fn stress_requirements_are_rechecked_before_render_without_overriding_conflicts() {
         for enabled in [true, false] {
             for conflict in [false, true] {
