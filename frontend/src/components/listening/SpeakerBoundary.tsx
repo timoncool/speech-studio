@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Play, RotateCcw, SkipForward, Undo2, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, CircleHelp, Play, RotateCcw, SkipForward, Undo2, X } from "lucide-react";
 import { recognitionGeneration } from "../../lib/api";
-import { clock, listenApi, stageSpeakerMarks, type ListenProject, type SpeakerMatch } from "../../lib/listen";
+import { listenApi, stageSpeakerMarks, transcriptParts, type ListenProject, type SpeakerMatch } from "../../lib/listen";
 import {
   boundaryAuditionRange, boundaryMark, originalBoundaryRange, setBoundaryMark,
   sameProjectState, speakerBoundaries, transferBoundaryWord,
@@ -36,6 +36,8 @@ function BoundaryDialog({ pid, editor, hiddenSpeakers, matches, threshold, onClo
   const queue = useMemo(() => speakerBoundaries(project, { hiddenSpeakers, matches, threshold }),
     [project, hiddenSpeakers, matches, threshold]);
   const [index, setIndex] = useState(0);
+  const [rightSelection, setRightSelection] = useState<string | null>(null);
+  const [audioError, setAudioError] = useState("");
   const [skipped, setSkipped] = useState<Set<string>>(new Set());
   const [records, setRecords] = useState<Map<string, ActionRecord>>(new Map());
   const [localError, setLocalError] = useState("");
@@ -51,6 +53,10 @@ function BoundaryDialog({ pid, editor, hiddenSpeakers, matches, threshold, onClo
   const lastAction = useRef<string | null>(null);
   const safeIndex = queue.length ? Math.min(index, queue.length - 1) : 0;
   const active = queue.length ? queue[safeIndex] : undefined;
+  const edge = active && rightSelection === active.id ? "right" : "left";
+  const word = edge === "left" ? active?.leftWord : active?.rightWord;
+  const currentMark = active && boundaryMark(project, active, edge);
+  const seconds = new Intl.NumberFormat(i18n.language, { style: "unit", unit: "second", maximumFractionDigits: 3 });
   const locked = !!editor.conflict;
   const alertParts: string[] = [];
   if (localError) alertParts.push(localError);
@@ -110,16 +116,16 @@ function BoundaryDialog({ pid, editor, hiddenSpeakers, matches, threshold, onClo
   function playRange(range: { start: number; end: number }) {
     const player = audio.current;
     if (!player) {
-      setLocalError(t("idea09.audioUnavailable"));
+      setAudioError(t("idea09.audioUnavailable"));
       return;
     }
-    setLocalError("");
+    setAudioError("");
     player.pause();
     const ticket = ++playTicket.current;
     stopAt.current = range.end;
     player.currentTime = Math.max(0, range.start);
     void player.play().catch((problem: unknown) => {
-      if (ticket === playTicket.current) setLocalError(errorText(problem));
+      if (ticket === playTicket.current) setAudioError(errorText(problem));
     });
   }
 
@@ -210,6 +216,7 @@ function BoundaryDialog({ pid, editor, hiddenSpeakers, matches, threshold, onClo
     stopAudio();
     setSkipped((current) => new Set(current).add(active.id));
     if (safeIndex + 1 < queue.length) {
+      setRightSelection(null);
       focusItem.current = true;
       setIndex(safeIndex + 1);
     }
@@ -217,6 +224,7 @@ function BoundaryDialog({ pid, editor, hiddenSpeakers, matches, threshold, onClo
 
   function go(delta: -1 | 1) {
     stopAudio();
+    setRightSelection(null);
     const next = Math.min(queue.length - 1, Math.max(0, safeIndex + delta));
     if (next !== safeIndex) focusItem.current = true;
     setIndex(next);
@@ -236,50 +244,38 @@ function BoundaryDialog({ pid, editor, hiddenSpeakers, matches, threshold, onClo
     editor.undo();
   }
 
-  function wordActions(boundary: SpeakerBoundaryItem, edge: SpeakerBoundaryEdge): ReactNode {
-    const word = edge === "left" ? boundary.leftWord : boundary.rightWord;
-    const other = edge === "left" ? boundary.right : boundary.left;
-    const currentMark = boundaryMark(project, boundary, edge);
-    const moveLabel = edge === "left"
-      ? t("idea09.moveNext", { word: word.text, speaker: other.speakerName })
-      : t("idea09.movePrevious", { word: word.text, speaker: other.speakerName });
-    const moveShort = edge === "left"
-      ? t("idea09.toNext", { speaker: other.speakerName })
-      : t("idea09.toPrevious", { speaker: other.speakerName });
+  function speakerLabel(boundary: SpeakerBoundaryItem, side: SpeakerBoundaryEdge) {
+    const line = boundary[side];
+    return boundary.left.speakerName === boundary.right.speakerName
+      ? t("uxboundary.distinct", { name: line.speakerName, id: line.speaker })
+      : line.speakerName;
+  }
+
+  function contextLine(boundary: SpeakerBoundaryItem, side: SpeakerBoundaryEdge) {
+    const token = side === "left" ? boundary.leftWord : boundary.rightWord;
+    const parts = transcriptParts(project.lines[token.lineIndex]);
+    const speaker = speakerLabel(boundary, side);
+    const selector = (
+      <button data-boundary-word={side} disabled={locked} aria-pressed={edge === side}
+        aria-label={t("uxboundary.select", { word: token.text, speaker })}
+        className="max-w-full rounded border border-[var(--color-accent)] px-1 font-semibold [overflow-wrap:anywhere] aria-pressed:bg-[var(--color-surface-2)] aria-pressed:text-[var(--color-accent)] aria-pressed:ring-2"
+        onClick={() => {
+          stopAudio();
+          setRightSelection(side === "right" ? boundary.id : null);
+        }}>
+        {token.text}
+      </button>
+    );
     return (
-      <div className="min-w-0 rounded-lg border border-[var(--color-border)] p-3 space-y-2" data-boundary-word={edge}>
-        <div className="min-w-0 break-words">
-          <strong>{edge === "left"
-            ? t("idea09.leftWord", { speaker: boundary.left.speakerName })
-            : t("idea09.rightWord", { speaker: boundary.right.speakerName })}</strong>
-        </div>
-        <p className="flex flex-wrap items-baseline gap-2 min-w-0 break-words">
-          <span className="text-[15px] font-semibold">{word.text}</span>
-          <span className="text-[11px] tabnum text-[var(--color-muted)]">{clock(word.start)}</span>
-          <span className="text-[11px] tabnum text-[var(--color-muted)]">{clock(word.end)}</span>
+      <div className="min-w-0 [overflow-wrap:anywhere]">
+        <strong>{speaker}</strong>
+        <p className="mt-1 leading-7">
+          {parts[token.wordIndex]?.aligned
+            ? parts.map((part, index) => (
+              <span key={index}>{part.before}{index === token.wordIndex ? selector : part.text}{part.after}</span>
+            ))
+            : <>{boundary[side].text} {selector}</>}
         </p>
-        <div className="flex flex-wrap gap-1.5">
-          <button className={button} disabled={locked} onClick={() => audition(boundary, edge)}
-            aria-label={t("idea09.playWord", { word: word.text })}>
-            <Play size={12} />{t("idea09.listen")}
-          </button>
-          <button className={button} disabled={locked} onClick={() => move(boundary, edge)} aria-label={moveLabel}>
-            {edge === "left" ? <ArrowRight size={12} /> : <ArrowLeft size={12} />}{moveShort}
-          </button>
-          <button className={button} disabled={locked} onClick={() => mark(boundary, edge, "together")}
-            aria-label={t("idea09.markTogether", { word: word.text })} aria-pressed={currentMark?.kind === "together"}>
-            {t("idea09.together")}
-          </button>
-          <button className={button} disabled={locked} onClick={() => mark(boundary, edge, "uncertain")}
-            aria-label={t("idea09.markUncertain", { word: word.text })} aria-pressed={currentMark?.kind === "uncertain"}>
-            {t("idea09.uncertain")}
-          </button>
-        </div>
-        {currentMark && (
-          <p role="status" aria-live="polite" className="break-words text-[12px] text-[var(--color-accent)]">
-            {currentMark.kind === "together" ? t("idea09.markedTogether") : t("idea09.markedUncertain")}
-          </p>
-        )}
       </div>
     );
   }
@@ -288,17 +284,18 @@ function BoundaryDialog({ pid, editor, hiddenSpeakers, matches, threshold, onClo
     <dialog ref={panel} aria-labelledby="speaker-boundary-title"
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       className="m-auto w-[min(96vw,920px)] max-h-[92dvh] overflow-auto glass-panel rounded-xl p-3 sm:p-4 text-[13px] text-[var(--color-text)] backdrop:bg-[var(--scrim)]">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h2 id="speaker-boundary-title" className="font-semibold">{t("idea09.title")}</h2>
-          <p className="mt-1 break-words text-[var(--color-muted)]">{t("idea09.intro")}</p>
-        </div>
-        <button className={button} onClick={onClose} {...named(t("a11y.close"))}><X size={15} /></button>
+      <div className="relative flex items-center gap-2">
+        <h2 id="speaker-boundary-title" className="font-semibold">{t("idea09.title")}</h2>
+        <span tabIndex={0} className="group text-[var(--color-muted)]" aria-describedby="boundary-help">
+          <CircleHelp size={16} />
+          <span role="tooltip" id="boundary-help" className="absolute left-0 top-full z-10 hidden max-w-md rounded-lg bg-[var(--color-surface-2)] p-2 shadow-lg group-hover:block group-focus:block">{t("idea09.intro")}</span>
+        </span>
+        <button className={button + " ml-auto"} onClick={onClose} {...named(t("idea09.close"))}><X size={15} /></button>
       </div>
       {staleNotice && <p role="status" className="mt-2 break-words text-[var(--color-warn)]">{t("idea09.stale")}</p>}
       {alerts && <p ref={alert} role="alert" tabIndex={-1} className="mt-2 break-words text-[var(--color-warn)]">{alerts}</p>}
 
-      {!active ? (
+      {!active || !word ? (
         <p className="my-4 break-words">{t("idea09.empty")}</p>
       ) : (
         <>
@@ -312,9 +309,6 @@ function BoundaryDialog({ pid, editor, hiddenSpeakers, matches, threshold, onClo
             <button className={button} disabled={locked || safeIndex + 1 >= queue.length} onClick={() => go(1)}>
               {t("idea09.next")}<ChevronRight size={13} />
             </button>
-            <button className={button} disabled={locked} onClick={() => playOriginal(active)}>
-              <Play size={12} />{t("idea09.playOriginal")}
-            </button>
             <button className={button} disabled={locked} onClick={skip}>
               <SkipForward size={12} />{t("idea09.skip")}
             </button>
@@ -325,15 +319,49 @@ function BoundaryDialog({ pid, editor, hiddenSpeakers, matches, threshold, onClo
 
           <section ref={item} tabIndex={-1} className="space-y-3 rounded-lg border border-[var(--color-border)] p-3 focus:outline-none">
             <div className="grid gap-2 md:grid-cols-2">
-              <div className="min-w-0 rounded-lg bg-[var(--color-surface-2)] p-3">
-                <p className="break-words text-[var(--color-muted)]">{t("idea09.originalLabel", { name: active.left.speakerName })}</p>
-                <p className="mt-1 break-words">{active.left.text}</p>
-              </div>
-              <div className="min-w-0 rounded-lg bg-[var(--color-surface-2)] p-3">
-                <p className="break-words text-[var(--color-muted)]">{t("idea09.originalLabel", { name: active.right.speakerName })}</p>
-                <p className="mt-1 break-words">{active.right.text}</p>
-              </div>
+              {contextLine(active, "left")}
+              {contextLine(active, "right")}
             </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <strong aria-live="polite" className="[overflow-wrap:anywhere]">{t("uxboundary.who", { word: word.text })}</strong>
+              <span className="tabnum text-[var(--color-muted)]">{seconds.formatRange(word.start, word.end)}</span>
+              <button className={button} disabled={locked} onClick={() => audition(active, edge)}
+                aria-label={t("idea09.playWord", { word: word.text })}>
+                <Play size={12} />{t("idea09.listen")}
+              </button>
+              <button className={button} disabled={locked} onClick={() => playOriginal(active)}>
+                <Play size={12} />{t("idea09.playOriginal")}
+              </button>
+              {audioError && <span role="alert" className="text-[12px] text-[var(--color-warn)] [overflow-wrap:anywhere]">{audioError}</span>}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(["left", "right"] as const).map((side) => {
+                const current = active[side].speaker === word.speaker;
+                const speaker = speakerLabel(active, side);
+                return (
+                  <button key={side} disabled={locked} aria-pressed={current}
+                    className={button + " max-w-full [overflow-wrap:anywhere] aria-pressed:border-[var(--color-accent)]"}
+                    aria-label={t("uxboundary.assign", { word: word.text, speaker })}
+                    onClick={() => { if (!current) move(active, edge); }}>
+                    {current && <Check size={14} className="shrink-0" />}{speaker}
+                  </button>
+                );
+              })}
+              <button className={button} disabled={locked} onClick={() => mark(active, edge, "together")}
+                aria-label={t("idea09.markTogether", { word: word.text })} aria-pressed={currentMark?.kind === "together"}>
+                {t("idea09.together")}
+              </button>
+              <button className={button} disabled={locked} onClick={() => mark(active, edge, "uncertain")}
+                aria-label={t("idea09.markUncertain", { word: word.text })} aria-pressed={currentMark?.kind === "uncertain"}>
+                {t("idea09.uncertain")}
+              </button>
+            </div>
+            {currentMark && (
+              <p role="status" className="break-words text-[12px] text-[var(--color-accent)]">
+                {currentMark.kind === "together" ? t("idea09.markedTogether") : t("idea09.markedUncertain")}
+              </p>
+            )}
 
             <ul className="flex flex-wrap gap-1.5">
               {active.reasons.map((reason) => (
@@ -373,17 +401,12 @@ function BoundaryDialog({ pid, editor, hiddenSpeakers, matches, threshold, onClo
               </div>
             )}
 
-            <div className="grid gap-2 md:grid-cols-2">
-              {wordActions(active, "left")}
-              {wordActions(active, "right")}
-            </div>
             {skipped.has(active.id) && <p role="status" className="text-[12px] text-[var(--color-muted)]">{t("idea09.skipped")}</p>}
           </section>
         </>
       )}
 
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
-        <button className={button} onClick={onClose}>{t("idea09.close")}</button>
         <button className={button} disabled={!editor.canUndo || locked} onClick={undoOne}>
           <Undo2 size={12} />{t("speech.undo")}
         </button>
@@ -397,7 +420,7 @@ function BoundaryDialog({ pid, editor, hiddenSpeakers, matches, threshold, onClo
           }
         }}
         onEnded={() => { stopAt.current = null; }}
-        onError={() => setLocalError(t("idea09.audioFailed"))} />
+        onError={() => setAudioError(t("idea09.audioFailed"))} />
     </dialog>
   );
 }

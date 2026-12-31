@@ -1,0 +1,58 @@
+{
+  "en": {
+    "uxboundary": {
+      "who": "Who said “{{word}}”?",
+      "select": "Select “{{word}}” ({{speaker}})",
+      "assign": "Assign “{{word}}” to {{speaker}}",
+      "distinct": "{{name}} ({{id}})"
+    }
+  },
+  "ru": {
+    "uxboundary": {
+      "who": "Кто произнёс «{{word}}»?",
+      "select": "Выбрать «{{word}}» ({{speaker}})",
+      "assign": "Указать автора слова «{{word}}»: {{speaker}}",
+      "distinct": "{{name}} ({{id}})"
+    }
+  },
+  "zh": {
+    "uxboundary": {
+      "who": "谁说了“{{word}}”？",
+      "select": "选择“{{word}}”（{{speaker}}）",
+      "assign": "将“{{word}}”的说话人设为{{speaker}}",
+      "distinct": "{{name}}（{{id}}）"
+    }
+  },
+  "es": {
+    "uxboundary": {
+      "who": "¿Quién dijo «{{word}}»?",
+      "select": "Seleccionar «{{word}}» ({{speaker}})",
+      "assign": "Asignar «{{word}}» a {{speaker}}",
+      "distinct": "{{name}} ({{id}})"
+    }
+  },
+  "pt": {
+    "uxboundary": {
+      "who": "Quem disse «{{word}}»?",
+      "select": "Selecionar «{{word}}» ({{speaker}})",
+      "assign": "Atribuir «{{word}}» a {{speaker}}",
+      "distinct": "{{name}} ({{id}})"
+    }
+  },
+  "fr": {
+    "uxboundary": {
+      "who": "Qui a dit « {{word}} » ?",
+      "select": "Sélectionner « {{word}} » ({{speaker}})",
+      "assign": "Attribuer « {{word}} » à {{speaker}}",
+      "distinct": "{{name}} ({{id}})"
+    }
+  },
+  "tr": {
+    "uxboundary": {
+      "who": "“{{word}}” sözünü kim söyledi?",
+      "select": "“{{word}}” sözünü seç ({{speaker}})",
+      "assign": "“{{word}}” sözünü {{speaker}} adlı konuşmacıya ata",
+      "distinct": "{{name}} ({{id}})"
+    }
+  }
+}

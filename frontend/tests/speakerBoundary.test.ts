@@ -468,7 +468,8 @@ describe("speaker boundary dialog", () => {
     });
     expect(ui.editor().project?.name).toBe("Manual correction");
     await click(requiredButton(dialog, i18n.t("idea09.skip")));
-    const move = i18n.t("idea09.movePrevious", { word: "No", speaker: "Борис" });
+    await click(requiredButton(dialog, i18n.t("uxboundary.select", { word: "No", speaker: "Хлоя" })));
+    const move = i18n.t("uxboundary.assign", { word: "No", speaker: "Борис" });
     failWrites = 1;
     await click(requiredButton(dialog, move));
     expect(ui.editor().project?.lines[1].words.map((item) => item.text)).toEqual(["да", "No"]);
@@ -510,7 +511,8 @@ describe("speaker boundary dialog", () => {
     expect(ui.dialog.textContent).toContain(i18n.t("idea09.title"));
     await click(requiredButton(ui.dialog, i18n.t("idea09.next")));
     expect(ui.dialog.textContent).toContain(i18n.t("idea09.reason_overlap"));
-    await click(requiredButton(ui.dialog, i18n.t("idea09.movePrevious", { word: no, speaker: "Борис" })));
+    await click(requiredButton(ui.dialog, i18n.t("uxboundary.select", { word: no, speaker: "Хлоя" })));
+    await click(requiredButton(ui.dialog, i18n.t("uxboundary.assign", { word: no, speaker: "Борис" })));
     expect(ui.editor().project?.lines[1].speaker).toBe("b");
     expect(ui.editor().project?.lines[1].words.map((item) => item.text)).toEqual([yes, no]);
     expect(ui.editor().project?.lines[2].speaker).toBe("c");
