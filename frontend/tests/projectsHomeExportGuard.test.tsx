@@ -4,15 +4,23 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ProjectsHome from "../src/components/speech/ProjectsHome";
 import { speechApi } from "../src/lib/speech";
 import { api } from "../src/lib/api";
+import { followJob } from "../src/lib/followJob";
+import { askCloud, CLOUD_ENGINE_NAMES } from "../src/lib/cloudConsent";
+
+vi.mock("../src/lib/followJob", () => ({ followJob: vi.fn() }));
+vi.mock("../src/components/ShareMenu", () => ({ default: () => null }));
 
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key }, DUB_LANGS: [] }));
 vi.mock("../src/lib/engines", () => ({ useEngines: () => [], isCloudEngine: () => false, subscribeEngines: () => () => {}, refreshEngines: vi.fn() }));
-vi.mock("../src/lib/api", () => ({ api: { watchJob: vi.fn() }, ApiError: class extends Error {}, useSpeechChoice: () => ({ engine: "local", blocked: false, data: null, choose: () => true, supported: () => true }) }));
+vi.mock("../src/lib/api", () => ({ api: { watchJob: vi.fn() }, ApiError: class extends Error {}, useSpeechChoice: () => ({ engine: "local", blocked: false, data: {}, choose: () => true, supported: () => true }) }));
 vi.mock("../src/lib/cloudConsent", () => ({ askCloud: vi.fn(), CLOUD_ENGINE_NAMES: {} }));
 vi.mock("../src/lib/useRecentProjects", () => ({ useRecentProjects: () => ({ projects: [], loadError: null, load: vi.fn(), removed: vi.fn() }) }));
 vi.mock("../src/lib/bookOperation", () => ({ useBookPreview: () => ({ start: vi.fn(), cancel: vi.fn(), phase: null, error: null }) }));
 vi.mock("../src/components/FieldDictation", () => ({ default: () => null }));
-vi.mock("../src/components/speech/VoicePicker", () => ({ default: () => null }));
+vi.mock("../src/components/speech/VoicePicker", () => ({
+  default: ({ onChange }: { onChange: (voice: string) => void }) =>
+    createElement("button", { onClick: () => onChange("narrator") }, "narrator"),
+}));
 vi.mock("../src/components/speech/BookImport", () => ({ default: () => null, FileBlockField: () => null }));
 vi.mock("../src/components/speech/PodcastWriter", () => ({ default: () => null }));
 vi.mock("../src/components/speech/RenderLibrary", () => ({ default: () => null }));
@@ -33,7 +41,113 @@ beforeEach(() => {
   vi.spyOn(speechApi, "export").mockResolvedValue({ job_id: "export" });
   vi.spyOn(speechApi, "exportsToFolder").mockResolvedValue({ folder: "chosen", copied: 1 });
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.restoreAllMocks();
+  delete CLOUD_ENGINE_NAMES.local;
+  localStorage.removeItem("speech.start.text.blockChars");
+});
+
+const button = (label: string) => [...host.querySelectorAll("button")].find(b => b.textContent?.includes(label))!;
+const click = (label: string) => act(async () => button(label).click());
+const edit = (field: HTMLTextAreaElement | HTMLInputElement, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const draft = { name: "Demo", text: "Hello\nWorld", voice: null, lang: "auto", split: "paragraphs", engine: "local", block_chars: 320 };
+async function enterDraft() {
+  localStorage.setItem("speech.start.way", "text");
+  localStorage.setItem("speech.start.text.blockChars", JSON.stringify({ enabled: true, value: "320" }));
+  vi.mocked(speechApi.create).mockResolvedValue({
+    project_id: "same", project: { chapters: [{ blocks: [{ id: "b" }] }], status: {} },
+  } as never);
+  vi.mocked(followJob).mockImplementation(async (_, kind) => kind === "synth" ? { failed: [] } : { file: "voice.wav" });
+  vi.spyOn(speechApi, "exportUrl").mockReturnValue("/voice.wav");
+  await act(async () => root.render(createElement(ProjectsHome, { onOpen: open })));
+  await edit(host.querySelector<HTMLInputElement>('input[aria-label="speech.name"]')!, " Demo ");
+  await edit(host.querySelector("textarea")!, draft.text);
+}
+
+it("focuses the existing draft from More and uses one project for playback, WAV save and editing", async () => {
+  vi.spyOn(speechApi, "saveExportAs").mockResolvedValue({ path: "saved.wav" });
+  await enterDraft();
+  await click("narrator");
+  await click("speech.way_more");
+  await click("quick.title");
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  expect(host.querySelectorAll("textarea")).toHaveLength(1);
+  expect(document.activeElement).toBe(host.querySelector("textarea"));
+  expect(host.querySelector("textarea")!.value).toBe(draft.text);
+  await click("quick.speak");
+  await vi.waitFor(() => expect(host.querySelector("audio")?.getAttribute("src")).toBe("/voice.wav"));
+  expect(speechApi.create).toHaveBeenCalledWith({ ...draft, voice: "narrator", key: expect.stringMatching(/^quick-[0-9a-f]{16}$/) });
+  expect(speechApi.synth).toHaveBeenCalledWith("same", {});
+  expect(speechApi.exportCheck).toHaveBeenCalledWith("same");
+  expect(speechApi.export).toHaveBeenCalledWith("same", "wav");
+  expect(vi.mocked(followJob).mock.calls).toEqual([["synth", "synth"], ["export", "export"]]);
+  expect(speechApi.exportUrl).toHaveBeenCalledWith("same", "voice.wav");
+  await click("files.saveAs");
+  expect(speechApi.saveExportAs).toHaveBeenCalledWith("same", "voice.wav");
+  await click("quick.openProject");
+  expect(open).toHaveBeenCalledWith("same");
+  expect(speechApi.create).toHaveBeenCalledTimes(1);
+  await edit(host.querySelector("textarea")!, "Changed");
+  expect(host.querySelector("audio")).toBeNull();
+  expect(button("files.saveAs")).toBeUndefined();
+  expect(button("quick.openProject")).toBeUndefined();
+});
+
+it("creates a dialogue without synthesis or changing the chosen language and voice", async () => {
+  await enterDraft();
+  await click("narrator");
+  for (const value of ["ru", "lines"]) {
+    const select = host.querySelector<HTMLOptionElement>(`option[value="${value}"]`)!.closest("select")!;
+    await act(async () => {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+  await click("speech.create");
+  expect(speechApi.create).toHaveBeenCalledWith({ name: "Demo", text: draft.text, voice: "narrator", lang: "ru", split: "lines", engine: "local" });
+  expect(open).toHaveBeenCalledWith("same");
+  expect(speechApi.synth).not.toHaveBeenCalled();
+});
+
+it("locks a queued request against double clicks and discards a late WAV after a voice change", async () => {
+  await enterDraft();
+  let finish!: (value: { file: string }) => void;
+  vi.mocked(followJob).mockResolvedValueOnce({ failed: [] }).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await act(async () => { button("quick.speak").click(); button("quick.speak").click(); });
+  await vi.waitFor(() => expect(followJob).toHaveBeenCalledTimes(2));
+  expect(button("quick.speak").disabled).toBe(true);
+  expect(button("speech.create").disabled).toBe(true);
+  expect(speechApi.create).toHaveBeenCalledTimes(1);
+  await click("narrator");
+  await act(async () => finish({ file: "old.wav" }));
+  expect(host.querySelector("audio")).toBeNull();
+  expect(button("quick.openProject")).toBeUndefined();
+  expect(speechApi.exportUrl).not.toHaveBeenCalled();
+  await click("quick.speak");
+  await vi.waitFor(() => expect(host.querySelector("audio")).not.toBeNull());
+  const first = vi.mocked(speechApi.create).mock.calls[0][0];
+  expect(first).toEqual({ ...draft, key: expect.any(String) });
+  expect(speechApi.create).toHaveBeenLastCalledWith({ ...draft, voice: "narrator", key: expect.not.stringMatching(first.key!) });
+});
+
+it("does not create or synthesize after cloud refusal and keeps the draft for retry", async () => {
+  CLOUD_ENGINE_NAMES.local = "Provider";
+  vi.mocked(askCloud).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  await enterDraft();
+  await click("quick.speak");
+  expect(askCloud).toHaveBeenCalledWith("speech", "Provider");
+  expect(speechApi.create).not.toHaveBeenCalled();
+  expect(speechApi.synth).not.toHaveBeenCalled();
+  expect(host.querySelector("textarea")!.value).toBe(draft.text);
+  await click("quick.speak");
+  await vi.waitFor(() => expect(speechApi.export).toHaveBeenCalledWith("same", "wav"));
+  expect(askCloud).toHaveBeenCalledTimes(2);
+});
 
 it("blocks one stale batch project, exports the next, preserves pid, and retries without synthesis", async () => {
   await act(async () => root.render(createElement(ProjectsHome, { onOpen: open })));

@@ -8,7 +8,7 @@ import { followJob } from "../src/lib/followJob";
 vi.mock("../src/lib/followJob", () => ({ followJob: vi.fn() }));
 vi.mock("../src/lib/engines", () => ({ useEngines: () => [], isCloudEngine: () => false, refreshEngines: vi.fn(), subscribeEngines: () => () => {} }));
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key }, DUB_LANGS: [] }));
-vi.mock("../src/lib/api", () => ({ useSpeechChoice: () => ({ engine: "local", blocked: false, data: null, choose: () => true, supported: () => true }) }));
+vi.mock("../src/lib/api", () => ({ ApiError: class extends Error {}, useSpeechChoice: () => ({ engine: "local", blocked: false, data: null, choose: () => true, supported: () => true }) }));
 vi.mock("../src/lib/mcpBridge", () => ({ SETTINGS_CHANGED: "settings", useChanged: () => {} }));
 vi.mock("../src/lib/cloudConsent", () => ({ askCloud: vi.fn(), CLOUD_ENGINE_NAMES: {} }));
 vi.mock("../src/lib/escape", () => ({ useEscapeLayer: () => {} }));
@@ -43,6 +43,24 @@ const speak = async () => {
   });
   await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("quick.speak"))!.click());
 };
+
+it("retries a busy synthesis without retyping, then skips synthesis for the ready project", async () => {
+  vi.mocked(speechApi.synth).mockRejectedValueOnce(new Error("queue busy"));
+  await render(); await speak();
+  await vi.waitFor(() => expect(host.textContent).toContain("queue busy"));
+  expect(speechApi.exportCheck).not.toHaveBeenCalled();
+  expect(host.querySelector("textarea")!.value).toBe("hello");
+  vi.mocked(speechApi.create).mockResolvedValueOnce({
+    project_id: "pid", project: { ...project, status: { b1: { state: "ready" } } },
+  } as never);
+  await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === "quick.speak")!.click());
+  await vi.waitFor(() => expect(host.querySelector("audio")).not.toBeNull());
+  expect(vi.mocked(speechApi.create).mock.calls[1]).toEqual(vi.mocked(speechApi.create).mock.calls[0]);
+  expect(speechApi.synth).toHaveBeenCalledTimes(1);
+  expect(speechApi.exportCheck).toHaveBeenCalledWith("pid");
+  expect(speechApi.export).toHaveBeenCalledWith("pid", "wav");
+  expect(host.textContent).not.toContain("queue busy");
+});
 
 it("does not check or export when synthesis reports failed blocks and offers project repair", async () => {
   vi.mocked(followJob).mockResolvedValueOnce({ failed: [{ error: "private text must not leak" }] });

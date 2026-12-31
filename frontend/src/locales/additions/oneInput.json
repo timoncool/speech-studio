@@ -1,0 +1,9 @@
+{
+  "en": { "oneInput": { "phrase": "Short phrase", "dialogue": "Dialogue", "hint": "Listen, save a WAV or continue in the editor" } },
+  "ru": { "oneInput": { "phrase": "Короткая фраза", "dialogue": "Диалог", "hint": "Прослушайте, сохраните WAV или продолжите в редакторе" } },
+  "zh": { "oneInput": { "phrase": "短句", "dialogue": "对话", "hint": "试听、保存 WAV 或在编辑器中继续" } },
+  "es": { "oneInput": { "phrase": "Frase corta", "dialogue": "Diálogo", "hint": "Escucha, guarda un WAV o continúa en el editor" } },
+  "pt": { "oneInput": { "phrase": "Frase curta", "dialogue": "Diálogo", "hint": "Ouça, salve em WAV ou continue no editor" } },
+  "fr": { "oneInput": { "phrase": "Phrase courte", "dialogue": "Dialogue", "hint": "Écoutez, enregistrez en WAV ou continuez dans l’éditeur" } },
+  "tr": { "oneInput": { "phrase": "Kısa ifade", "dialogue": "Diyalog", "hint": "Dinleyin, WAV olarak kaydedin veya düzenleyicide devam edin" } }
+}

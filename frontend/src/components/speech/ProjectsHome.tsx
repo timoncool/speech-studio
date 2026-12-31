@@ -134,7 +134,8 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const subsFile = useRef<HTMLInputElement>(null);
   const [book, setBook] = useState<BookPreview | null>(null);
   const [podcast, setPodcast] = useState(false);
-  const [quick, setQuick] = useState(false);
+  const [quickBusy, setQuickBusy] = useState(false);
+  const focusText = useRef(false);
   const [corpus, setCorpus] = useState<Corpus>("ru_hard");
   const holdout = corpus === "zh_acting_holdout";
   const corpusSet = holdout ? "zh_acting" : corpus;
@@ -145,6 +146,12 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const corpusRequest = useRef<symbol | null>(null);
   useLayoutEffect(() => () => { corpusRequest.current = null; }, []);
   const [way, setWay] = useState<Way>(savedWay);
+  useLayoutEffect(() => {
+    if (way === "text" && focusText.current) {
+      focusText.current = false;
+      area.current?.focus();
+    }
+  }, [way]);
   const pickWay = (next: Way) => {
     if (batchSavingRef.current) return;
     if (way === "more" && next !== way) {
@@ -298,12 +305,13 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
       setBatchSaving(false);
     }
   };
+  const draft = { name: name.trim() || undefined, text, voice, lang, split, engine, ...textOptions };
   const create = async () => {
-    if (blocked || busy || batchSavingRef.current || !textOptions) return;
+    if (blocked || busy || quickBusy || batchSavingRef.current || !textOptions) return;
     setBusy(true);
     setError(null);
     try {
-      const r = await speechApi.create({ name: name.trim() || undefined, text, voice, lang, split, engine, ...textOptions });
+      const r = await speechApi.create(draft);
       onOpen(r.project_id);
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
@@ -341,7 +349,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           <p className="text-[13px] text-[var(--color-muted)] leading-relaxed">{t("speech.newHint")}</p>
           <div role="tablist" aria-label={t("speech.ways")} className="flex flex-wrap gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
             {WAYS.map(({ id, icon: Icon }) => (
-              <button key={id} role="tab" id={`speech-way-${id}`} aria-selected={way === id} aria-controls="speech-way-panel" disabled={batchSaving} onClick={() => pickWay(id)}
+              <button key={id} role="tab" id={`speech-way-${id}`} aria-selected={way === id} aria-controls="speech-way-panel" disabled={batchSaving || quickBusy} onClick={() => pickWay(id)}
                 className={`flex-1 min-w-[5.5rem] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors ${way === id ? "bg-[var(--color-accent)] text-[var(--color-on-accent)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"}`}>
                 <Icon size={14} />{t(`speech.way_${id}`)}
               </button>
@@ -359,7 +367,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
               <div className="dictation-field">
                 <textarea ref={area} value={text} disabled={batchSaving} onChange={(e) => setText(e.target.value)} rows={8} placeholder={t("speech.textPlaceholder")} aria-label={t("speech.text")}
                   className={`${field} resize-y leading-relaxed min-h-[160px]`} />
-                <FieldDictation inset area={area} value={text} onChange={setText} targetKey="new-project" lang={lang} disabled={busy || batchSaving} />
+                <FieldDictation inset area={area} value={text} onChange={setText} targetKey="new-project" lang={lang} disabled={busy || quickBusy || batchSaving} />
               </div>
               {!text.trim() && (
                 <button onClick={() => { setText(t("speech.sample")); setSplit("paragraphs"); }} className="-mt-1 text-[12px] text-[var(--color-accent)] hover:underline">{t("speech.sampleInsert")}</button>
@@ -377,8 +385,8 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                   <span className="block">{t("speech.splitBy")} <Hint text={split === "markers" ? t("speech.splitMarkersHint") : t("speech.splitHint")} /></span>
                   <select value={split} onChange={(e) => setSplit(e.target.value === "lines" ? "lines" : e.target.value === "blank" ? "blank" : e.target.value === "markers" ? "markers" : "paragraphs")} className={pick}>
                     <option value="paragraphs">{t("speech.splitParagraphs")}</option>
-                    <option value="blank">{t("speech.splitBlank")}</option>
-                    <option value="lines">{t("speech.splitLines")}</option>
+                    <option value="blank">{t("oneInput.phrase")} · {t("speech.splitBlank")}</option>
+                    <option value="lines">{t("oneInput.dialogue")} · {t("speech.splitLines")}</option>
                     <option value="markers">{t("speech.splitMarkers")}</option>
                   </select>
                 </label>
@@ -390,12 +398,15 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                 </label>
               </div>
               {split === "paragraphs" && <FileBlockField source="text" limit={textLimit} onChange={setTextLimit} />}
-              <div className="flex items-start gap-3">
-                <p className="flex-1 text-[11px] text-[var(--color-muted)] leading-relaxed">{t("speech.markupHint")}</p>
-                <button onClick={create} disabled={busy || batchSaving || blocked || !textOptions} className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+              <div className="flex items-center gap-1 text-[12px] text-[var(--color-muted)]">
+                {t("oneInput.hint")} <Hint text={t("speech.markupHint")} />
+              </div>
+              <QuickSpeak draft={draft} onOpen={onOpen} blocked={blocked || !textOptions || busy || batchRunning || batchSaving}
+                busy={quickBusy} setBusy={setQuickBusy}>
+                <button onClick={create} disabled={busy || quickBusy || batchSaving || blocked || !textOptions} className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[var(--color-border)] text-[13px] font-semibold disabled:opacity-40">
                   {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}{t("speech.create")}
                 </button>
-              </div>
+              </QuickSpeak>
               </>
             )}
             {way === "files" && (
@@ -422,7 +433,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
             {way === "podcast" && <div className="grid gap-2"><button onClick={() => setPodcast(true)} disabled={busy} className={start}><Mic2 size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("podcast.open")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("podcast.openHint")}</span></span></button></div>}
             {way === "more" && (
               <div className="grid gap-2 sm:grid-cols-2">
-                <button onClick={() => setQuick(true)} disabled={busy || corpusBusy || batchSaving} className={start}><Sparkles size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("quick.title")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("quick.hint")}</span></span></button>
+                <button onClick={() => { focusText.current = true; pickWay("text"); }} disabled={busy || corpusBusy || batchSaving} className={start}><Sparkles size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("quick.title")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("oneInput.hint")}</span></span></button>
                 <button onClick={() => packFile.current?.click()} disabled={busy || corpusBusy} className={start}><FolderOpen size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.openPack")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("fk017.importHint")}</span></span></button>
                 <div className="col-span-full min-w-0 space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-[12px] leading-relaxed break-words">
                   <label className="block space-y-1">
@@ -532,7 +543,6 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
         </fieldset>
       </div>
       {removed && <UndoToast key={removed.pid} text={t("undo.deleted", { name: removed.name || t("speech.untitled") })} onUndo={async () => { await speechApi.restore(removed.pid); void load(); }} onClose={() => setRemoved(null)} />}
-      {quick && <QuickSpeak onClose={() => setQuick(false)} onOpen={(pid) => { setQuick(false); onOpen(pid); }} />}
       {podcast && <PodcastWriter onClose={() => setPodcast(false)} onCreated={(pid) => { setPodcast(false); onOpen(pid); }} />}
       {book && <BookImport preview={book} onClose={() => setBook(null)} onCreated={(pid) => { setBook(null); onOpen(pid); }} />}
     </main>
