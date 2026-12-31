@@ -1,0 +1,107 @@
+{
+  "en": {
+    "uxdirector": {
+      "threshold": "Flag tempo differences at or above this percentage compared with adjacent blocks or the approved average, excluding long pauses.",
+      "deviations": "Tempo deviations",
+      "unmeasured": "No tempo measurements available.",
+      "clear": "No measured differences reached the threshold.",
+      "previous": "Previous block",
+      "next": "Next block",
+      "approved": "Approved average",
+      "base": "Baseline: {{wpm}} words/min",
+      "blocks": "All blocks and joins",
+      "add": "Add a mark",
+      "collapse": "Hide mark editor"
+    }
+  },
+  "ru": {
+    "uxdirector": {
+      "threshold": "Отмечаем разницу в темпе от указанного процента по сравнению с соседними блоками или средним по утверждённым. Длинные паузы не учитываем.",
+      "deviations": "Отклонения темпа",
+      "unmeasured": "Нет данных для измерения темпа.",
+      "clear": "Измеренные отклонения не достигли порога.",
+      "previous": "Предыдущий блок",
+      "next": "Следующий блок",
+      "approved": "Среднее по утверждённым",
+      "base": "База: {{wpm}} слов/мин",
+      "blocks": "Все блоки и стыки",
+      "add": "Добавить пометку",
+      "collapse": "Свернуть форму пометки"
+    }
+  },
+  "zh": {
+    "uxdirector": {
+      "threshold": "与相邻文本块或已批准文本块的平均语速相比，标出差异达到或超过此百分比的部分，不计长停顿。",
+      "deviations": "语速偏差",
+      "unmeasured": "没有可用的语速测量数据。",
+      "clear": "测得的偏差均未达到阈值。",
+      "previous": "上一块",
+      "next": "下一块",
+      "approved": "已批准文本块的平均值",
+      "base": "基准：每分钟 {{wpm}} 词",
+      "blocks": "所有文本块和衔接处",
+      "add": "添加标注",
+      "collapse": "收起标注编辑器"
+    }
+  },
+  "es": {
+    "uxdirector": {
+      "threshold": "Se marcan las diferencias de ritmo iguales o superiores a este porcentaje respecto a los bloques vecinos o a la media de los aprobados, sin pausas largas.",
+      "deviations": "Desviaciones de ritmo",
+      "unmeasured": "No hay mediciones de ritmo.",
+      "clear": "Ninguna diferencia medida alcanzó el umbral.",
+      "previous": "Bloque anterior",
+      "next": "Bloque siguiente",
+      "approved": "Media de los aprobados",
+      "base": "Referencia: {{wpm}} palabras/min",
+      "blocks": "Todos los bloques y enlaces",
+      "add": "Añadir una marca",
+      "collapse": "Ocultar el editor de marcas"
+    }
+  },
+  "fr": {
+    "uxdirector": {
+      "threshold": "Signaler les écarts de débit atteignant ou dépassant ce pourcentage par rapport aux blocs voisins ou à la moyenne des blocs approuvés, hors pauses longues.",
+      "deviations": "Écarts de débit",
+      "unmeasured": "Aucune mesure de débit disponible.",
+      "clear": "Aucun écart mesuré n’a atteint le seuil.",
+      "previous": "Bloc précédent",
+      "next": "Bloc suivant",
+      "approved": "Moyenne des blocs approuvés",
+      "base": "Référence : {{wpm}} mots/min",
+      "blocks": "Tous les blocs et raccords",
+      "add": "Ajouter une annotation",
+      "collapse": "Masquer le formulaire"
+    }
+  },
+  "pt": {
+    "uxdirector": {
+      "threshold": "Marcar diferenças de ritmo iguais ou superiores a esta porcentagem em relação aos blocos vizinhos ou à média dos aprovados, sem pausas longas.",
+      "deviations": "Desvios de ritmo",
+      "unmeasured": "Não há medições de ritmo.",
+      "clear": "Nenhuma diferença medida atingiu o limite.",
+      "previous": "Bloco anterior",
+      "next": "Próximo bloco",
+      "approved": "Média dos aprovados",
+      "base": "Referência: {{wpm}} palavras/min",
+      "blocks": "Todos os blocos e transições",
+      "add": "Adicionar uma marca",
+      "collapse": "Ocultar o editor de marcas"
+    }
+  },
+  "tr": {
+    "uxdirector": {
+      "threshold": "Uzun duraklamalar hariç, komşu bloklara veya onaylı blokların ortalamasına göre bu yüzdeye ulaşan ya da bu yüzdeyi aşan tempo farklarını işaretle.",
+      "deviations": "Tempo sapmaları",
+      "unmeasured": "Tempo ölçümü yok.",
+      "clear": "Ölçülen farkların hiçbiri eşiğe ulaşmadı.",
+      "previous": "Önceki blok",
+      "next": "Sonraki blok",
+      "approved": "Onaylı blokların ortalaması",
+      "base": "Referans: {{wpm}} sözcük/dk",
+      "blocks": "Tüm bloklar ve geçişler",
+      "add": "İşaret ekle",
+      "collapse": "İşaret düzenleyicisini gizle"
+    }
+  }
+}

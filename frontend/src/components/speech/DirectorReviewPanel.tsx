@@ -1,4 +1,4 @@
-import { useContext, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useContext, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Flag, Play, Square, X } from "lucide-react";
@@ -35,6 +35,11 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
   useEscapeLayer(onClose, true, false);
   useLayoutEffect(rememberDialogSource, []);
   const [scope, setScope] = useState("book");
+  const thresholdHint = useId();
+  const markFormId = useId();
+  const marks = useRef<HTMLDivElement>(null);
+  const [markEditor, setMarkEditor] = useState<string | null>(null);
+  const expanded = markEditor === pid;
   const [chapter, setChapter] = useState("");
   const [ids, setIds] = useState<string[]>([]);
   const [threshold, setThreshold] = useState("20");
@@ -104,6 +109,16 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
     setIssue("staleReport");
   }
   const saved = speechProjectOf(refresh) || project;
+  const onlyChapter = saved?.chapters.length === 1 ? saved.chapters[0] : null;
+  useLayoutEffect(() => {
+    // The marks component owns the draft, saved notes and decisions together. Keep it mounted.
+    const form = marks.current?.querySelector("form");
+    if (!form) return;
+    form.id = markFormId;
+    form.hidden = !expanded;
+    const resetButton = marks.current?.querySelector<HTMLButtonElement>("h3 + div > button");
+    if (resetButton) resetButton.hidden = !expanded;
+  }, [expanded, saved, markFormId, pid]);
   const owners = useMemo(() => {
     const byBlock = new Map<string, string>();
     if (saved) for (const c of saved.chapters) {
@@ -210,6 +225,15 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
   const number = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 2 });
   const seconds = new Intl.NumberFormat(i18n.language, { style: "unit", unit: "second", maximumFractionDigits: 3 });
   const signals = new Set(report?.signals.map(signal => signal.id));
+  const blocksById = new Map(report?.blocks.map(block => [block.id, block]));
+  const deviations = reviewSignals.flatMap(signal => {
+    const block = blocksById.get(signal.id);
+    if (!block || block.status === "hidden" || block.active_wpm === null) return [];
+    const comparison = block.comparisons[signal.kind];
+    const baseline = "wpm" in comparison ? comparison.wpm : null;
+    return [{ signal, baseline, tempo: block.active_wpm }];
+  });
+  const change = new Intl.NumberFormat(i18n.language, { style: "percent", signDisplay: "exceptZero", maximumFractionDigits: 2 });
   const joins = new Map(report?.joins.map(join => [join.left, join]));
   const label = (id: string) => textOf(id) || id;
   const remaining = report ? report.joins.length - urls.size : 0;
@@ -244,19 +268,19 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
     <section aria-label={t("directorReviewUi.report")} className="space-y-1 text-[12px]">
       <div className="flex flex-wrap items-center gap-2">
         <strong>{t("directorReviewUi.report")}</strong>
-        <select className={button} disabled={refresh === undefined} aria-label={t("directorReviewUi.selection")}
+        <select className={`${button} max-w-48`} disabled={refresh === undefined} aria-label={t("directorReviewUi.selection")}
           value={scope} onChange={e => void choose(e.target.value)}>
-          <option value="book">{t("directorReviewUi.wholeBook")}</option>
+          <option value="book">{onlyChapter ? onlyChapter.title || onlyChapter.id : t("directorReviewUi.wholeBook")}</option>
           <option value="chapter">{t("speech.chapter")}</option>
           <option value="ids">{t("directorReviewUi.selection")}</option>
         </select>
-        {scope === "chapter" && saved && <select value={chapter} aria-label={t("speech.chapter")} className={button}
+        {scope === "chapter" && saved && <select value={chapter} aria-label={t("speech.chapter")} className={`${button} max-w-48`}
           onChange={e => { reset(); setChapter(e.target.value); }}>
           <option value="">{t("speech.chapter")}</option>
           {saved.chapters.map(c => <option key={c.id} value={c.id}>{c.title || c.id}</option>)}
         </select>}
         <label>{t("directorReviewUi.thresholdPercent")}
-          <input type="number" step="any" className="ml-1 w-16 border rounded" value={threshold}
+          <input type="number" step="any" aria-describedby={thresholdHint} className="ml-1 w-16 border rounded" value={threshold}
             onChange={e => { reset(); setThreshold(e.target.value); }} />
         </label>
         <button disabled={refresh === undefined} className={button} onClick={run}>
@@ -265,6 +289,7 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
         {busy && <span role="status">{t("directorReviewUi.loading")}</span>}
         <button className="ml-auto" {...named(t("a11y.close"))} onClick={onClose}><X size={14} /></button>
       </div>
+      <p id={thresholdHint} className="text-[var(--color-muted)]">{t("uxdirector.threshold")}</p>
       {scope === "ids" && saved && <div className="max-h-20 overflow-auto">
         {saved.chapters.flatMap(c => c.blocks.filter(b => !b.hidden).map(b =>
           <label key={b.id} className="block truncate"><input type="checkbox" checked={ids.includes(b.id)}
@@ -289,10 +314,8 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
       {scope === "chapter" && saved?.chapters.filter(c => c.id === chapter).map(c =>
         <DirectorChapterBaseline key={c.id} pid={pid} chapter={c} refresh={refresh} onJump={onJump} />
       )}
-      {saved && <DirectorReviewAnnotations pid={pid} project={saved} textOf={label}
-        snapshot={report ? report.snapshot : null} revision={report ? report.revision : null} signals={reviewSignals} />}
       {report && <>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {t("directorReviewUi.coverage", { checked: number.format(report.coverage.measured), total: number.format(report.coverage.selected) })}
           {remaining > 0 && <button className={button} disabled={busy} onClick={more}>
             {t("directorReviewUi.morePreviews", { remaining: number.format(remaining) })}
@@ -306,6 +329,23 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
               }} />
           </>}
         </div>
+        {!deviations.length && <p role="status">{t(report.coverage.measured === 0 ? "uxdirector.unmeasured" : "uxdirector.clear")}</p>}
+        {!!deviations.length && (!session || !editor || session.mode === "pronunciation") &&
+          <ul aria-label={t("uxdirector.deviations")} className="max-h-32 overflow-auto">
+            {deviations.map(({ signal, baseline, tempo }) =>
+              <li key={signal.fingerprint ?? JSON.stringify([signal.id, signal.kind])}
+                className="flex flex-wrap items-center gap-2 py-1">
+                <button className="max-w-64 truncate text-[var(--color-accent)]" onClick={() => onJump(signal.id)}
+                  {...named(t("directorReviewUi.jumpToBlock", { block: label(signal.id) }))}>{label(signal.id)}</button>
+                <span>{t("directorReviewUi.tempoWithoutLongPauses", { wpm: number.format(tempo) })}</span>
+                <span>{t(`uxdirector.${signal.kind}`)}</span>
+                {typeof baseline === "number" && baseline > 0 && Number.isFinite(baseline) &&
+                  <span>{t("uxdirector.base", { wpm: number.format(baseline) })}</span>}
+                <strong className="text-[var(--color-warn)]">{change.format(signal.delta_pct / 100)}</strong>
+              </li>)}
+          </ul>}
+        {report.blocks.some(block => block.status !== "hidden") && <details open={report.coverage.measured === 0 || urls.size > 0}>
+        <summary className="cursor-pointer">{t("uxdirector.blocks")}</summary>
         <div className="max-h-40 overflow-auto divide-y divide-[var(--color-border)]">
           {report.blocks.map(block => {
             if (block.status === "hidden") return null;
@@ -348,7 +388,21 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
             </div>;
           })}
         </div>
+        </details>}
       </>}
+      {saved && <div ref={marks} className="[&_select]:max-w-48 [&_form]:[overflow-wrap:anywhere]"
+        onClickCapture={event => {
+          const target = event.target;
+          if (target instanceof Element && target.closest("[data-annotation-id] button")?.getAttribute("aria-label") === t("directorMarksUi.editMark"))
+            setMarkEditor(pid);
+        }}>
+        <button type="button" className={button} aria-expanded={expanded} aria-controls={markFormId}
+          onClick={() => setMarkEditor(expanded ? null : pid)}>
+          {t(expanded ? "uxdirector.collapse" : "uxdirector.add")}
+        </button>
+        <DirectorReviewAnnotations pid={pid} project={saved} textOf={label}
+          snapshot={report ? report.snapshot : null} revision={report ? report.revision : null} signals={reviewSignals} />
+      </div>}
     </section>
   );
 }
