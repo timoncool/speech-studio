@@ -12,6 +12,7 @@ type Provider = typeof providers[number];
 type KeyCheck = "valid" | "rejected" | "unknown" | "missing";
 type Entry = {
   state?: KeyState;
+  draft?: string;
   check?: KeyCheck | "pending";
   phase: "ready" | "checking" | "removing" | "removed";
   errorKey?: "loadError" | "rejected" | "verifyError" | "saveError" | "removeError" | "environment";
@@ -69,17 +70,17 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
   const status = (id: Provider) => {
     const { phase, state, check, errorKey } = entries[id] ?? {};
     if (!state) return errorKey ? "error" : "loading";
-    if (phase === "checking" || phase === "removing") return phase;
-    if (check === "pending") return "checking";
     if (check === "valid") return "verified";
     if (check === "rejected") return "revoked";
+    if (phase === "checking" || phase === "removing") return phase;
+    if (check === "pending") return "checking";
     if (check === "missing") return "empty";
     if (state?.source === "environment") return "environment";
     return state?.configured ? "saved" : "empty";
   };
   const entry = entries[active];
   const state = entry?.state;
-  const busy = entry?.phase === "checking" || entry?.phase === "removing";
+  const actionPhase = entry?.phase === "checking" || entry?.phase === "removing" ? entry.phase : undefined;
   const name = t(`cloudTabs.${active}`);
   const run: EditorProps["run"] = async (action, removing) => {
     if (!state || pending.current.has(active)) return false;
@@ -117,7 +118,18 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
       pending.current.delete(active);
     }
   };
-  const editor = { name, busy, run };
+  const editor = {
+    name, busy: !!actionPhase, run, draft: entry?.draft ?? "",
+    setDraft: (draft: string) => setEntries(current => {
+      const latest = current[active];
+      if (!latest?.state || latest.state.source === "environment" ||
+          latest.phase === "checking" || latest.phase === "removing") return current;
+      return { ...current, [active]: {
+        ...latest, draft, phase: "ready",
+        errorKey: latest.errorKey === "removeError" ? latest.errorKey : undefined,
+      } };
+    }),
+  };
   const hint = active === "openrouter" ? t("secrets.orHint") : active === "google" ? t("google.keyHint") : t("cloud2.providersHint");
   return (
     <div className="space-y-3 wrap-anywhere">
@@ -125,9 +137,9 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
         {providers.map((id, index) => {
           const selected = id === active;
           const label = t(`cloudTabs.${id}`);
+          const check = entries[id]?.check;
           const kind = status(id);
           const description = t(`cloudTabs.${kind}`);
-          const check = entries[id]?.check;
           return (
             <button key={id} id={`${prefix}-${id}`} type="button" role="tab" aria-selected={selected}
               aria-controls={prefix} tabIndex={selected ? 0 : -1} title={description} aria-label={`${label}: ${description}`}
@@ -156,7 +168,7 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
         <div key={active} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-[13px] font-semibold">{name}</h3>
-            <span role="status" className={`text-xs ${entry?.check === "rejected" ? "text-[var(--color-bad)]" : "text-[var(--color-muted)]"}`}>{t(`cloudTabs.${status(active)}`)}</span>
+            <span role="status" className={`text-xs ${entry?.check === "rejected" ? "text-[var(--color-bad)]" : "text-[var(--color-muted)]"}`}>{t(`cloudTabs.${actionPhase ?? status(active)}`)}</span>
           </div>
           {state && <div key={state.source} className="col-span-2" data-settings-part={active === "openrouter" ? "key" : undefined}>
             {active === "google" ? <GoogleKey {...editor} state={state} /> : active === "openrouter"

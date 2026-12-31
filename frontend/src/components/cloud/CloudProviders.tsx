@@ -12,23 +12,22 @@ export type EditorProps = {
   name: string;
   state: KeyState;
   busy: boolean;
+  draft: string;
+  setDraft: (value: string) => void;
   run: (action: () => Promise<{ state: KeyState; balance?: number | null }>, removing: boolean) => Promise<boolean>;
 };
 
-export function KeyEditor({ name, state, busy, run, save, remove }: EditorProps & {
+export function KeyEditor({ name, state, busy, draft, setDraft, run, save, remove }: EditorProps & {
   save: (value: string) => Promise<{ state: KeyState; balance?: number | null }>;
   remove: () => Promise<KeyState>;
 }) {
   const { t } = useTranslation();
-  const [draft, setDraft] = useState("");
   const [show, setShow] = useState(false);
   const locked = state.source === "environment";
   const submit = async (removing: boolean) => {
     if (busy || locked || (removing ? state.source !== "local_store" : !draft.trim())) return;
-    if (await run(removing ? async () => ({ state: await remove() }) : () => save(draft.trim()), removing)) {
-      setDraft("");
-      setShow(false);
-    }
+    setShow(false);
+    await run(removing ? async () => ({ state: await remove() }) : () => save(draft.trim()), removing);
   };
   return (
     <div className="flex flex-wrap gap-2 text-xs">
@@ -43,7 +42,7 @@ export function KeyEditor({ name, state, busy, run, save, remove }: EditorProps 
           aria-label={t("cloud2.keyFor", { name })}
           placeholder={locked ? t("cloud2.keyFromEnv", { name: state.environment_variable }) : t("cloud2.keyPlaceholder")}
           className={`mono w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] py-2 pl-2 pr-9 ${focus}`} />
-        <button type="button" disabled={locked} aria-label={t(show ? "secrets.hide" : "secrets.show")}
+        <button type="button" disabled={locked || busy} aria-label={t(show ? "secrets.hide" : "secrets.show")}
           aria-pressed={show} onClick={() => setShow(!show)}
           className={`absolute inset-y-0 right-0 rounded-md px-2 text-[var(--color-muted)] hover:text-[var(--color-text)] ${focus}`}>
           {show ? <EyeOff size={15} /> : <Eye size={15} />}
