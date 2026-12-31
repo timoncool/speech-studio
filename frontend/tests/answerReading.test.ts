@@ -2,6 +2,7 @@ import "./support/initialLanguage";
 import { act, createElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import AssistantPanel from "../src/components/AssistantPanel";
+import i18n from "../src/lib/i18n";
 import { useChatStore, type ChatEntry } from "../src/lib/chat";
 import { mount, unmountAll } from "./support/mounted";
 
@@ -64,7 +65,7 @@ it.each(["markdown", "literal"])("reads only the selected raw answer on demand (
   const view = await panel();
   expect(writes).toEqual([]);
   expect(view.buttons()).toHaveLength(1);
-  const select = view.container.querySelector("select")!;
+  const select = view.container.querySelector<HTMLSelectElement>(`select[aria-label="${i18n.t("idea14.mode")}"]`)!;
   await act(async () => {
     select.value = mode;
     select.dispatchEvent(new Event("change", { bubbles: true }));

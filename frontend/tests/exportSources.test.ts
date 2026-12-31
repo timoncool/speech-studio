@@ -4,6 +4,7 @@ import EditorMore from "../src/components/EditorMore";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ExportDialog from "../src/components/speech/ExportDialog";
 import { followJob } from "../src/lib/followJob";
+import i18n from "../src/lib/i18n";
 import { speechApi, type ExportCheck } from "../src/lib/speech";
 import { block, project, take } from "./support/factories";
 import { mount } from "./support/mounted";
@@ -54,6 +55,8 @@ function dialog(pid = "p", value = book) {
     onChange: vi.fn(), onClose: vi.fn(), onDone: done, onVoiceMissing: vi.fn() });
 }
 const click = async (element: HTMLElement) => act(async () => element.click());
+const selectEpub = (container: HTMLElement) => click([...container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")]
+  .find(b => b.textContent === i18n.t("uxexport.epub"))!);
 const run = () => click([...document.querySelectorAll("button")].find(b => b.textContent === "Make the file")!);
 const chapter = async () => act(async () => {
   const select = document.querySelector("select")!;
@@ -207,12 +210,14 @@ it.each([
   { format: "wav", output: { files: ["clips/a.wav"] }, file: "clips/clips.sources.json" },
 ])("saves only the current $file via project actions and surfaces refusal", async ({ format, output, file }) => {
   const { container } = await mount(dialog());
-  if (format === "epub") await click([...container.querySelectorAll("button")].find(b => b.textContent === "Synchronized EPUB 3")!);
+  if (format === "epub") await selectEpub(container);
   if ("files" in output) await click(container.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
   job.mockResolvedValueOnce({ ...output, sources_file: file });
   await run();
-  expect(request).toHaveBeenCalledTimes(3);
-  expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toMatchObject({
+  const checks = format === "epub" ? 3 : 2;
+  expect(request).toHaveBeenCalledTimes(checks + 1);
+  for (const [url] of request.mock.calls.slice(0, checks)) expect(url).toMatch(/\/export-check$/);
+  expect(JSON.parse(String(request.mock.calls[checks][1]?.body))).toMatchObject({
     format, ...(format === "wav" && { per_block: "files" in output }),
   });
   expect(container.textContent).not.toContain("revision-A");
@@ -226,7 +231,7 @@ it.each([
   await click(action.nextElementSibling as HTMLButtonElement);
   expect(reveal).toHaveBeenCalledWith("p", id);
   expect(container.textContent).toContain("open refused");
-  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenCalledTimes(checks + 1);
   if ("files" in output) {
     job.mockRejectedValueOnce(new Error("encoding failed"));
     await run();
@@ -309,7 +314,7 @@ it.each(["clips", "chapters"])("limits the successful %s retry report to the new
 
 it("does not substitute the EPUB checksum for a missing report", async () => {
   const { container } = await mount(dialog());
-  await click([...container.querySelectorAll("button")].find(b => b.textContent === "Synchronized EPUB 3")!);
+  await selectEpub(container);
   job.mockResolvedValueOnce({ file: "a.epub", manifest: "a.sha256", duration: 1, sync: "word" });
   await run();
   expect(container.textContent).toContain("No source report");
