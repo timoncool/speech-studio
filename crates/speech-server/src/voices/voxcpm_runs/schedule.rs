@@ -63,7 +63,8 @@ fn check_space(root: &Path, request: &Request) -> Result<()> {
         available
     };
     #[cfg(not(windows))]
-    let free = sysinfo::Disks::new_with_refreshed_list().iter()
+    let free = sysinfo::Disks::new_with_refreshed_list()
+        .map_err(|_| "space_unknown")?.iter()
         .filter(|disk| root.starts_with(disk.mount_point()))
         .max_by_key(|disk| disk.mount_point().components().count())
         .ok_or("space_unknown")?.available_space();

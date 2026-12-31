@@ -2,7 +2,7 @@ use super::*;
 
 #[cfg(unix)]
 impl Receipt {
-    fn program(&self) -> Option<&str> {
+    pub(super) fn program(&self) -> Option<&str> {
         if let Some(binding) = &self.binding {
             return binding.logical.starts_with("tools/").then_some(&binding.member);
         }
