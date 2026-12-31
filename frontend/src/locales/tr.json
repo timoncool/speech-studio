@@ -371,6 +371,9 @@
     "reset": "{{keys}} tuşlarına dön"
   },
   "setup": {
+    "inventoryTimeout": "Bileşen kontrolü çok uzun sürdü. Yüklü dosyalar yerinde duruyor.",
+    "retryInventory": "Tekrar kontrol et",
+    "checkingInventory": "Bileşenler kontrol ediliyor…",
     "takenFrom": "indirmek yerine {{app}} uygulamasından alındı",
     "takenFromOwn": "indirmek yerine başka bir {{app}} kurulumundan alındı",
     "title": "İlk açılış",

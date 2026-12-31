@@ -371,6 +371,9 @@
     "reset": "恢复为 {{keys}}"
   },
   "setup": {
+    "inventoryTimeout": "组件检查超时。已安装的文件仍在原位。",
+    "retryInventory": "重新检查",
+    "checkingInventory": "正在检查组件…",
     "takenFrom": "已从 {{app}} 获取，无需下载",
     "takenFromOwn": "已从另一个 {{app}} 安装获取，无需下载",
     "title": "首次运行",

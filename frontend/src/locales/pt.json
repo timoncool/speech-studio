@@ -371,6 +371,9 @@
     "reset": "Voltar a {{keys}}"
   },
   "setup": {
+    "inventoryTimeout": "A verificação demorou demais. Os arquivos instalados continuam no lugar.",
+    "retryInventory": "Verificar novamente",
+    "checkingInventory": "Verificando componentes…",
     "takenFrom": "aproveitado de {{app}} sem baixar",
     "takenFromOwn": "aproveitado de outra instalação do {{app}} sem baixar",
     "title": "Primeira execução",

@@ -88,6 +88,14 @@ export default function FirstRun() {
     else if (job.status === "failed") useStore.getState().pushActivity(`${errText(job.errorCode)} · ${job.error ?? ""}`, "error");
   };
   const { status: inventory, error: statusErr, refresh, adopt, downloading: busy } = useSetupStatus(onSettled);
+  const [retrying, setRetrying] = useState(false);
+  async function retryInventory() {
+    if (retrying) return;
+    setRetrying(true);
+    try { await refresh(); }
+    catch { /* useSetupStatus keeps the latest error visible. */ }
+    finally { setRetrying(false); }
+  }
   const audio = inventory && audioSetup(inventory, t, statusErr);
   const status = audio ? audio.status : null;
   const owed = status && !status.ready ? owedNames(status) : "";
@@ -189,7 +197,13 @@ export default function FirstRun() {
         )}
 
         {statusErr && (
-          <div role="alert" className="mt-4 rounded-lg border border-[var(--color-warn)]/40 px-3 py-2 mono text-[11px] text-[var(--color-warn)] break-words">{statusErr}</div>
+          <div role="alert" className="mt-4 rounded-lg border border-[var(--color-warn)]/40 px-3 py-2 text-[13px] text-[var(--color-warn)] break-words">
+            <p>{/timed out|timeout/i.test(statusErr) ? t("setup.inventoryTimeout") : statusErr}</p>
+            <button type="button" disabled={retrying} onClick={retryInventory}
+              className="mt-1 text-[var(--color-accent)] underline underline-offset-2 disabled:opacity-60">
+              {t(retrying ? "setup.checkingInventory" : "setup.retryInventory")}
+            </button>
+          </div>
         )}
 
         {audio?.notice && <p role="status" className="mt-3 text-xs text-muted">{audio.notice}</p>}

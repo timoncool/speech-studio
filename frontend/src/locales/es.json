@@ -371,6 +371,9 @@
     "reset": "Volver a {{keys}}"
   },
   "setup": {
+    "inventoryTimeout": "La comprobación tardó demasiado. Los archivos instalados siguen en su sitio.",
+    "retryInventory": "Volver a comprobar",
+    "checkingInventory": "Comprobando componentes…",
     "takenFrom": "tomado de {{app}} sin descargarlo",
     "takenFromOwn": "tomado de otra instalación de {{app}} sin descargarlo",
     "title": "Primer inicio",

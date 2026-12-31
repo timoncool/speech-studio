@@ -371,6 +371,9 @@
     "reset": "Back to {{keys}}"
   },
   "setup": {
+    "inventoryTimeout": "Checking components took too long. Your installed files are still in place.",
+    "retryInventory": "Check again",
+    "checkingInventory": "Checking components…",
     "takenFrom": "taken from {{app}} instead of downloading",
     "takenFromOwn": "taken from another install of {{app}} instead of downloading",
     "title": "First run",

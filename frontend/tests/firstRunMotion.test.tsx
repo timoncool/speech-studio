@@ -126,6 +126,20 @@ it.each([
     return { ...view, heading, button };
   }
   try {
+    poll.mockRejectedValueOnce(new DOMException("signal timed out", "TimeoutError"));
+    const timeout = await open();
+    try {
+      const alert = timeout.container.querySelector('div[role="alert"]')!;
+      expect(alert.textContent).not.toContain("signal timed out");
+      const retry = alert.querySelector("button")!;
+      expect(retry.textContent).toBe(i18n.t("setup.retryInventory"));
+      await activate(retry);
+      expect(timeout.container.contains(alert)).toBe(false);
+      expect(timeout.container.querySelector('input[type="checkbox"][aria-label="' + component.name + '"]')).not.toBeNull();
+      expect(download).not.toHaveBeenCalled();
+    } finally {
+      await timeout.unmount();
+    }
     const first = await open();
     const checkbox = first.container.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="' + component.name + '"]')!;
     expect(checkbox.checked).toBe(true);
