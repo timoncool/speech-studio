@@ -37,6 +37,7 @@ pub(super) fn register(registry: &mut Registry, build: Build, asset: Asset) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::tests::catalogue;
     use crate::components::{capabilities, packages::Snapshot};
     use crate::engines::acpp;
     use serde_json::{json, Value};
@@ -80,7 +81,20 @@ mod tests {
                         ("macos", "aarch64", Build::Metal)
                         | ("windows" | "linux", "x86_64", Build::Cpu | Build::Vulkan | Build::Cuda12 | Build::Cuda13)));
                     if (os, arch) == (std::env::consts::OS, std::env::consts::ARCH) {
-                        assert_eq!(asset, row.build.server());
+                        let current = row.build.server();
+                        assert_eq!(asset.is_some(), current.is_some());
+                        if let (Some(legacy), Some(current)) = (asset, current) {
+                            if row.build == Build::Metal {
+                                assert_eq!(legacy, current);
+                            } else {
+                                assert_ne!(legacy.sha256, current.sha256);
+                                let source = catalogue();
+                                let published = source["files"].as_array().unwrap().iter()
+                                    .find(|file| file["url"] == current.url).unwrap();
+                                assert_eq!(published["bytes"], current.size);
+                                assert_eq!(published["sha256"], current.sha256);
+                            }
+                        }
                     }
                 }
             }
@@ -116,9 +130,7 @@ mod tests {
 
     #[test]
     fn eng_remove_reviewed_archives_cannot_claim_the_server_contract() {
-        let source: Value = serde_json::from_str(include_str!(
-            "../../../../../../distribution/components-src/audio.json"
-        )).unwrap();
+        let source = catalogue();
         let audio = source["units"].as_array().unwrap().iter().find(|u| u["unit_id"] == "audio8").unwrap();
         let weights = source["files"].as_array().unwrap().iter().find(|f| f["file_id"] == "audio8-weights").unwrap();
         let mut targets = std::collections::BTreeSet::new();
@@ -319,9 +331,7 @@ mod tests {
         use crate::app::component_sessions::{Action, Request, Sessions};
         use sha2::{Digest, Sha256};
 
-        let source: Value = serde_json::from_str(include_str!(
-            "../../../../../../distribution/components-src/audio.json"
-        )).unwrap();
+        let source = catalogue();
         let mut unit = source["units"].as_array().unwrap().iter().find(|u| u["unit_id"] == "audio8").unwrap().clone();
         let mut file = source["files"].as_array().unwrap().iter().find(|f| f["file_id"] == "audio8-weights").unwrap().clone();
         let weights = b"GGUFtest";

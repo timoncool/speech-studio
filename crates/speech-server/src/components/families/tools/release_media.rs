@@ -23,12 +23,7 @@ mod tests {
     use speech_setup::package_catalogue as pkg;
     use std::{env::consts::{ARCH, EXE_SUFFIX, OS}, fs};
 
-    fn source() -> Value {
-        let source: Value = serde_json::from_str(include_str!(
-            "../../../../../../distribution/components-src/tools.json"
-        )).unwrap();
-        json!({"format":source["format"], "files":source["files"], "units":source["units"]})
-    }
+    use super::super::tests::provider as source;
 
     fn target(os: &str, arch: &str) -> Host {
         let mut registry = Registry {

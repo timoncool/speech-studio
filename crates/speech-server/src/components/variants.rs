@@ -62,7 +62,7 @@ fn signed_windows_pins_follow_each_selected_build() {
         (Build::Cpu, "llama-cpu", &[file("tools/llama-cpu/_llama.zip", Extract::Flat)],
             "audiocpp-cpu", &[file("tools/audiocpp-cpu/_server.zip", Extract::Flat)]),
     ];
-    let signed = built_in();
+    let signed = super::tests::revision_one();
     let check = |builds, original: Component, key: &str| {
         let file = &original.files[0];
         let pin = match &signed.catalogue.components[&format!("{key}@windows")] {

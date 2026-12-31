@@ -5,12 +5,13 @@ use crate::integrations::ytdlp;
 use serde_json::{json, Value};
 use std::{env::consts::EXE_SUFFIX, fs, path::Path};
 
-fn provider() -> Value {
+pub(super) fn provider() -> Value {
     let mut doc: Value = serde_json::from_str(include_str!(
         "../../../../../../distribution/components-src/tools.json"
     )).unwrap();
-    doc.as_object_mut().unwrap().remove("proofs");
-    doc.as_object_mut().unwrap().remove("bindings");
+    for field in ["proofs", "bindings", "extensions"] {
+        doc.as_object_mut().unwrap().remove(field).unwrap();
+    }
     doc
 }
 
@@ -80,9 +81,21 @@ fn archive(id: &str, path: &str, mode: &str, variant: &str, members: Value) -> V
 }
 
 #[test]
-fn voxcpm_unconfirmed() {
-    let id = speech_setup::voxcpm_runner::RUNNER;
-    assert!(!provider()["units"].as_array().unwrap().iter().any(|unit| unit["unit_id"] == id));
+fn voxr_requires_the_published_trainer_contract() {
+    use speech_setup::voxcpm_runner::{ABI, MODEL_REVISION, RUNNER};
+    let id = RUNNER;
+    let doc = provider();
+    let unit = doc["units"].as_array().unwrap().iter().find(|unit| unit["unit_id"] == id).unwrap();
+    assert_eq!(unit["kind"], "trainer");
+    let release = &unit["releases"][0];
+    assert_eq!(release["protocol"], "voxr-voxcpm2");
+    assert_eq!(release["abi"], ABI);
+    let build = &release["builds"][0];
+    assert_eq!(build["variant"], "cuda13-sm89");
+    assert_eq!(build["requirements"]["training"]["base_revision"], MODEL_REVISION);
+    assert_eq!(build["needs"], json!([]));
+    assert_eq!(build["roles"][0]["role"], "bundle");
+    assert!(resolve(doc, &[id]).is_err(), "the CUDA trainer cannot run on CPU");
     for clone in ["voxcpm_clone.exe", "../voxcpm_clone.exe"] {
         let doc = archive(id, "voxcpm-runner/test/bundle.zip", "flat", "cpu", json!([
             {"role":"finetune","path":"voxcpm_finetune.exe","bytes":1,"sha256":"a".repeat(64)},

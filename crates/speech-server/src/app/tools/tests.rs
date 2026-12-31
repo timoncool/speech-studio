@@ -1077,6 +1077,7 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/speech/live/archive/{pid}/lease", "Live archive leases belong to the real UI consumer that is reading or playing the session, not to an agent"),
     ("GET", "/settings/acting", "only the trusted local author window may inspect acting preferences, never an agent"),
     ("PUT", "/settings/acting", "only the trusted local author window may change acting preferences, never an agent"),
+    ("POST", "/cloud/keys/{provider}/check", "only the user in Settings may send a locally stored API key to the external provider for verification"),
     ("POST", "/books/imports/{id}/cancel", "private cancellation of an upload or import by its own window, not an agent action"),
     ("POST", "/audio-tools/fish/batch", "interactive indexed WAV preview/download cancelled on window close, not a persistent job or MCP file"),
     (

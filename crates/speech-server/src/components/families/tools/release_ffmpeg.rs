@@ -34,9 +34,7 @@ mod tests {
 
     fn fixture() -> Value {
         let path = if cfg!(windows) { "ffmpeg/_ffmpeg.zip" } else { "ffmpeg/_ffmpeg.tar.xz" };
-        let source: Value = serde_json::from_str(include_str!(
-            "../../../../../../distribution/components-src/tools.json"
-        )).unwrap();
+        let source = super::super::tests::provider();
         let build = json!({"variant":"pair","os":OS,"arch":"x86_64","backend":"cpu",
             "roles":[{"role":"archive","file_id":"pair"}],"needs":[]});
         json!({"format":1,"files":[{

@@ -180,9 +180,15 @@ fn voxcpm_optional() {
         return;
     }
     let status = serde_json::to_value(status.unwrap()).unwrap();
-    assert_eq!(status["componentIds"], json!([voxcpm_runner::MODEL_ID]));
-    assert_eq!(status["runnerRevision"], Value::Null);
-    assert_eq!(status["reason"], "unconfirmed_release_report");
+    if crate::components::packages::Snapshot::current().offers_voxr() {
+        assert_eq!(status["componentIds"], json!([voxcpm_runner::RUNNER, voxcpm_runner::MODEL_ID]));
+        assert_eq!(status["runnerRevision"], voxcpm_runner::REV);
+        assert_eq!(status.get("reason"), Some(&Value::Null));
+    } else {
+        assert_eq!(status["componentIds"], json!([voxcpm_runner::MODEL_ID]));
+        assert_eq!(status.get("runnerRevision"), Some(&Value::Null));
+        assert_eq!(status["reason"], "unconfirmed_release_report");
+    }
     let model = all.iter().find(|c| c.id == voxcpm_runner::MODEL_ID).unwrap();
     assert_eq!(model.requirement, Requirement::Optional);
     let root = tempfile::tempdir().unwrap();

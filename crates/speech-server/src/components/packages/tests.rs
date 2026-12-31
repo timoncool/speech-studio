@@ -164,7 +164,8 @@ async fn invalid_packages_never_publish_or_replace_a_signed_snapshot() {
     let store = channel::CatalogueStore::new(TEST_KEYS);
     let root = tempfile::tempdir().unwrap();
     let initial = store.state(root.path());
-    assert!(Snapshot::from_loaded(built_in()).units().is_none());
+    let active = Snapshot::from_loaded(built_in());
+    assert!(!active.units().unwrap().is_empty());
     for malformed in [Value::Null, json!({}), json!({"format":2,"files":[],"units":[]}), json!("secret")] {
         let mut doc = document();
         doc["packages"] = malformed;
@@ -178,6 +179,74 @@ async fn invalid_packages_never_publish_or_replace_a_signed_snapshot() {
         assert!(state.candidate.is_none());
         assert_eq!(state.digest, initial.digest);
         assert_eq!(state.revision, initial.revision);
+        assert_eq!(Snapshot::from_loaded(store.current()).digest(), active.digest());
+    }
+}
+
+#[test]
+fn signed_r2_projects_complete_model_slots_without_moving_shared_dependencies() {
+    let signed = built_in();
+    assert_eq!(signed.catalogue.revision, 2);
+    let packages = signed.catalogue.packages.as_ref().unwrap();
+    let manifest = apply_to_manifest(&signed, BUILDS, speech_setup::manifest());
+    let slot = |id: &str| manifest.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("missing {id}"));
+    for (id, count) in [
+        ("qwen3-tts", 2), ("qwen3-tts-q8_0", 2), ("qwen3-tts-engine", 2),
+        ("qwen3-tts-design", 1), ("qwen3-tts-design-q8_0", 1), ("qwen3-tts-ru-stress", 1),
+        ("ruaccent", 9), ("ruaccent-omograph-big", 2),
+        ("ruaccent2-small", 10), ("ruaccent2-medium", 10), ("ruaccent2-large", 10),
+        ("ruaccent2-stress-small", 2), ("ruaccent2-stress-big", 2), ("ruaccent2-patch", 1),
+        ("gemma", 2), ("gemma-q5_0", 2), ("gemma-q6_k", 2), ("gemma-q8_0", 2),
+        ("sortformer", 2), ("parakeet-ultra", 1), ("wespeaker", 1),
+    ] {
+        let component = slot(id);
+        assert_eq!(component.files.len(), count, "{id}");
+        assert_eq!(component.size, component.files.iter().map(|f| f.size).sum::<u64>(), "{id}");
+        for file in component.files {
+            assert!(packages.files().iter().any(|pin| pin.root.destination(&pin.path) == file.dest_rel
+                && pin.bytes == file.size && pin.sha256 == file.sha256 && pin.url == file.url),
+                "{id}: {}", file.dest_rel);
+        }
+    }
+    for (id, quant) in [("qwen3-tts", "Q4_K_M"), ("qwen3-tts-q8_0", "Q8_0")] {
+        for role in ["base", "customvoice"] {
+            let name = format!("qwen-talker-1.7b-{role}-{quant}.gguf");
+            assert!(slot(id).files.iter().any(|file| file.dest_rel.ends_with(&name)));
+        }
+    }
+    assert!(slot("qwen3-tts-engine").files.iter().any(|f| f.dest_rel.ends_with("qwen-tokenizer-12hz-Q8_0.gguf")));
+    for name in ["yo_words.json.gz", "omographs.json.gz"] {
+        assert!(slot("ruaccent").files.iter().any(|f| f.dest_rel.ends_with(name)));
+    }
+    assert!(!slot("ffmpeg").files.is_empty());
+    #[cfg(not(target_os = "macos"))]
+    {
+        for id in ["drama3", "cuda-runtime", "onnxruntime-gpu", "cudnn"] {
+            assert!(!slot(id).files.is_empty());
+        }
+        let snapshot = Snapshot::from_loaded(signed.clone());
+        assert!(choose(&snapshot, "drama3").is_err());
+        assert!(choose(&snapshot, "cuda-runtime").is_err());
+    }
+}
+
+#[test]
+fn r2_group_rejects_a_changed_sibling_or_dependency_without_using_component_overrides() {
+    let signed = built_in();
+    let manifest = speech_setup::manifest();
+    for id in ["qwen3-tts-customvoice", "qwen3-tts-codec", "ruaccent"] {
+        let mut doc: Value = serde_json::from_slice(&signed.json).unwrap();
+        let packages = &mut doc["packages"];
+        let unit = packages["units"].as_array().unwrap().iter().find(|u| u["unit_id"] == id).unwrap();
+        let file_id = unit["releases"][0]["builds"][0]["roles"][0]["file_id"].clone();
+        let file = packages["files"].as_array_mut().unwrap().iter_mut().find(|f| f["file_id"] == file_id).unwrap();
+        file["sha256"] = json!("b".repeat(64));
+        let projected = snapshot(&doc).manifest(BUILDS, manifest.clone());
+        let has = |key: &str| projected.iter().any(|c| c.id == key);
+        assert_eq!(has("ruaccent"), id != "ruaccent");
+        assert_eq!(has("qwen3-tts"), id == "ruaccent");
+        assert_eq!(has("qwen3-tts-q8_0"), id != "qwen3-tts-codec");
+        assert_eq!(has("qwen3-tts-engine"), id != "qwen3-tts-codec");
     }
 }
 

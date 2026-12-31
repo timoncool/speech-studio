@@ -1,9 +1,10 @@
 use super::*;
-use super::super::tests::{TEST_JSON, TEST_KEYS as KEYS, TEST_SIGNATURE};
+use super::super::tests::{historical_channel, TEST_JSON, TEST_KEYS as KEYS, TEST_SIGNATURE};
 use std::fs;
 
 fn builtin_pair() -> Pair {
-    (BUILT_IN.to_vec(), BUILT_IN_SIGNATURE.to_vec())
+    let base = built_in();
+    (base.json.clone(), base.signature.clone())
 }
 
 fn update() -> Pair {
@@ -16,6 +17,7 @@ async fn newer(_: &'static str) -> Result<Pair, Failure> {
 
 #[tokio::test]
 async fn check_both_copies_without_publishing_and_confirm_the_exact_digest() {
+    let _history = historical_channel();
     for selected in URLS {
         let root = tempfile::tempdir().unwrap();
         let store = CatalogueStore::new(KEYS);
@@ -38,7 +40,7 @@ async fn check_both_copies_without_publishing_and_confirm_the_exact_digest() {
         let expected: String = sha2::Sha256::digest(TEST_JSON.as_bytes())
             .iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(candidate.digest, expected);
-        assert_eq!(store.current().json, BUILT_IN);
+        assert_eq!(store.current().json, built_in().json);
         assert!(!cache_dir(root.path()).exists());
         let other = tempfile::tempdir().unwrap();
         for (path, revision, digest) in [
@@ -62,6 +64,20 @@ async fn check_both_copies_without_publishing_and_confirm_the_exact_digest() {
 }
 
 #[tokio::test]
+async fn different_signed_revision_two_cannot_replace_the_real_builtin() {
+    let root = tempfile::tempdir().unwrap();
+    let store = CatalogueStore::new(KEYS);
+    let state = store.check(root.path(), false, false, newer).await.unwrap();
+    assert_eq!((state.revision, state.highest_revision), (2, 2));
+    assert_eq!(state.check_status, "conflict");
+    assert!(state.candidate.is_none());
+    let error = store.check(root.path(), false, true, newer).await.unwrap_err();
+    assert_eq!(error.to_string(), "different signed catalogues for revision 2");
+    assert_eq!(store.current().json, BUILT_IN);
+    assert!(!cache_dir(root.path()).exists());
+}
+
+#[tokio::test]
 async fn offline_never_constructs_transport_and_current_never_writes() {
     let root = tempfile::tempdir().unwrap();
     let store = CatalogueStore::new(KEYS);
@@ -82,6 +98,7 @@ async fn offline_never_constructs_transport_and_current_never_writes() {
 
 #[tokio::test]
 async fn one_timeout_or_rejection_does_not_hide_a_good_copy() {
+    let _history = historical_channel();
     for failed in URLS {
         for failure in [Failure::Unavailable("request timed out"), Failure::Rejected("oversized body")] {
             let root = tempfile::tempdir().unwrap();
@@ -119,6 +136,7 @@ async fn never_combine_copies_or_publish_tampered_bytes() {
 
 #[tokio::test]
 async fn a_disputed_revision_cannot_win_refresh_when_one_mirror_fails() {
+    let _history = historical_channel();
     let root = tempfile::tempdir().unwrap();
     let (json, signature) = update();
     let signed = Loaded::verified(json, signature, KEYS).unwrap();
@@ -146,6 +164,7 @@ async fn a_disputed_revision_cannot_win_refresh_when_one_mirror_fails() {
 
 #[test]
 fn conflicts_include_non_winners_active_and_previously_seen_candidates() {
+    let _history = historical_channel();
     let root = tempfile::tempdir().unwrap();
     let (json, signature) = update();
     let signed = Loaded::verified(json, signature, KEYS).unwrap();
@@ -184,7 +203,7 @@ fn conflicts_include_non_winners_active_and_previously_seen_candidates() {
     channel.select(vec![(URLS[0], alternate(2)), (URLS[1], alternate(3))]);
     assert_eq!(channel.check_status, "conflict");
     assert!(channel.candidate.is_none());
-    assert_eq!(channel.active.json, BUILT_IN);
+    assert_eq!(channel.active.json, built_in().json);
 }
 
 #[test]
@@ -239,6 +258,7 @@ async fn transport_and_verification_errors_do_not_expose_credentials_or_paths() 
 
 #[tokio::test]
 async fn late_refresh_cannot_undo_accept_then_rollback_or_a_later_check() {
+    let _history = historical_channel();
     let root = tempfile::tempdir().unwrap();
     let store = CatalogueStore::new(KEYS);
     let candidate = store.check(root.path(), false, false, newer).await.unwrap().candidate.unwrap();
@@ -254,7 +274,7 @@ async fn late_refresh_cannot_undo_accept_then_rollback_or_a_later_check() {
     store.rollback(root.path()).unwrap();
     release.notify_waiters();
     assert!(refresh.await.unwrap_err().is::<CandidateChanged>());
-    assert_eq!(store.current().json, BUILT_IN);
+    assert_eq!(store.current().json, built_in().json);
 
     let older = store.check(root.path(), false, false, slow);
     tokio::pin!(older);
@@ -268,6 +288,7 @@ async fn late_refresh_cannot_undo_accept_then_rollback_or_a_later_check() {
 
 #[tokio::test]
 async fn rollback_survives_restart_and_does_not_lower_the_network_floor() {
+    let _history = historical_channel();
     let root = tempfile::tempdir().unwrap();
     let store = CatalogueStore::new(KEYS);
     let active = store.check(root.path(), false, true, newer).await.unwrap();
@@ -299,6 +320,7 @@ async fn rollback_survives_restart_and_does_not_lower_the_network_floor() {
 
 #[tokio::test]
 async fn repair_primary_from_previous_then_builtin_and_reopen_the_repaired_file() {
+    let _history = historical_channel();
     let root = tempfile::tempdir().unwrap();
     let store = CatalogueStore::new(KEYS);
     store.check(root.path(), false, true, newer).await.unwrap();
@@ -323,6 +345,7 @@ async fn repair_primary_from_previous_then_builtin_and_reopen_the_repaired_file(
 
 #[tokio::test]
 async fn valid_primary_does_not_depend_on_readable_previous() {
+    let _history = historical_channel();
     let root = tempfile::tempdir().unwrap();
     let store = CatalogueStore::new(KEYS);
     store.check(root.path(), false, true, newer).await.unwrap();
@@ -339,6 +362,7 @@ async fn valid_primary_does_not_depend_on_readable_previous() {
 
 #[tokio::test]
 async fn failed_final_rename_preserves_previous_and_high_water_for_retry() {
+    let _history = historical_channel();
     let root = tempfile::tempdir().unwrap();
     let store = CatalogueStore::new(KEYS);
     store.check(root.path(), false, true, newer).await.unwrap();
@@ -363,6 +387,7 @@ async fn failed_final_rename_preserves_previous_and_high_water_for_retry() {
 
 #[tokio::test]
 async fn restart_recovers_an_interrupted_swap_before_reading_the_cache() {
+    let _history = historical_channel();
     let root = tempfile::tempdir().unwrap();
     let store = CatalogueStore::new(KEYS);
     store.check(root.path(), false, true, newer).await.unwrap();

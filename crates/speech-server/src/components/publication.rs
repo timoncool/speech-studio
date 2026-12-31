@@ -139,8 +139,12 @@ fn signed_previous() -> Result<()> {
     let sig = path.with_added_extension("sig");
     std::fs::write(&path, BUILT_IN)?;
     std::fs::write(&sig, BUILT_IN_SIGNATURE)?;
-    inspect(&path, "previous", None)?;
-    assert!(inspect(&path, "signed", None).is_err());
+    let sha256_hex = |bytes: &[u8]| {
+        Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    };
+    let expected = format!("verified:2:{}:{}", sha256_hex(BUILT_IN), sha256_hex(BUILT_IN_SIGNATURE));
+    assert_eq!(inspect(&path, "previous", None)?, expected);
+    assert_eq!(inspect(&path, "signed", None)?, expected);
     let mut changed = BUILT_IN.to_vec();
     changed.push(b' ');
     std::fs::write(&path, changed)?;
@@ -151,9 +155,17 @@ fn signed_previous() -> Result<()> {
     std::fs::write(&path, tests::TEST_JSON)?;
     std::fs::write(&sig, tests::TEST_SIGNATURE)?;
     assert!(inspect(&path, "previous", None).is_err());
-    verify_with_keys(tests::TEST_JSON.as_bytes(), tests::TEST_SIGNATURE.as_bytes(), tests::TEST_KEYS)?;
     std::fs::remove_file(sig)?;
     assert!(inspect(&path, "previous", None).is_err());
+    Ok(())
+}
+
+#[test]
+fn candidate_requires_packages() -> Result<()> {
+    let bytes = tests::TEST_JSON.as_bytes();
+    let envelope = verify_with_keys(bytes, tests::TEST_SIGNATURE.as_bytes(), tests::TEST_KEYS)?;
+    let error = candidate(bytes, &envelope, None).unwrap_err();
+    assert_eq!(error.to_string(), "missing packages");
     Ok(())
 }
 

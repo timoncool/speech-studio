@@ -1,5 +1,5 @@
 use super::*;
-use super::tests::{TEST_JSON, TEST_KEYS, TEST_SIGNATURE};
+use super::tests::{historical_channel, TEST_JSON, TEST_KEYS, TEST_SIGNATURE};
 use std::cell::Cell;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -8,6 +8,8 @@ async fn signed_cpu_audio_upgrade_survives_recovery_and_rejects_substitution() {
     use base64::Engine;
     use speech_setup::{build, fetch_plan, file_identity, recover_installation, TransferPlan};
     use std::fs;
+
+    let _history = historical_channel();
 
     // RFC 8032 test vector 1 key, never accepted by the production channel.
     const KEYS: &[&str] = &[PUBLIC_KEYS[0], "RWRyMzEtdGVzdNdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea"];
@@ -116,6 +118,7 @@ fn legacy_v1_reads_the_same_windows_pins_without_package_support() {
 
 #[tokio::test]
 async fn offline_reopen_and_signed_rollback_do_not_fetch_or_rewrite_the_program() {
+    let _history = historical_channel();
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let desktop: serde_json::Value = serde_json::from_str(include_str!("../../../../desktop/src-tauri/tauri.conf.json")).unwrap();

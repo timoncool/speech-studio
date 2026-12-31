@@ -267,16 +267,7 @@ impl Selection {
         let file = self.files.iter().find(|f| f.file_id == role.file_id)
             .ok_or_else(|| anyhow::anyhow!("missing_pin"))?;
         ensure!(file.root.destination(&file.path) == dest_rel, "layout_denied");
-        let destination = dest_rel.to_ascii_lowercase();
-        if let Some(owner) = owners.get(&destination) {
-            ensure!(*owner == id, "destination_conflict");
-        }
-        for (end, _) in destination.match_indices('/') {
-            ensure!(!owners.contains_key(&destination[..end]), "destination_conflict");
-        }
-        let prefix = format!("{destination}/");
-        ensure!(!owners.range(prefix.clone()..).next().is_some_and(|(path, _)| path.starts_with(&prefix)),
-            "destination_conflict");
+        check_destination(owners, id, dest_rel)?;
         // TransferPlan currently checks the archive pin, not the complete signed member list.
         ensure!(file.extract == pkg::Extract::None, "member_consumer_required");
 
@@ -327,6 +318,20 @@ impl Selection {
     }
 }
 
+fn check_destination(owners: &BTreeMap<String, &'static str>, id: &str, path: &str) -> Result<()> {
+    let destination = path.to_ascii_lowercase();
+    if let Some(owner) = owners.get(&destination) {
+        ensure!(*owner == id, "destination_conflict");
+    }
+    for (end, _) in destination.match_indices('/') {
+        ensure!(!owners.contains_key(&destination[..end]), "destination_conflict");
+    }
+    let prefix = format!("{destination}/");
+    ensure!(!owners.range(prefix.clone()..).next().is_some_and(|(path, _)| path.starts_with(&prefix)),
+        "destination_conflict");
+    Ok(())
+}
+
 fn project(local: &mut Component, selected: &Component) -> Result<()> {
     ensure!(local.delivery == Delivery::Download && local.external_url.is_none(), "external_component");
     let [file] = local.files else { anyhow::bail!("layout_denied") };
@@ -340,9 +345,130 @@ fn project(local: &mut Component, selected: &Component) -> Result<()> {
 
 pub(super) fn project_default(doc: &pkg::Catalogue, backend: Build, unit_id: &str, component: &mut Component,
     digest: [u8; 32], owners: &BTreeMap<String, &'static str>) -> Result<()> {
-    let plan = resolve(doc, backend, &[unit_id.into()], &BTreeMap::new(), BTreeMap::new(), digest)?;
-    ensure!(plan.choices.len() == 1, "dependency_transfer_required");
-    project(component, &plan.component(0, owners)?)
+    let mut ids = vec![unit_id.to_owned()];
+    // Legacy talker slots pair two independently published models. The codec
+    // is shared by both quantizations and belongs to the native engine slot.
+    match unit_id {
+        "qwen3-tts" => ids.push("qwen3-tts-customvoice".into()),
+        "qwen3-tts-q8_0" => ids.push("qwen3-tts-customvoice-q8_0".into()),
+        "qwen3-tts-engine" => ids.push("qwen3-tts-codec".into()),
+        "gemma-q5_0" | "gemma-q6_k" | "gemma-q8_0" => ids.push(format!("{unit_id}-mmproj")),
+        _ => {}
+    }
+    let backend = match unit_id {
+        "qwen3-tts-vulkan" => Build::Vulkan,
+        _ if cfg!(target_os = "macos") && (unit_id.starts_with("qwen3-tts")
+            || doc.units().iter().any(|u| u.unit_id == unit_id && u.family == "audio")) => Build::Metal,
+        _ => backend,
+    };
+    let built_in = super::built_in();
+    let baseline = built_in.catalogue.packages.as_ref().ok_or_else(|| anyhow::anyhow!("packages_absent"))?;
+    let mut pins = BTreeMap::new();
+    if matches!(unit_id, "drama3" | "cuda-runtime" | "cuda12-runtime" | "onnxruntime-gpu" | "cudnn") {
+        // Inventory must identify shipped images even before the CUDA runtime
+        // is qualified. This does not produce an executable Selection.
+        if unit_id == "drama3" { ids.push("drama-engine".into()); }
+        for id in ids {
+            let unit = doc.units().iter().find(|u| u.unit_id == id)
+                .ok_or_else(|| anyhow::anyhow!("missing_dependency"))?;
+            ensure!(baseline.units().contains(unit), "pin_mismatch");
+            let [release] = unit.releases.as_slice() else { anyhow::bail!("ambiguous_package") };
+            ensure!(!release.withdrawn, "withdrawn");
+            let mut builds = release.builds.iter().filter(|b| b.os == std::env::consts::OS
+                && b.arch == std::env::consts::ARCH);
+            let build = builds.next().ok_or_else(|| anyhow::anyhow!("platform_required"))?;
+            ensure!(builds.next().is_none(), "ambiguous_package");
+            for role in &build.roles {
+                let file = doc.files().iter().find(|f| f.file_id == role.file_id)
+                    .ok_or_else(|| anyhow::anyhow!("missing_pin"))?;
+                ensure!(baseline.files().contains(file), "pin_mismatch");
+                let path = if file.path == "drama3/gitattributes" {
+                    "models/drama3/.gitattributes".to_owned()
+                } else {
+                    file.root.destination(&file.path)
+                };
+                ensure!(pins.insert(path, file).is_none(), "ambiguous_package");
+            }
+        }
+        return project_inventory(component, pins, owners, digest);
+    }
+
+    let plan = resolve(doc, backend, &ids, &BTreeMap::new(), BTreeMap::new(), digest)?;
+    if super::families::direct_consumer(unit_id).is_some() && plan.choices.len() == 1 {
+        return project(component, &plan.component(0, owners)?);
+    }
+    ensure!(plan.choices.iter().any(|choice| choice.unit_id == unit_id && (choice.kind == pkg::Kind::Model
+        || matches!(unit_id, "ffmpeg" | "qwen3-tts-engine" | "qwen3-tts-vulkan"
+            | "qwen3-tts-cuda12" | "qwen3-tts-cuda13"))), "missing_consumer");
+    // A grouped slot has no ABI for changing its dependency graph or archive
+    // members. A new source may move the same verified payload.
+    if !std::ptr::eq(doc, baseline) {
+        let approved = resolve(baseline, backend, &ids, &BTreeMap::new(), BTreeMap::new(), digest)?;
+        ensure!(plan.same_execution(&approved), "pin_mismatch");
+    }
+    for (choice, build) in plan.choices.iter().zip(&plan.builds) {
+        match (unit_id, choice.unit_id.as_str()) {
+            ("qwen3-tts-engine", "qwen3-tts-codec") => {}
+            (_, "qwen3-tts-codec") | (_, "qwen3-tts-engine") if choice.unit_id != unit_id => continue,
+            ("ruaccent-omograph-big", "ruaccent") => continue,
+            ("ruaccent2-small" | "ruaccent2-medium" | "ruaccent2-large", id)
+                if id == "ruaccent2-patch" || id.starts_with("ruaccent2-stress-") => continue,
+            _ => {}
+        }
+        for role in &build.roles {
+            let file = plan.files.iter().find(|f| f.file_id == role.file_id)
+                .ok_or_else(|| anyhow::anyhow!("missing_pin"))?;
+            let path = file.root.destination(&file.path);
+            let path = super::qwen_flat_module(unit_id, &path).map(str::to_owned).unwrap_or(path);
+            ensure!(pins.insert(path, file).is_none(), "ambiguous_package");
+        }
+    }
+    project_inventory(component, pins, owners, digest)
+}
+
+fn project_inventory(component: &mut Component, mut pins: BTreeMap<String, &pkg::FileEntry>,
+    owners: &BTreeMap<String, &'static str>, digest: [u8; 32]) -> Result<()> {
+    ensure!(component.delivery == Delivery::Download && component.external_url.is_none(), "external_component");
+    ensure!(!pins.is_empty() && pins.len() == component.files.len(), "incomplete_transfer");
+    let mut sources = Vec::new();
+    for file in component.files {
+        check_destination(owners, component.id, file.dest_rel)?;
+        let pin = pins.remove(file.dest_rel).ok_or_else(|| anyhow::anyhow!("missing_pin"))?;
+        ensure!(file.size == pin.bytes && file.sha256 == pin.sha256 && matches!((file.extract, pin.extract),
+            (Extract::None, pkg::Extract::None) | (Extract::Flat, pkg::Extract::Flat)
+            | (Extract::Pick, pkg::Extract::Pick) | (Extract::Libs, pkg::Extract::Libs)
+            | (Extract::Tree, pkg::Extract::Tree)), "pin_mismatch");
+        for member in &pin.contents {
+            check_destination(owners, component.id, &pin.root.destination(&pin.member_path(member)))?;
+        }
+        sources.push(pin);
+    }
+    for marker in component.markers {
+        check_destination(owners, component.id, marker.rel)?;
+        ensure!(sources.iter().zip(component.files).any(|(pin, file)| {
+            (file.extract == Extract::None && file.dest_rel == marker.rel
+                && (marker.expect == 0 || marker.expect == pin.bytes))
+                || pin.contents.iter().any(|m| pin.root.destination(&pin.member_path(m)) == marker.rel
+                    && (marker.expect == 0 || marker.expect == m.bytes))
+        }), "layout_denied");
+    }
+    if component.files.iter().zip(&sources).any(|(file, pin)| file.url != pin.url) {
+        static FILES: Mutex<BTreeMap<super::CacheKey, &'static [super::FileSpec]>> = Mutex::new(BTreeMap::new());
+        let key = super::CacheKey {
+            digest, component: component.id, variant: component.id,
+            files: (component.files.as_ptr() as usize, component.files.len()),
+            markers: (component.markers.as_ptr() as usize, component.markers.len()),
+        };
+        let mut cache = FILES.lock().expect("inventory pins");
+        component.files = *cache.entry(key).or_insert_with(|| {
+            let mut files = component.files.to_vec();
+            for (file, pin) in files.iter_mut().zip(sources) {
+                if file.url != pin.url { file.url = super::leak(&pin.url); }
+            }
+            Box::leak(files.into_boxed_slice())
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

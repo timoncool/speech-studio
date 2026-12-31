@@ -92,6 +92,7 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::tests::catalogue;
     use crate::app::component_sessions::{Action, Request};
     use crate::components::packages::Snapshot;
     use serde_json::{json, Value};
@@ -123,10 +124,7 @@ mod tests {
     }
 
     fn document() -> Value {
-        let mut doc = source();
-        for field in ["proofs", "bindings", "extensions"] {
-            doc.as_object_mut().unwrap().remove(field).unwrap();
-        }
+        let mut doc = catalogue();
         doc["units"].as_array_mut().unwrap().retain(|u| MODELS.iter().any(|&(id, _)| u["unit_id"] == id));
         for unit in doc["units"].as_array_mut().unwrap() {
             unit["releases"].as_array_mut().unwrap().retain(|r| r["withdrawn"] == true);
@@ -142,10 +140,15 @@ mod tests {
     #[test]
     fn pins_are_unique_optional_and_not_permission_to_install() {
         let src = source();
+        let published: pkg::Catalogue = serde_json::from_value(catalogue()).unwrap();
         let doc = document();
         assert_eq!(doc["units"].as_array().unwrap().len(), 2);
         for &(id, pin) in MODELS {
             assert!(speech_setup::component_selection(id).is_empty());
+            let model = published.units().iter().find(|unit| unit.unit_id == id).unwrap();
+            let active = model.releases.iter().filter(|release| !release.withdrawn).collect::<Vec<_>>();
+            assert_eq!(active.len(), 1);
+            assert_eq!(approved(&published, id, pin, active[0]), pin.dest_rel.strip_prefix("models/"));
             let unit = doc["units"].as_array().unwrap().iter().find(|u| u["unit_id"] == id).unwrap();
             let release = &unit["releases"][0];
             let revision = pin.url.split("/resolve/").nth(1).unwrap().split('/').next().unwrap();
@@ -449,7 +452,8 @@ mod tests {
 
     fn with_server(build: Build, backend: &str) -> Value {
         let mut doc = local_document();
-        let asset = build.server().unwrap();
+        let registry = Registry::new(build, &[]);
+        let asset = super::super::release_acpp::descriptor(&registry.host, build).unwrap();
         for unit in doc["units"].as_array_mut().unwrap() {
             unit["releases"][0]["builds"][0]["variant"] = json!("cpu");
         }
