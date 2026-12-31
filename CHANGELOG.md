@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Pinned Microsoft ONNX Runtime 1.31.1 for Apple Silicon in the component source catalogue, including the macOS 14 minimum, license files and verified library aliases.
+
 - Added offline generation of independent audio.cpp packages from verified GitHub release archives, with per-file hashes and checks for CPU, CUDA, Vulkan and Metal compatibility.
 
 - Report Qwen's installed preset and reference voice modes separately without changing existing engine manifests.

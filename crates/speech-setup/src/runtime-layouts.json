@@ -729,5 +729,63 @@
         }
       }
     }
+  },
+  "onnxruntime:macos:aarch64:cpu": {
+    "unit": "onnxruntime",
+    "os": "macos",
+    "arch": "aarch64",
+    "backend": "cpu",
+    "variant": "cpu",
+    "protocol": "onnxruntime",
+    "abi": "1.31.1",
+    "roles": {
+      "runtime": {
+        "root": "runtime",
+        "path": "_ort.tgz",
+        "extract": "tree",
+        "marker": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib",
+        "members": {
+          "onnxruntime-osx-arm64-1.31.1/GIT_COMMIT_ID": "part-0000",
+          "onnxruntime-osx-arm64-1.31.1/LICENSE": "part-0001",
+          "onnxruntime-osx-arm64-1.31.1/Privacy.md": "part-0002",
+          "onnxruntime-osx-arm64-1.31.1/README.md": "part-0003",
+          "onnxruntime-osx-arm64-1.31.1/ThirdPartyNotices.txt": "part-0004",
+          "onnxruntime-osx-arm64-1.31.1/VERSION_NUMBER": "part-0005",
+          "onnxruntime-osx-arm64-1.31.1/include/core/providers/custom_op_context.h": "part-0006",
+          "onnxruntime-osx-arm64-1.31.1/include/core/providers/resource.h": "part-0007",
+          "onnxruntime-osx-arm64-1.31.1/include/coreml_provider_factory.h": "part-0008",
+          "onnxruntime-osx-arm64-1.31.1/include/cpu_provider_factory.h": "part-0009",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_c_api.h": "part-0010",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_cxx_api.h": "part-0011",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_cxx_inline.h": "part-0012",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_env_config_keys.h": "part-0013",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_ep_c_api.h": "part-0014",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h": "part-0015",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_error_code.h": "part-0016",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_experimental_c_api.h": "part-0017",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_experimental_c_api.inc": "part-0018",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_experimental_cxx_api.h": "part-0019",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_float16.h": "part-0020",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_lite_custom_op.h": "part-0021",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_run_options_config_keys.h": "part-0022",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_session_options_config_keys.h": "part-0023",
+          "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_type_conversion.h": "part-0024",
+          "onnxruntime-osx-arm64-1.31.1/include/provider_options.h": "part-0025",
+          "onnxruntime-osx-arm64-1.31.1/include/webgpu_provider_factory.h": "part-0026",
+          "onnxruntime-osx-arm64-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfig.cmake": "part-0027",
+          "onnxruntime-osx-arm64-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfigVersion.cmake": "part-0028",
+          "onnxruntime-osx-arm64-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets-release.cmake": "part-0029",
+          "onnxruntime-osx-arm64-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets.cmake": "part-0030",
+          "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib": "library",
+          "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib.dSYM/Contents/Info.plist": "part-0032",
+          "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib.dSYM/Contents/Resources/DWARF/libonnxruntime.1.31.1.dylib": "part-0033",
+          "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib.dSYM/Contents/Resources/Relocations/aarch64/libonnxruntime.1.31.1.dylib.yml": "part-0034",
+          "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.dylib": "part-0035",
+          "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.dylib": "part-0036",
+          "onnxruntime-osx-arm64-1.31.1/lib/pkgconfig/libonnxruntime.pc": "part-0037",
+          "onnxruntime-osx-arm64-1.31.1/testdata/libcustom_op_library.dylib": "part-0038"
+        }
+      }
+    }
   }
 }

@@ -2319,6 +2319,254 @@
       "path": "bsroformer-vulkan/_engine.tar.gz",
       "mirrors": [],
       "extract": "flat"
+    },
+    {
+      "file_id": "onnxruntime-macos-runtime",
+      "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-osx-arm64-1.31.1.tgz",
+      "bytes": 36936435,
+      "sha256": "2e1344a1926ee50eb25b38153cb6992c3567515aef0e677a1a520a1798896d6f",
+      "marker": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib",
+      "contents": [
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/GIT_COMMIT_ID",
+          "role": "part-0000",
+          "bytes": 41,
+          "sha256": "3cf357acce501f71d22674f889401d9402537cca37453c927a9fd914d831b3ee"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/LICENSE",
+          "role": "part-0001",
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/Privacy.md",
+          "role": "part-0002",
+          "bytes": 6571,
+          "sha256": "ea592b16d154ff2de759ba5210350c64593c378c1bbd0a2aa4ddef777edbf358"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/README.md",
+          "role": "part-0003",
+          "bytes": 3087,
+          "sha256": "d9de78283cf00a77f907f2183fb8df1dda8706b79e4ab3517f2a06c6de0c6a4c"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/ThirdPartyNotices.txt",
+          "role": "part-0004",
+          "bytes": 338088,
+          "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/VERSION_NUMBER",
+          "role": "part-0005",
+          "bytes": 7,
+          "sha256": "a047762d2cc2cf4a6818e566644f189682d8c8ece297a71dec7ce4d0fc4e79f2"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/core/providers/custom_op_context.h",
+          "role": "part-0006",
+          "bytes": 296,
+          "sha256": "c1f2a96c0de1978b0f2fbf60bf1b2d50c6412d487c1f5d68ac5ffa8e01b46ee4"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/core/providers/resource.h",
+          "role": "part-0007",
+          "bytes": 365,
+          "sha256": "65480b7886a180f09f40999aaead120e41cb872b2efa187938d610bfe1977473"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/coreml_provider_factory.h",
+          "role": "part-0008",
+          "bytes": 5833,
+          "sha256": "343910ccaf1d31ccf2d771b40d8e14ec8f8a5594d950651a61e28b645b2a15be"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/cpu_provider_factory.h",
+          "role": "part-0009",
+          "bytes": 397,
+          "sha256": "0de52d129c718c07ee71a16b4953d8d483df019746a11caad77a0650a2f4ed47"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_c_api.h",
+          "role": "part-0010",
+          "bytes": 422790,
+          "sha256": "43d584f596ef66820421317df32a79a95fc1d39ee46cb3971a870c08d8ba4baa"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_cxx_api.h",
+          "role": "part-0011",
+          "bytes": 175424,
+          "sha256": "1e80d494c47091b07d84de60ad570326f82ed841c6de66e5b3eb7dce17bfc467"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_cxx_inline.h",
+          "role": "part-0012",
+          "bytes": 164869,
+          "sha256": "908a50414c3f67f32fd556cd16f7779fa78380e12e9d08e44f5e6f66b965a7be"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_env_config_keys.h",
+          "role": "part-0013",
+          "bytes": 1315,
+          "sha256": "2d531fef7dd4ffd22f35d219e1a795dbaa1c94a4a7fd29397c0982232e4ca332"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_ep_c_api.h",
+          "role": "part-0014",
+          "bytes": 165249,
+          "sha256": "b64036772115dbc6f06a900487ce22d34e862100db03e2ad62210758e27a19b2"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h",
+          "role": "part-0015",
+          "bytes": 3669,
+          "sha256": "99c1624ddb0550cd57a4a2c1b6009329b23dc91b20094466f7886bbe4fe5c971"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_error_code.h",
+          "role": "part-0016",
+          "bytes": 2775,
+          "sha256": "5ce3b054e798eced8d14f5b86e98692fd33470463f96194ce0700a2d53dd8721"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_experimental_c_api.h",
+          "role": "part-0017",
+          "bytes": 3009,
+          "sha256": "d9ddf75a8c7ef4b2c68cf7d548baefd35815fe60f45c8edd2b2642629bc642b2"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_experimental_c_api.inc",
+          "role": "part-0018",
+          "bytes": 2157,
+          "sha256": "7c011b6088f1eda2b993c2f52a03d48e9294a60b900bf195650ad5d12d4792d5"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_experimental_cxx_api.h",
+          "role": "part-0019",
+          "bytes": 4730,
+          "sha256": "45188821908102000eff6f640cd02c2e90aa2dfa60cd197b50de0b6db6cdb2a1"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_float16.h",
+          "role": "part-0020",
+          "bytes": 17991,
+          "sha256": "88b242845d25981633a0bbd1c148e273cf8bfb016ea3f57c4af41a06530f72b0"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_lite_custom_op.h",
+          "role": "part-0021",
+          "bytes": 62296,
+          "sha256": "5ac84897a95ee5fa5b5bbbeb84dd51f0768e83b293716b147f114e63b28fdf85"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_run_options_config_keys.h",
+          "role": "part-0022",
+          "bytes": 2952,
+          "sha256": "973037c14b0f1af0854ae25cd676776f79dbcfd2a6791f6ee17a5374c2a62550"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_session_options_config_keys.h",
+          "role": "part-0023",
+          "bytes": 61275,
+          "sha256": "2a04de255d515fd401c0fab9fa7d967e2867575683be909b2f1c633aa85e262d"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_type_conversion.h",
+          "role": "part-0024",
+          "bytes": 1441,
+          "sha256": "fdfcd75ed98b55cc423159cf42aef14b587898545be0b10d8617f49f74a62124"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/provider_options.h",
+          "role": "part-0025",
+          "bytes": 480,
+          "sha256": "cb7206ffd06ba31b9f7e5f6089a6206f0c720c10c3adcc61db7f829c86691cfc"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/webgpu_provider_factory.h",
+          "role": "part-0026",
+          "bytes": 627,
+          "sha256": "0f67cfbac0cdcc3221d6a0ef4c7c1df48bd0cdea6853e046e9389096e7cf0897"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfig.cmake",
+          "role": "part-0027",
+          "bytes": 939,
+          "sha256": "880b8c3ceae1ac013b7442b852ae4f7674a439803a2f8dcb875f5043913e62bc"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfigVersion.cmake",
+          "role": "part-0028",
+          "bytes": 2765,
+          "sha256": "b306e5fb31344e19ca21d2fe584b4d6bb14f4cf2b995e7a31023e44d93830b2e"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets-release.cmake",
+          "role": "part-0029",
+          "bytes": 933,
+          "sha256": "e724d178cd309eba8690239ca153bad3dffe59eb7fd4d6307bb983263f75b9c8"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets.cmake",
+          "role": "part-0030",
+          "bytes": 4173,
+          "sha256": "0b84a062f97cfdb408a8eb17e5a2cc72df2bb171521785ff2f67aae39310da2a"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib",
+          "role": "library",
+          "bytes": 44797256,
+          "sha256": "17500d6b1e37e70f43a2c57d94233a1bc29fbcb297be0a5f8c7c13184f3307ba"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib.dSYM/Contents/Info.plist",
+          "role": "part-0032",
+          "bytes": 656,
+          "sha256": "f893b91a2b9b6f23d5fd2463d908d6c924ba84de6466c8bf4bb282d7a7025587"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib.dSYM/Contents/Resources/DWARF/libonnxruntime.1.31.1.dylib",
+          "role": "part-0033",
+          "bytes": 54187687,
+          "sha256": "7f798a705ce697286992f217cbce6cf5171a7f32567f7ac73b4f4f58a36f71c3"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib.dSYM/Contents/Resources/Relocations/aarch64/libonnxruntime.1.31.1.dylib.yml",
+          "role": "part-0034",
+          "bytes": 1680760,
+          "sha256": "02c52becba4610be3e6d1db91be194839bb212e5904d35a10bc6ac7a853873c7"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.dylib",
+          "role": "part-0035",
+          "bytes": 44797256,
+          "sha256": "17500d6b1e37e70f43a2c57d94233a1bc29fbcb297be0a5f8c7c13184f3307ba"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.dylib",
+          "role": "part-0036",
+          "bytes": 44797256,
+          "sha256": "17500d6b1e37e70f43a2c57d94233a1bc29fbcb297be0a5f8c7c13184f3307ba"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/pkgconfig/libonnxruntime.pc",
+          "role": "part-0037",
+          "bytes": 330,
+          "sha256": "1dcdb8492c9e053d011dd2a79bbe3814dc7e21324186000005c57113faa20e55"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/testdata/libcustom_op_library.dylib",
+          "role": "part-0038",
+          "bytes": 260120,
+          "sha256": "a2c7e224d0d73a551b3ca6aa505cae4f9072963358d5751df2f482329470027d"
+        }
+      ],
+      "role": "runtime",
+      "root": "runtime",
+      "path": "_ort.tgz",
+      "mirrors": [],
+      "extract": "tree"
     }
   ],
   "proofs": [
@@ -4490,6 +4738,249 @@
           "sha256": "d46f9225c1883039e8a6853e6d96ca1af11d034ce186a090952e4a7c8a7c2fdc"
         }
       ]
+    },
+    {
+      "file_id": "onnxruntime-macos-runtime",
+      "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-osx-arm64-1.31.1.tgz",
+      "bytes": 36936435,
+      "sha256": "2e1344a1926ee50eb25b38153cb6992c3567515aef0e677a1a520a1798896d6f",
+      "marker": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib",
+      "contents": [
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/GIT_COMMIT_ID",
+          "role": "part-0000",
+          "bytes": 41,
+          "sha256": "3cf357acce501f71d22674f889401d9402537cca37453c927a9fd914d831b3ee"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/LICENSE",
+          "role": "part-0001",
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/Privacy.md",
+          "role": "part-0002",
+          "bytes": 6571,
+          "sha256": "ea592b16d154ff2de759ba5210350c64593c378c1bbd0a2aa4ddef777edbf358"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/README.md",
+          "role": "part-0003",
+          "bytes": 3087,
+          "sha256": "d9de78283cf00a77f907f2183fb8df1dda8706b79e4ab3517f2a06c6de0c6a4c"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/ThirdPartyNotices.txt",
+          "role": "part-0004",
+          "bytes": 338088,
+          "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/VERSION_NUMBER",
+          "role": "part-0005",
+          "bytes": 7,
+          "sha256": "a047762d2cc2cf4a6818e566644f189682d8c8ece297a71dec7ce4d0fc4e79f2"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/core/providers/custom_op_context.h",
+          "role": "part-0006",
+          "bytes": 296,
+          "sha256": "c1f2a96c0de1978b0f2fbf60bf1b2d50c6412d487c1f5d68ac5ffa8e01b46ee4"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/core/providers/resource.h",
+          "role": "part-0007",
+          "bytes": 365,
+          "sha256": "65480b7886a180f09f40999aaead120e41cb872b2efa187938d610bfe1977473"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/coreml_provider_factory.h",
+          "role": "part-0008",
+          "bytes": 5833,
+          "sha256": "343910ccaf1d31ccf2d771b40d8e14ec8f8a5594d950651a61e28b645b2a15be"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/cpu_provider_factory.h",
+          "role": "part-0009",
+          "bytes": 397,
+          "sha256": "0de52d129c718c07ee71a16b4953d8d483df019746a11caad77a0650a2f4ed47"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_c_api.h",
+          "role": "part-0010",
+          "bytes": 422790,
+          "sha256": "43d584f596ef66820421317df32a79a95fc1d39ee46cb3971a870c08d8ba4baa"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_cxx_api.h",
+          "role": "part-0011",
+          "bytes": 175424,
+          "sha256": "1e80d494c47091b07d84de60ad570326f82ed841c6de66e5b3eb7dce17bfc467"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_cxx_inline.h",
+          "role": "part-0012",
+          "bytes": 164869,
+          "sha256": "908a50414c3f67f32fd556cd16f7779fa78380e12e9d08e44f5e6f66b965a7be"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_env_config_keys.h",
+          "role": "part-0013",
+          "bytes": 1315,
+          "sha256": "2d531fef7dd4ffd22f35d219e1a795dbaa1c94a4a7fd29397c0982232e4ca332"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_ep_c_api.h",
+          "role": "part-0014",
+          "bytes": 165249,
+          "sha256": "b64036772115dbc6f06a900487ce22d34e862100db03e2ad62210758e27a19b2"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_ep_device_ep_metadata_keys.h",
+          "role": "part-0015",
+          "bytes": 3669,
+          "sha256": "99c1624ddb0550cd57a4a2c1b6009329b23dc91b20094466f7886bbe4fe5c971"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_error_code.h",
+          "role": "part-0016",
+          "bytes": 2775,
+          "sha256": "5ce3b054e798eced8d14f5b86e98692fd33470463f96194ce0700a2d53dd8721"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_experimental_c_api.h",
+          "role": "part-0017",
+          "bytes": 3009,
+          "sha256": "d9ddf75a8c7ef4b2c68cf7d548baefd35815fe60f45c8edd2b2642629bc642b2"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_experimental_c_api.inc",
+          "role": "part-0018",
+          "bytes": 2157,
+          "sha256": "7c011b6088f1eda2b993c2f52a03d48e9294a60b900bf195650ad5d12d4792d5"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_experimental_cxx_api.h",
+          "role": "part-0019",
+          "bytes": 4730,
+          "sha256": "45188821908102000eff6f640cd02c2e90aa2dfa60cd197b50de0b6db6cdb2a1"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_float16.h",
+          "role": "part-0020",
+          "bytes": 17991,
+          "sha256": "88b242845d25981633a0bbd1c148e273cf8bfb016ea3f57c4af41a06530f72b0"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_lite_custom_op.h",
+          "role": "part-0021",
+          "bytes": 62296,
+          "sha256": "5ac84897a95ee5fa5b5bbbeb84dd51f0768e83b293716b147f114e63b28fdf85"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_run_options_config_keys.h",
+          "role": "part-0022",
+          "bytes": 2952,
+          "sha256": "973037c14b0f1af0854ae25cd676776f79dbcfd2a6791f6ee17a5374c2a62550"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_session_options_config_keys.h",
+          "role": "part-0023",
+          "bytes": 61275,
+          "sha256": "2a04de255d515fd401c0fab9fa7d967e2867575683be909b2f1c633aa85e262d"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/onnxruntime_type_conversion.h",
+          "role": "part-0024",
+          "bytes": 1441,
+          "sha256": "fdfcd75ed98b55cc423159cf42aef14b587898545be0b10d8617f49f74a62124"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/provider_options.h",
+          "role": "part-0025",
+          "bytes": 480,
+          "sha256": "cb7206ffd06ba31b9f7e5f6089a6206f0c720c10c3adcc61db7f829c86691cfc"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/include/webgpu_provider_factory.h",
+          "role": "part-0026",
+          "bytes": 627,
+          "sha256": "0f67cfbac0cdcc3221d6a0ef4c7c1df48bd0cdea6853e046e9389096e7cf0897"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfig.cmake",
+          "role": "part-0027",
+          "bytes": 939,
+          "sha256": "880b8c3ceae1ac013b7442b852ae4f7674a439803a2f8dcb875f5043913e62bc"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/cmake/onnxruntime/onnxruntimeConfigVersion.cmake",
+          "role": "part-0028",
+          "bytes": 2765,
+          "sha256": "b306e5fb31344e19ca21d2fe584b4d6bb14f4cf2b995e7a31023e44d93830b2e"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets-release.cmake",
+          "role": "part-0029",
+          "bytes": 933,
+          "sha256": "e724d178cd309eba8690239ca153bad3dffe59eb7fd4d6307bb983263f75b9c8"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/cmake/onnxruntime/onnxruntimeTargets.cmake",
+          "role": "part-0030",
+          "bytes": 4173,
+          "sha256": "0b84a062f97cfdb408a8eb17e5a2cc72df2bb171521785ff2f67aae39310da2a"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib",
+          "role": "library",
+          "bytes": 44797256,
+          "sha256": "17500d6b1e37e70f43a2c57d94233a1bc29fbcb297be0a5f8c7c13184f3307ba"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib.dSYM/Contents/Info.plist",
+          "role": "part-0032",
+          "bytes": 656,
+          "sha256": "f893b91a2b9b6f23d5fd2463d908d6c924ba84de6466c8bf4bb282d7a7025587"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib.dSYM/Contents/Resources/DWARF/libonnxruntime.1.31.1.dylib",
+          "role": "part-0033",
+          "bytes": 54187687,
+          "sha256": "7f798a705ce697286992f217cbce6cf5171a7f32567f7ac73b4f4f58a36f71c3"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib.dSYM/Contents/Resources/Relocations/aarch64/libonnxruntime.1.31.1.dylib.yml",
+          "role": "part-0034",
+          "bytes": 1680760,
+          "sha256": "02c52becba4610be3e6d1db91be194839bb212e5904d35a10bc6ac7a853873c7"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.dylib",
+          "role": "part-0035",
+          "bytes": 44797256,
+          "sha256": "17500d6b1e37e70f43a2c57d94233a1bc29fbcb297be0a5f8c7c13184f3307ba"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.dylib",
+          "role": "part-0036",
+          "bytes": 44797256,
+          "sha256": "17500d6b1e37e70f43a2c57d94233a1bc29fbcb297be0a5f8c7c13184f3307ba"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/lib/pkgconfig/libonnxruntime.pc",
+          "role": "part-0037",
+          "bytes": 330,
+          "sha256": "1dcdb8492c9e053d011dd2a79bbe3814dc7e21324186000005c57113faa20e55"
+        },
+        {
+          "path": "onnxruntime-osx-arm64-1.31.1/testdata/libcustom_op_library.dylib",
+          "role": "part-0038",
+          "bytes": 260120,
+          "sha256": "a2c7e224d0d73a551b3ca6aa505cae4f9072963358d5751df2f482329470027d"
+        }
+      ]
     }
   ],
   "units": [
@@ -4733,6 +5224,24 @@
                 "min_libc": [
                   2,
                   28
+                ]
+              }
+            },
+            {
+              "variant": "cpu",
+              "os": "macos",
+              "arch": "aarch64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "runtime",
+                  "file_id": "onnxruntime-macos-runtime"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "features": [
+                  "macos-14"
                 ]
               }
             }
@@ -5558,6 +6067,17 @@
       "release_id": "studio-0.1.1",
       "variant": "bundle-vulkan",
       "file_id": "bsroformer-engine-vulkan-linux",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "macos",
+      "id": "onnxruntime",
+      "dest_rel": "models/runtime/_ort.tgz",
+      "alias": "onnxruntime@macos",
+      "unit_id": "onnxruntime",
+      "release_id": "1.31.1",
+      "variant": "cpu",
+      "file_id": "onnxruntime-macos-runtime",
       "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     }
   ]
