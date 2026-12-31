@@ -1,10 +1,12 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Boxes, Cloud, Gauge, Globe, Info, Languages, Plug, Terminal, X, type LucideIcon, BarChart3, Fingerprint } from "lucide-react";
+import { ArrowLeft, Boxes, Cloud, Gauge, Globe, Info, Keyboard, Languages, Plug, Terminal, X, type LucideIcon, BarChart3, Fingerprint } from "lucide-react";
 import { parseSettingsTarget, type SettingsSection } from "../../lib/settingsNav";
-import { useEscapeLayer } from "../../lib/escape";
+import { topDialog, useEscapeLayer } from "../../lib/escape";
+import { pageZoom, UI_SCALE_EVENT } from "../../lib/uiScale";
 import QualitySection from "./QualitySection";
 import InterfaceSection from "./InterfaceSection";
+import ShortcutsSection from "./ShortcutsSection";
 import VoiceGateSection from "./VoiceGateSection";
 import AboutSection from "./AboutSection";
 import PrivacySection from "./PrivacySection";
@@ -15,12 +17,13 @@ import ApiSection from "./ApiSection";
 export type SettingsPanes = { models: ReactNode; cloud: ReactNode; network: ReactNode; agent?: ReactNode };
 
 const SECTIONS: { id: SettingsSection; icon: LucideIcon }[] = [
-  { id: "models", icon: Boxes },
-  { id: "cloud", icon: Cloud },
-  { id: "quality", icon: Gauge },
-  { id: "network", icon: Globe },
   { id: "interface", icon: Languages },
+  { id: "shortcuts", icon: Keyboard },
+  { id: "quality", icon: Gauge },
+  { id: "models", icon: Boxes },
   { id: "voicegate", icon: Fingerprint },
+  { id: "cloud", icon: Cloud },
+  { id: "network", icon: Globe },
   { id: "agent", icon: Plug },
   { id: "api", icon: Terminal },
   { id: "privacy", icon: BarChart3 },
@@ -30,6 +33,7 @@ const SECTIONS: { id: SettingsSection; icon: LucideIcon }[] = [
 const LABEL = {
   models: ["prefs.sections.models", "prefs.sections.modelsHint"],
   cloud: ["prefs.sections.cloud", "prefs.sections.cloudHint"],
+  shortcuts: ["prefs.sections.shortcuts", "hotkeys.setHint"],
   quality: ["prefs.sections.quality", "prefs.sections.qualityHint"],
   network: ["prefs.sections.network", "prefs.sections.networkHint"],
   interface: ["prefs.sections.interface", "prefs.sections.interfaceHint"],
@@ -51,6 +55,11 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
   const [section, setSection] = useState<SettingsSection>(initial?.section ?? "models");
   const [focus, setFocus] = useState<{ part: string } | null>(initial?.part ? { part: initial.part } : null);
   const [seenRequest, setSeenRequest] = useState(request);
+  const [listOpen, setListOpen] = useState(false);
+  const sidebar = useRef<HTMLDivElement>(null);
+  const compactList = useRef<HTMLElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const focusNext = useRef<"list" | "back" | "sidebar" | null>(null);
   const body = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -58,10 +67,76 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
   if (request !== seenRequest) {
     setSeenRequest(request);
     const next = parseSettingsTarget(target, ids);
-    if (next) { setSection(next.section); setFocus(next.part ? { part: next.part } : null); }
+    if (next) { setSection(next.section); setFocus(next.part ? { part: next.part } : null); setListOpen(false); }
   }
 
-  useEscapeLayer(onClose, true, true, dialog);
+  const closeList = () => { focusNext.current = "back"; setListOpen(false); };
+  useEscapeLayer(() => { if (listOpen) closeList(); else onClose(); }, true, true, dialog);
+
+  // A new deep link takes precedence over pending navigation within the previous section.
+  useLayoutEffect(() => { focusNext.current = null; }, [seenRequest]);
+
+  useLayoutEffect(() => {
+    if (focusNext.current === "list" && listOpen) compactList.current?.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus();
+    if (focusNext.current === "back" && !listOpen) back.current?.focus();
+    if (focusNext.current === "sidebar" && !listOpen) sidebar.current?.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus();
+    focusNext.current = null;
+  }, [listOpen]);
+
+  // Keep the active item visible in its own scroller; geometry is in physical pixels under zoom.
+  useLayoutEffect(() => {
+    const root = sidebar.current;
+    if (!root) return;
+    const reveal = () => {
+      const item = root.querySelector<HTMLElement>('[aria-current="page"]');
+      if (!item) return;
+      const bounds = root.getBoundingClientRect(), selected = item.getBoundingClientRect();
+      if (!bounds.height) return;
+      const start = selected.top - bounds.top, end = selected.bottom - bounds.bottom;
+      if (start * end > 0) root.scrollTop += (Math.abs(start) < Math.abs(end) ? start : end) / pageZoom();
+    };
+    reveal();
+    window.addEventListener("resize", reveal);
+    window.addEventListener(UI_SCALE_EVENT, reveal);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
+    observer?.observe(root);
+    return () => { window.removeEventListener("resize", reveal); window.removeEventListener(UI_SCALE_EVENT, reveal); observer?.disconnect(); };
+  }, [section, t]);
+
+  // A resize to desktop exits the temporary compact list without moving focus into a hidden control.
+  useLayoutEffect(() => {
+    const root = dialog.current;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    let wide = !back.current?.getClientRects().length;
+    const observer = new ResizeObserver(() => {
+      // CSS can hide the focused button before ResizeObserver runs. Chromium then
+      // reports document.body, not the item that just disappeared.
+      const desktop = !back.current?.getClientRects().length;
+      const active = document.activeElement;
+      const lostFocus = active === document.body && topDialog() === root;
+      if (desktop && listOpen) {
+        focusNext.current = lostFocus || active === back.current || compactList.current?.contains(active) ? "sidebar" : null;
+        setListOpen(false);
+      } else if (wide !== desktop && topDialog() === root) {
+        if (desktop && (lostFocus || active === back.current)) {
+          sidebar.current?.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus();
+        } else if (!desktop && (lostFocus || sidebar.current?.contains(active))) {
+          back.current?.focus();
+        }
+      }
+      wide = desktop;
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [listOpen]);
+
+  // A section owns its own scroll position. On short windows the whole right column scrolls instead.
+  useLayoutEffect(() => {
+    const pane = body.current;
+    if (!pane) return;
+    pane.scrollTop = 0;
+    if (pane.parentElement) pane.parentElement.scrollTop = 0;
+  }, [section]);
 
   // Раздел может дорисоваться позже (ждёт ответа сервера): ждём появления блока, а не один кадр.
   useEffect(() => {
@@ -80,47 +155,51 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
     return () => watch.disconnect();
   }, [focus, section]);
 
-  const choose = (id: SettingsSection) => { setSection(id); setFocus(null); };
+  const choose = (id: SettingsSection, fromList = false) => { setSection(id); setFocus(null); if (fromList) closeList(); };
   const [label, hint] = LABEL[section];
+  const navigation = (compact: boolean) => available.map(({ id, icon: Icon }) => (
+    <button key={id} type="button" onClick={() => choose(id, compact)} aria-current={section === id ? "page" : undefined}
+      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--color-accent)] ${section === id ? "bg-[var(--color-surface-2)] text-[var(--color-text)] shadow-[inset_2px_0_0_var(--color-accent)]" : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]/60 hover:text-[var(--color-text)]"}`}>
+      <Icon size={15} className={`shrink-0 ${section === id ? "text-[var(--color-accent)]" : ""}`} />
+      <span className="min-w-0 wrap-anywhere">{t(LABEL[id][0])}</span>
+    </button>
+  ));
 
   return (
     <div className="fixed inset-0 z-[68] flex items-center justify-center glass-scrim anim-fade" onClick={onClose}>
       <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId}
         className="[container-type:size] min-w-0 min-h-0 w-[94%] max-w-[900px] h-[88%] max-h-[760px] flex rounded-xl glass-panel anim-pop overflow-hidden" onClick={(e) => e.stopPropagation()}>
-        <nav aria-label={t("prefs.title")} className="hidden @[680px]:flex w-56 shrink-0 flex-col gap-1 border-r border-[var(--color-border)] p-3 overflow-y-auto overscroll-contain wrap-anywhere">
-          <h2 className="px-2 pt-1 pb-2 font-semibold">{t("prefs.title")}</h2>
-          {available.map(({ id, icon: Icon }) => (
-            <button key={id} type="button" onClick={() => choose(id)} aria-current={section === id ? "page" : undefined} title={t(LABEL[id][1])}
-              className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${section === id ? "bg-[var(--color-surface-2)] text-[var(--color-text)] shadow-[inset_2px_0_0_var(--color-accent)]" : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]/60 hover:text-[var(--color-text)]"}`}>
-              <Icon size={15} className={`mt-0.5 shrink-0 ${section === id ? "text-[var(--color-accent)]" : ""}`} />
-              <span className="min-w-0 text-[13px] font-medium">{t(LABEL[id][0])}</span>
-            </button>
-          ))}
+        <nav aria-label={t("prefs.title")} className="hidden @[680px]:flex w-56 shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface-2)]/40 p-3 wrap-anywhere">
+          <h2 className="shrink-0 px-2 pt-1 pb-3 font-semibold">{t("prefs.title")}</h2>
+          <div ref={sidebar} className="min-h-0 flex-1 space-y-0.5 settings-scroll overflow-y-auto overscroll-contain">
+            {navigation(false)}
+          </div>
         </nav>
-
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--color-border)] px-3 py-2 @[420px]:px-5 @[420px]:py-3.5 wrap-anywhere">
-            <div className="min-w-0 flex-1">
-              <h3 id={titleId} className="sr-only @[680px]:not-sr-only font-semibold">{t(label)}</h3>
-              <label className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0 @[680px]:hidden">
-                <span className="shrink-0 text-[12px] font-semibold">{t("prefs.title")}</span>
-                <select value={section} onChange={(event) => choose(event.target.value as SettingsSection)}
-                  className="min-w-0 max-w-full basis-full flex-1 @[360px]:basis-auto rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2 py-1 text-[13px] text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]">
-                  {available.map(({ id }) => <option key={id} value={id}>{t(LABEL[id][0])}</option>)}
-                </select>
-              </label>
-              <p className="min-h-[2lh] @[360px]:min-h-0 text-[11px] text-[var(--color-muted)]">{t(hint)}</p>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col settings-scroll overflow-y-auto overscroll-contain">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--color-border)] px-3 py-2 @[420px]:px-5 @[420px]:py-3.5 [@container(max-height:360px)]:py-2 wrap-anywhere">
+            <div className="flex min-w-0 flex-1 items-start gap-2">
+              <button ref={back} type="button" aria-label={t("prefs.title")} title={t("prefs.title")}
+                aria-expanded={listOpen} onClick={() => { if (listOpen) closeList(); else { focusNext.current = "list"; setListOpen(true); } }}
+                className="@[680px]:hidden shrink-0 rounded-md p-1.5 text-[var(--color-muted)] hover:text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"><ArrowLeft size={16} /></button>
+              <div className="min-w-0">
+                <h3 id={titleId} className="font-semibold">{listOpen ? t("prefs.title") : t(label)}</h3>
+                {!listOpen && <p className="text-[12px] leading-snug text-[var(--color-muted)]">{t(hint)}</p>}
+              </div>
             </div>
             <button type="button" onClick={onClose} aria-label={t("prefs.close")} title={t("prefs.close")}
               className="shrink-0 p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors"><X size={16} /></button>
           </div>
 
-          <div ref={body} className="min-h-0 min-w-0 flex-1 overflow-y-auto [@container(max-height:360px)]:flex-none px-2 py-3 @[420px]:px-5 @[420px]:py-4">
+          {listOpen && <nav ref={compactList} aria-label={t("prefs.title")} className="@[680px]:hidden min-h-0 flex-1 space-y-0.5 settings-scroll overflow-y-auto overscroll-contain px-3 py-2">
+            {navigation(true)}
+          </nav>}
+          <div ref={body} inert={listOpen || undefined} aria-hidden={listOpen || undefined} className={`${listOpen ? "hidden @[680px]:block" : ""} min-h-0 min-w-0 flex-1 settings-scroll overflow-y-auto scroll-py-3 [@container(max-height:250px)]:flex-none px-2 py-3 @[420px]:px-5 @[420px]:pt-4 @[420px]:pb-5`}>
             {section === "models" && panes.models}
             {section === "cloud" && panes.cloud}
             {section === "quality" && <QualitySection />}
             {section === "network" && panes.network}
             {section === "interface" && <InterfaceSection />}
+            {section === "shortcuts" && <ShortcutsSection />}
             {section === "voicegate" && <VoiceGateSection />}
             {section === "agent" && panes.agent}
             {section === "api" && <ApiSection />}
@@ -128,7 +207,7 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
             {section === "about" && <AboutSection />}
           </div>
 
-          <div className="flex shrink-0 justify-end border-t border-[var(--color-border)] px-3 py-2 @[420px]:px-5 @[420px]:py-3">
+          <div className={`${listOpen ? "hidden @[680px]:flex" : "flex"} shrink-0 justify-end border-t border-[var(--color-muted)]/25 px-3 py-2 @[420px]:px-5 @[420px]:py-3 [@container(max-height:360px)]:py-1.5`}>
             <button type="button" onClick={onClose}
               className="px-5 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold hover:brightness-105 transition">
               {t("prefs.done")}

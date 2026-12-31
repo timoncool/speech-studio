@@ -8,7 +8,6 @@ import { interfaceLanguageName, LANGS, setLang, type Lang } from "../../lib/i18n
 import { playSfx, setSfxEnabled, sfxEnabled } from "../../lib/sfx";
 import SettingSwitch from "./SettingSwitch";
 import ActingModeSetting from "./ActingModeSetting";
-import ShortcutsSection from "./ShortcutsSection";
 import { THEMES, savedTheme, setTheme, type Theme } from "../../lib/theme";
 import { masterVolume, setMasterVolume, MASTER_VOLUME_EVENT } from "../../lib/masterVolume";
 import { setUiScale, storedUiScale, UI_SCALE_EVENT, UI_SCALE_MAX, UI_SCALE_MIN, UI_SCALE_STEP } from "../../lib/uiScale";
@@ -79,7 +78,7 @@ export default function InterfaceSection() {
     };
   }, []);
   return (
-    <div className="@container min-w-0 space-y-3 wrap-anywhere">
+    <div className="@container min-w-0 space-y-4 wrap-anywhere">
     <div className="max-w-2xl rounded-lg border border-[var(--color-border)] divide-y divide-[var(--color-border)] bg-[var(--color-surface-2)]/40">
       <div className={settingRow}>
         <Languages size={15} className="shrink-0 text-[var(--color-accent-2)]" />
@@ -149,7 +148,6 @@ export default function InterfaceSection() {
       <SettingSwitch icon={Footprints} label={t("simple.title")} hint={t("simple.hint")} on={simple} onToggle={() => setSimpleMode(!simple)} />
     </div>
     <ActingModeSetting />
-    <ShortcutsSection />
     </div>
   );
 }

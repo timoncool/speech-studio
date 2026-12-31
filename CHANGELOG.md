@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Move keyboard shortcuts to their own Settings page, keep the edited shortcut and conflicts in view, and match the footer to the window in both themes.
+
 - TinyASR build receipts now include verified copies of the original Apache and Silero VAD notices. Preflight rejects missing or altered license files before invoking the toolchain.
 
 - The book editor now offers visible actions for adding a block and renaming a speaker across chapters. Renaming and undo preserve casting, recordings and performance evidence; the server rejects conflicting or forged updates.

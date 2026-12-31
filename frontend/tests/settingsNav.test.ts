@@ -6,6 +6,7 @@ describe("opening the settings at a section", () => {
 
   it("opens a section and the part of it to scroll to", () => {
     expect(parseSettingsTarget("cloud:key", all)).toEqual({ section: "cloud", part: "key" });
+    expect(parseSettingsTarget("shortcuts", all)).toEqual({ section: "shortcuts", part: null });
     expect(parseSettingsTarget("about", all)).toEqual({ section: "about", part: null });
   });
 

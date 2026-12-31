@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-/** The window's shortcuts by action, as they come; the user can set others in Language and sounds. */
+/** The window's shortcuts by action, as they come; the user can change them in Settings > Keyboard shortcuts. */
 export const SHORTCUTS = {
   palette: "Ctrl+K",
   modeSpeech: "Ctrl+1",

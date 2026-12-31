@@ -606,7 +606,7 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "ui_press_key",
-            description: "Press a key in the window, modifiers joined by +: Space plays and pauses the open Listening recording, Ctrl+F opens the search of the open project, Ctrl+Z and Ctrl+Shift+Z (or Ctrl+Y) undo and redo, Ctrl+1 and Ctrl+2 open Speech and Listening, Ctrl+N starts a new project, Ctrl+K the command palette (type an action's name, then Enter), Ctrl+, the settings, F1 the help, F10 full screen, ? the list of shortcuts; in a Listening transcript ArrowLeft/ArrowRight move the word selection and Delete cuts it; Escape closes a dialog or a menu, Enter, Tab. These are the keys as they come: the user can set others in the settings' Language and sounds, and ? lists the current ones.",
+            description: "Press a key in the window, modifiers joined by +: Space plays and pauses the open Listening recording, Ctrl+F opens the search of the open project, Ctrl+Z and Ctrl+Shift+Z (or Ctrl+Y) undo and redo, Ctrl+1 and Ctrl+2 open Speech and Listening, Ctrl+N starts a new project, Ctrl+K the command palette (type an action's name, then Enter), Ctrl+, the settings, F1 the help, F10 full screen, ? the list of shortcuts; in a Listening transcript ArrowLeft/ArrowRight move the word selection and Delete cuts it; Escape closes a dialog or a menu, Enter, Tab. These are the keys as they come: the user can change them in Settings > Keyboard shortcuts, and ? lists the current ones.",
             schema: || id_only("key", "the key"),
             call: |args| window("press_key", args, 15),
         },
@@ -699,8 +699,8 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "ui_open_settings",
-            description: "Open the settings window at a section: models (default), cloud (the keys of OpenRouter, Google, fal and Runware and the spending), quality, network (the proxy), interface, agent (this connection and who answers in the Assistant panel), api (the OpenAI-compatible API for other programs), privacy, about.",
-            schema: || object(json!({ "section": { "type": "string", "enum": ["models", "cloud", "quality", "network", "interface", "agent", "api", "privacy", "about"] } }), &[]),
+            description: "Open the settings window at a section: models (default), cloud (the keys of OpenRouter, Google, fal and Runware and the spending), quality, network (the proxy), interface, shortcuts (keyboard bindings), voicegate (speaker verification), agent (this connection and who answers in the Assistant panel), api (the OpenAI-compatible API for other programs), privacy, about.",
+            schema: || object(json!({ "section": { "type": "string", "enum": ["models", "cloud", "quality", "network", "interface", "shortcuts", "voicegate", "agent", "api", "privacy", "about"] } }), &[]),
             call: |args| window("open_settings", args, 15),
         },
         Tool {

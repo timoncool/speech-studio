@@ -16,7 +16,6 @@ vi.mock("../src/lib/simpleMode", () => ({ useSimpleMode: () => false }));
 vi.mock("../src/lib/livePlayback", () => ({ livePlaybackEnabled: () => false }));
 vi.mock("../src/lib/sfx", () => ({ sfxEnabled: () => false }));
 vi.mock("../src/lib/masterVolume", () => ({ masterVolume: () => 1, MASTER_VOLUME_EVENT: "volume" }));
-vi.mock("../src/components/settings/ShortcutsSection", () => ({ default: () => null }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
