@@ -32,10 +32,16 @@ let status: object;
 let respond: (path: string) => Response | Promise<Response>;
 let container: HTMLElement;
 let selection: string;
-const show = async () => {
+const show = async (startOnTts = false) => {
   const view = await mount(createElement(ModelsSection));
   container = view.container;
+  if (!startOnTts) await openUpdates();
   return view;
+};
+const openUpdates = async () => {
+  await click(i18n.t("engineTable.engines"));
+  const summary = [...container.querySelectorAll("summary")].find(el => el.textContent === i18n.t("up08.title"))!;
+  await act(async () => summary.click());
 };
 const find = (label: string) => [...container.querySelectorAll("button")].find(el =>
   (el.getAttribute("aria-label") || el.textContent).split(": ")[0] === label || el.textContent === label);
@@ -79,12 +85,15 @@ it("checks, reviews full revisions across zoom and language changes and accepts 
   status = { ...base, packages: [], components: ["qwen3-tts", "qwen3-tts-q8_0"].map(id => ({
     id, name: id, installed: false, delivery: "download", fitsVram: true, size: 123, spaceNeeded: 123, bytesOnDisk: 0,
   })) };
-  const view = await show();
+  const view = await show(true);
   const variant = container.querySelector<HTMLSelectElement>('[data-model="qwen3-tts"] select')!;
   await act(async () => {
     variant.value = "qwen3-tts-q8_0";
     variant.dispatchEvent(new Event("change", { bubbles: true }));
   });
+  await openUpdates();
+  const details = [...container.querySelectorAll("summary")].find(el => el.textContent === i18n.t("uxcomponents.details"))!;
+  await act(async () => details.click());
   expect(posts).toEqual([]);
   expect(container.textContent).toContain(String(initial.revision));
   respond = () => Response.json({ ...initial, check_status: "available", candidate });
@@ -109,7 +118,7 @@ it("checks, reviews full revisions across zoom and language changes and accepts 
     });
     await view.rerender(createElement(ModelsSection));
     expect(document.activeElement).toBe(accept);
-    expect(variant.value).toBe("qwen3-tts-q8_0");
+    expect(accept.closest("details")?.open).toBe(true);
     expect(container.textContent).toContain(String(candidate.revision));
   }
   expect(reads()).toBe(before);
@@ -118,6 +127,7 @@ it("checks, reviews full revisions across zoom and language changes and accepts 
   expect(posts.slice(1)).toEqual([["/setup/catalogue/accept", { revision: candidate.revision, digest: candidate.digest }]]);
   expect(find("Accept catalogue")).toBeUndefined();
   expect(document.activeElement).toBe(find("Check for updates"));
+  await click(i18n.t("settings.roleTts"));
   expect(container.querySelector<HTMLSelectElement>('[data-model="qwen3-tts-q8_0"] select')?.value).toBe("qwen3-tts-q8_0");
 });
 

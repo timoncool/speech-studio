@@ -219,7 +219,9 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
   const chapter = chapters?.length === 1 ? chapters[0] : undefined;
   const matches = chapter?.blocks.filter(b => b.id === block.id);
   const clean = exact && !Object.keys(change).length && !reading && !saving;
-  const eligible = !blocked && clean && installed && lease?.stress && lease.pid === pid
+  const unavailable = caps?.unavailable && take?.engine?.split(":")[0] === engine
+    && !(take.source === "stress" && take.engine === "drama3");
+  const eligible = !blocked && !unavailable && clean && installed && lease?.stress && lease.pid === pid
     && context?.pid === pid && context.revision === lease.revision && context.scopes.has(block.id)
     && installed.project === lease.project && installed.revision === lease.revision && installed.current()
     && matches?.length === 1 && matches[0] === block && sameRecording(reviewableTake(block), take)
@@ -227,7 +229,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
     && JSON.stringify(block.params) === JSON.stringify(before.params);
   if (trial && (!eligible || trial.lease !== lease || trial.chapter !== chapter?.id || trial.installed !== installed)) setTrial(undefined);
   const apply = () => {
-    if (blocked || reading || saving) return;
+    if (blocked || reading || saving || trial || !dialog.current?.open) return;
     if (Object.keys(change).length) patch(change);
     dismiss();
   };
@@ -267,7 +269,10 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
             </div>
           </div>
           {selectionError && <p role="alert" className="text-[var(--color-warn)]">{t("speech.wordNoteNone")}</p>}
-          <div data-person-only="" data-mcp-secret="" className="space-y-2">
+          {caps?.unavailable && <p role="status" className="text-[var(--color-warn)]">
+            {t("uxdelivery.unavailable", { engine: caps.name })} {caps.unavailable}
+          </p>}
+          <div data-person-only="" data-mcp-secret="" className="space-y-2 rounded-md border border-[var(--color-border)] p-2">
             <button type="button" className={button} disabled={!eligible} aria-expanded={!!trial}
               onClick={() => {
                 if (trial) return endTrial();
@@ -276,7 +281,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
                 activeTrial.current = id;
                 setTrial({ id, lease, installed, chapter: chapter.id });
               }}>{t("stressPanel.open")}</button>
-            {!eligible && <p className="text-[var(--color-muted)]">{t(blocked ? "stressPanel.locked"
+            {!eligible && !unavailable && <p className="text-[var(--color-muted)]">{t(blocked ? "stressPanel.locked"
               : !clean ? "stressPanel.save" : "stressPanel.requires")}</p>}
             {eligible && trial && chapter && installed && stressEditor && trial.lease.stress &&
               <StressAudition pid={pid} chapter={chapter.id} bid={block.id} installed={installed}
@@ -290,6 +295,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
           </div>
           {binding?.ipa && <div hidden={!author || text !== before.text}>
             <h3>{t("fk051.source")}</h3>
+            <p className="text-[var(--color-muted)]">{t("uxdelivery.dictionary")}</p>
             <IpaAnnotationsPanel target={{ pid: base.pid, block_id: before.id, text: before.text, rev: binding.revision, lang: base.lang }}
               selection={focus} request={binding.ipa} suggest={author?.suggest}
               readOnly={blocked || !author || reading || text !== before.text}
@@ -321,7 +327,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
         <footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-[var(--color-border)] p-3">
           {conflict && <p role="alert" className="w-full text-[var(--color-warn)]">{t("speech.deliveryConflict")}</p>}
           <button type="button" aria-label={t("common.cancel")} className={button} onClick={dismiss}>{t("common.cancel")}</button>
-          {!reading && <button type="button" className={button} disabled={blocked} onClick={apply}>{t("speech.deliveryApply")}</button>}
+          {!reading && <button type="button" className={button} disabled={blocked || !!trial} onClick={apply}>{t("speech.deliveryApply")}</button>}
         </footer>
       </div>
     </dialog>, document.body,

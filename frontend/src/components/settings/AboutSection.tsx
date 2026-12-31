@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Copy, ExternalLink, FolderOpen, Scale, Tag } from "lucide-react";
+import { Check, Copy, ExternalLink, FolderOpen, Scale } from "lucide-react";
 import { api, type AppPaths } from "../../lib/api";
 import { LINKS } from "../../lib/links";
 import AboutBlocks from "../shell/AboutBlocks";
@@ -55,7 +55,6 @@ export default function AboutSection() {
       <section>
         <h4 className={heading}>{t("prefs.links")}</h4>
         <div className="flex flex-wrap gap-2">
-          <a href={LINKS.releases} target="_blank" rel="noreferrer" className={link}><Tag size={13} />{t("prefs.releases")}</a>
           <a href={LINKS.license} target="_blank" rel="noreferrer" className={link}><Scale size={13} />{t("prefs.license")}</a>
           <a href={LINKS.modelLicenses} target="_blank" rel="noreferrer" className={link}><ExternalLink size={13} />{t("prefs.modelLicenses")}</a>
         </div>

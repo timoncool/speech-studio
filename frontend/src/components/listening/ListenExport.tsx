@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Copy, Download, Loader2, X } from "lucide-react";
 import { listenApi, TRANSCRIPT_FORMATS, type SubtitleRules, type TranscriptFormat } from "../../lib/listen";
@@ -9,7 +9,13 @@ import FileActions from "../speech/FileActions";
 import Hint from "../Hint";
 
 /** The transcript as a file: SRT, VTT, ASS, TXT or JSON, with or without speakers and times; a preview and a copy. */
-export default function ListenExport({ pid, onClose }: { pid: string; onClose: () => void }) {
+type Props = { pid: string; onClose: () => void };
+
+export default function ListenExport(props: Props) {
+  return <ExportDialog key={props.pid} {...props} />;
+}
+
+function ExportDialog({ pid, onClose }: Props) {
   const { t } = useTranslation();
   useEscapeLayer(onClose);
   const [format, setFormat] = useState<TranscriptFormat>("srt");
@@ -22,28 +28,51 @@ export default function ListenExport({ pid, onClose }: { pid: string; onClose: (
   const subtitles = format === "srt" || format === "vtt" || format === "ass";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { listenApi.subtitleRules().then((r) => setProfiles(r.rules), (e: unknown) => setError(errorText(e))); }, []);
+  const [rulesError, setRulesError] = useState("");
+  useEffect(() => { listenApi.subtitleRules().then((r) => setProfiles(r.rules), (e: unknown) => setRulesError(errorText(e))); }, []);
   const [copied, setCopied] = useState(false);
-  const changed = <T,>(set: (v: T) => void) => (v: T) => { set(v); setMade(null); setCopied(false); };
+  const revision = useRef(0);
+  const changed = <T,>(set: (v: T) => void) => (v: T) => {
+    revision.current++;
+    set(v);
+    setMade(null);
+    setCopied(false);
+    setError(null);
+  };
+  const useDigits = format !== "json" && digits;
   const make = async () => {
+    const ticket = revision.current;
     setBusy(true);
     setError(null);
-    try { setMade(await listenApi.export(pid, format, speakers, times, subtitles ? rules : "", format !== "json" && digits)); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    try {
+      const output = await listenApi.export(pid, format, format !== "json" && speakers, format === "txt" && times, subtitles ? rules : "", useDigits);
+      if (ticket === revision.current) setMade(output);
+    } catch (e) {
+      if (ticket === revision.current) setError(errorText(e));
+    } finally { setBusy(false); }
   };
   const copy = async () => {
     if (!made) return;
-    try { await navigator.clipboard.writeText(made.text); setCopied(true); } catch (e) { setError(errorText(e)); }
+    const ticket = revision.current;
+    setError(null);
+    setCopied(false);
+    try {
+      await navigator.clipboard.writeText(made.text);
+      if (ticket === revision.current) setCopied(true);
+    } catch (e) {
+      if (ticket === revision.current) setError(errorText(e));
+    }
   };
   const toggle = (on: boolean) => `px-2.5 py-1 rounded-md border text-[12px] ${on ? "border-[var(--color-accent)] text-[var(--color-accent)]" : "border-[var(--color-border)] text-[var(--color-muted)]"}`;
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-labelledby="le-title" className="w-[min(94vw,640px)] max-h-[90vh] flex flex-col rounded-xl glass-panel anim-pop p-5 gap-3" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-labelledby="le-title" className="w-[min(94vw,640px)] max-h-[90vh] overflow-auto flex flex-col rounded-xl glass-panel anim-pop p-5 gap-3" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 id="le-title" className="font-semibold">{t("listen.exportTitle")}</h2>
           <button onClick={onClose} className="text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
         <div role="radiogroup" aria-label={t("listen.format")} className="flex flex-wrap gap-1.5">
-          {TRANSCRIPT_FORMATS.map((f) => <button key={f} role="radio" aria-checked={format === f} onClick={() => changed(setFormat)(f)} className={`${toggle(format === f)} uppercase mono`}>{f}</button>)}
+          {TRANSCRIPT_FORMATS.map((f) => <button key={f} role="radio" aria-checked={format === f} onClick={() => f !== format && changed(setFormat)(f)} className={`${toggle(format === f)} uppercase mono`}>{f}</button>)}
         </div>
         <p className="text-[11px] text-[var(--color-muted)]">{t(`listen.format_${format}`)}</p>
         <div className="flex flex-wrap gap-3 text-[13px]">
@@ -60,8 +89,9 @@ export default function ListenExport({ pid, onClose }: { pid: string; onClose: (
             </select>
           </label>
         )}
-        {made?.digits_unknown ? <p className="text-[11px] text-[var(--color-warn)]">{t("listen.digitsUnknown", { count: made.digits_unknown })}</p> : null}
-        {made?.too_fast ? <p className="text-[11px] text-[var(--color-warn)]">{t("listen.tooFast", { count: made.too_fast })}</p> : null}
+        {subtitles && rulesError && <p role="alert" className="text-[var(--color-warn)] break-words">{rulesError}</p>}
+        {useDigits && made?.digits_unknown ? <p role="status" className="text-[12px] text-[var(--color-warn)]">{t("listen.digitsUnknown", { count: made.digits_unknown })}</p> : null}
+        {subtitles && made?.too_fast ? <p role="status" className="text-[12px] text-[var(--color-warn)]">{t("listen.tooFast", { count: made.too_fast })}</p> : null}
         {made && <pre className="flex-1 min-h-24 max-h-72 overflow-auto rounded-md bg-[var(--color-surface-2)] border border-[var(--color-border)] p-2 text-[11px] mono whitespace-pre-wrap">{made.text.slice(0, 6000)}</pre>}
         {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
         <div className="flex flex-wrap items-center gap-2">
@@ -72,7 +102,7 @@ export default function ListenExport({ pid, onClose }: { pid: string; onClose: (
             </>
           ) : (
             <button onClick={() => void make()} disabled={busy} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
-              {busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}{t("listen.make")}
+              {busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}{t("listen.make")} · {format.toUpperCase()}
             </button>
           )}
         </div>

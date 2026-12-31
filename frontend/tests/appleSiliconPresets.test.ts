@@ -4,13 +4,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, SELECTION_CHANGED, type HardwarePresets } from "../src/lib/api";
 import { speechApi } from "../src/lib/speech";
+import i18n from "../src/lib/i18n";
 
 vi.mock("../src/components/speech/VoicePicker", () => ({ default: () => null }));
 vi.mock("../src/lib/speech", () => ({
   speechApi: {
     engines: vi.fn(async () => ({ engines: [
       { id: "higgs", name: "Higgs", unavailable: "Install CUDA" },
-      { id: "qwen3-tts", name: "Qwen Metal", unavailable: null },
+      { id: "qwen3-tts", name: "Qwen Metal", unavailable: null, needs_voice: false, languages: ["en"] },
       { id: "google", name: "Google", unavailable: null },
     ] })),
     list: vi.fn(async () => ({ projects: [] })),
@@ -106,11 +107,18 @@ it("shows read and apply errors and restores the confirmed current on reopen", a
   expect(host.textContent).toContain("read failure");
   await act(async () => host.querySelector("button")!.click());
   vi.mocked(api.applyPreset).mockRejectedValueOnce(new Error("write failure"));
+  const apply = () => act(async () => [...host.querySelectorAll("button")]
+    .find(button => button.textContent === i18n.t("uxcomponents.apply"))!.click());
   await change("metal");
+  expect(api.applyPreset).not.toHaveBeenCalled();
+  await apply();
   expect(host.textContent).toContain("write failure");
+  expect(select().value).toBe("metal");
+  await mount(Presets);
   expect(select().value).toBe("custom");
   expect(onApplied).not.toHaveBeenCalled();
   await change("metal");
+  await apply();
   expect(onApplied).toHaveBeenCalledTimes(1);
   expect(select().value).toBe("metal");
   await mount(Presets);
@@ -131,13 +139,14 @@ it("ignores an older reply and shows a removed current rather than the first pre
   expect(api.applyPreset).not.toHaveBeenCalled();
 });
 
-it.each(["windows-x86_64", undefined])("keeps legacy choices for %s", async (platform) => {
+it.each(["windows-x86_64", undefined])("keeps legacy presets but skips unavailable Higgs for %s", async (platform) => {
   inventory.hardware.platform = platform;
   delete inventory.hardware.ready_tts;
   await mount(Presets);
   expect(option("old").disabled).toBe(false);
   await mount(Home);
-  expect(select().value).toBe("higgs");
+  expect(select().value).toBe("qwen3-tts");
+  expect(option("higgs").disabled).toBe(true);
   expect(api.applyPreset).not.toHaveBeenCalled();
 });
 
@@ -170,7 +179,7 @@ for (const [name, screen] of [["project", Home], ["quick", Quick]] as const) {
 
 it("creates a project with the explicitly chosen engine only", async () => {
   await mount(Home);
-  const create = host.querySelector<HTMLButtonElement>('[role="tabpanel"] button:has(svg.lucide-plus)')!;
+  const create = host.querySelector<HTMLButtonElement>(`[role="tabpanel"] button[aria-label="${i18n.t("uxhome.editor")}"]`)!;
   expect(create.disabled).toBe(true);
   await change("qwen3-tts");
   vi.mocked(speechApi.create).mockRejectedValueOnce(new Error("stop after create"));

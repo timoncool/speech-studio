@@ -1,0 +1,79 @@
+{
+  "en": {
+    "uxcomponents": {
+      "check": "Check catalogue",
+      "again": "Check catalogue again",
+      "details": "Catalogue details",
+      "network": "Could not reach the catalogue. Check your connection.",
+      "space": "Free up at least {{size}} more, then check again.",
+      "apply": "Apply global preset",
+      "preview": "Preview"
+    }
+  },
+  "ru": {
+    "uxcomponents": {
+      "check": "Проверить каталог",
+      "again": "Проверить каталог ещё раз",
+      "details": "Сведения о каталоге",
+      "network": "Нет связи с каталогом. Проверьте подключение.",
+      "space": "Освободите ещё не менее {{size}} и повторите проверку.",
+      "apply": "Применить глобальный профиль",
+      "preview": "Предпросмотр"
+    }
+  },
+  "zh": {
+    "uxcomponents": {
+      "check": "检查目录",
+      "again": "重新检查目录",
+      "details": "目录详情",
+      "network": "无法连接到目录。请检查网络连接。",
+      "space": "请再释放至少 {{size}} 的空间，然后重新检查。",
+      "apply": "应用全局预设",
+      "preview": "预览"
+    }
+  },
+  "es": {
+    "uxcomponents": {
+      "check": "Comprobar catálogo",
+      "again": "Volver a comprobar el catálogo",
+      "details": "Detalles del catálogo",
+      "network": "No se pudo acceder al catálogo. Comprueba la conexión.",
+      "space": "Libera al menos {{size}} más y vuelve a comprobar el espacio.",
+      "apply": "Aplicar preajuste global",
+      "preview": "Vista previa"
+    }
+  },
+  "pt": {
+    "uxcomponents": {
+      "check": "Verificar catálogo",
+      "again": "Verificar o catálogo novamente",
+      "details": "Detalhes do catálogo",
+      "network": "Não foi possível acessar o catálogo. Verifique a conexão.",
+      "space": "Libere pelo menos mais {{size}} e verifique novamente.",
+      "apply": "Aplicar predefinição global",
+      "preview": "Prévia"
+    }
+  },
+  "fr": {
+    "uxcomponents": {
+      "check": "Vérifier le catalogue",
+      "again": "Vérifier à nouveau le catalogue",
+      "details": "Détails du catalogue",
+      "network": "Catalogue inaccessible. Vérifiez votre connexion.",
+      "space": "Libérez au moins {{size}} supplémentaires, puis vérifiez à nouveau.",
+      "apply": "Appliquer le profil global",
+      "preview": "Aperçu"
+    }
+  },
+  "tr": {
+    "uxcomponents": {
+      "check": "Kataloğu denetle",
+      "again": "Kataloğu yeniden denetle",
+      "details": "Katalog ayrıntıları",
+      "network": "Kataloğa erişilemiyor. Bağlantınızı kontrol edin.",
+      "space": "En az {{size}} daha yer açıp yeniden denetleyin.",
+      "apply": "Genel ön ayarı uygula",
+      "preview": "Önizleme"
+    }
+  }
+}

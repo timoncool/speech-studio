@@ -37,10 +37,14 @@ export function InFieldPreview({ area, draft, text, start, end, placeholder }: {
       revealCursor();
     };
     sync();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(sync);
-    observer.observe(input);
-    return () => observer.disconnect();
+    const scroll = () => { layer.scrollTop = input.scrollTop; };
+    input.addEventListener("scroll", scroll);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(sync);
+    observer?.observe(input);
+    return () => {
+      input.removeEventListener("scroll", scroll);
+      observer?.disconnect();
+    };
   }, [area]);
   function revealCursor() {
     const layer = mirror.current;

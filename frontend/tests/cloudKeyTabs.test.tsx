@@ -74,7 +74,7 @@ const type = async (input: HTMLInputElement, value: string) => act(async () => {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 });
 
-it("keeps a single masked editor, roves focus, clears drafts and honors repeated deep links", async () => {
+it("keeps a single masked editor, roves focus, restores drafts and honors repeated deep links", async () => {
   const view = await mount(modal());
   expect(tabs().map(tab => tab.textContent)).toEqual(["OpenRouter", "Google Gemini", "fal.ai", "Runware"]);
   expect(checks).toEqual([]);
@@ -95,11 +95,13 @@ it("keeps a single masked editor, roves focus, clears drafts and honors repeated
     expect(tabs()[index].getAttribute("aria-controls")).toBe(panel().id);
     expect(document.querySelectorAll("input[data-mcp-secret]")).toHaveLength(1);
     expect(field().type).toBe("password");
-    expect(field().value).toBe("");
+    expect(field().value).toBe(index === 0 ? "synthetic-draft" : "");
   }
   await view.rerender(modal(2));
   expect(tabs()[0].getAttribute("aria-selected")).toBe("true");
   expect(document.activeElement).toBe(field());
+  expect(field().value).toBe("synthetic-draft");
+  expect(field().type).toBe("password");
   expect(calls).toEqual(reads);
   await type(field(), "synthetic-second");
   await view.unmount();

@@ -1,0 +1,65 @@
+{
+  "en": {
+    "uxliveio": {
+      "local": "Speak to check the level. The test stays on this device and won’t start a conversation.",
+      "stop": "Stop without playback",
+      "checkOutput": "Check the output device and volume on the speaker tab.",
+      "access": "Check audio permissions in system settings, then try again.",
+      "missing": "Device unavailable. Reconnect it or choose another."
+    }
+  },
+  "ru": {
+    "uxliveio": {
+      "local": "Скажите что-нибудь, чтобы проверить уровень. Запись останется на устройстве, разговор не начнётся.",
+      "stop": "Остановить без прослушивания",
+      "checkOutput": "Проверьте устройство и громкость на вкладке вывода звука.",
+      "access": "Проверьте доступ к звуковым устройствам в настройках системы и повторите попытку.",
+      "missing": "Устройство недоступно. Подключите его заново или выберите другое."
+    }
+  },
+  "zh": {
+    "uxliveio": {
+      "local": "请说话以检查音量。测试录音仅保留在本机，不会开始对话。",
+      "stop": "停止且不回放",
+      "checkOutput": "请在扬声器选项卡中检查输出设备和音量。",
+      "access": "请在系统设置中检查音频设备权限，然后重试。",
+      "missing": "设备不可用。请重新连接或选择其他设备。"
+    }
+  },
+  "es": {
+    "uxliveio": {
+      "local": "Habla para comprobar el nivel. La grabación se queda en este dispositivo y no se inicia ninguna conversación.",
+      "stop": "Detener sin reproducir",
+      "checkOutput": "Comprueba el dispositivo y el volumen en la pestaña de salida.",
+      "access": "Revisa los permisos de audio en los ajustes del sistema y vuelve a intentarlo.",
+      "missing": "Dispositivo no disponible. Vuelve a conectarlo o elige otro."
+    }
+  },
+  "pt": {
+    "uxliveio": {
+      "local": "Fale para verificar o nível. A gravação fica neste dispositivo e não inicia uma conversa.",
+      "stop": "Parar sem reproduzir",
+      "checkOutput": "Verifique o dispositivo e o volume na aba de saída.",
+      "access": "Verifique as permissões de áudio nas configurações do sistema e tente novamente.",
+      "missing": "Dispositivo indisponível. Reconecte-o ou escolha outro."
+    }
+  },
+  "fr": {
+    "uxliveio": {
+      "local": "Parlez pour vérifier le niveau. L’enregistrement reste sur cet appareil et aucune conversation ne démarre.",
+      "stop": "Arrêter sans écouter",
+      "checkOutput": "Vérifiez le périphérique et le volume dans l’onglet de sortie audio.",
+      "access": "Vérifiez les autorisations audio dans les paramètres système, puis réessayez.",
+      "missing": "Périphérique indisponible. Rebranchez-le ou choisissez-en un autre."
+    }
+  },
+  "tr": {
+    "uxliveio": {
+      "local": "Seviyeyi kontrol etmek için konuşun. Kayıt bu cihazda kalır ve görüşme başlamaz.",
+      "stop": "Oynatmadan durdur",
+      "checkOutput": "Hoparlör sekmesinde çıkış cihazını ve ses düzeyini kontrol edin.",
+      "access": "Sistem ayarlarında ses izinlerini kontrol edip yeniden deneyin.",
+      "missing": "Cihaz kullanılamıyor. Yeniden bağlayın veya başka bir cihaz seçin."
+    }
+  }
+}

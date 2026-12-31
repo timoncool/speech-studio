@@ -1,0 +1,58 @@
+{
+  "en": {
+    "uxnews": {
+      "updates": "Check for updates on GitHub",
+      "failed": "Could not check for news updates: {{error}}",
+      "more": "More news",
+      "technical": "Technical changelog"
+    }
+  },
+  "ru": {
+    "uxnews": {
+      "updates": "Проверить обновления на GitHub",
+      "failed": "Не удалось обновить ленту новостей: {{error}}",
+      "more": "Другие новости",
+      "technical": "Технический журнал изменений"
+    }
+  },
+  "zh": {
+    "uxnews": {
+      "updates": "在 GitHub 上检查更新",
+      "failed": "无法检查新闻更新：{{error}}",
+      "more": "更多新闻",
+      "technical": "技术更新日志"
+    }
+  },
+  "es": {
+    "uxnews": {
+      "updates": "Buscar actualizaciones en GitHub",
+      "failed": "No se pudieron consultar las novedades: {{error}}",
+      "more": "Más noticias",
+      "technical": "Registro técnico de cambios"
+    }
+  },
+  "pt": {
+    "uxnews": {
+      "updates": "Verificar atualizações no GitHub",
+      "failed": "Não foi possível consultar as novidades: {{error}}",
+      "more": "Mais notícias",
+      "technical": "Registro técnico de alterações"
+    }
+  },
+  "fr": {
+    "uxnews": {
+      "updates": "Vérifier les mises à jour sur GitHub",
+      "failed": "Impossible de consulter les dernières actualités : {{error}}",
+      "more": "Autres actualités",
+      "technical": "Journal technique des modifications"
+    }
+  },
+  "tr": {
+    "uxnews": {
+      "updates": "GitHub’da güncellemeleri denetle",
+      "failed": "Yeni haberler denetlenemedi: {{error}}",
+      "more": "Diğer haberler",
+      "technical": "Teknik değişiklik günlüğü"
+    }
+  }
+}

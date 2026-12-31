@@ -1,0 +1,65 @@
+{
+  "en": {
+    "uxliveflow": {
+      "off": "Microphone off",
+      "muted": "Microphone muted",
+      "error": "Conversation error",
+      "back": "Back to conversation",
+      "unavailable": "Visualization unavailable"
+    }
+  },
+  "ru": {
+    "uxliveflow": {
+      "off": "Микрофон выключен",
+      "muted": "Микрофон на паузе",
+      "error": "Ошибка разговора",
+      "back": "К разговору",
+      "unavailable": "Визуализация недоступна"
+    }
+  },
+  "zh": {
+    "uxliveflow": {
+      "off": "麦克风已关闭",
+      "muted": "麦克风已静音",
+      "error": "对话出错",
+      "back": "返回对话",
+      "unavailable": "可视化效果不可用"
+    }
+  },
+  "es": {
+    "uxliveflow": {
+      "off": "Micrófono apagado",
+      "muted": "Micrófono silenciado",
+      "error": "Error en la conversación",
+      "back": "Volver a la conversación",
+      "unavailable": "Visualización no disponible"
+    }
+  },
+  "pt": {
+    "uxliveflow": {
+      "off": "Microfone desligado",
+      "muted": "Microfone silenciado",
+      "error": "Erro na conversa",
+      "back": "Voltar à conversa",
+      "unavailable": "Visualização indisponível"
+    }
+  },
+  "fr": {
+    "uxliveflow": {
+      "off": "Micro désactivé",
+      "muted": "Micro en sourdine",
+      "error": "Erreur de conversation",
+      "back": "Retour à la conversation",
+      "unavailable": "Visualisation indisponible"
+    }
+  },
+  "tr": {
+    "uxliveflow": {
+      "off": "Mikrofon kapalı",
+      "muted": "Mikrofon sessizde",
+      "error": "Konuşma hatası",
+      "back": "Konuşmaya dön",
+      "unavailable": "Görselleştirme kullanılamıyor"
+    }
+  }
+}

@@ -102,7 +102,7 @@ it.each(["quick", "folder"])("blocks %s until the restored language matches the 
   });
   const submit = button(i18n.t(mode === "quick" ? "listen.quickPick" : "listen.watchStart"));
   expect(submit.disabled).toBe(true);
-  const scope = mode === "quick" ? container.querySelector('[role="dialog"]')! : container;
+  const scope = container.querySelector(mode === "quick" ? '[role="dialog"]' : '[role="tabpanel"][aria-labelledby="listen-source-folder"] > div:not([hidden])')!;
   const language = scope.querySelector<HTMLSelectElement>('select[aria-label="' + i18n.t("speech.lang") + '"]')!;
   await choose(language, "ru");
   expect(submit.disabled).toBe(false);

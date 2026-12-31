@@ -1,0 +1,65 @@
+{
+  "en": {
+    "uxstart": {
+      "recommend": "Recommended for this computer and your current settings",
+      "selected": "Your selection",
+      "customize": "Choose fewer models or change settings",
+      "unknown": "Size unknown",
+      "stale": "Status unavailable. The queue may be out of date. Downloads may still be running."
+    }
+  },
+  "ru": {
+    "uxstart": {
+      "recommend": "Рекомендуем для этого компьютера с учётом ваших настроек",
+      "selected": "Ваш выбор",
+      "customize": "Уменьшить набор моделей или изменить настройки",
+      "unknown": "Размер неизвестен",
+      "stale": "Нет связи со службой статуса. Очередь может быть устаревшей, а загрузка — продолжаться."
+    }
+  },
+  "zh": {
+    "uxstart": {
+      "recommend": "根据此电脑和当前设置推荐",
+      "selected": "您的选择",
+      "customize": "减少模型数量或更改设置",
+      "unknown": "大小未知",
+      "stale": "无法获取状态。队列可能已过时，下载可能仍在进行。"
+    }
+  },
+  "es": {
+    "uxstart": {
+      "recommend": "Recomendación para este equipo y tu configuración actual",
+      "selected": "Tu selección",
+      "customize": "Elegir menos modelos o cambiar los ajustes",
+      "unknown": "Tamaño desconocido",
+      "stale": "Estado no disponible. La cola puede estar desactualizada y las descargas pueden seguir en curso."
+    }
+  },
+  "pt": {
+    "uxstart": {
+      "recommend": "Recomendação para este computador e suas configurações atuais",
+      "selected": "Sua seleção",
+      "customize": "Escolher menos modelos ou alterar as configurações",
+      "unknown": "Tamanho desconhecido",
+      "stale": "Estado indisponível. A fila pode estar desatualizada e os downloads podem continuar."
+    }
+  },
+  "fr": {
+    "uxstart": {
+      "recommend": "Recommandation pour cet ordinateur et vos réglages actuels",
+      "selected": "Votre sélection",
+      "customize": "Choisir moins de modèles ou modifier les réglages",
+      "unknown": "Taille inconnue",
+      "stale": "État indisponible. La file peut être obsolète et les téléchargements peuvent se poursuivre."
+    }
+  },
+  "tr": {
+    "uxstart": {
+      "recommend": "Bu bilgisayar ve mevcut ayarlarınız için önerilenler",
+      "selected": "Seçiminiz",
+      "customize": "Daha az model seçin veya ayarları değiştirin",
+      "unknown": "Boyut bilinmiyor",
+      "stale": "Durum alınamadı. Kuyruk güncel olmayabilir ve indirmeler devam ediyor olabilir."
+    }
+  }
+}

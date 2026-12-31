@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Dices, X } from "lucide-react";
@@ -90,7 +90,8 @@ const QUALITY_MODES = {
 
 export default function ProjectSettings({ project, onChange, onClose, pid = "" }: { project: SpeechProject; pid?: string; onChange: (f: (p: SpeechProject) => SpeechProject) => void; onClose: () => void }) {
   const { t, i18n } = useTranslation();
-  useEscapeLayer(onClose);
+  const dialog = useRef<HTMLDivElement>(null);
+  useEscapeLayer(onClose, true, true, dialog);
   const s = project.settings;
   const engines = useEngines();
   const engine = engines?.find((e) => e.id === s.engine) ?? null;
@@ -133,9 +134,12 @@ export default function ProjectSettings({ project, onChange, onClose, pid = "" }
   const num = (v: string, lo: number, hi: number, fallback: number) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback; };
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-2 glass-scrim anim-fade" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-labelledby="ps-title" className="@container min-w-0 min-h-0 w-full max-w-[560px] max-h-[88%] overflow-y-auto overscroll-contain rounded-xl glass-panel anim-pop p-[min(5%,20px)] space-y-4 wrap-anywhere [&_fieldset]:min-w-0 [&_legend]:max-w-full [&_input[type=checkbox]]:shrink-0" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="ps-title" aria-describedby="ps-project" className="@container min-w-0 min-h-0 w-full max-w-[560px] max-h-[88%] overflow-y-auto overscroll-contain rounded-xl glass-panel anim-pop p-[min(5%,20px)] space-y-4 wrap-anywhere [&_fieldset]:min-w-0 [&_legend]:max-w-full [&_input[type=checkbox]]:shrink-0" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between gap-2">
-          <h2 id="ps-title" className="font-semibold">{t("speech.settingsTitle")}</h2>
+          <div className="min-w-0">
+            <h2 id="ps-title" className="font-semibold">{t("speech.settingsTitle")}</h2>
+            <p id="ps-project" className="text-sm text-muted select-text">{project.name}</p>
+          </div>
           <button onClick={onClose} {...named(t("a11y.close"))} className="shrink-0 text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
         </div>
         <div className="space-y-2">

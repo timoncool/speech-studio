@@ -599,11 +599,11 @@ export function renderEditor(model: EditorModel) {
       )}
 
       {selected.length > 0 && (
-        <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 pr-2">
           <SelectionToolbar key={pid} count={countText(selected.length)} emotions={emotions} setEmotion={setEmotion}
             onApprove={() => markReview(selected, "approved")}
             onVoice={() => void runSynth({ ids: selected, force: true })} busy={!!job || !selected.every(model.canAssign)}
             onStress={() => void stressBlocks(selected)}
+            canSpell={canSpell} spelling={spelling} onSpell={() => void spellSelection()}
             onHideShow={() => edit((p) => {
               const all = blockList(p).filter((b) => selected.includes(b.id));
               const hide = all.some((b) => !b.hidden);
@@ -621,11 +621,13 @@ export function renderEditor(model: EditorModel) {
               });
               setSelected([]);
             }}
-            onSelectAll={() => setSelected(blocks.map((b) => b.id))} onClear={() => setSelected([])} />
-          <button type="button" disabled={!canSpell || spelling} aria-busy={spelling}
-            className="min-h-8 rounded-md border border-[var(--color-border)] px-2.5 py-1 text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"
-            onClick={() => void spellSelection()}>{t("speech.spellNumerals")}</button>
-        </div>
+            onSelectAll={() => setSelected(blocks.map((b) => b.id))}
+            onClear={() => {
+              const checked = document.querySelectorAll<HTMLInputElement>('[data-block-scroll] input[type="checkbox"]:checked');
+              const checkbox = Array.from(checked).find(input => input.getAttribute("aria-label") === t("speech.selectBlock"));
+              setSelected([]);
+              checkbox?.focus();
+            }} />
       )}
       {musicOpen && <MusicDialog pid={pid} tracks={(project.tracks ?? []).map((tr) => ({ id: tr.id, name: tr.name }))} flush={flushStrict} onClose={() => setMusicOpen(false)} onDone={() => { setMusicOpen(false); reload(); }} />}
       {searching && (

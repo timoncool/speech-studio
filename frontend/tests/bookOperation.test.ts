@@ -10,7 +10,13 @@ vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock("../src/components/speech/VoicePicker", () => ({ default: () => null }));
 vi.mock(import("../src/lib/engines"), async importOriginal => ({
   ...await importOriginal(),
-  useEngines: () => [],
+  useEngines: () => [{
+    id: "supertonic", name: "Supertonic", unavailable: null, needs_voice: false, languages: [],
+    params: [], seed_modes: [], tag_format: "", tags: [], sentence_tags: [], glued_tags: [],
+    direction: false, direction_presets_only: false, clone: "", continuation: false, streaming: false,
+    deterministic_seed: true, max_chars: 1000, presets: [], ref_text_required: false, ref_max_secs: null,
+    reads: { stress: false, yo: false, phonemes: false, accent: false },
+  }],
 }));
 vi.mock("../src/components/speech/PodcastWriter", () => ({ default: () => null }));
 vi.mock("../src/components/speech/RenderLibrary", () => ({ default: () => null }));
@@ -265,7 +271,7 @@ it("shows the selected filename in ProjectsHome, releases the old tab and opens 
   act(() => uploads[0].upload.onload());
   expect(container.textContent).toContain("book.processing");
   await click(button("speech.way_text"));
-  expect(button("speech.create").disabled).toBe(false);
+  expect(container.querySelector<HTMLButtonElement>('button[aria-label="uxhome.editor"]')!.disabled).toBe(false);
   await act(async () => { uploads[0].finish(book); });
   expect(container.querySelector('[role="dialog"]')).toBeNull();
   await click(button("speech.way_book"));

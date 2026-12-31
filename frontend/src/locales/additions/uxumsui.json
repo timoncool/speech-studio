@@ -1,0 +1,79 @@
+{
+  "en": {
+    "uxumsui": {
+      "open": "Open UMS",
+      "pick": "Choose location",
+      "install": "Install Ultimate Music Studio",
+      "checking": "Checking for UMS…",
+      "starting": "Waiting for UMS to start…",
+      "timeout": "UMS did not respond in time. Check again.",
+      "unavailable": "Open UMS manually and check again."
+    }
+  },
+  "ru": {
+    "uxumsui": {
+      "open": "Открыть UMS",
+      "pick": "Указать расположение",
+      "install": "Установить Ultimate Music Studio",
+      "checking": "Поиск UMS…",
+      "starting": "Ждём запуска UMS…",
+      "timeout": "UMS не ответила вовремя. Повторите проверку.",
+      "unavailable": "Откройте UMS вручную и повторите проверку."
+    }
+  },
+  "zh": {
+    "uxumsui": {
+      "open": "打开 UMS",
+      "pick": "指定位置",
+      "install": "安装 Ultimate Music Studio",
+      "checking": "正在查找 UMS…",
+      "starting": "正在等待 UMS 启动…",
+      "timeout": "等待 UMS 响应超时。请重新检查。",
+      "unavailable": "请手动打开 UMS，然后重新检查。"
+    }
+  },
+  "es": {
+    "uxumsui": {
+      "open": "Abrir UMS",
+      "pick": "Indicar ubicación",
+      "install": "Instalar Ultimate Music Studio",
+      "checking": "Buscando UMS…",
+      "starting": "Esperando a que se inicie UMS…",
+      "timeout": "UMS no respondió a tiempo. Vuelve a comprobarlo.",
+      "unavailable": "Abre UMS manualmente y vuelve a comprobarlo."
+    }
+  },
+  "pt": {
+    "uxumsui": {
+      "open": "Abrir UMS",
+      "pick": "Indicar localização",
+      "install": "Instalar Ultimate Music Studio",
+      "checking": "Procurando o UMS…",
+      "starting": "Aguardando a inicialização do UMS…",
+      "timeout": "O UMS não respondeu a tempo. Verifique novamente.",
+      "unavailable": "Abra o UMS manualmente e verifique novamente."
+    }
+  },
+  "fr": {
+    "uxumsui": {
+      "open": "Ouvrir UMS",
+      "pick": "Indiquer l’emplacement",
+      "install": "Installer Ultimate Music Studio",
+      "checking": "Recherche d’UMS…",
+      "starting": "En attente du démarrage d’UMS…",
+      "timeout": "UMS n’a pas répondu à temps. Relancez la vérification.",
+      "unavailable": "Ouvrez UMS manuellement et relancez la vérification."
+    }
+  },
+  "tr": {
+    "uxumsui": {
+      "open": "UMS’yi aç",
+      "pick": "Konum belirt",
+      "install": "Ultimate Music Studio’yu yükle",
+      "checking": "UMS aranıyor…",
+      "starting": "UMS’nin başlaması bekleniyor…",
+      "timeout": "UMS zamanında yanıt vermedi. Tekrar kontrol edin.",
+      "unavailable": "UMS’yi elle açıp tekrar kontrol edin."
+    }
+  }
+}

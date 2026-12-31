@@ -1,0 +1,65 @@
+{
+  "en": {
+    "uxhome": {
+      "title": "Text to speech",
+      "editor": "Open in editor",
+      "save": "Save WAV",
+      "manual": "Press Play to listen.",
+      "failed": "Could not play the audio."
+    }
+  },
+  "ru": {
+    "uxhome": {
+      "title": "Озвучка",
+      "editor": "Открыть в редакторе",
+      "save": "Сохранить WAV",
+      "manual": "Нажмите «Воспроизвести», чтобы прослушать запись.",
+      "failed": "Не удалось воспроизвести запись."
+    }
+  },
+  "zh": {
+    "uxhome": {
+      "title": "文本转语音",
+      "editor": "在编辑器中打开",
+      "save": "保存 WAV",
+      "manual": "请点击播放按钮试听。",
+      "failed": "无法播放音频。"
+    }
+  },
+  "es": {
+    "uxhome": {
+      "title": "Texto a voz",
+      "editor": "Abrir en el editor",
+      "save": "Guardar WAV",
+      "manual": "Pulsa reproducir para escuchar el audio.",
+      "failed": "No se pudo reproducir el audio."
+    }
+  },
+  "pt": {
+    "uxhome": {
+      "title": "Texto para fala",
+      "editor": "Abrir no editor",
+      "save": "Salvar WAV",
+      "manual": "Pressione o botão de reprodução para ouvir.",
+      "failed": "Não foi possível reproduzir o áudio."
+    }
+  },
+  "fr": {
+    "uxhome": {
+      "title": "Synthèse vocale",
+      "editor": "Ouvrir dans l’éditeur",
+      "save": "Enregistrer le WAV",
+      "manual": "Appuyez sur Lecture pour écouter l’enregistrement.",
+      "failed": "Impossible de lire l’enregistrement."
+    }
+  },
+  "tr": {
+    "uxhome": {
+      "title": "Metinden konuşmaya",
+      "editor": "Düzenleyicide aç",
+      "save": "WAV olarak kaydet",
+      "manual": "Dinlemek için oynat düğmesine basın.",
+      "failed": "Ses çalınamadı."
+    }
+  }
+}

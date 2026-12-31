@@ -1,11 +1,10 @@
-import { useId, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Loader2, Pause, Play, Save, Wand2, X } from "lucide-react";
+import { Loader2, Pause, Play, Save, Wand2 } from "lucide-react";
 import { api } from "../../lib/api";
 import { followJob } from "../../lib/followJob";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
-import { useEscapeLayer } from "../../lib/escape";
 import { LANG_CHOICES } from "../speech/langs";
 import { NO_ATTRS, VOICE_ATTRS, describe, type VoiceAttrs } from "../../lib/voiceAttributes";
 import Hint from "../Hint";
@@ -15,7 +14,10 @@ type Candidate = { k: number; seconds: number; seed: number };
 
 /** A voice from a description (Qwen3-TTS VoiceDesign): describe it, hear a few candidates of a sample text, keep the one
  * that fits as a library voice, the sample text becoming its reference transcript. */
-export default function VoiceDesigner({ onClose, onKept }: { onClose: () => void; onKept: (name: string) => void }) {
+export default function VoiceDesigner({ active = true, onBusy, onDirty, onKept, onClose }: {
+  active?: boolean; onBusy?: (busy: boolean) => void; onDirty?: (dirty: boolean) => void;
+  onKept: (name: string) => void; onClose?: () => void;
+}) {
   const { t } = useTranslation();
   const descriptionId = useId();
   const sampleId = useId();
@@ -32,11 +34,22 @@ export default function VoiceDesigner({ onClose, onKept }: { onClose: () => void
   const [playing, setPlaying] = useState<number | null>(null);
   const [name, setName] = useState("");
   const player = useRef<HTMLAudioElement | null>(null);
-  useEscapeLayer(() => { if (!busy) onClose(); });
+  useLayoutEffect(() => onBusy?.(busy), [busy, onBusy]);
+  useLayoutEffect(() => onDirty?.(!!(description || sample || batch || name || attrs !== NO_ATTRS || lang !== "auto" || count !== 3)),
+    [description, sample, batch, name, attrs, lang, count, onDirty]);
+  useLayoutEffect(() => {
+    if (!active) setPlaying(null);
+    return () => {
+      player.current?.pause();
+      player.current = null;
+    };
+  }, [active]);
   const make = async () => {
     setBusy(true);
     setError(null);
     player.current?.pause();
+    player.current = null;
+    setPlaying(null);
     try {
       const { job_id } = await api.voiceDesign(description, sample, lang, count);
       const r = (await followJob(job_id, "voice_design")) as { id: string; candidates: Candidate[] };
@@ -45,12 +58,17 @@ export default function VoiceDesigner({ onClose, onKept }: { onClose: () => void
   };
   const play = (k: number) => {
     player.current?.pause();
+    player.current = null;
     if (playing === k || !batch) { setPlaying(null); return; }
     const a = new Audio(api.voiceDesignSampleUrl(batch.id, k));
     player.current = a;
-    a.onended = () => setPlaying(null);
+    a.onended = () => { if (player.current === a) setPlaying(null); };
     setPlaying(k);
-    a.play().catch((e: unknown) => { setPlaying(null); setError(errorText(e)); });
+    a.play().catch((e: unknown) => {
+      if (player.current !== a) return;
+      setPlaying(null);
+      setError(errorText(e));
+    });
   };
   const keep = async (k: number) => {
     if (!batch) return;
@@ -63,13 +81,19 @@ export default function VoiceDesigner({ onClose, onKept }: { onClose: () => void
   };
   const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[13px] focus:border-[var(--color-accent)] focus:outline-none";
   return (
-    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={(e) => { e.stopPropagation(); if (!busy && !batch && !description.trim() && !sample.trim()) onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-labelledby="vd-title" className="w-[min(94vw,560px)] max-h-[90vh] overflow-y-auto rounded-xl glass-panel anim-pop p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
+      <div className="mx-auto max-w-3xl p-5 space-y-3 wrap-anywhere">
         <div className="flex items-center justify-between">
           <h2 id="vd-title" className="font-semibold flex items-center gap-2"><Wand2 size={16} className="text-[var(--color-accent)]" />{t("voices.designTitle")}</h2>
-          <button onClick={onClose} disabled={busy} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("a11y.close"))}><X size={16} /></button>
+          {onClose && <button type="button" disabled={busy} onClick={onClose}>{t("a11y.close")}</button>}
         </div>
         <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">{t("voices.designHint")}</p>
+        <div className="space-y-1">
+          <div className="flex items-center gap-1"><label className="text-[12px] text-[var(--color-muted)]" htmlFor={descriptionId}>{t("voices.designDescription")}</label><Hint text={t("hint.designDescription")} /></div>
+          <div className="dictation-field">
+            <textarea ref={descriptionArea} id={descriptionId} value={description} onChange={(e) => setDescription(e.target.value)} rows={3} placeholder={t("voices.designDescriptionPlaceholder")} className={`${field} resize-y`} />
+            <FieldDictation area={descriptionArea} value={description} onChange={setDescription} targetKey="description" disabled={!active} inset />
+          </div>
+        </div>
         <details className="rounded-lg border border-[var(--color-border)] px-3 py-2">
           <summary className="cursor-pointer text-[12px] text-[var(--color-muted)]">{t("voices.attrsTitle")}</summary>
           <div className="mt-2 grid grid-cols-2 gap-2">
@@ -104,17 +128,10 @@ export default function VoiceDesigner({ onClose, onKept }: { onClose: () => void
           </button>
         </details>
         <div className="space-y-1">
-          <div className="flex items-center gap-1"><label className="text-[12px] text-[var(--color-muted)]" htmlFor={descriptionId}>{t("voices.designDescription")}</label><Hint text={t("hint.designDescription")} /></div>
-          <div className="dictation-field">
-            <textarea ref={descriptionArea} id={descriptionId} value={description} onChange={(e) => setDescription(e.target.value)} rows={3} placeholder={t("voices.designDescriptionPlaceholder")} className={`${field} resize-y`} />
-            <FieldDictation area={descriptionArea} value={description} onChange={setDescription} targetKey="description" inset />
-          </div>
-        </div>
-        <div className="space-y-1">
           <div className="flex items-center gap-1"><label className="text-[12px] text-[var(--color-muted)]" htmlFor={sampleId}>{t("voices.designSample")}</label><Hint text={t("hint.designSample")} /></div>
           <div className="dictation-field">
             <textarea ref={sampleArea} id={sampleId} value={sample} onChange={(e) => setSample(e.target.value)} rows={2} placeholder={t("voices.designSamplePlaceholder")} className={`${field} resize-y`} />
-            <FieldDictation area={sampleArea} value={sample} onChange={setSample} targetKey={`sample:${lang}`} lang={lang} inset />
+            <FieldDictation area={sampleArea} value={sample} onChange={setSample} targetKey={`sample:${lang}`} lang={lang} disabled={!active} inset />
           </div>
         </div>
         <div className="flex flex-wrap items-end gap-3">
@@ -153,6 +170,5 @@ export default function VoiceDesigner({ onClose, onKept }: { onClose: () => void
         )}
         {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
       </div>
-    </div>
   );
 }

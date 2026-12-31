@@ -14,7 +14,7 @@ import { findTranscriptWordMatches } from "../../lib/transcriptFuzzy";
 import { followJob } from "../../lib/followJob";
 import { errorText, libraryVoiceName } from "../../lib/voices";
 import { named } from "../../lib/a11y";
-import { LAYER_OPENED } from "../../lib/escape";
+import { LAYER_OPENED, useEscapeLayer } from "../../lib/escape";
 import { useStore } from "../../store";
 import { usePublishEditor } from "../../lib/editorBridge";
 import ErrorNote from "../ErrorNote";
@@ -79,7 +79,7 @@ export default function ListenEditor(props: EditorProps) {
 }
 
 function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: ReturnType<typeof useListenProject> }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { project, error, saving, edit: rawEdit, undo: rawUndo, redo: rawRedo, canUndo, canRedo, flushStrict, conflict, resolveConflict } = editor;
   const markHistory = useRef<MarkTransition[]>([]);
   const markFuture = useRef<MarkTransition[]>([]);
@@ -131,11 +131,29 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const offset = pair && lane !== undefined ? pair.start : 0;
   const laneEnd = pair && lane !== undefined ? pair.end : undefined;
   const [audioError, setAudioError] = useState(false);
-  const playAudio = useCallback((player: HTMLAudioElement) => {
-    void player.play().catch(() => {
-      if (audio.current === player) setAudioError(true);
-    });
+  const preview = useRef<{ speaker: string } | null>(null);
+  const [previewSpeaker, setPreviewSpeaker] = useState<string | null>(null);
+  const stopAt = useRef<number | null>(null);
+  const finishPreview = useCallback(() => {
+    if (!preview.current) return;
+    preview.current = null;
+    stopAt.current = null;
+    setPreviewSpeaker(null);
   }, []);
+  const stopPreview = () => {
+    if (!preview.current) return;
+    finishPreview();
+    audio.current?.pause();
+  };
+  const playAudio = useCallback((player: HTMLAudioElement, sample: { speaker: string } | null = null) => {
+    preview.current = sample;
+    setPreviewSpeaker(sample?.speaker ?? null);
+    void player.play().catch(() => {
+      if (audio.current !== player || preview.current !== sample) return;
+      finishPreview();
+      setAudioError(true);
+    });
+  }, [finishPreview]);
   const switching = useRef<{ time: number; resume: boolean; volume: number; rate: number } | null>(null);
   const attach = useCallback((player: HTMLAudioElement | null) => {
     if (!player) return;
@@ -156,7 +174,6 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const [rate, setRate] = useState(1);
   const [loop, setLoop] = useState(false);
   const loopRange = useRef<[number, number] | null>(null);
-  const stopAt = useRef<number | null>(null);
   function selectLane(next?: 0 | 1) {
     const player = audio.current;
     if (!player || !pair || next === lane) return;
@@ -197,11 +214,19 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const [match, setMatch] = useState(0);
   const [hiddenSpeakers, setHiddenSpeakers] = useState<Set<string>>(new Set());
   const searchBox = useRef<HTMLInputElement>(null);
+  const [confirmReplace, setConfirmReplace] = useState(false);
+  const replacement = useRef<HTMLDivElement>(null);
+  const cancelReplace = useRef<HTMLButtonElement>(null);
+  useEscapeLayer(() => setConfirmReplace(false), confirmReplace, true, replacement);
+  useLayoutEffect(() => {
+    if (confirmReplace) cancelReplace.current?.focus();
+  }, [confirmReplace]);
 
   const lines = useMemo(() => project?.lines ?? [], [project]);
   const tokens = useMemo(() => tokensOf(lines), [lines]);
   const active = useMemo(() => activeToken(tokens, time), [tokens, time]);
-  const found = useMemo(() => findTranscriptWordMatches(tokens.map((x) => x.text), query), [tokens, query]);
+  const found = useMemo(() => findTranscriptWordMatches(tokens.map(token =>
+    hiddenSpeakers.has(lines[token.line].speaker) ? "" : token.text), query), [tokens, lines, hiddenSpeakers, query]);
   const cutSecs = useMemo(() => cutSeconds(lines), [lines]);
   usePublishEditor({
     kind: "listening",
@@ -274,7 +299,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
       if (a) {
         const absolute = a.currentTime + offset;
         setTime(absolute);
-        const round = loopRange.current;
+        const round = preview.current ? null : loopRange.current;
         if (round && absolute >= round[1]) a.currentTime = Math.max(0, round[0] - offset);
         else if (stopAt.current != null && absolute >= stopAt.current) { a.pause(); stopAt.current = null; }
       }
@@ -295,7 +320,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
     if (!a) return;
     if (a.paused) { stopAt.current = null; playAudio(a); } else a.pause();
   }, [playAudio]);
-  const playLine = useCallback((l: ListenLine) => {
+  const playLine = useCallback((l: ListenLine, sample = false) => {
     const a = audio.current;
     if (!a) return;
     const at = Math.max(0, Math.min(l.start, laneEnd ?? Infinity) - offset);
@@ -303,8 +328,8 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
     setTime(at + offset);
     if (l.end <= offset || (laneEnd !== undefined && l.start >= laneEnd)) { a.pause(); return; }
     stopAt.current = l.end;
-    if (loopRange.current) loopRange.current = [l.start, l.end];
-    playAudio(a);
+    if (!sample && loopRange.current) loopRange.current = [l.start, l.end];
+    playAudio(a, sample ? { speaker: l.speaker } : null);
   }, [offset, laneEnd, playAudio]);
   /** The phrase under the playhead, played round and round until the loop is off. */
   const setLooping = useCallback((on: boolean) => {
@@ -326,9 +351,14 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
     return { ...p, speakers, lines: p.lines.map((l, i) => (i === line ? { ...l, speaker: k } : l)) };
   }), [edit, t]);
   const onText = useCallback((line: number, text: string) => {
+    // setLineText preserves token indices and timings only for a one-to-one correction.
+    if (dialog !== "compare" || text.split(/\s+/).filter(Boolean).length !== lines[line].words.length) {
+      setSelection(null);
+      if (dialog === "compare") setDialog(null);
+    }
     setEditedLines(previous => new Set(previous).add(lines[line].id));
     lineEdit((ls) => ls.map((l, i) => (i === line ? setLineText(l, text) : l)));
-  }, [lineEdit, lines]);
+  }, [dialog, lineEdit, lines]);
   const onHide = useCallback((line: number, hidden: boolean) => lineEdit((ls) => ls.map((l, i) => (i === line ? { ...l, hidden } : l))), [lineEdit]);
   const onMerge = useCallback((line: number) => lineEdit((ls) => mergeNext(ls, line)), [lineEdit]);
   const onToggleCut = useCallback(() => {
@@ -419,7 +449,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (dialog === "bounds" || dialog === "compare" || dialog === "speakers" || dialog === "process" || dialog === "region") return;
+      if (confirmReplace || dialog === "bounds" || dialog === "compare" || dialog === "speakers" || dialog === "process" || dialog === "region") return;
       const typing = typingIn(e.target) || (e.target instanceof HTMLSelectElement);
       if (matches(e, "search")) { e.preventDefault(); setSearching(true); setTimeout(() => searchBox.current?.focus(), 0); }
       else if (typing) return;
@@ -429,7 +459,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, toggle, dialog]);
+  }, [undo, redo, toggle, dialog, confirmReplace]);
 
   const goMatch = (dir: 1 | -1) => {
     if (!found.spans.length) return;
@@ -464,6 +494,12 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const speakerLines = (k: string) => lines.filter((l) => l.speaker === k && !l.hidden).length;
   const renameSpeaker = (speaker: string, name: string) =>
     edit(p => ({ ...p, speakers: { ...p.speakers, [speaker]: name } }));
+  const sampleFor = (speaker: string) => {
+    if (!project.source || hiddenSpeakers.has(speaker) || (pair && lane !== undefined && pair.speakers[lane] !== speaker)) return;
+    return lines.find(line => line.speaker === speaker && !line.hidden && line.text.trim()
+      && Number.isFinite(line.start) && Number.isFinite(line.end) && line.start >= offset
+      && line.end > line.start && line.end <= Math.min(limit, laneEnd ?? limit));
+  };
 
   return (
     <main className="flex-1 min-h-0 flex flex-col" data-mcp-page={`Listening: ${project.name}`}>
@@ -511,27 +547,21 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
             }} />
           {recognition ? <button onClick={() => void stopRecognition()} disabled={recognition === "stopping"} className={bar}>
             <X size={13} />{t(recognition === "stopping" ? "jobs.cancelling" : "voices.asrCancel")}
-          </button> : <button onClick={() => void run("transcribe")} disabled={!!busy} className={`${bar} ${project.made ? "" : "bg-[var(--color-accent)] text-[var(--color-on-accent)] border-transparent font-semibold"}`}>
-            {busy === "transcribe" ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}{project.made ? t("listen.retranscribe") : t("listen.transcribe")}
+          </button> : <button onClick={() => lines.length ? setConfirmReplace(true) : void run("transcribe")} disabled={!!busy} className={`${bar} ${lines.length ? "" : "bg-[var(--color-accent)] text-[var(--color-on-accent)] border-transparent font-semibold"}`}>
+            {busy === "transcribe" ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}{lines.length || project.made ? t("listen.retranscribe") : t("listen.transcribe")}
           </button>}
           <button onClick={() => { setSearching((v) => !v); setTimeout(() => searchBox.current?.focus(), 0); }} disabled={!shown} className={bar}><Search size={13} />{t("listen.find")}</button>
           <button onClick={() => setDialog("export")} disabled={!shown} className={`${bar} max-md:hidden`}><Download size={13} />{t("listen.export")}</button>
-          <button onClick={() => setDialog("check")} disabled={!shown} className={`${bar} max-md:hidden`}><FileCheck2 size={13} />{t("listen.check")}</button>
-          <button onClick={() => setDialog("bounds")} disabled={!!busy} className={bar}><Captions size={13} />{t("idea08.title")}</button>
-          <button onClick={() => setDialog("process")} disabled={!!busy || !!conflict || saving || rev === undefined} className={bar}>
-            <AudioLines size={13} />{t("listenProcess.title")}
-          </button>
-          <button className={bar} disabled={!!busy || !!conflict || saving || rev === undefined || limit <= 0}
-            onClick={() => setDialog("region")}><AudioLines size={13} />{t("idea10.title")}</button>
           <button onClick={() => setDialog("speakers")} disabled={!!busy || lines.length === 0} className={bar}><Users size={13} />{t("idea09.title")}</button>
           <Tip text={t("listen.statsHint")}><button onClick={() => setDialog("stats")} disabled={!shown} className={`${bar} max-md:hidden`}><ChartPie size={13} />{t("listen.stats")}</button></Tip>
-          <button onClick={() => void toSpeech()} disabled={!shown || !!busy} className={`${bar} max-md:hidden`}><AudioLines size={13} />{t("listen.toSpeech")}</button>
-          <button onClick={() => void makeVoices()} disabled={!shown || !!busy} className={`${bar} max-md:hidden`}>{busy === "voices" ? <Loader2 size={13} className="animate-spin" /> : <UserPlus size={13} />}{t("listen.voicesAll")}</button>
-          <EditorMore className="ml-auto md:hidden" items={[
-            { icon: Settings2, label: t("listen.settings"), act: () => setDialog("settings") },
-            { icon: Download, label: t("listen.export"), act: () => setDialog("export"), disabled: !shown },
+          <EditorMore className="ml-auto" items={[
+            { icon: Settings2, label: t("listen.settings"), act: () => setDialog("settings"), narrowOnly: true },
+            { icon: Download, label: t("listen.export"), act: () => setDialog("export"), disabled: !shown, narrowOnly: true },
+            { icon: Captions, label: t("idea08.title"), act: () => setDialog("bounds"), disabled: !!busy },
+            { icon: AudioLines, label: t("listenProcess.title"), act: () => setDialog("process"), disabled: !!busy || !!conflict || saving || rev === undefined },
+            { icon: AudioLines, label: t("idea10.title"), act: () => setDialog("region"), disabled: !!busy || !!conflict || saving || rev === undefined || limit <= 0 },
             { icon: FileCheck2, label: t("listen.check"), act: () => setDialog("check"), disabled: !shown },
-            { icon: ChartPie, label: t("listen.stats"), act: () => setDialog("stats"), disabled: !shown },
+            { icon: ChartPie, label: t("listen.stats"), act: () => setDialog("stats"), disabled: !shown, narrowOnly: true },
             { icon: AudioLines, label: t("listen.toSpeech"), act: () => void toSpeech(), disabled: !shown || !!busy },
             { icon: UserPlus, label: t("listen.voicesAll"), act: () => void makeVoices(), disabled: !shown || !!busy },
           ]} />
@@ -552,11 +582,17 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
         <div className="px-5 py-2 border-b border-[var(--color-border)] flex flex-wrap items-center gap-2">
           <Users size={13} className="text-[var(--color-muted)]" /><Hint text={t("hint.listenSpeakersBar")} />
           {Object.entries(project.speakers).map(([k, name]) => (
-            <span key={k} className={`inline-flex items-center gap-1.5 pl-2 pr-1 py-0.5 rounded-full border text-[12px] ${hiddenSpeakers.has(k) ? "opacity-50 border-dashed border-[var(--color-border)]" : "border-[var(--color-border)]"}`}>
+            <span key={k} className={`inline-flex max-w-full items-center gap-1.5 pl-2 pr-1 py-0.5 rounded-full border text-[12px] ${hiddenSpeakers.has(k) ? "opacity-50 border-dashed border-[var(--color-border)]" : "border-[var(--color-border)]"}`}>
               <span className="w-2 h-2 rounded-full" style={{ background: speakerColor(k) }} />
               <SpeakerName speaker={k} name={name} onRename={renameSpeaker} />
               <span className="text-[10px] tabnum text-[var(--color-muted)]">{speakerLines(k)}</span>
-              <button onClick={() => setHiddenSpeakers((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; })} className="p-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(hiddenSpeakers.has(k) ? t("listen.showSpeaker") : t("listen.hideSpeaker"))}>{hiddenSpeakers.has(k) ? <EyeOff size={12} /> : <Eye size={12} />}</button>
+              <button onClick={() => {
+                setSelection(null);
+                setMatch(0);
+                const next = new Set(hiddenSpeakers);
+                if (next.has(k)) next.delete(k); else next.add(k);
+                setHiddenSpeakers(next);
+              }} className="p-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(`${t(hiddenSpeakers.has(k) ? "listen.showSpeaker" : "listen.hideSpeaker")}: ${name} (${k})`)}>{hiddenSpeakers.has(k) ? <EyeOff size={12} /> : <Eye size={12} />}</button>
               <button onClick={() => void makeVoices(k)} disabled={!!busy} className="p-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("listen.voiceOf", { name }))}><UserPlus size={12} /></button>
               <button onClick={() => void remember(k)} disabled={!!busy} className="p-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("listen.rememberVoice", { name }))}><Fingerprint size={12} /></button>
               {likeness?.[k]?.best?.same && likeName(likeness[k]) !== name && (
@@ -619,6 +655,22 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
         </footer>
       )}
 
+      {confirmReplace && (
+        <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim">
+          <div ref={replacement} role="alertdialog" aria-modal="true" aria-labelledby="replace-title" aria-describedby="replace-scope"
+            className="glass-panel w-[min(94vw,460px)] rounded-xl p-5 space-y-4">
+            <h2 id="replace-title" className="font-semibold">{t("listen.retranscribe")}</h2>
+            <p id="replace-scope" className="text-sm">{t("uxtranscript.scope", { n: lines.length.toLocaleString(i18n.language) })}</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button ref={cancelReplace} className={bar} onClick={() => setConfirmReplace(false)}>{t("jobs.cancel")}</button>
+              <button className={`${bar} text-[var(--color-warn)]`} disabled={!!busy || !!conflict} onClick={() => {
+                setConfirmReplace(false);
+                void run("transcribe");
+              }}>{t("uxtranscript.replace")}</button>
+            </div>
+          </div>
+        </div>
+      )}
       {dialog === "settings" && <ListenSettings project={project} onChange={(p) => edit(() => p)} onClose={() => setDialog(null)}
         actions={{
           pid, rev, flushStrict, current: () => !busy && editor.isDiagnosticCurrent(),
@@ -652,7 +704,13 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
         hidden={hiddenSpeakers} editedLines={editedLines} onClose={() => setDialog(null)}
         onApplied={() => { setDialog(null); setSelection(null); document.querySelector<HTMLElement>("ol[tabindex]")?.focus(); }} />}
       {dialog === "stats" && <ListenStats pid={pid} refresh={saving ? undefined : project} speakers={project.speakers}
-        onRename={renameSpeaker} saveError={conflict ? t("speech.changedElsewhere") : error} onClose={() => setDialog(null)} />}
+        sampleFor={sampleFor} previewSpeaker={previewSpeaker} audioError={audioError}
+        onPreview={line => {
+          stopPreview();
+          if (previewSpeaker !== line.speaker) playLine(line, true);
+        }}
+        onRename={renameSpeaker} saveError={conflict ? t("speech.changedElsewhere") : error}
+        onClose={() => { stopPreview(); setDialog(null); }} />}
       {dialog === "check" && <ReferenceCheck pid={pid} reference={project.reference} onReference={(reference) => edit((p) => ({ ...p, reference }))} onAlign={(lines) => edit((p) => ({ ...p, lines }))} onClose={() => setDialog(null)} />}
       {pair && <DialogueLanes pid={pid} pair={pair} speakers={project.speakers} lane={lane} select={selectLane} />}
       {project.dialogue_pair != null && !pair && <p role="alert" className="text-warn">{t("idea11.invalid")}</p>}
@@ -674,11 +732,16 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
           {RATES.map((r) => <option key={r} value={r}>{r}×</option>)}
         </select>
         <audio key={lane ?? "mix"} ref={attach} src={listenApi.audioUrl(pid, lane)} preload="metadata"
-          onError={() => { setPlaying(false); setAudioError(true); }}
+          onError={() => { finishPreview(); setPlaying(false); setAudioError(true); }}
           onLoadedMetadata={(e) => { if (lane === undefined) setDuration(e.currentTarget.duration); e.currentTarget.playbackRate = rate; }}
           onPlay={() => { setPlaying(true); setAudioError(false); }}
-          onPause={e => { setPlaying(false); setTime(e.currentTarget.currentTime + offset); }}
-          onEnded={() => setPlaying(false)} onSeeked={(e) => setTime(e.currentTarget.currentTime + offset)} />
+          onPause={e => {
+            if (!e.currentTarget.paused) return;
+            finishPreview();
+            setPlaying(false);
+            setTime(e.currentTarget.currentTime + offset);
+          }}
+          onEnded={() => { finishPreview(); setPlaying(false); }} onSeeked={(e) => setTime(e.currentTarget.currentTime + offset)} />
       </div>
     </main>
   );

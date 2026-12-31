@@ -94,7 +94,8 @@ it("requires both approximate edges to be refined, drops only the second pause, 
   const view = await mount(editor("original"));
   const list = view.container.querySelector("ol")!;
   await act(async () => { list.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); });
-  await click(button("Local effect"));
+  await click(document.querySelector<HTMLButtonElement>(`button[aria-haspopup="menu"][aria-label="${i18n.t("nav.editorMore")}"]`)!);
+  await click(button(i18n.t("idea10.title")));
   const dialog = view.container.querySelector("dialog")!;
   expect(dialog.querySelector<HTMLOptionElement>("option[value=denoise]")!.disabled).toBe(true);
   const [start, end] = Array.from(dialog.querySelectorAll<HTMLInputElement>("input[type=number]"));

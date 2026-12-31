@@ -1,0 +1,65 @@
+{
+  "en": {
+    "uxfind": {
+      "preview": "Blocks to change: {{n}}",
+      "unchanged": "No text will change.",
+      "apply": "Apply changes",
+      "script": "Replace the entire script",
+      "warning": "This replaces all blocks and removes their statuses. Existing takes stay on disk."
+    }
+  },
+  "ru": {
+    "uxfind": {
+      "preview": "Реплик к изменению: {{n}}",
+      "unchanged": "Текст не изменится.",
+      "apply": "Применить изменения",
+      "script": "Заменить весь сценарий",
+      "warning": "Все реплики будут заменены, а их статусы удалены. Записанные дубли останутся на диске."
+    }
+  },
+  "zh": {
+    "uxfind": {
+      "preview": "将修改的台词数：{{n}}",
+      "unchanged": "文本不会发生变化。",
+      "apply": "应用更改",
+      "script": "替换整个脚本",
+      "warning": "所有台词都将被替换，其状态将被删除。已有的录音仍保留在磁盘上。"
+    }
+  },
+  "es": {
+    "uxfind": {
+      "preview": "Bloques que cambiarán: {{n}}",
+      "unchanged": "El texto no cambiará.",
+      "apply": "Aplicar cambios",
+      "script": "Sustituir todo el guion",
+      "warning": "Se sustituirán todos los bloques y se eliminarán sus estados. Las tomas existentes se conservarán en el disco."
+    }
+  },
+  "pt": {
+    "uxfind": {
+      "preview": "Blocos que serão alterados: {{n}}",
+      "unchanged": "O texto não será alterado.",
+      "apply": "Aplicar alterações",
+      "script": "Substituir todo o roteiro",
+      "warning": "Todos os blocos serão substituídos e seus estados serão removidos. As gravações existentes permanecerão no disco."
+    }
+  },
+  "fr": {
+    "uxfind": {
+      "preview": "Blocs à modifier : {{n}}",
+      "unchanged": "Le texte restera inchangé.",
+      "apply": "Appliquer les modifications",
+      "script": "Remplacer tout le script",
+      "warning": "Tous les blocs seront remplacés et leurs statuts supprimés. Les prises existantes resteront sur le disque."
+    }
+  },
+  "tr": {
+    "uxfind": {
+      "preview": "Değişecek replik sayısı: {{n}}",
+      "unchanged": "Metin değişmeyecek.",
+      "apply": "Değişiklikleri uygula",
+      "script": "Senaryonun tamamını değiştir",
+      "warning": "Tüm replikler değiştirilecek ve durumları silinecek. Mevcut kayıtlar diskte kalacak."
+    }
+  }
+}

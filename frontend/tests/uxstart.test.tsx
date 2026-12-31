@@ -1,0 +1,122 @@
+import { act } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { DownloadJob, SetupComponent, SetupStatus } from "../src/lib/api";
+import { mount, unmountAll } from "./support/mounted";
+
+vi.mock("motion/react", () => ({ motion: { div: "div" } }));
+const transport = vi.fn(async (url: string, init?: RequestInit) => {
+  if (url.endsWith("/engine/presets")) return Response.json({
+    current: "custom", presets: [{ id: "custom", title: "Custom", subtitle: "" }],
+    hardware: { hasGpu: true, gpuName: "Test GPU", totalVramGb: 12, recommended: "cuda" },
+  });
+  if (url.includes("/v1/hub/state")) return Response.json({
+    items: [], privacyError: null, local_only: false, news: { enabled: false },
+    telemetry: { enabled: false, acknowledged: false, disabledByEnv: false, install: null },
+  });
+  if (init?.method === "POST") throw new Error(url);
+  return Response.json({});
+});
+vi.stubGlobal("fetch", transport);
+const { default: FirstRun } = await import("../src/components/setup/FirstRun");
+const { default: i18n } = await import("../src/lib/i18n");
+const { api } = await import("../src/lib/api");
+const { fmtBytes } = await import("../src/lib/format");
+const { useStore } = await import("../src/store");
+const initial = useStore.getState();
+const model: SetupComponent = {
+  id: "ruaccent", name: "RUAccent", purpose: "Stress", delivery: "download", requirement: "required",
+  installed: false, missing: ["model"], size: 4096, bytesOnDisk: 1024, spaceNeeded: 5120,
+};
+const job: DownloadJob = {
+  id: "one", ids: [model.id], status: "downloading", phase: "download", downloaded: 0,
+  total: 3072, speedBps: 0, waitingS: 0, parts: [], startedAt: 1, updatedAt: 1,
+};
+let status: SetupStatus;
+beforeEach(() => {
+  vi.stubGlobal("fetch", transport);
+  transport.mockClear();
+  status = {
+    components: [model], updates: [], ready: false, downloadPending: 3072, driverOk: true,
+    llamaBuild: "cpu", llamaNote: null, modelsDir: "models", freeBytes: 8192, active: null,
+    gpu: { name: "Test GPU", nvidia: true, cuda13Ok: true, minDriver: 580, minCompute: "7.5", cards: [] },
+  };
+  vi.spyOn(api, "setupStatus").mockImplementation(async () => status);
+  vi.spyOn(api, "setupDownload").mockResolvedValue({ download: job });
+  vi.spyOn(api, "applyPreset");
+});
+afterEach(async () => {
+  await unmountAll();
+  useStore.setState(initial);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function button(label: string) {
+  return [...document.querySelectorAll("button")].find(node => node.textContent?.trim() === label)!;
+}
+
+it("keeps the current preset and exposes the net download and folder before advanced choices", async () => {
+  const { container } = await mount(<FirstRun />);
+  expect(container.textContent).toContain("Test GPU");
+  expect(container.textContent).toContain(model.purpose);
+  expect(container.textContent).toContain(fmtBytes(3072));
+  expect(container.textContent).toContain(fmtBytes(5120));
+  const preset = container.querySelector("select")!;
+  expect(preset.value).toBe("custom");
+  expect(preset.closest("details")!.open).toBe(false);
+  expect(api.applyPreset).not.toHaveBeenCalled();
+  expect(api.setupDownload).not.toHaveBeenCalled();
+  expect(button(i18n.t("settings.browseFolder")).closest("details")).toBeNull();
+  const action = button(i18n.t("setup.download"));
+  expect(action.closest("details")).toBeNull();
+  action.focus();
+  expect(document.activeElement).toBe(action);
+  await act(async () => action.click());
+  expect(api.setupDownload).toHaveBeenCalledExactlyOnceWith([model.id]);
+  expect(api.applyPreset).not.toHaveBeenCalled();
+});
+
+it("updates only changed components, without mounting preset or key controls", async () => {
+  status.updates = [{ id: model.id, name: model.name, reason: "New revision" }];
+  status.components.push({ ...model, id: "extra", name: "Unrelated", requirement: "recommended" });
+  const { container } = await mount(<FirstRun />);
+  expect(container.querySelector("h1")!.textContent).toBe(i18n.t("setup.updateTitle"));
+  expect(container.textContent).toContain("New revision");
+  expect(container.textContent).not.toContain("Unrelated");
+  expect(container.querySelector("select,input")).toBeNull();
+  expect(api.setupDownload).not.toHaveBeenCalled();
+  status = { ...status, ready: true, components: [], updates: [] };
+  await act(async () => button(i18n.t("setup.download")).click());
+  expect(api.setupDownload).toHaveBeenCalledExactlyOnceWith([model.id]);
+  expect(container.textContent).not.toContain("New revision");
+  expect(container.querySelector("select,input")).toBeNull();
+  expect(button(i18n.t("setup.continue")).disabled).toBe(false);
+});
+
+it("distinguishes unknown transfer size from a known space deficit", async () => {
+  status.components = [{ ...model, size: 0 }];
+  status.freeBytes = 1024;
+  const { container } = await mount(<FirstRun />);
+  expect(container.textContent).toContain(i18n.t("uxstart.unknown"));
+  expect(container.textContent).toContain(i18n.t("uxcomponents.space", { size: fmtBytes(4096) }));
+  expect(button(i18n.t("setup.download")).disabled).toBe(true);
+  expect(button(i18n.t("settings.browseFolder")).disabled).toBe(false);
+  status = { ...status, freeBytes: null };
+  await act(async () => button(i18n.t("up08.retry")).click());
+  expect(container.textContent).toContain(i18n.t("downloads.freeUnknown"));
+  expect(button(i18n.t("setup.download")).disabled).toBe(false);
+});
+
+it("refreshes lost status without resubmitting an accepted download", async () => {
+  const { container } = await mount(<FirstRun />);
+  vi.mocked(api.setupStatus).mockRejectedValueOnce(new Error("offline"));
+  await act(async () => button(i18n.t("setup.download")).click());
+  expect(container.textContent).toContain(i18n.t("uxstart.stale"));
+  expect(container.textContent).not.toContain(i18n.t("setup.error"));
+  expect(button(i18n.t("setup.download")).disabled).toBe(true);
+  status = { ...status, active: job };
+  await act(async () => button(i18n.t("uxdownloads.refresh")).click());
+  expect(container.textContent).not.toContain(i18n.t("uxstart.stale"));
+  expect(button(i18n.t("setup.download")).disabled).toBe(true);
+  expect(api.setupDownload).toHaveBeenCalledTimes(1);
+});

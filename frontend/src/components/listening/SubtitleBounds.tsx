@@ -204,6 +204,7 @@ function BoundsDialog({ pid, editor, onClose }: Props) {
       }} />
       {(error || editor.error) && <p ref={alert} tabIndex={-1} role="alert" className="break-words text-[var(--color-warn)]">{error || editor.error}</p>}
       {rows && file && <>
+        <p className="mb-2 break-words">{t("uxreference.bounds", { file: file.name })}</p>
         <nav className="flex flex-wrap gap-2" aria-label={t("idea08.review")}>
           {rows.some(row => !row.suggested && row.reason !== "unchanged") && t("idea08.review")}
           {rows.map((row, index) => !row.suggested && row.reason !== "unchanged" &&
@@ -214,7 +215,8 @@ function BoundsDialog({ pid, editor, onClose }: Props) {
             const { cue } = file.entries[index];
             return <li key={cue.id} tabIndex={-1} id={`cue-${index}`} className="border-t border-[var(--color-border)] py-3 space-y-2 break-words">
               <p>{cue.actor && <strong>{cue.actor} </strong>}{cue.text}</p>
-              <p className={suggested ? "" : "text-[var(--color-warn)]"}>{t(`idea08.${reason}`)}</p>
+              <p className={suggested || reason === "unchanged" ? "" : "text-[var(--color-warn)]"}>{t(`idea08.${reason}`)}</p>
+              {suggested && <p className="tabnum">{range(cue.start, cue.end)} → {range(...suggested)}</p>}
               <div className="flex flex-wrap gap-2 items-center tabnum">
                 <button className={button} disabled={reason === "outside_recording"} onClick={() => play(cue.start, cue.end)}>{t("idea08.before")} {range(cue.start, cue.end)}</button>
                 {suggested && <button className={button} onClick={() => play(...suggested)}>{t("idea08.after")} {range(...suggested)}</button>}

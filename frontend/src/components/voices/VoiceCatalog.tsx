@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Download, Loader2, Pause, Play, X } from "lucide-react";
+import { Check, Download, Loader2, Pause, Play } from "lucide-react";
 import { api, type VoiceCatalogSnapshot } from "../../lib/api";
 import { named } from "../../lib/a11y";
-import { useEscapeLayer } from "../../lib/escape";
 import { errorText, langName, prettyVoice } from "../../lib/voices";
 import { applyVoiceFilter, NO_FILTER, type VoiceFacts } from "../../lib/voiceFilter";
 import { useStore } from "../../store";
@@ -20,8 +19,10 @@ const langOf = (v: Entry) => metaValue(v.language);
 /** The cloud voice catalogue (nerualdreming/russia_voices): load the list with its metadata, filter and search,
  * listen, pick, and download the picked or everything the filters show (its sample transcript comes with it when the
  * dataset has one; voicing hears the others). */
-export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<string>; onClose: () => void; onGot: () => void }) {
-  const { t } = useTranslation();
+export default function VoiceCatalog({ have, active, onBusy, onGot }: {
+  have: Set<string>; active: boolean; onBusy?: (busy: boolean) => void; onGot: () => void;
+}) {
+  const { t, i18n } = useTranslation();
   const pushActivity = useStore((s) => s.pushActivity);
   const [catalog, setCatalog] = useState<VoiceCatalogSnapshot | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -77,7 +78,8 @@ export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<strin
     });
     return () => { stale = true; };
   }, [t, refresh, stopPreview]);
-  useEscapeLayer(() => { if (!getting) onClose(); });
+  useLayoutEffect(() => onBusy?.(!!getting), [getting, onBusy]);
+  useLayoutEffect(() => { if (!active) stopPreview(); }, [active, stopPreview]);
 
   const languages = useMemo(() => {
     const codes = new Set<string>();
@@ -160,15 +162,13 @@ export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<strin
   };
 
   return (
-    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={() => { if (!getting) onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-labelledby="catalog-title" className="w-[min(94vw,680px)] h-[min(86vh,740px)] flex flex-col rounded-xl glass-panel anim-pop p-5" onClick={(e) => e.stopPropagation()}>
+      <div className="mx-auto max-w-5xl h-full min-h-96 flex flex-col p-5">
         <div className="flex items-center justify-between mb-1">
           <span id="catalog-title" className="font-semibold">{t("voices.catalogTitle")}</span>
-          <button onClick={onClose} disabled={!!getting} {...named(t("a11y.close"))} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30"><X size={16} /></button>
         </div>
         <p className="text-[12px] text-[var(--color-muted)] mb-3">{t("voices.catalogHint")}</p>
         <div className="mb-3">
-          <VoiceFilterBar filter={filter} onChange={setFilter} languages={languages} langLabel={langName} shown={filtered.length} total={all?.length ?? 0} t={t} />
+          <VoiceFilterBar filter={filter} onChange={setFilter} languages={languages} langLabel={langName} locale={i18n?.language} shown={filtered.length} total={all?.length ?? 0} t={t} />
         </div>
         {catalog?.fallback_reason === "revision_unavailable" && <div role="status" className="mb-2 text-[12px] text-[var(--color-warn)]">{t("voices.catalogPinned")}</div>}
         {(catalogError !== null || problems.length > 0) && (
@@ -178,7 +178,8 @@ export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<strin
           </div>
         )}
         <div className="flex-1 overflow-y-auto -mr-2 pr-2 space-y-1">
-          {all === null && catalogError === null ? <div className="grid place-items-center py-10"><Loader2 size={18} className="animate-spin text-[var(--color-muted)]" /></div> :
+          {all?.length === 0 && <p role="status">{t("uxvoices.empty")}</p>}
+          {all === null && catalogError === null ? <div role="status" className="grid place-items-center py-10"><Loader2 size={18} className="animate-spin text-[var(--color-muted)]" />{t("uxvoices.loading")}</div> :
             filtered.slice(0, 400).map((v) => {
               const has = owned(v.name);
               const gender = genderOf(v);
@@ -211,7 +212,7 @@ export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<strin
           )}
           {all !== null && filtered.length > 400 &&<div className="mono text-[10px] text-[var(--color-muted)] text-center py-2">{t("voice.narrowSearch")}</div>}
         </div>
-        <div className="mt-3 flex items-center gap-2">
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           {getting ? (
             <>
               <Loader2 size={14} className="animate-spin text-[var(--color-accent)]" />
@@ -220,15 +221,14 @@ export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<strin
             </>
           ) : (
             <>
-              <span className="text-[12px] text-[var(--color-muted)] flex-1">{t("voices.pickedN", { n: picked.size })}</span>
+              <span className="text-[12px] text-[var(--color-muted)] flex-1">{t("voices.pickedN", { n: picked.size.toLocaleString(i18n?.language) })}</span>
               <button onClick={() => download(filtered.map((v) => v.name))} disabled={!filtered.length}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Download size={13} />{t("voices.downloadAllShown")}</button>
               <button onClick={() => download([...picked])} disabled={!picked.size}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40"><Download size={13} />{t("voices.downloadPicked", { n: picked.size })}</button>
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40"><Download size={13} />{t("voices.downloadPicked", { n: picked.size.toLocaleString(i18n?.language) })}</button>
             </>
           )}
         </div>
       </div>
-    </div>
   );
 }

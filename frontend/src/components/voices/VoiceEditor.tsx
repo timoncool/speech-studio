@@ -5,6 +5,7 @@ import { AudioLines, Camera, Crop, Loader2, Pause, Play, RotateCcw, ScanText, Sc
 import { api, ApiError, JobCancelledError, slot, type RefCandidate, type ReferenceOptions, type ReferenceReceipt, type VoiceAge, type VoiceCard, type VoiceConsent, type VoiceEntry, type VoiceGender } from "../../lib/api";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
+import { askCloneTerms } from "../../lib/cloudConsent";
 import { errorText, voiceLabel } from "../../lib/voices";
 import { followJob } from "../../lib/followJob";
 import ConfirmDialog from "../ConfirmDialog";
@@ -72,6 +73,11 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
     return () => { current.current = null; };
   }, [voice]);
   const [name, setName] = useState(voice.name);
+  const [sample, setSample] = useState<{ file: File; url: string } | null>(null);
+  const [copyName, setCopyName] = useState("");
+  useLayoutEffect(() => () => {
+    if (sample) URL.revokeObjectURL(sample.url);
+  }, [sample]);
   const [tagDraft, setTags] = useState<string | null>(null);
   const [sourceDraft, setSource] = useState<string | null>(null);
   const [langDraft, setLang] = useState<string | null>(null);
@@ -218,6 +224,7 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
     }
   }, [pieceBase.generation]);
   const close = () => {
+    if (busy === "sample") return;
     current.current = null;
     cancellation.current = null;
     search.current++;
@@ -525,6 +532,18 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
     if (accept((await api.voicePhoto(voice.name, f)).voice)) setPhotoRev((n) => n + 1);
   });
   const dirty = name.trim() !== voice.name || cardDirty || textDirty;
+  const copyAllowed = !!copyName.trim() && !all.some(entry => entry.name.toLowerCase() === copyName.trim().toLowerCase())
+    && copyName.trim().toLowerCase() !== voice.name.toLowerCase();
+  const saveSample = (file: File) => run("sample", async () => {
+    if (!sample || !copyAllowed || !await askCloneTerms() || !isCurrent()) return;
+    const result = await api.voiceImport([file], { name: copyName.trim(), clean: false, transcribe: false });
+    if (!current.current) return;
+    if (result.names.length !== 1 || !result.names[0] || result.names[0] === voice.name) {
+      throw new Error(t("voices.editConflict"));
+    }
+    setSample(null);
+    onRenamed(result.names[0]);
+  });
   const sampleUrl = api.voiceSampleUrl(voice.name, false, voice.audio_revision ?? voice.size);
   const seconds = (s: number) => s.toLocaleString(i18n.language, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const receipt = (actual: ReferenceReceipt) => (
@@ -536,7 +555,7 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
     <div className="fixed inset-0 z-[65] flex justify-end glass-scrim anim-fade" onClick={close}>
       <aside role="dialog" aria-modal="true" aria-labelledby="voice-edit-title" className="w-[min(100vw,440px)] h-full overflow-y-auto glass-panel border-l border-[var(--color-border)] p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-3">
-          <button type="button" disabled={!!busy} onClick={() => photoInput.current?.click()} className="relative group rounded-full" {...named(t("voices.photo"))}>
+          <button type="button" disabled={!!busy || !!sample} onClick={() => photoInput.current?.click()} className="relative group rounded-full" {...named(t("voices.photo"))}>
             <VoiceAvatar voice={voice} size={56} rev={photoRev} />
             <span className="absolute inset-0 rounded-full grid place-items-center bg-black/50 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity">
               {busy === "photo" ? <Loader2 size={16} className="animate-spin" /> : <Camera size={16} />}
@@ -547,18 +566,57 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
             <div id="voice-edit-title" className="font-semibold truncate">{voiceLabel(voice)}</div>
             <div className="text-[11px] text-[var(--color-muted)]">{voice.card.cleaned ? t("voices.cleanedBadge") : t("voices.notCleaned")} · {voice.audio.toUpperCase()}</div>
           </div>
-          <button disabled={!!busy} onClick={() => setCard({ favorite: !voice.card.favorite })} aria-pressed={voice.card.favorite} {...named(t("voices.favorite"))}
+          <button disabled={!!busy || !!sample} onClick={() => setCard({ favorite: !voice.card.favorite })} aria-pressed={voice.card.favorite} {...named(t("voices.favorite"))}
             className={`p-1.5 rounded-md ${voice.card.favorite ? "text-[var(--color-warn)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}><Star size={17} fill={voice.card.favorite ? "currentColor" : "none"} /></button>
-          <button onClick={close} {...named(t("a11y.close"))} className="p-1.5 text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
+          <button disabled={busy === "sample"} onClick={close} {...named(t("a11y.close"))} className="p-1.5 text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
         </div>
 
-        <audio ref={preview} controls preload="none" src={sampleUrl} onPlay={stopPiece} className="w-full h-9" aria-label={t("voice.preview")} />
-
-        <fieldset disabled={!!busy} className="space-y-4">
         <div>
-          <label className={label} htmlFor="ve-name">{t("voices.name")}</label>
-          <input id="ve-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={48} className={field} />
+          <label className={label} htmlFor="ve-name">{t(sample ? "voices.pieceName" : "voices.name")}</label>
+          <input id="ve-name" disabled={!!busy} value={sample ? copyName : name} onChange={(e) => sample ? setCopyName(e.target.value) : setName(e.target.value)} maxLength={48} className={field} />
         </div>
+        <audio key={sample?.url ?? sampleUrl} ref={preview} controls preload="none" src={sample?.url ?? sampleUrl} onPlay={stopPiece} className="w-full h-9" aria-label={t("voice.preview")} />
+        {sample ? (
+          <div className="space-y-2 text-xs">
+            <p className="break-all">{sample.file.name}</p>
+            <p role="status">{t("uxvoiceedit.copy")}</p>
+            <RefTrim key={sample.url} url={sample.url} file={sample.file} busy={!!busy} canSave={copyAllowed}
+              onListen={() => preview.current?.pause()} onSave={saveSample} />
+            <button disabled={!!busy} onClick={() => { setSample(null); setError(null); }} className="underline">{t("uxvoiceedit.cancel")}</button>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <label className="block text-xs">{t("uxvoiceedit.replace")}
+              <input type="file" accept=".wav,.mp3,.flac,.m4a,.ogg" disabled={!!busy || searching || dirty}
+                className={field} onChange={event => {
+                  const file = event.target.files?.[0];
+                  if (!file) return;
+                  clearPieces();
+                  setTrimRevision(null);
+                  setError(null);
+                  setCopyName("");
+                  setSample({ file, url: URL.createObjectURL(file) });
+                }} />
+            </label>
+            <button disabled={!!busy} onClick={() => {
+              if (!voice.revision || !voice.audio_revision) {
+                setError(t("voices.editConflict"));
+                return;
+              }
+              setError(null);
+              clearPieces();
+              setPieceSource("current");
+              setTrimRevision(trimRevision ? null : voice.revision);
+            }} aria-pressed={!!trimRevision}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] text-[var(--color-accent-2)] hover:border-[var(--color-accent)]">
+              <Scissors size={12} />{t("voices.trimOpen")}
+            </button>
+            {trimRevision && <RefTrim key={sampleUrl} url={sampleUrl} limit={refLimit} busy={!!busy} onListen={() => preview.current?.pause()} onApply={trim} />}
+          </div>
+        )}
+        <details hidden={!!sample} className="space-y-4">
+        <summary className="cursor-pointer text-sm font-semibold">{t("uxvoiceedit.more")}</summary>
+        <fieldset disabled={!!busy} className="space-y-4">
         <div className="grid grid-cols-3 gap-2">
           <div>
             <label className={label} htmlFor="ve-gender">{t("voices.gender")} <Hint text={t("hint.voiceGender")} /></label>
@@ -663,19 +721,6 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
               {searching ? <Loader2 size={12} className="animate-spin" /> : <Crop size={12} />}{t("voices.findPieces")}
             </button>
-            <button disabled={!!busy} onClick={() => {
-              if (!voice.revision || !voice.audio_revision) {
-                setError(t("voices.editConflict"));
-                return;
-              }
-              setError(null);
-              clearPieces();
-              setPieceSource("current");
-              setTrimRevision(trimRevision ? null : voice.revision);
-            }} aria-pressed={!!trimRevision}
-              className="ml-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] text-[var(--color-accent-2)] hover:border-[var(--color-accent)]">
-              <Scissors size={12} />{t("voices.trimOpen")}
-            </button>
           </div>
           <label className="flex items-center gap-2 text-[12px]">
             {t("voices.pieceSource")}
@@ -691,7 +736,6 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
             <input type="checkbox" disabled={!!busy} checked={voice.card.rotate} onChange={(e) => void setCard({ rotate: e.target.checked })} className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)]" />
             <span>{t("voices.rotate")} <Hint text={t("voices.rotateHint", { s: refLimit })} /></span>
           </label>
-          {trimRevision && <div className="mb-2"><RefTrim key={sampleUrl} url={sampleUrl} limit={refLimit} busy={!!busy} onApply={trim} /></div>}
           {pieces?.asr && receipt(pieces.asr)}
           {pieces && <p role="status" className="mb-2 text-[12px]">{t("voices.pieceResult", {
             source: t(pieces.source === "original" ? "voices.pieceOriginal" : "voices.pieceCurrent"), duration: seconds(pieces.duration), limit: seconds(pieces.max_len),
@@ -757,12 +801,13 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
             <Trash2 size={12} />{t("voices.delete")}
           </button>
         </div>
+        </details>
         {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
         <div className="sticky bottom-0 pt-2 flex justify-end gap-2">
-          <button onClick={close} className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[13px] hover:border-[var(--color-accent)]">{t("voices.close")}</button>
-          <button onClick={saveText} disabled={!dirty || !!busy} className="px-4 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+          <button disabled={busy === "sample"} onClick={close} className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[13px] hover:border-[var(--color-accent)]">{t("voices.close")}</button>
+          {!sample && <button onClick={saveText} disabled={!dirty || !!busy} className="px-4 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
             {busy === "text" || busy === "rename" ? <Loader2 size={13} className="animate-spin" /> : t("voices.save")}
-          </button>
+          </button>}
         </div>
       </aside>
       {confirmDelete && (

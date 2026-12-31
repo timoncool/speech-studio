@@ -2,6 +2,7 @@ import { act, createElement, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import pack from "../src/locales/additions/fk072.json";
+import workspace from "../src/locales/additions/uxvoices.json";
 
 const mock = vi.hoisted(() => ({
   voices: vi.fn(), voiceSampleUrl: vi.fn(() => "/sample"), voiceAsrOptions: vi.fn(),
@@ -28,7 +29,7 @@ vi.mock("react-i18next", async () => {
 const { default: Guide } = await vi.importActual<{ default: ComponentType<{ onSaved: () => void }> }>("../src/components/voices/CloneWalkthrough");
 const { default: Help } = await vi.importActual<{ default: ComponentType<{ onClose: () => void }> }>("../src/components/shell/HelpModal");
 
-const labels = pack.en.cloneGuide;
+const labels = { ...pack.en.cloneGuide, title: workspace.en.uxvoices.sample };
 const voices = ["Alpha", "Beta"].map(name => ({
   name, revision: name, audio_revision: name, card: { consent: "own", kind: "clone" }, transcript: name,
 }));

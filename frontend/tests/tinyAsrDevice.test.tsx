@@ -39,6 +39,10 @@ async function models(cloud = false) {
   vi.spyOn(api, "capabilities").mockResolvedValue(capabilities);
   const save = vi.spyOn(api, "setSelection").mockResolvedValue({});
   const { container } = await mount(<ModelsSection />);
+  const asr = Array.from(container.querySelectorAll<HTMLButtonElement>('button[role="tab"]'))
+    .find(tab => tab.textContent === "settings.roleAsr")!;
+  await act(async () => asr.click());
+  expect(asr.getAttribute("aria-selected")).toBe("true");
   const engine = Array.from(container.querySelectorAll("button[aria-pressed]"))
     .find(button => button.textContent === "tinyAsrLanguages.engine")!;
   const group = engine.parentElement!.parentElement!;

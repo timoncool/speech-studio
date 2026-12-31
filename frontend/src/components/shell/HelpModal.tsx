@@ -1,4 +1,5 @@
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
+import { useShortcuts } from "../../lib/shortcuts";
 import { useTranslation } from "react-i18next";
 import { Check, HelpCircle, X } from "lucide-react";
 import AboutBlocks from "./AboutBlocks";
@@ -21,6 +22,8 @@ export default function HelpModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const dialog = useRef<HTMLDivElement>(null);
   useEscapeLayer(onClose, true, true, dialog);
+  useLayoutEffect(() => { dialog.current?.querySelector("button")?.focus(); }, []);
+  const keys = useShortcuts();
   const how = t("help.how", { returnObjects: true }) as unknown as string[];
   const features = t("help.features", { returnObjects: true }) as unknown as string[];
   const sections = t("help.sections", { returnObjects: true }) as unknown as string[];
@@ -39,6 +42,10 @@ export default function HelpModal({ onClose }: { onClose: () => void }) {
         <div role="region" aria-labelledby="help-title" tabIndex={0}
           className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain focus-visible:-outline-offset-2 p-3 @[420px]:p-5">
           <p className="text-[13px] leading-relaxed text-[var(--color-muted)]">{t("help.intro")}</p>
+          <div className="my-3 flex flex-wrap gap-x-5 gap-y-2 text-[13px]">
+            <span>{t("hotkeys.palette")} <kbd className="mono text-[var(--color-accent)]">{keys.palette}</kbd></span>
+            <span>{t("hotkeys.title")} <kbd className="mono text-[var(--color-accent)]">{keys.shortcuts}</kbd></span>
+          </div>
           <VoiceTransferArticle />
 
           <HelpSection title={t("help.howTitle")}>

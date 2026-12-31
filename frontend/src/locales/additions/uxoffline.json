@@ -1,0 +1,58 @@
+{
+  "en": {
+    "uxoffline": {
+      "starting": "Starting the local service…",
+      "lost": "Connection to the local service lost. Reconnecting…",
+      "details": "Connection details",
+      "help": "This window will reconnect automatically. If the wait continues, check that Speech Studio is running on this computer."
+    }
+  },
+  "ru": {
+    "uxoffline": {
+      "starting": "Запускается локальная служба…",
+      "lost": "Связь с локальной службой потеряна. Подключаемся снова…",
+      "details": "Сведения о подключении",
+      "help": "Окно подключится автоматически. Если ожидание затянулось, проверьте, запущена ли Speech Studio на этом компьютере."
+    }
+  },
+  "zh": {
+    "uxoffline": {
+      "starting": "正在启动本地服务…",
+      "lost": "与本地服务的连接已断开，正在重新连接…",
+      "details": "连接详情",
+      "help": "此窗口将自动重新连接。如果等待时间过长，请检查此计算机上是否正在运行 Speech Studio。"
+    }
+  },
+  "es": {
+    "uxoffline": {
+      "starting": "Iniciando el servicio local…",
+      "lost": "Se perdió la conexión con el servicio local. Reconectando…",
+      "details": "Detalles de conexión",
+      "help": "Esta ventana se volverá a conectar automáticamente. Si la espera se prolonga, comprueba que Speech Studio esté en ejecución en este equipo."
+    }
+  },
+  "pt": {
+    "uxoffline": {
+      "starting": "Iniciando o serviço local…",
+      "lost": "A conexão com o serviço local foi perdida. Reconectando…",
+      "details": "Detalhes da conexão",
+      "help": "Esta janela se reconectará automaticamente. Se a espera for longa, verifique se o Speech Studio está em execução neste computador."
+    }
+  },
+  "fr": {
+    "uxoffline": {
+      "starting": "Démarrage du service local…",
+      "lost": "Connexion au service local perdue. Reconnexion en cours…",
+      "details": "Détails de la connexion",
+      "help": "Cette fenêtre se reconnectera automatiquement. Si l’attente se prolonge, vérifiez que Speech Studio est en cours d’exécution sur cet ordinateur."
+    }
+  },
+  "tr": {
+    "uxoffline": {
+      "starting": "Yerel hizmet başlatılıyor…",
+      "lost": "Yerel hizmetle bağlantı kesildi. Yeniden bağlanılıyor…",
+      "details": "Bağlantı ayrıntıları",
+      "help": "Bu pencere otomatik olarak yeniden bağlanacak. Bekleme süresi uzarsa bu bilgisayarda Speech Studio’nun çalıştığını kontrol edin."
+    }
+  }
+}

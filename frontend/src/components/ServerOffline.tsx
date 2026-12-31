@@ -1,34 +1,41 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { PlugZap, RefreshCw } from "lucide-react";
+import { Loader2, PlugZap, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
 
 const RETRY_MS = 2000;
 
-// Сервис студии не отвечает на порту. Это не «движок запускается»: показываем экран только при сетевой
-// ошибке, а не при медленном ответе. Окно само проверяет сервис каждые 2 с и перезагружается, как только
-// он ответил, поэтому после перезапуска студии страница возвращается сама.
-export default function ServerOffline() {
-  const { t } = useTranslation();
+export default function ServerOffline({ starting, onReachable }: {
+  starting: boolean;
+  onReachable: () => void | Promise<void>;
+}) {
+  const { t, i18n } = useTranslation();
   const [seconds, setSeconds] = useState(0);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const inFlight = useRef(false);
+  const inFlight = useRef<symbol | null>(null);
 
   const check = useCallback(async () => {
     if (inFlight.current) return;
-    inFlight.current = true;
+    const request = Symbol();
+    inFlight.current = request;
     setChecking(true);
     try {
-      if (await api.serverReachable()) window.location.reload();
-      else setError(null);
+      const reachable = await api.serverReachable();
+      if (inFlight.current !== request) return;
+      setError(null);
+      if (reachable) await onReachable();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (inFlight.current === request) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      inFlight.current = false;
-      setChecking(false);
+      if (inFlight.current === request) {
+        inFlight.current = null;
+        setChecking(false);
+      }
     }
-  }, []);
+  }, [onReachable]);
+
+  useEffect(() => () => { inFlight.current = null; }, []);
 
   useEffect(() => {
     const started = Date.now();
@@ -38,17 +45,21 @@ export default function ServerOffline() {
   }, [check]);
 
   return (
-    <div className="flex-1 grid place-items-center px-6 py-10">
-      <div role="alert" className="w-full max-w-md text-center">
-        <div className="mx-auto grid place-items-center w-12 h-12 rounded-full bg-[color-mix(in_oklab,var(--color-warn)_14%,transparent)] text-[var(--color-warn)]">
-          <PlugZap size={22} />
+    <div className={starting ? "flex-1 grid place-items-center px-6 py-10" : "px-4 py-2 border-b border-[var(--color-border)] bg-[var(--color-surface)]"}>
+      <div className={starting ? "w-full max-w-md text-center" : "flex flex-wrap items-center justify-center gap-3 text-[13px]"}>
+        <div role="status" className="flex items-center justify-center gap-2">
+          {starting ? <Loader2 size={22} className="animate-spin text-[var(--color-muted)]" /> :
+            <PlugZap size={18} className="text-[var(--color-warn)]" />}
+          <h2 className="font-semibold">{starting ? t("uxoffline.starting") : t("uxoffline.lost")}</h2>
         </div>
-        <h2 className="mt-4 text-2xl font-extrabold tracking-tight">{t("offline.title")}</h2>
-        <p className="mt-3 text-[14px] leading-relaxed text-[var(--color-muted)]">{t("offline.body")}</p>
-        <p className="mt-2 mono tabnum text-[12px] text-[var(--color-muted)]">{t("offline.retrying", { seconds })}</p>
-        {error && <p className="mt-2 mono text-[11px] text-[var(--color-warn)] break-words">{error}</p>}
+        <details className="my-2 min-w-0 max-w-md text-[12px] text-[var(--color-muted)]">
+          <summary className="cursor-pointer">{t("uxoffline.details")}</summary>
+          <p className="mt-2">{t("uxoffline.help")}</p>
+          <p className="mono tabnum">{t("offline.retrying", { seconds: seconds.toLocaleString(i18n.language) })}</p>
+          {error && <p className="mono text-[var(--color-warn)] break-words">{error}</p>}
+        </details>
         <button type="button" onClick={() => { void check(); }} disabled={checking}
-          className="mt-5 inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[13px] font-semibold hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] disabled:opacity-60 transition-colors">
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[13px] font-semibold hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] disabled:opacity-60 transition-colors">
           <RefreshCw size={14} className={checking ? "animate-spin" : undefined} />{t("offline.retry")}
         </button>
       </div>

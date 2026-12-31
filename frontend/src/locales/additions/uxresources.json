@@ -1,0 +1,79 @@
+{
+  "en": {
+    "uxresources": {
+      "auto": "Automatic",
+      "manual": "Manual settings",
+      "useAuto": "Use automatic settings",
+      "restore": "Restore manual settings",
+      "loading": "Loading…",
+      "retry": "Try again",
+      "unchecked": "Voice verification is off or not set up. Other people’s voices can start Live, including with the wake phrase."
+    }
+  },
+  "ru": {
+    "uxresources": {
+      "auto": "Автоматически",
+      "manual": "Ручная настройка",
+      "useAuto": "Включить автоматический режим",
+      "restore": "Вернуть ручные настройки",
+      "loading": "Загрузка…",
+      "retry": "Повторить",
+      "unchecked": "Проверка голоса выключена или не настроена. Другие люди могут запустить Live своим голосом, в том числе фразой активации."
+    }
+  },
+  "zh": {
+    "uxresources": {
+      "auto": "自动",
+      "manual": "手动设置",
+      "useAuto": "使用自动设置",
+      "restore": "恢复手动设置",
+      "loading": "加载中…",
+      "retry": "重试",
+      "unchecked": "语音身份验证已关闭或尚未设置。其他人也能用声音启动 Live，包括说出唤醒词。"
+    }
+  },
+  "es": {
+    "uxresources": {
+      "auto": "Automático",
+      "manual": "Ajustes manuales",
+      "useAuto": "Usar ajustes automáticos",
+      "restore": "Restaurar ajustes manuales",
+      "loading": "Cargando…",
+      "retry": "Reintentar",
+      "unchecked": "La verificación de voz está desactivada o sin configurar. Otras personas pueden iniciar Live con su voz, incluso con la frase de activación."
+    }
+  },
+  "pt": {
+    "uxresources": {
+      "auto": "Automático",
+      "manual": "Ajustes manuais",
+      "useAuto": "Usar ajustes automáticos",
+      "restore": "Restaurar ajustes manuais",
+      "loading": "Carregando…",
+      "retry": "Tentar novamente",
+      "unchecked": "A verificação de voz está desativada ou não foi configurada. Outras pessoas podem iniciar o Live com a voz, inclusive com a frase de ativação."
+    }
+  },
+  "fr": {
+    "uxresources": {
+      "auto": "Automatique",
+      "manual": "Réglages manuels",
+      "useAuto": "Passer en mode automatique",
+      "restore": "Rétablir les réglages manuels",
+      "loading": "Chargement…",
+      "retry": "Réessayer",
+      "unchecked": "La vérification vocale est désactivée ou non configurée. D’autres personnes peuvent lancer Live à la voix, y compris avec la phrase d’activation."
+    }
+  },
+  "tr": {
+    "uxresources": {
+      "auto": "Otomatik",
+      "manual": "Manuel ayarlar",
+      "useAuto": "Otomatik ayarları kullan",
+      "restore": "Manuel ayarları geri yükle",
+      "loading": "Yükleniyor…",
+      "retry": "Yeniden dene",
+      "unchecked": "Ses doğrulama kapalı veya ayarlanmamış. Başkaları da uyandırma ifadesini söyleyerek veya sesleriyle Live’ı başlatabilir."
+    }
+  }
+}

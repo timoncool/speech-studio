@@ -34,22 +34,34 @@ const round_ = "grid place-items-center rounded-full transition-colors focus-vis
 const quiet = "border border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-accent)]";
 
 /** The speakers the browser can play on; names come only once the page may use a microphone. */
-function useSpeakers(setProblem: (error: string) => void) {
+function useDevices() {
+  const [devices, setDevices] = useState<string[] | null>(null);
   const [speakers, setSpeakers] = useState<MediaDeviceInfo[] | null>(null);
+  const [inputError, setInputError] = useState<string | null>(null);
+  const [outputError, setOutputError] = useState<string | null>(null);
+  const generation = useRef(0);
   const look = useCallback(() => {
-    navigator.mediaDevices.enumerateDevices().then((all) => setSpeakers(all.filter((d) => d.kind === "audiooutput")), (e: unknown) => setProblem(errorText(e)));
-  }, [setProblem]);
+    const id = ++generation.current;
+    api.recordDevices().then(result => {
+      if (id !== generation.current) return;
+      setDevices(result.devices);
+      setInputError(null);
+    }, (e: unknown) => { if (id === generation.current) setInputError(errorText(e)); });
+    navigator.mediaDevices?.enumerateDevices?.().then(all => {
+      if (id !== generation.current) return;
+      setSpeakers(all.filter(d => d.kind === "audiooutput"));
+      setOutputError(null);
+    }, (e: unknown) => { if (id === generation.current) setOutputError(errorText(e)); });
+  }, []);
   useEffect(() => {
     look();
-    navigator.mediaDevices.addEventListener("devicechange", look);
-    return () => navigator.mediaDevices.removeEventListener("devicechange", look);
+    navigator.mediaDevices?.addEventListener("devicechange", look);
+    return () => {
+      generation.current++;
+      navigator.mediaDevices?.removeEventListener("devicechange", look);
+    };
   }, [look]);
-  const name = useCallback(async () => {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    for (const track of stream.getTracks()) track.stop();
-    look();
-  }, [look]);
-  return { speakers, name };
+  return { devices, speakers, inputError, outputError, look };
 }
 
 type Sinkable = AudioContext & { setSinkId?: (id: string) => Promise<void> };
@@ -122,6 +134,9 @@ class SpeakerTest {
     this.element?.pause();
     void this.ctx?.close();
     this.ctx = null;
+    this.element = null;
+    this.meter = null;
+    this.gain = null;
   }
 }
 
@@ -352,14 +367,53 @@ const small = "min-h-9 max-w-full rounded-md border border-[var(--color-border)]
 // The API has no recording id. Keep the window's slot across unmounts until even a late start has been stopped.
 let micTestBusy = false;
 
-function MicTest({ device, onProblem }: { device: string; onProblem: (message: string | null) => void }) {
+function InputLevel({ enabled }: { enabled: boolean }) {
+  const { t } = useTranslation();
+  const peak = useRef(0);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let disposed = false;
+    let timer: number;
+    const poll = async () => {
+      try {
+        const sample = await talkApi.level();
+        if (disposed) return;
+        peak.current = sample.level;
+        setError(null);
+      } catch (e) {
+        if (disposed) return;
+        peak.current = 0;
+        setError(errorText(e));
+      }
+      timer = window.setTimeout(poll, 50);
+    };
+    void poll();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      peak.current = 0;
+    };
+  }, [enabled]);
+  return <>
+    <LevelMeter peak={() => peak.current} label={t("talk.inputLevel")} />
+    {enabled && error && <p role="alert" className="text-warn">{error}</p>}
+  </>;
+}
+
+function MicTest({ device, output, canReplay, onProblem }: {
+  device: string;
+  output: string;
+  canReplay: boolean;
+  onProblem: (message: string | null) => void;
+}) {
   const { t } = useTranslation();
   const [phase, setPhase] = useState<"idle" | "starting" | "recording" | "stopping" | "playing">("idle");
-  const finish = useRef<(() => void) | null>(null);
+  const finish = useRef<((replay: boolean) => void) | null>(null);
   const player = useRef<SpeakerTest | null>(null);
 
   useLayoutEffect(() => () => {
-    finish.current?.();
+    finish.current?.(false);
     finish.current = null;
     player.current?.close();
   }, []);
@@ -372,19 +426,19 @@ function MicTest({ device, onProblem }: { device: string; onProblem: (message: s
     micTestBusy = true;
     onProblem(null);
     setPhase("starting");
-    const stopped = new Promise<void>((resolve) => { finish.current = resolve; });
+    const stopped = new Promise<boolean>((resolve) => { finish.current = resolve; });
     try {
       const result = await talkApi.micTest(device);
       if (result.testing !== true) throw new Error(t("talk.testFailed"));
       if (finish.current) setPhase("recording");
-      await stopped;
+      const replay = await stopped;
       if (finish.current) setPhase("stopping");
       await talkApi.micTestStop();
-      if (!finish.current) return;
+      if (!finish.current || !replay) return;
       setPhase("playing");
       const prefs = talkPrefs();
       player.current = new SpeakerTest();
-      await player.current.play(`${BASE}/record/test/audio?at=${Date.now()}`, prefs.output, prefs.muted ? 0 : prefs.volume);
+      await player.current.play(`${BASE}/record/test/audio?at=${Date.now()}`, output, prefs.muted ? 0 : prefs.volume);
     } catch (e) {
       if (!finish.current) console.error("[ERROR] mic test:", e);
       onProblem(errorText(e));
@@ -401,18 +455,26 @@ function MicTest({ device, onProblem }: { device: string; onProblem: (message: s
 
   const pending = phase === "starting" || phase === "stopping";
   return (
+    <>
+    <InputLevel enabled={phase === "recording"} />
+    <p>{t("uxliveio.local")}</p>
     <div className="flex flex-wrap items-center justify-between gap-2" aria-live="polite">
       {phase === "recording" && <span>{t("talk.speakToTest")}</span>}
       <button type="button" {...personOnly(true)} className={small}
-        aria-busy={pending} aria-disabled={pending || phase === "playing"}
+        aria-busy={pending} aria-disabled={pending || phase === "playing" || (phase === "recording" && !canReplay)}
         onClick={(event) => {
           if (!byPerson(event)) return;
           if (phase === "idle") void start();
-          if (phase === "recording") finish.current?.();
+          if (phase === "recording" && canReplay) finish.current?.(true);
         }}>
         {phase === "playing" ? t("talk.hearingBack") : phase === "recording" || phase === "stopping" ? t("talk.hearBack") : t("talk.startMicTest")}
       </button>
+      {phase === "recording" && <>
+        <button type="button" className={small} onClick={() => finish.current?.(false)}>{t("uxliveio.stop")}</button>
+        {!canReplay && <p role="status">{t("uxliveio.checkOutput")}</p>}
+      </>}
     </div>
+    </>
   );
 }
 
@@ -426,9 +488,11 @@ function TalkSettings({ talk, running, relisten, onClose, testProblem, onTestPro
 }) {
   const { t, i18n } = useTranslation();
   const prefs = useTalkPrefs();
-  const [devices, setDevices] = useState<string[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const { speakers, name } = useSpeakers(setProblem);
+  const { devices, speakers, inputError, outputError, look } = useDevices();
+  const [speakerError, setSpeakerError] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const request = useRef(0);
   const [tab, setTab] = useState<SettingsTab>("mic");
   const [studioAsr, setStudioAsr] = useState("");
   const [routes, setRoutes] = useState<ModelRoute[]>([]);
@@ -464,39 +528,63 @@ function TalkSettings({ talk, running, relisten, onClose, testProblem, onTestPro
   useEffect(() => { api.capabilities().then((c) => setStudioAsr(c.asr_label), (e: unknown) => setProblem(errorText(e))); }, []);
   // Parakeet takes no language: it picks one itself, so a set language does not keep words of another out
   const parakeet = prefs.asr === "parakeet" || (prefs.asr === "" && studioAsr.startsWith("Parakeet"));
-  const micPeak = useRef(0);
   const [tester] = useState(() => new SpeakerTest());
-
-  useEffect(() => {
-    api.recordDevices().then((d) => setDevices(d.devices), (e: unknown) => setProblem(errorText(e)));
-    return () => tester.close();
-  }, [tester]);
-
-  useEffect(() => {
-    const id = window.setInterval(() => { talkApi.level().then((l) => { micPeak.current = l.level; }, () => { micPeak.current = 0; }); }, 50);
-    return () => window.clearInterval(id);
-  }, []);
-
   const outPeak = () => Math.max(tester.peak(), aloudPlayback()?.level() ?? 0);
-  const canChoose = typeof (AudioContext.prototype as { setSinkId?: unknown }).setSinkId === "function";
-  const unnamed = !!speakers?.length && speakers.every((s) => !s.label);
+  const canChoose = typeof AudioContext !== "undefined" && typeof (AudioContext.prototype as Sinkable).setSinkId === "function"
+    && typeof navigator.mediaDevices?.enumerateDevices === "function";
+  const unnamed = speakers !== null && !speakers.some(s => s.label);
+  const missingInput = devices !== null && (prefs.device ? !devices.includes(prefs.device) : !devices.length);
+  const output = canChoose ? prefs.output : "";
+  const selectedSpeaker = speakers?.find(s => s.deviceId === output);
+  const missingOutput = !!output && speakers !== null && !selectedSpeaker;
+  const audible = !prefs.muted && prefs.volume > 0;
+  const canReplay = audible && (!output || (!!selectedSpeaker && !outputError));
+
+  useLayoutEffect(() => () => {
+    request.current++;
+    tester.close();
+  }, [tester, tab, running, output, missingOutput, audible]);
+
+  async function nameSpeakers() {
+    const id = request.current;
+    setAsking(true);
+    setSpeakerError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      for (const track of stream.getTracks()) track.stop();
+      if (id === request.current) look();
+    } catch (e) {
+      if (id === request.current) setSpeakerError(errorText(e));
+    } finally {
+      setAsking(false);
+    }
+  }
   const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[12px] disabled:opacity-50";
   const label = "block space-y-1.5 text-[11px] text-[var(--color-muted)]";
 
   return (
     <TalkSettingsPanel tab={tab} onTabChange={setTab} onClose={onClose}>
-      {testProblem && <p role="alert" className="text-[11px] text-[var(--color-warn)]">{testProblem}</p>}
+      {testProblem && <div className="text-[11px] text-[var(--color-warn)]">
+        <p role="alert">{testProblem}</p>
+        <p>{t("uxliveio.access")}</p>
+      </div>}
       {tab === "mic" && (
         <>
           <div className={label}>
             <span>{t("talk.device")}</span>
             <select value={prefs.device} onChange={(e) => { setTalkPrefs({ device: e.target.value }); relisten(); }} className={field} {...named(t("talk.device"))}>
               <option value="">{t("talk.deviceDefault")}</option>
+              {prefs.device && !devices?.includes(prefs.device) && <option value={prefs.device} disabled>{prefs.device}</option>}
               {devices?.map((d) => <option key={d} value={d}>{d}</option>)}
             </select>
             {prefs.device && <span className="block">{prefs.device}</span>}
-            <LevelMeter peak={() => micPeak.current} label={t("talk.inputLevel")} />
-            {!running && <MicTest key={prefs.device} device={prefs.device} onProblem={onTestProblem} />}
+            {(missingInput || inputError) && <div role="alert" className="text-warn">
+              {inputError || t("uxliveio.missing")} {inputError && t("uxliveio.access")}
+              <button type="button" className={small} onClick={look}>{t("turnLevel.retry")}</button>
+            </div>}
+            {running ? <InputLevel enabled /> : devices && !missingInput && !inputError &&
+              <MicTest key={JSON.stringify([prefs.device, output, missingOutput, audible])}
+                device={prefs.device} output={output} canReplay={canReplay} onProblem={onTestProblem} />}
           </div>
           <label className={label}>{t("liveModel.input")}
             <select className={field} disabled={locked} value={active?.input ?? profile.input ?? "default"}
@@ -568,19 +656,24 @@ function TalkSettings({ talk, running, relisten, onClose, testProblem, onTestPro
       {tab === "speaker" && (
         <div className={label}>
           <span>{t("talk.output")}</span>
-          <select value={prefs.output} disabled={!canChoose} onChange={(e) => setTalkPrefs({ output: e.target.value })} className={field} {...named(t("talk.output"))}>
+          <select value={output} disabled={!canChoose} onChange={(e) => { setSpeakerError(null); setTalkPrefs({ output: e.target.value }); }} className={field} {...named(t("talk.output"))}>
             <option value="">{t("talk.outputDefault")}</option>
-            {speakers?.filter((s) => s.deviceId && s.deviceId !== "default").map((s, i) => <option key={s.deviceId} value={s.deviceId}>{s.label || `${t("talk.output")} ${i + 1}`}</option>)}
+            {output && !selectedSpeaker && <option disabled value={output}>{t("uxliveio.missing")}</option>}
+            {canChoose && speakers?.filter((s) => s.deviceId && s.deviceId !== "default").map((s, i) => <option key={s.deviceId} value={s.deviceId}>{s.label || `${t("talk.output")} ${(i + 1).toLocaleString(i18n.language)}`}</option>)}
           </select>
-          {prefs.output && <span className="block">{speakers?.find((speaker) => speaker.deviceId === prefs.output)?.label}</span>}
+          {output && <span className="block">{selectedSpeaker?.label}</span>}
+          {canChoose && (missingOutput || outputError) && <div role="alert" className="text-warn">
+            {outputError || t("uxliveio.missing")}
+            <button type="button" className={small} onClick={look}>{t("turnLevel.retry")}</button>
+          </div>}
+          {speakerError && <p role="alert" className="text-warn">{speakerError} {t("uxliveio.access")}</p>}
           {!canChoose && <span className="block">{t("talk.outputUnsupported")}</span>}
-          {canChoose && unnamed && (
+          {!running && canChoose && unnamed && (
             <span className="flex flex-wrap items-center justify-between gap-2">
               <span>{t("talk.outputNamesHint")}</span>
-              <button {...personOnly(true)} onClick={(event) => {
+              <button type="button" disabled={asking} {...personOnly(true)} onClick={(event) => {
                 if (!byPerson(event)) return;
-                setProblem(null);
-                name().catch((e: unknown) => setProblem(errorText(e)));
+                void nameSpeakers();
               }} className={small}>{t("talk.outputNames")}</button>
             </span>
           )}
@@ -594,7 +687,16 @@ function TalkSettings({ talk, running, relisten, onClose, testProblem, onTestPro
             <input type="range" min={0} max={1} step={0.05} value={prefs.volume} disabled={prefs.muted} onChange={(e) => setTalkPrefs({ volume: Number(e.target.value) })} className="flex-1 accent-[var(--color-accent)]" {...named(t("talk.volume"))} />
             <span className="mono shrink-0 text-right text-[11px]">{prefs.volume.toLocaleString(i18n.language, { style: "percent" })}</span>
           </div>
-          <button onClick={() => { tester.chime(prefs.output, prefs.muted ? 0 : prefs.volume).catch((e: unknown) => setProblem(errorText(e))); }} className={small}>{t("talk.testSpeaker")}</button>
+          {!running && <button type="button" disabled={!canReplay} onClick={() => {
+            const id = ++request.current;
+            setSpeakerError(null);
+            tester.close();
+            tester.chime(output, prefs.volume).catch((e: unknown) => {
+              if (id !== request.current) return;
+              tester.close();
+              setSpeakerError(errorText(e));
+            });
+          }} className={small}>{t("talk.testSpeaker")}</button>}
         </div>
       )}
       {problem && <p role="alert" className="text-[11px] text-[var(--color-warn)]">{problem}</p>}

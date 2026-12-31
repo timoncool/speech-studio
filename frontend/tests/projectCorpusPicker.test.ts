@@ -11,7 +11,10 @@ import type { BookPreview } from "../src/lib/speech";
 
 vi.mock("../src/lib/engines", async importOriginal => ({
   ...await importOriginal<typeof import("../src/lib/engines")>(),
-  useEngines: () => [{ id: "higgs", name: "Higgs" }, { id: "qwen", name: "Qwen" }],
+  useEngines: () => [
+    { id: "higgs", name: "Higgs", unavailable: null, needs_voice: false, languages: [] },
+    { id: "qwen", name: "Qwen", unavailable: null, needs_voice: true, languages: [] },
+  ],
 }));
 vi.mock("../src/components/speech/VoicePicker", () => ({
   default: ({ value, onChange, label }: { value: string | null; onChange: (voice: string) => void; label: string }) =>

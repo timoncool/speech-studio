@@ -18,24 +18,29 @@ const warning = "text-[var(--color-warn)]";
 function CopyField({ label, value }: { label: string; value: string }) {
   const { t } = useTranslation();
   const [result, setResult] = useState<"copied" | "failed" | null>(null);
+  const [copying, setCopying] = useState(false);
   useEffect(() => {
     if (result !== "copied") return;
     const timer = window.setTimeout(() => setResult(null), 1500);
     return () => window.clearTimeout(timer);
   }, [result]);
   const copy = async () => {
+    setResult(null);
+    setCopying(true);
     try {
       await navigator.clipboard.writeText(value);
       setResult("copied");
     } catch {
       setResult("failed");
+    } finally {
+      setCopying(false);
     }
   };
   return (
     <div className="min-w-0 space-y-1">
       <div className="flex flex-wrap items-center justify-between gap-1">
         <span>{label}</span>
-        <button type="button" className={button} onClick={copy} aria-label={t("mcpProfiles.copy", { label })}>
+        <button type="button" className={button} disabled={copying} onClick={copy} aria-label={t("mcpProfiles.copy", { label })}>
           {result === "copied" ? <Check size={12} /> : <Copy size={12} />}
           <span aria-live="polite">{result === "copied" ? t("agent.copied") : t("agent.copy")}</span>
         </button>
@@ -72,11 +77,11 @@ function Connection({ data, ready }: { data: Profiles | null; ready: boolean }) 
         </label>
       </div>
       {missing ? <p role="alert" className={warning}>{t("mcpProfiles.missing")}</p> : <>
+        {config !== null
+          ? <CopyField key={`${client}:${config}`} label={label} value={config} />
+          : <p role="alert" className={warning}>{t("mcpProfiles.noRules")}</p>}
         <CopyField key={url} label={t("agent.address")} value={url} />
         {client === "claude" && <CopyField key={`cli:${url}`} label={t("mcpProfiles.cli", { client: CLAUDE })} value={claudeCommand(url)} />}
-        {config !== null
-          ? <CopyField key={config} label={label} value={config} />
-          : <p role="alert" className={warning}>{t("mcpProfiles.noRules")}</p>}
       </>}
     </div>
   );
@@ -204,7 +209,9 @@ export default function McpProfiles() {
         onConfirm={() => write(pending.body, pending.next)}
       />}
       <div inert={pending !== null} className="space-y-2">
-        <div className="flex flex-wrap items-center gap-2">
+        <p className="text-[var(--color-muted)]">{t("mcpProfiles.limits")}</p>
+        <Connection data={data} ready={ready} />
+        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--color-border)] pt-2">
           <h3 className="font-semibold text-[12px]">{t("mcpProfiles.title")}</h3>
           {data && <span>{t("mcpProfiles.default", { id: data.default })}</span>}
           <button type="button" className={button} disabled={busy || !!pending} onClick={() => {
@@ -214,7 +221,6 @@ export default function McpProfiles() {
           {(damaged || (data && ready && !draft)) &&
             <button type="button" className={button} disabled={busy} onClick={reset}>{t("mcpProfiles.reset")}</button>}
         </div>
-        <p className="text-[var(--color-muted)]">{t("mcpProfiles.limits")}</p>
         {busy && <p role="status">{t("mcpProfiles.busy")}</p>}
         {failure && <p role="alert" className={warning}>{t(`mcpProfiles.${failure}`)}</p>}
         {data && !draft && <>
@@ -284,7 +290,6 @@ export default function McpProfiles() {
             <button type="button" className={button} disabled={busy} onClick={() => setDraft(null)}>{t("common.cancel")}</button>
           </div>
         </>}
-        <Connection data={data} ready={ready} />
       </div>
     </section>
   );

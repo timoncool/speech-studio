@@ -112,6 +112,7 @@ async function open(selected = true) {
       await act(async () => { list.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
     }
   }
+  await act(async () => document.querySelector<HTMLButtonElement>(`button[aria-haspopup="menu"][aria-label="${i18n.t("nav.editorMore")}"]`)!.click());
   await click(i18n.t("listenProcess.title"));
   if (available) await choose(document.querySelector("dialog select")!, "split");
   return view;

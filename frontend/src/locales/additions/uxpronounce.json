@@ -1,0 +1,100 @@
+{
+  "en": {
+    "uxpronounce": {
+      "text": "Text",
+      "clean": "No issues found in the checked text.",
+      "review": "Review the highlighted passages.",
+      "incomplete": "Some blocks could not be checked.",
+      "unavailable": "Engine unavailable",
+      "unverified": "Synthesis: this check does not verify whether the model is loaded.",
+      "unsupported": "Unsupported feature or language",
+      "voice": "Voice settings",
+      "tags": "Control tags: [pause 500ms], [rate:0.9]",
+      "jump": "Go to block"
+    }
+  },
+  "ru": {
+    "uxpronounce": {
+      "text": "Текст",
+      "clean": "В проверенном тексте замечаний нет.",
+      "review": "Проверьте указанные фрагменты.",
+      "incomplete": "Не все блоки удалось проверить.",
+      "unavailable": "Движок недоступен",
+      "unverified": "Синтез: проверка текста не определяет, загружена ли модель.",
+      "unsupported": "Функция или язык не поддерживается",
+      "voice": "Настройки голоса",
+      "tags": "Служебные теги: [pause 500ms], [rate:0.9]",
+      "jump": "Перейти к блоку"
+    }
+  },
+  "zh": {
+    "uxpronounce": {
+      "text": "文本",
+      "clean": "已检查的文本中未发现问题。",
+      "review": "请检查标出的片段。",
+      "incomplete": "部分文本块未能检查。",
+      "unavailable": "引擎不可用",
+      "unverified": "语音合成：文本检查不会确认模型是否已加载。",
+      "unsupported": "不支持该功能或语言",
+      "voice": "声音设置",
+      "tags": "控制标签：[pause 500ms]、[rate:0.9]",
+      "jump": "转到文本块"
+    }
+  },
+  "es": {
+    "uxpronounce": {
+      "text": "Texto",
+      "clean": "No se encontraron problemas en el texto revisado.",
+      "review": "Revisa los fragmentos indicados.",
+      "incomplete": "No se pudieron revisar todos los bloques.",
+      "unavailable": "Motor no disponible",
+      "unverified": "Síntesis: la revisión del texto no comprueba si el modelo está cargado.",
+      "unsupported": "Función o idioma no compatible",
+      "voice": "Ajustes de voz",
+      "tags": "Etiquetas de control: [pause 500ms], [rate:0.9]",
+      "jump": "Ir al bloque"
+    }
+  },
+  "pt": {
+    "uxpronounce": {
+      "text": "Texto",
+      "clean": "Nenhum problema encontrado no texto verificado.",
+      "review": "Revise os trechos indicados.",
+      "incomplete": "Não foi possível verificar todos os blocos.",
+      "unavailable": "Motor indisponível",
+      "unverified": "Síntese: a verificação do texto não confirma se o modelo está carregado.",
+      "unsupported": "Recurso ou idioma incompatível",
+      "voice": "Configurações de voz",
+      "tags": "Tags de controle: [pause 500ms], [rate:0.9]",
+      "jump": "Ir para o bloco"
+    }
+  },
+  "fr": {
+    "uxpronounce": {
+      "text": "Texte",
+      "clean": "Aucun problème détecté dans le texte vérifié.",
+      "review": "Vérifiez les passages indiqués.",
+      "incomplete": "Certains blocs n’ont pas pu être vérifiés.",
+      "unavailable": "Moteur indisponible",
+      "unverified": "Synthèse : la vérification du texte ne confirme pas que le modèle est chargé.",
+      "unsupported": "Fonction ou langue non prise en charge",
+      "voice": "Paramètres de voix",
+      "tags": "Balises de contrôle : [pause 500ms], [rate:0.9]",
+      "jump": "Aller au bloc"
+    }
+  },
+  "tr": {
+    "uxpronounce": {
+      "text": "Metin",
+      "clean": "Kontrol edilen metinde sorun bulunmadı.",
+      "review": "Belirtilen bölümleri gözden geçirin.",
+      "incomplete": "Bazı bloklar kontrol edilemedi.",
+      "unavailable": "Motor kullanılamıyor",
+      "unverified": "Sentez: metin denetimi modelin yüklü olup olmadığını kontrol etmez.",
+      "unsupported": "Desteklenmeyen özellik veya dil",
+      "voice": "Ses ayarları",
+      "tags": "Kontrol etiketleri: [pause 500ms], [rate:0.9]",
+      "jump": "Bloğa git"
+    }
+  }
+}

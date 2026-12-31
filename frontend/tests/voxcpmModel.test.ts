@@ -331,7 +331,7 @@ it.each(["external", "download"])("checks engines once when installation finishe
   await mount(createElement(ModelsSection));
   expect(api.reads).toBe(reads + 1);
   expect(message()).toBe(i18n.t("settings.voxcpm2.checking"));
-  expect(option().disabled).toBe(true);
+  expect(option()).toBeNull();
   await act(async () => finish(Response.json({ engines: [higgs, vox] })));
   expect(message()).toBe(i18n.t("settings.voxcpm2.ready"));
   expect(option().disabled).toBe(false);
@@ -355,7 +355,8 @@ it("joins the open picker's settlement request when returning from Storage", asy
   await click(row(), i18n.t("setup.downloadOne"));
   await click(models.container.querySelector('[role="alertdialog"]')!, i18n.t("setup.downloadOne"));
   await click(models.container, i18n.t("engineTable.storage"));
-  expect(row()).toBeNull();
+  expect(row().textContent).toContain("50%");
+  expect(row().querySelector('[role="status"]')).toBeNull();
   const reads = api.reads;
   let finish!: (response: Response) => void;
   api.pending = new Promise(resolve => { finish = resolve; });
@@ -363,10 +364,10 @@ it("joins the open picker's settlement request when returning from Storage", asy
   api.status.active!.status = "completed";
   await reload();
   expect(api.reads).toBe(reads + 1);
-  await click(models.container, i18n.t("engineTable.modelsByTask"));
+  await click(models.container, i18n.t("settings.roleTts"));
   expect(api.reads).toBe(reads + 1);
   expect(message()).toBe(i18n.t("settings.voxcpm2.checking"));
-  expect(option().disabled).toBe(true);
+  expect(option()).toBeNull();
   await act(async () => finish(Response.json({ engines: [higgs, vox] })));
   expect(message()).toBe(i18n.t("settings.voxcpm2.ready"));
   expect(option().disabled).toBe(false);
@@ -517,7 +518,7 @@ it.each(["Saved reference text", null])("only installs on confirmation and prese
   await reload();
   expect(api.reads).toBe(reads + 1);
   expect(message()).toBe(i18n.t("settings.voxcpm2.checking"));
-  expect(option().disabled).toBe(true);
+  expect(option()).toBeNull();
   api.pending = null;
   await act(async () => finish(Response.json({ engines: api.engines })));
   expect(api.reads).toBe(reads + 1);

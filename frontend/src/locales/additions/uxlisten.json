@@ -1,0 +1,58 @@
+{
+  "en": {
+    "uxlisten": {
+      "more": "Alignment and advanced settings",
+      "less": "Hide advanced settings",
+      "once": "Process once",
+      "save": "Stop and save"
+    }
+  },
+  "ru": {
+    "uxlisten": {
+      "more": "Выравнивание и дополнительные параметры",
+      "less": "Скрыть дополнительные параметры",
+      "once": "Разовый проход",
+      "save": "Остановить и сохранить"
+    }
+  },
+  "zh": {
+    "uxlisten": {
+      "more": "对齐和高级设置",
+      "less": "隐藏高级设置",
+      "once": "仅处理一次",
+      "save": "停止并保存"
+    }
+  },
+  "es": {
+    "uxlisten": {
+      "more": "Alineación y ajustes avanzados",
+      "less": "Ocultar ajustes avanzados",
+      "once": "Procesar una sola vez",
+      "save": "Detener y guardar"
+    }
+  },
+  "pt": {
+    "uxlisten": {
+      "more": "Alinhamento e configurações avançadas",
+      "less": "Ocultar configurações avançadas",
+      "once": "Processar uma vez",
+      "save": "Parar e salvar"
+    }
+  },
+  "fr": {
+    "uxlisten": {
+      "more": "Alignement et paramètres avancés",
+      "less": "Masquer les paramètres avancés",
+      "once": "Traiter une seule fois",
+      "save": "Arrêter et enregistrer"
+    }
+  },
+  "tr": {
+    "uxlisten": {
+      "more": "Hizalama ve gelişmiş ayarlar",
+      "less": "Gelişmiş ayarları gizle",
+      "once": "Bir kez işle",
+      "save": "Durdur ve kaydet"
+    }
+  }
+}

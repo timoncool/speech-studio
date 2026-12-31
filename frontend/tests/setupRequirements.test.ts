@@ -292,7 +292,7 @@ it("does not offer repairs for a missing external server or incomplete data", as
   expect(posts).toHaveLength(0);
 });
 
-it("allows CPU Q8 selection and leaves the actual volume budget to the server", async () => {
+it("allows CPU Q8 selection, blocks a known deficit and handles a server space error after refresh", async () => {
   fitsVram = false;
   q8Complete = false;
   freeBytes = 0;
@@ -301,6 +301,11 @@ it("allows CPU Q8 selection and leaves the actual volume budget to the server", 
   await mount();
   expect(container.querySelector<HTMLOptionElement>('option[value="qwen3-tts-q8_0"]')!.disabled).toBe(false);
   await switchQuant();
+  expect(mode(base).querySelector<HTMLButtonElement>("button[data-repair]")!.disabled).toBe(true);
+  expect(posts).toHaveLength(0);
+  freeBytes = 100000;
+  await click([...mode(base).querySelectorAll("button")].find(button => button.textContent === i18n.t("up08.retry"))!);
+  expect(mode(base).querySelector<HTMLButtonElement>("button[data-repair]")!.disabled).toBe(false);
   await ask(base);
   await click(confirm());
   expect(posts).toHaveLength(1);

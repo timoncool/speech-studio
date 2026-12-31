@@ -54,7 +54,7 @@ async function setup(available = true) {
       element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
     });
   };
-  await click(i18n.t("conversion.convert"));
+  await click(i18n.t("uxtransfer.replace"));
   expect(container.querySelector("textarea")).toBeNull();
   const generate = i18n.t("voices.transferGenerate");
   const keep = i18n.t("conversion.keep");
@@ -63,7 +63,8 @@ async function setup(available = true) {
     await edit(target, "B");
     await edit(method, "route");
   };
-  return { api, i18n, container, button, click, edit, requests, saved, onKept, generate, keep, select };
+  const preview = () => container.querySelector(`audio[aria-label="${i18n.t("voices.transferPreview")}"]`);
+  return { api, i18n, container, button, click, edit, requests, saved, onKept, generate, keep, select, preview };
 }
 
 it("never substitutes a reading for a missing VC route and reopens text mode", async () => {
@@ -71,28 +72,28 @@ it("never substitutes a reading for a missing VC route and reopens text mode", a
   expect(container.textContent).toContain(i18n.t("conversion.missing"));
   expect(button(i18n.t("prefs.sections.models"))).toBeDefined();
   expect(button(generate).disabled).toBe(true);
-  await click(i18n.t("conversion.read"));
+  await click(i18n.t("uxtransfer.text"));
   expect(container.querySelector("textarea")?.value).toBeTruthy();
   expect(requests).toHaveLength(0);
 });
 
 it("uses native frames, discards the previous cut and saves only the played selection", async () => {
-  const { api, container, select, edit, click, button, generate, keep, saved, requests, onKept } = await setup();
+  const { api, container, select, edit, click, button, generate, keep, saved, requests, onKept, preview } = await setup();
   vi.spyOn(api, "watchJob").mockImplementation(async () => ({
     id: "trial" + requests.length, recipe: { ...requests.at(-1), reference_id: "cut" + requests.length },
   }));
   await select();
   await click(generate);
-  expect(container.querySelector("audio")).not.toBeNull();
+  expect(preview()).not.toBeNull();
   const end = container.querySelectorAll<HTMLInputElement>('input[type="number"]')[1];
   await edit(end, "12000");
-  expect(container.querySelector("audio")).toBeNull();
+  expect(preview()).toBeNull();
   await click(generate);
   expect(requests[1]).toEqual({ mode: "conversion", source: "A", source_revision: "A1",
     target: "B", target_revision: "B1", method: "route", generation: "g1", span: { start: 0, end: 12000 } });
   await edit(container.querySelector<HTMLInputElement>('input[maxlength="48"]')!, "Copy");
   expect(button(keep).disabled).toBe(true);
-  await act(async () => { container.querySelector("audio")!.dispatchEvent(new Event("ended")); });
+  await act(async () => { preview()!.dispatchEvent(new Event("ended")); });
   expect(saved).toHaveLength(0);
   await click(keep);
   expect(saved).toEqual([{ id: "trial2", name: "Copy", reference_id: "cut2", generation: "g1" }]);
@@ -100,7 +101,7 @@ it("uses native frames, discards the previous cut and saves only the played sele
 });
 
 it("rejects a mismatched trial and never offers a cancelled output", async () => {
-  const { api, container, select, click, generate, saved } = await setup();
+  const { api, container, select, click, generate, saved, preview } = await setup();
   const { JobCancelledError } = await import("../src/lib/api");
   vi.spyOn(api, "watchJob").mockResolvedValueOnce({ id: "other", recipe: { mode: "conversion", generation: "old" } })
     .mockRejectedValueOnce(new JobCancelledError());
@@ -108,6 +109,6 @@ it("rejects a mismatched trial and never offers a cancelled output", async () =>
   await click(generate);
   expect(container.querySelector('[role="alert"]')).not.toBeNull();
   await click(generate);
-  expect(container.querySelector("audio")).toBeNull();
+  expect(preview()).toBeNull();
   expect(saved).toHaveLength(0);
 });

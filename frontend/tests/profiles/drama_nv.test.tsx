@@ -1,7 +1,7 @@
 import { act, createRef, type ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { mount } from "../support/mounted";
-import "../../src/lib/i18n";
+import i18n from "../../src/lib/i18n";
 import ModelRouteSettings from "../../src/components/setup/ModelRouteSettings";
 import ModelSpeechProfile from "../../src/components/speech/ModelSpeechProfile";
 import { api, SELECTION_CHANGED, type SetupStatus } from "../../src/lib/api";
@@ -47,7 +47,8 @@ it("inspects the unavailable slot, switches away and retries without selecting a
   await choose("");
   expect(view.container.querySelector("fieldset")).toBeNull();
   await choose(route_id);
-  await act(async () => view.container.querySelector<HTMLButtonElement>("section > button")!.click());
+  const retry = [...view.container.querySelectorAll("button")].find(b => b.textContent === i18n.t("url.retry"))!;
+  await act(async () => retry.click());
   expect(loadCatalogue).toHaveBeenCalledOnce();
   expect(picker.value).toBe(route_id);
   for (const change of [{ profile_stage: "asr" as const }, { release_id: "foreign" }, { plannedTargetId: "other" }]) {

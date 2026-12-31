@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
 import { api, SELECTION_CHANGED } from "./lib/api";
@@ -67,10 +67,13 @@ export default function App() {
   }, []);
   const [cap, setCap] = useState<{ device: string; tts: string; rest: string[] } | null>(null);
   const speechEngine = useStore((s) => s.speechEngine);
-  const [capOffline, setCapOffline] = useState(false);
-  useEffect(() => {
-    if (stage !== "ready") return;
-    const load = () => api.capabilities().then((c) => {
+  const [capOffline, setCapOffline] = useState<"network" | "error" | null>(null);
+  const capRequest = useRef(0);
+  const loadCapabilities = useCallback(async () => {
+    const request = ++capRequest.current;
+    try {
+      const c = await api.capabilities();
+      if (request !== capRequest.current) return;
       const rest = [`ASR ${c.asr_label}`];
       const llm = modelName(c.models?.llm);
       if (c.llm_provider === "agent") rest.push(`LLM ${t("providers.agent")}`);
@@ -81,26 +84,39 @@ export default function App() {
       const cloud = c.tts_provider === "openrouter" ? "OpenRouter" : c.tts_provider === "google" ? "Google" : "";
       const tts = cloud ? (voice ? `${voice} (${cloud})` : cloud) : voice ? `${c.models?.tts}${c.tts_quant ? ` ${c.tts_quant}` : ""}` : "";
       setCap({ device: c.device, tts, rest });
-      setCapOffline(false);
-    }).catch(() => setCapOffline(true));
+      setCapOffline(null);
+    } catch (error) {
+      if (request === capRequest.current) setCapOffline(error instanceof TypeError ? "network" : "error");
+    }
+  }, [t]);
+  useEffect(() => {
+    if (stage !== "ready") return;
+    const load = () => { void loadCapabilities(); };
     load();
     window.addEventListener(SELECTION_CHANGED, load);
     window.addEventListener(SETTINGS_CHANGED, load);
     return () => {
+      capRequest.current++;
       window.removeEventListener(SELECTION_CHANGED, load);
       window.removeEventListener(SETTINGS_CHANGED, load);
     };
-  }, [stage, t]);
+  }, [stage, loadCapabilities]);
   const tts = mode === "speech" && speechEngine ? speechEngine : cap?.tts;
   const capText = cap ? [cap.device, ...(tts ? [`TTS ${tts}`] : []), ...cap.rest].join(" · ") : "";
   // Сетевая ошибка (fetch отклонён TypeError) = сервиса нет на порту -> экран «сервер не отвечает»; HTTP-ошибка
   // значит, что сервис ответил, и ведёт к режимам.
   useEffect(() => {
+    if (stage !== "boot") return;
+    let active = true;
     api.setupStatus()
-      .then((s) => setStage(s.ready ? "ready" : "setup"))
-      .catch((e: unknown) => setStage(e instanceof TypeError ? "offline" :
-        e instanceof Error && e.name === "TimeoutError" ? "setup" : "ready"));
-  }, [setStage]);
+      .then((s) => { if (active) setStage(s.ready ? "ready" : "setup"); })
+      .catch((e: unknown) => {
+        if (active) setStage(e instanceof TypeError ? "offline" :
+          e instanceof Error && e.name === "TimeoutError" ? "setup" : "ready");
+      });
+    return () => { active = false; };
+  }, [stage, setStage]);
+  const restartBoot = useCallback(() => setStage("boot"), [setStage]);
   // the hub's sections: Speech is where a work is made, Listening and Live are tools, the open window names its own
   const overlay = useStore((s) => s.overlay);
   const progress = useStore((s) => s.progress);
@@ -127,8 +143,11 @@ export default function App() {
       {hub && stage !== "setup" && <HubBars items={hub.items} view={view} />}
       {popup && <HubPopup item={popup} onClose={() => closePopup(popup.id)} />}
       <TopBar />
-      {stage === "boot" && <div className="flex-1 grid place-items-center"><Loader2 size={22} className="animate-spin text-[var(--color-muted)]" /></div>}
-      {stage === "offline" && <ServerOffline />}
+      {stage === "boot" && <div role="status" className="flex-1 flex items-center justify-center gap-2 text-[var(--color-muted)]">
+        <Loader2 size={22} className="animate-spin" />{t("uxoffline.starting")}
+      </div>}
+      {stage === "offline" && <ServerOffline starting onReachable={restartBoot} />}
+      {ready && capOffline === "network" && <ServerOffline starting={false} onReachable={loadCapabilities} />}
       {stage === "setup" && <FirstRun />}
       {stage === "ready" && <div className="flex-1 min-h-0 flex flex-col [[data-assistant]_&]:pr-[var(--assistant-space)]">{mode === "speech" ? <SpeechPage /> : mode === "talk" ? <TalkPage /> : <ListeningPage />}</div>}
       <footer className="mono h-6 px-4 flex items-center gap-2 text-[10px] text-[var(--color-muted)] border-t border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden">

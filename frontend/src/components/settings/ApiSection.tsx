@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Copy, KeyRound, Loader2, Trash2 } from "lucide-react";
 import { BASE, getCoded, getCodedPolled, postCoded, type ApiError } from "../../lib/api";
@@ -15,18 +15,34 @@ const PYTHON = "Python (openai)";
 
 function CopyBlock({ label, text, secret }: { label: string; text: string; secret?: boolean }) {
   const { t } = useTranslation();
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    navigator.clipboard.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); }, (e: unknown) => console.error("[ERROR] copy failed:", e));
+  const labelId = useId();
+  const [result, setResult] = useState<"pending" | "copied" | "failed" | null>(null);
+  const copied = result === "copied";
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setResult(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  const copy = async () => {
+    setResult("pending");
+    try {
+      await navigator.clipboard.writeText(text);
+      setResult("copied");
+    } catch {
+      setResult("failed");
+    }
   };
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-[var(--color-muted)]">{label}</span>
-        <button type="button" onClick={copy} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--color-border)] text-[11px] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)]">
-          {copied ? <Check size={12} /> : <Copy size={12} />}{copied ? t("agent.copied") : t("agent.copy")}
+        <span id={labelId} className="text-[11px] text-[var(--color-muted)]">{label}</span>
+        <button type="button" onClick={copy} disabled={result === "pending"} aria-describedby={labelId}
+          className="inline-flex shrink-0 items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--color-border)] text-[11px] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] disabled:opacity-50">
+          {copied ? <Check size={12} /> : <Copy size={12} />}
+          <span aria-live="polite">{copied ? t("agent.copied") : t("agent.copy")}</span>
         </button>
       </div>
+      {result === "failed" && <p role="alert" className="text-[11px] text-[var(--color-warn)]">{t("mcpProfiles.clipboard")}</p>}
       <pre data-mcp-secret={secret ? "" : undefined} className="overflow-x-auto rounded-md bg-[var(--color-surface)] border border-[var(--color-border)] px-2 py-1.5 mono text-[11px] whitespace-pre">{text}</pre>
     </div>
   );
@@ -89,9 +105,9 @@ export default function ApiSection() {
   const box = "bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] focus:border-[var(--color-accent)] focus:outline-none";
   const k = settings?.key;
   return (
-    <div className="max-w-2xl space-y-3">
+    <div className="min-w-0 max-w-2xl space-y-3 [overflow-wrap:anywhere]">
       <div className="px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] space-y-2.5">
-        <p className="text-[12px] leading-5">{t("api.intro")}</p>
+        <h2 className="text-[13px] font-semibold">{t("uxconnect.http")}</h2>
         <CopyBlock label={t("api.base")} text={base} />
         <div className="space-y-1.5" data-settings-part="key">
           <div className="flex flex-wrap items-center gap-2 text-[12px]">
@@ -118,12 +134,13 @@ export default function ApiSection() {
           </p>
         )}
       </div>
-      <div className="px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] space-y-2.5">
-        <h3 className="text-[12px] font-semibold">{t("api.examples")}</h3>
+      <details className="px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] space-y-2.5">
+        <summary className="cursor-pointer text-[12px] font-semibold">{t("api.examples")}</summary>
+        <p className="text-[12px] leading-5">{t("api.intro")}</p>
         <CopyBlock label={t("api.exampleSpeech")} text={curlSpeech} secret={fresh !== null} />
         <CopyBlock label={t("api.exampleTranscribe")} text={curlTranscribe} secret={fresh !== null} />
         <CopyBlock label={PYTHON} text={python} secret={fresh !== null} />
-      </div>
+      </details>
       <div className="px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="text-[12px] font-semibold mr-auto">{t("api.log")}</h3>

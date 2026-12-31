@@ -11,6 +11,7 @@ export type MoreItem = { icon: LucideIcon; label: string; act: () => void; disab
 export default function EditorMore({ items, className = "" }: { items: MoreItem[]; className?: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = menu.current;
@@ -37,14 +38,19 @@ export default function EditorMore({ items, className = "" }: { items: MoreItem[
   }, [open]);
   return (
     <div className={`relative shrink-0 ${className}`}>
-      <button onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open} {...named(t("nav.editorMore"))}
+      <button ref={trigger} onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open} {...named(t("nav.editorMore"))}
         className="grid place-items-center w-10 h-9 rounded-lg border border-[var(--color-border)] text-[var(--color-text)] hover:border-[var(--color-accent)]"><MoreHorizontal size={16} /></button>
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           <div ref={menu} role="menu" aria-label={t("nav.editorMore")} className="absolute right-0 top-full mt-1 z-50 w-64 overflow-y-auto overscroll-contain rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl p-1.5">
             {items.map((it) => (
-              <button key={it.label} role="menuitem" disabled={it.disabled} onClick={() => { setOpen(false); it.act(); }}
+              <button key={it.label} role="menuitem" disabled={it.disabled} onClick={() => {
+                // Dialogs need a focus return target that survives the menu unmount.
+                trigger.current?.focus();
+                setOpen(false);
+                it.act();
+              }}
                 className={`flex w-full items-center gap-3 px-3 py-2.5 rounded-md text-[13px] text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-40 ${it.narrowOnly ? "md:hidden" : ""} ${it.belowLarge ? "lg:hidden" : ""}`}>
                 <it.icon size={15} className="text-[var(--color-muted)]" />{it.label}
               </button>

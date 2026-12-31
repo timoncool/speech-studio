@@ -6,7 +6,7 @@ import { getCoded, resetProjectRevisions, WINDOW_ID } from "../src/lib/api";
 import type { SpeechProject } from "../src/lib/speech";
 import { mount } from "./support/mounted";
 
-vi.mock("../src/lib/i18n", () => ({ default: { language: "en" }, DUB_LANGS: [] }));
+vi.mock("../src/lib/i18n", () => ({ default: { language: "en", t: (key: string) => key }, DUB_LANGS: [] }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, params?: { n?: string }) => params?.n === undefined ? key : key + ":" + params.n,

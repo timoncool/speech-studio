@@ -1,0 +1,51 @@
+{
+  "en": {
+    "uxspeakerpreview": {
+      "play": "Play sample",
+      "stop": "Stop sample",
+      "missing": "No sample"
+    }
+  },
+  "ru": {
+    "uxspeakerpreview": {
+      "play": "Послушать пример",
+      "stop": "Остановить пример",
+      "missing": "Нет примера"
+    }
+  },
+  "zh": {
+    "uxspeakerpreview": {
+      "play": "试听声音",
+      "stop": "停止试听",
+      "missing": "无可用示例"
+    }
+  },
+  "es": {
+    "uxspeakerpreview": {
+      "play": "Escuchar muestra",
+      "stop": "Detener muestra",
+      "missing": "Sin muestra"
+    }
+  },
+  "pt": {
+    "uxspeakerpreview": {
+      "play": "Ouvir amostra",
+      "stop": "Parar amostra",
+      "missing": "Sem amostra"
+    }
+  },
+  "fr": {
+    "uxspeakerpreview": {
+      "play": "Écouter un extrait",
+      "stop": "Arrêter l’extrait",
+      "missing": "Aucun extrait"
+    }
+  },
+  "tr": {
+    "uxspeakerpreview": {
+      "play": "Örneği dinle",
+      "stop": "Örneği durdur",
+      "missing": "Örnek yok"
+    }
+  }
+}

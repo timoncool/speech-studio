@@ -17,7 +17,10 @@ vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock("../src/components/speech/VoicePicker", () => ({ default: () => null }));
 vi.mock("../src/lib/engines", async importOriginal => ({
   ...await importOriginal<typeof import("../src/lib/engines")>(),
-  useEngines: () => [{ id: "higgs", name: "Higgs" }, { id: "openrouter", name: "OpenRouter" }],
+  useEngines: () => [
+    { id: "higgs", name: "Higgs", unavailable: null, needs_voice: false, languages: [] },
+    { id: "openrouter", name: "OpenRouter", unavailable: null, needs_voice: false, languages: [] },
+  ],
 }));
 vi.mock("../src/components/speech/PodcastWriter", () => ({ default: () => null }));
 vi.mock("../src/components/speech/RenderLibrary", () => ({ default: () => null }));
@@ -63,7 +66,7 @@ beforeEach(() => {
     const path = new URL(url, location.href).pathname;
     if (init.method === "POST") return post(path, init);
     if (path === "/engine/presets") return Response.json({
-      presets: [], current: "local", hardware: { platform, ready_tts: [], ffmpeg_available: true },
+      presets: [], current: "local", hardware: { platform, ready_tts: platform === "windows" ? ["higgs"] : [], ffmpeg_available: true },
     });
     if (path === "/projects") return Response.json({ projects: [] });
     throw new Error(path);
@@ -233,8 +236,8 @@ it("validates before selection, remembers the target and keeps file boundaries a
     type(invalid);
     expect(field().getAttribute("aria-invalid")).toBe("true");
     expect(document.getElementById(field().getAttribute("aria-describedby")!)?.textContent).toContain("speech.blockTargetInvalid");
-    expect(button("speech.fromFiles").disabled).toBe(true);
-    expect(button("batch.speechOpen").disabled).toBe(true);
+    expect(button("uxbatch.chapters").disabled).toBe(true);
+    expect(button("uxbatch.separate").disabled).toBe(true);
   }
   type("100");
   act(() => root.render(null));

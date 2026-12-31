@@ -44,6 +44,7 @@ export function SpeechEngineSelect({ choice, className, resetVoice, quick = fals
 
 type OpenProject = (pid: string) => void;
 type QuickActionsProps = {
+  active?: boolean;
   draft: {
     name?: string; text: string; voice: string | null; engine: string; lang: string;
     split: "paragraphs" | "lines" | "blank" | "markers"; block_chars?: number;
@@ -59,15 +60,18 @@ export default function QuickSpeak(props: QuickActionsProps | { onOpen: OpenProj
   return "draft" in props ? <QuickActions {...props} /> : <QuickDialog {...props} />;
 }
 
-function QuickActions({ draft, blocked, busy, setBusy, onOpen, children }: QuickActionsProps) {
+function QuickActions({ draft, blocked, busy, setBusy, onOpen, children, active = true }: QuickActionsProps) {
   const { t } = useTranslation();
   const [result, setResult] = useState<{ pid?: string; file?: string; error?: string }>({});
   const running = useRef(false);
   const signature = JSON.stringify(draft);
+  const home = children !== undefined;
+  const [playNotice, setPlayNotice] = useState<"manual" | "failed" | null>(null);
   const revision = useRef(0);
   const [previousSignature, setPreviousSignature] = useState(signature);
   if (previousSignature !== signature) {
     setPreviousSignature(signature);
+    setPlayNotice(null);
     setResult({});
   }
   useLayoutEffect(() => () => { revision.current++; }, [signature]);
@@ -122,17 +126,30 @@ function QuickActions({ draft, blocked, busy, setBusy, onOpen, children }: Quick
     }
   };
   const { pid, file, error } = result;
+  const player = useRef<HTMLAudioElement>(null);
+  useEffect(() => {
+    const audio = player.current;
+    if (!audio || !file || !home) return;
+    let current = true;
+    void audio.play().catch((reason: unknown) => {
+      if (current && player.current === audio) setPlayNotice(reason instanceof DOMException && reason.name === "NotAllowedError" ? "manual" : "failed");
+    });
+    return () => { current = false; };
+  }, [file, pid, home]);
+  if (!active) return null;
   return <>
     <div className="flex flex-wrap items-center gap-3">
       {!file && <button onClick={() => void speak()} disabled={busy || blocked || !draft.text.trim()} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
         {busy ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}{t("quick.speak")}
       </button>}
-      {pid ? <button disabled={busy} onClick={() => onOpen(pid)} className="text-[13px] text-[var(--color-accent)] underline">{t("quick.openProject")}</button> : children}
+      {pid ? <button disabled={busy} onClick={() => onOpen(pid)} className="text-[13px] text-[var(--color-accent)] underline">{children ? t("uxhome.editor") : t("quick.openProject")}</button> : children}
     </div>
     {error && !busy && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
     {pid && file && <div className="space-y-2">
-      <audio controls src={speechApi.exportUrl(pid, file)} className="w-full h-9" aria-label={t("quick.result")} />
-      <FileActions pid={pid} file={file} primary />
+      <audio ref={player} controls src={speechApi.exportUrl(pid, file)} className="w-full h-9" aria-label={t("quick.result")}
+        onPlaying={() => setPlayNotice(null)} onError={() => setPlayNotice("failed")} />
+      {playNotice && <p role={playNotice === "manual" ? "status" : "alert"} className="text-[12px]">{t(`uxhome.${playNotice}`)}</p>}
+      <FileActions pid={pid} file={file} label={children ? t("uxhome.save") : undefined} primary />
     </div>}
   </>;
 }

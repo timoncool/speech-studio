@@ -44,11 +44,10 @@ function Policy() {
     }
   };
   return (
-    <fieldset disabled={saving} className="space-y-2">
-      <legend className="font-medium">{t("talkArchive.policy")}</legend>
+    <fieldset disabled={saving} aria-label={t("talkArchive.policy")} className="min-w-0 space-y-2">
       <p className="text-[var(--color-muted)]">{t("talkArchive.note")}</p>
       {policy && <div className="flex flex-wrap gap-2">
-        <select aria-label={t("talkArchive.policy")} className={button} value={choice}
+        <select aria-label={t("talkArchive.policy")} className={`${button} max-w-full`} value={choice}
           onChange={(event) => setChoice(event.target.value as ArchivePolicy["retention"])}>
           {retentionChoices.map((item) => <option key={item} value={item}>{t(`talkArchive.${item}`)}</option>)}
         </select>
@@ -208,13 +207,16 @@ export default function TalkArchive() {
   const date = (seconds: number) => new Date(seconds * 1000).toLocaleString(i18n.language);
   return (
     <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3 text-[13px]">
-      <Policy />
+      <details className="space-y-2">
+        <summary className="cursor-pointer py-2 font-medium">{t("talkArchive.policy")}</summary>
+        <Policy />
+      </details>
       <button className={button} onClick={() => void load()}>{t("talkArchive.reload")}</button>
       {loadError && <p role="alert">{loadError}</p>}
       {error && <p role="alert">{error}</p>}
       {projects?.length === 0 && <p>{t("talkArchive.empty")}</p>}
       {projects?.map((card) => (
-        <fieldset key={card.pid} disabled={busy} className="space-y-2">
+        <fieldset key={card.pid} disabled={busy} className="min-w-0 space-y-2">
           <button className={`${button} w-full text-left`} aria-expanded={selected === card.pid}
             onClick={() => selected === card.pid ? void leave().catch(report) : void select(card.pid)}>
             <strong>{card.name}</strong>

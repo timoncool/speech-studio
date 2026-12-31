@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { api, type VoiceEntry, type ReferencePieces } from "../../lib/api";
@@ -24,16 +24,32 @@ type Draft = {
 const empty: Draft = { name: "", text: "" };
 const control = "rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5 max-w-full disabled:opacity-50";
 
-export default function CloneWalkthrough({ onSaved, disabled }: { onSaved?: () => void; disabled?: boolean }) {
+type Props = {
+  onSaved?: () => void;
+  disabled?: boolean;
+  active?: boolean;
+  onBusy?: (busy: boolean) => void;
+  onDirty?: (dirty: boolean) => void;
+};
+
+export default function CloneWalkthrough({ onSaved, disabled, active, onBusy, onDirty }: Props) {
   const { t } = useTranslation();
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(empty);
+  const [generation, setGeneration] = useState(0);
+  useLayoutEffect(() => onDirty?.(draft !== empty), [draft, onDirty]);
+  if (active !== undefined) return <Guide key={generation} active={active} onBusy={onBusy} draft={draft} update={setDraft}
+    close={() => {
+      setDraft(empty);
+      setGeneration(n => n + 1);
+      onSaved?.();
+    }} />;
   return <>
     <button type="button" ref={trigger} disabled={disabled} className={control + " text-xs"} onClick={() => {
       stopPreview();
       setOpen(true);
-    }}>{t("cloneGuide.title")}</button>
+    }}>{t("uxvoices.sample")}</button>
     {open && createPortal(<Guide draft={draft} update={setDraft} close={saved => {
       setOpen(false);
       trigger.current?.focus({ preventScroll: true });
@@ -45,7 +61,9 @@ export default function CloneWalkthrough({ onSaved, disabled }: { onSaved?: () =
   </>;
 }
 
-function Guide({ draft, update, close }: { draft: Draft; update: (draft: Draft) => void; close: (saved: boolean) => void }) {
+function Guide({ draft, update, close, active, onBusy }: Pick<Props, "active" | "onBusy"> & {
+  draft: Draft; update: (draft: Draft) => void; close: (saved: boolean) => void;
+}) {
   const { t, i18n } = useTranslation();
   const engines = useEngines();
   const current = useStore(state => state.speechEngine);
@@ -67,20 +85,24 @@ function Guide({ draft, update, close }: { draft: Draft; update: (draft: Draft) 
   const piece = clip?.analysis.candidates[clip.index];
   const invalid = t("cloneGuide.invalid");
   const dismiss = () => { if (!saving.current) close(false); };
-  useEscapeLayer(dismiss, true, true, dialog);
+  const standalone = active === undefined;
+  useEscapeLayer(dismiss, standalone, true, dialog);
+  useLayoutEffect(() => onBusy?.(busy), [busy, onBusy]);
 
   useEffect(() => {
-    dialog.current?.focus();
-    let active = true;
+    if (active === false) return;
+    if (standalone) dialog.current?.focus();
+    let live = true;
     api.voices().then(list => {
-      if (active) setVoices(list.voices.filter(v => v.card.kind !== "preset" && v.card.consent && v.revision && v.audio_revision));
-    }, reason => { if (active) setError(errorText(reason)); });
-    return () => { active = false; request.current?.abort(); };
-  }, []);
+      if (live) setVoices(list.voices.filter(v => v.card.kind !== "preset" && v.card.consent && v.revision && v.audio_revision));
+    }, reason => { if (live) setError(errorText(reason)); });
+    return () => { live = false; };
+  }, [active, standalone]);
+  useEffect(() => () => request.current?.abort(), []);
 
   useEffect(() => {
     const player = audio.current;
-    if (!player || (!file && !voice)) return;
+    if (active === false || !player || (!file && !voice)) return;
     const url = file ? URL.createObjectURL(file) : api.voiceSampleUrl(voice!.name, false, voice!.audio_revision);
     player.src = piece ? url + "#t=" + piece.start + "," + piece.end : url;
     return () => {
@@ -89,7 +111,7 @@ function Guide({ draft, update, close }: { draft: Draft; update: (draft: Draft) 
       player.load();
       if (file) URL.revokeObjectURL(url);
     };
-  }, [voice, file, piece]);
+  }, [active, voice, file, piece]);
 
   function cancel() {
     request.current?.abort();
@@ -200,28 +222,17 @@ function Guide({ draft, update, close }: { draft: Draft; update: (draft: Draft) 
     }
   }
 
-  return <div className="fixed inset-0 z-[65] grid place-items-center glass-scrim" onClick={event => {
+  return <div className={standalone ? "fixed inset-0 z-[65] grid place-items-center glass-scrim" : undefined} onClick={standalone ? event => {
     event.stopPropagation();
     if (event.target === event.currentTarget) dismiss();
-  }}>
-    <div role="dialog" aria-modal="true" aria-labelledby="clone-title" ref={dialog} tabIndex={-1}
-      className="w-[min(94vw,680px)] max-h-[90vh] overflow-auto glass-panel rounded-xl p-4 space-y-3 text-sm wrap-anywhere">
+  } : undefined}>
+    <div role={standalone ? "dialog" : "region"} aria-modal={standalone || undefined} aria-labelledby="clone-title" ref={dialog} tabIndex={-1}
+      className={standalone ? "w-[min(94vw,680px)] max-h-[90vh] overflow-auto glass-panel rounded-xl p-4 space-y-3 text-sm wrap-anywhere" : "mx-auto max-w-3xl p-5 space-y-4 text-sm wrap-anywhere"}>
       <div className="flex justify-between gap-2">
-        <h2 id="clone-title" className="font-semibold">{t("cloneGuide.title")}</h2>
-        <button type="button" disabled={busy} onClick={dismiss}>{t("a11y.close")}</button>
+        <h2 id="clone-title" className="font-semibold">{t("uxvoices.sample")}</h2>
+        {standalone && <button type="button" disabled={busy} onClick={dismiss}>{t("a11y.close")}</button>}
       </div>
-      <p>{t("cloneGuide.hint")}</p>
-      <details>
-        <summary>{t("engineTable.title")}</summary>
-        <p lang="tr" className="my-2">{t("cloneGuide.tr")}</p>
-        <EngineTable />
-      </details>
-      {current && <p>{current} · {!engine || isCloudEngine(engine.id) || engine.clone === "none" || engine.unavailable
-        ? t("cloneGuide.unsupported") : <>
-          {engine.ref_text_required ? t("cloneGuide.required") : t("engineTable.clone")}
-          {engine.ref_max_secs != null && t("voices.seconds", { s: engine.ref_max_secs.toLocaleString(i18n.language) })}
-          {" "}{engine.languages.join(", ")}
-        </>}</p>}
+      <p>{t("uxvoices.hint")}</p>
       <fieldset disabled={busy} className="space-y-3 min-w-0">
         <fieldset disabled={!!created} className="flex flex-wrap gap-2 min-w-0">
           <select aria-label={t("voices.title")} className={control} value={voice?.name ?? ""} onChange={event => {
@@ -263,7 +274,7 @@ function Guide({ draft, update, close }: { draft: Draft; update: (draft: Draft) 
                 setReview(false);
                 update({ ...draft, text: value });
               }} targetKey={JSON.stringify([voice?.name, voice?.revision, voice?.audio_revision,
-                file?.name, file?.size, file?.lastModified, created?.name, created?.revision])} disabled={busy} inset />
+                file?.name, file?.size, file?.lastModified, created?.name, created?.revision])} disabled={busy || active === false} inset />
             </div>
           </div>
           <label className="block">{t("cloneGuide.name")} <input className={control} disabled={!!created} value={name}
@@ -274,6 +285,16 @@ function Guide({ draft, update, close }: { draft: Draft; update: (draft: Draft) 
         </>}
       </fieldset>
       {error && <p role="alert" className="text-[var(--color-warn)]">{error}</p>}
+      {current && <p>{current} · {!engine || isCloudEngine(engine.id) || engine.clone === "none" || engine.unavailable
+        ? t("cloneGuide.unsupported") : <>
+          {engine.ref_text_required ? t("cloneGuide.required") : t("engineTable.clone")}
+          {engine.ref_max_secs != null && t("voices.seconds", { s: engine.ref_max_secs.toLocaleString(i18n.language) })}
+          {" "}{engine.languages.join(", ")}
+        </>}</p>}
+      <details>
+        <summary>{t("engineTable.title")}</summary>
+        <EngineTable />
+      </details>
     </div>
   </div>;
 }

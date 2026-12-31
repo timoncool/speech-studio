@@ -68,7 +68,13 @@ async function change(input: HTMLInputElement, value: string) {
   });
 }
 const editor = (pid = "p") => <ListenEditor pid={pid} onBack={vi.fn()} onOpen={vi.fn()} />;
-const open = () => click(button(i18n.t("listenProcess.title")));
+const more = () => document.querySelector<HTMLButtonElement>(`button[aria-haspopup="menu"][aria-label="${i18n.t("nav.editorMore")}"]`)!;
+async function open() {
+  await click(more());
+  const item = button(i18n.t("listenProcess.title"));
+  item.focus();
+  await click(item);
+}
 const run = () => click(button(i18n.t("listenProcess.run")));
 const rows = () => document.querySelectorAll("dialog button[aria-pressed]");
 const done = (value = result()) => act(async () => streams.at(-1)!.send({ type: "done", result: value }));
@@ -117,7 +123,7 @@ it("uses outer word times for backwards selection including marked words", async
     { headers: { "x-project-rev": "7" } }));
   await mount(editor());
   const list = document.querySelector("ol")!;
-  for (const key of ["ArrowRight", "ArrowLeft"]) await act(async () => {
+  for (const key of ["ArrowRight", "ArrowRight", "ArrowLeft"]) await act(async () => {
     list.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, shiftKey: key === "ArrowLeft" }));
   });
   await open();
@@ -223,7 +229,7 @@ it("cancels a late POST after closing and never subscribes", async () => {
 
 it("discards late audio after changing the range and restores focus on Escape", async () => {
   await mount(editor());
-  const trigger = button(i18n.t("listenProcess.title"));
+  const trigger = more();
   trigger.focus();
   await open();
   const [start, end] = document.querySelectorAll<HTMLInputElement>('dialog input[type="number"]');

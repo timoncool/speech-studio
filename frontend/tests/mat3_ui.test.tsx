@@ -2,7 +2,7 @@
 import { act, createRef, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api, type SetupStatus, type VoiceEntry } from "../src/lib/api";
+import { api, type QueueJob, type SetupStatus, type VoiceEntry } from "../src/lib/api";
 import { matWav, refreshEngines } from "../src/lib/engines";
 import { MAT3, MAT_CAM, speechApi, type EngineCaps, type SpeechProject } from "../src/lib/speech";
 import MatTts from "../src/components/setup/MatTts";
@@ -157,9 +157,12 @@ it("installs directly and uses the real queue controls for cancellation and rein
   const queuePanel = createRef<HTMLDivElement>();
   let status = { packages: [release(MAT3, 123), release(MAT_CAM, 42)], components: [],
     queue: { revision: 1, items: [] } } as unknown as SetupStatus;
-  const job = { id: "job", attempt: 1, ids: [MAT3], status: "queued", position: 1 } as const;
+  const job: QueueJob = {
+    id: "job", attempt: 1, ids: [MAT3], status: "queued", position: 1, phase: "waiting",
+    downloaded: 0, total: 123, speedBps: 0, waitingS: 0, parts: [], startedAt: 1, updatedAt: 1,
+  };
   const settlePackage = vi.fn(async () => {
-    status = { ...status, queue: { ...status.queue!, items: [job as unknown as NonNullable<typeof status.queue>["items"][number]] } };
+    status = { ...status, queue: { ...status.queue!, items: [job] } };
     render();
     return false;
   });

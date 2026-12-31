@@ -1,9 +1,6 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import VoxTrainingRun from "./VoxTrainingRun";
 import { useTranslation } from "react-i18next";
-import { X } from "lucide-react";
-import { named } from "../../lib/a11y";
-import { useEscapeLayer } from "../../lib/escape";
 import { readDataset, voxStatus, type VoxDataset, type VoxStatus } from "../../lib/voxTraining";
 import ConfirmDialog from "../ConfirmDialog";
 import VoxTrainingDataset, { button } from "./VoxTrainingDataset";
@@ -13,9 +10,10 @@ import { validProfiles } from "../../lib/voxTrainingSetup";
 import { useStore } from "../../store";
 import { VoxSummary } from "../setup/VoxTrainingComponents";
 
-export default function VoxTraining({ onClose }: { onClose: () => void }) {
+export default function VoxTraining({ active, ref, onBusy }: {
+  active: boolean; ref: Ref<{ leave: (action: () => void) => void }>; onBusy: (busy: boolean) => void;
+}) {
   const { t, i18n } = useTranslation();
-  const dialog = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<VoxStatus | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [setup, setSetup] = useState<SetupStatus | null>(null);
@@ -45,11 +43,9 @@ export default function VoxTraining({ onClose }: { onClose: () => void }) {
     if (dirty) setPending(() => action);
     else action();
   }
-  useEscapeLayer(() => leave(onClose), true, true, dialog);
-  useLayoutEffect(() => {
-    dialog.current?.focus();
-    return () => reader.current?.abort();
-  }, []);
+  useImperativeHandle(ref, () => ({ leave }));
+  useLayoutEffect(() => onBusy(saving || starting), [saving, starting, onBusy]);
+  useLayoutEffect(() => () => reader.current?.abort(), []);
   useLayoutEffect(() => {
     if (settings) return;
     const controller = new AbortController();
@@ -121,18 +117,15 @@ export default function VoxTraining({ onClose }: { onClose: () => void }) {
 
   const latest = status?.datasets.find(s => s.dataset_id === selected?.dataset_id);
   const stale = !!selected && !!status && (!latest || latest.revision !== selected.revision);
-  return <div className="fixed inset-0 z-[65] grid place-items-center glass-scrim" onClick={event => {
-    event.stopPropagation();
-    if (event.target === event.currentTarget) leave(onClose);
-  }}>
-    <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="vox-title"
-      className="glass-panel w-[min(96vw,850px)] max-h-[94vh] overflow-y-auto rounded-xl p-3 space-y-3 text-sm [overflow-wrap:anywhere]">
-      <header className="flex items-center gap-2">
+  return <>
+    <div hidden={!active} role="tabpanel" id="voices-training" aria-labelledby="tab-training"
+      className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 text-sm [overflow-wrap:anywhere]">
+      <header className="flex flex-wrap items-center gap-2">
         <h2 id="vox-title" className="grow font-semibold">{t("voxdata.title")}</h2>
-        <button className={button} disabled={saving || starting} {...named(t("a11y.close"))} onClick={() => leave(onClose)}><X size={16} /></button>
+        <p className="text-xs text-[var(--color-muted)]">{t("uxvoices.steps")}</p>
       </header>
       <VoxTrainingRun step={step} go={setStep} set={selected} status={status && validProfiles(status) ? status : null}
-        comparisonBlocked={dirty || reading || loading || settings || !!failure}
+        comparisonBlocked={!active || dirty || reading || loading || settings || !!failure}
         setup={setup} blocked={dirty || stale || reading || loading || settings || setupFailed || !!failure || !!readError}
         busy={saving || starting || !!pending} onBusy={setStarting} refresh={reload} revision={refresh} />
       {step !== "data" && (failure || setupFailed || stale) && <p role="alert">{stale ? t("voxdata.stale") : t("voxsetup.error")}</p>}
@@ -159,7 +152,7 @@ export default function VoxTraining({ onClose }: { onClose: () => void }) {
         </>}
         {readError && <p role="alert">{t("voxdata.failure", { reason: readError })}</p>}
         {stale && <p role="alert">{t("voxdata.stale")}</p>}
-        <VoxTrainingDataset key={generation} saved={selected} disabled={reading || !!pending || step !== "data"} accessError={!!failure || !!readError}
+        <VoxTrainingDataset key={generation} saved={selected} disabled={!active || reading || !!pending || step !== "data"} accessError={!!failure || !!readError}
           stale={stale} latest={latest?.revision} onDirty={setDirty} onSaving={setSaving}
           onOpen={open} onSaved={set => { take(set); setSaving(false); reload(); }} />
       </section>
@@ -167,5 +160,5 @@ export default function VoxTraining({ onClose }: { onClose: () => void }) {
     {pending && <ConfirmDialog danger title={t("voxdata.discard")} message={t("voxdata.unsaved")}
       confirmLabel={t("voxdata.discard")} onCancel={() => setPending(null)}
       onConfirm={() => { setPending(null); pending(); }} />}
-  </div>;
+  </>;
 }

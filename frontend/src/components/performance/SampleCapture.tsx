@@ -27,7 +27,7 @@ export default function SampleCapture({ pid, block, lang, locked }: {
     || driver.text !== block.text) return <p className="text-xs">{t("sample.denied")}</p>;
   return <>
     <button type="button" className={button + " text-xs"} aria-haspopup="dialog" disabled={locked}
-      data-sample="open" onClick={() => setOpen(driver)}>{t("sample.title")}</button>
+      data-sample="open" onClick={() => setOpen(driver)}>{t("uxsample.title")}</button>
     {!locked && !open && driver.lineEnabled && line?.capture === driver && line.current() &&
       <LineReviewEditor key={line.key + lang} driver={line} lang={lang} />}
     {!locked && open === driver && createPortal(
@@ -53,6 +53,8 @@ function CaptureDialog({ driver, lang, take, close }: {
   const valid = /^\d+$/.test(from) && /^\d+$/.test(to) && Number(from) < Number(to) && Number(to) <= frames;
   const active = useRef<{ controller: AbortController; recording?: Recording } | null>(null);
   const pending = useRef(false);
+  const canRecordLine = driver.lineAllowed && !!driver.lineText?.trim();
+  const target = purpose === "line" ? t("uxsample.line") : t("uxsample.style");
 
   function discard() {
     const operation = active.current;
@@ -70,8 +72,32 @@ function CaptureDialog({ driver, lang, take, close }: {
     return discard;
   }, []);
 
+  async function retry() {
+    const operation = active.current;
+    if (pending.current || phase !== "draft" || !operation?.recording) return;
+    pending.current = true;
+    setPhase("pending");
+    setPermission(false);
+    setConfirmed(false);
+    dialog.current?.focus();
+    const recording = operation.recording;
+    delete operation.recording;
+    try {
+      await recording.cancel();
+    } catch {
+      if (active.current === operation) setError(t("sample.failed"));
+    } finally {
+      if (active.current === operation) {
+        active.current = null;
+        setPhase("idle");
+      }
+      pending.current = false;
+    }
+  }
+
   async function run() {
     if (pending.current || !permission || phase === "saved" || phase === "pending") return;
+    if (purpose === "line" && !canRecordLine) return;
     if (phase === "draft" && (!confirmed || !valid)) return;
     if (phase === "idle" && !active.current) active.current = { controller: new AbortController() };
     const operation = active.current;
@@ -120,18 +146,19 @@ function CaptureDialog({ driver, lang, take, close }: {
   }
 
   return <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim">
-    <div ref={dialog} role="dialog" aria-modal="true" aria-label={t("sample.title")} tabIndex={-1}
+    <div ref={dialog} role="dialog" aria-modal="true" aria-label={t("uxsample.title")} tabIndex={-1}
       onClick={event => event.stopPropagation()}
       className="glass-panel max-h-[92dvh] w-[min(94vw,30rem)] overflow-y-auto rounded-xl p-4 space-y-3 text-sm wrap-anywhere">
-      <h2 className="font-semibold">{t("sample.title")}</h2>
+      <h2 className="font-semibold">{t("uxsample.title")}</h2>
       {take !== null && <p>{t("sample.take", { n: take.toLocaleString(i18n.language) })}</p>}
-      <label className="block">{t("sample.purpose")}
-        <select className="block w-full" data-sample="purpose" value={purpose} disabled={phase !== "idle"}
+      {canRecordLine ? <label className="block">{t("sample.purpose")}
+        <select className="block w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] p-2 text-[var(--color-text)]" data-sample="purpose" value={purpose} disabled={phase !== "idle"}
           onChange={event => { setPermission(false); setPurpose(event.target.value as Purpose); }}>
-          <option value="style">{t("sample.style")}</option>
-          <option value="line" disabled={!driver.lineAllowed}>{t("sample.line")}</option>
+          <option value="style">{t("uxsample.style")}</option>
+          <option value="line">{t("uxsample.line")}</option>
         </select>
-      </label>
+      </label> : <p className="font-medium">{t("uxsample.style")}</p>}
+      {purpose === "line" && <p>{t("uxsample.review")}</p>}
       {purpose === "line" && <p data-mcp-secret="" className="whitespace-pre-wrap">{driver.lineText}</p>}
       <label className="block">{t("sample.storage")}
         <select className="block w-full" data-sample="storage" value={storage} disabled={phase !== "idle"}
@@ -157,13 +184,14 @@ function CaptureDialog({ driver, lang, take, close }: {
       </>}
       {error && <p role="alert">{error}</p>}
       {phase === "pending" && <p role="status">{t("sample.pending")}</p>}
-      {phase === "saved" && <p role="status">{t("sample.saved")}</p>}
+      {phase === "saved" && <p role="status">{t("uxsample.saved", { target })}</p>}
       <div className="flex flex-wrap gap-2">
         <button type="button" className={button} data-sample="cancel" onClick={cancel}>{t("a11y.close")}</button>
         {phase === "recording" && <button type="button" className={button} data-sample="stop" onClick={run}>{t("voices.recordStop")}</button>}
+        {phase === "draft" && <button type="button" className={button} data-sample="retry" onClick={retry}>{t("uxsample.retry")}</button>}
         {(phase === "idle" || phase === "draft") && <button type="button" {...PERSON_ONLY} className={button}
           data-sample={phase === "idle" ? "start" : "save"} disabled={!permission || (phase === "draft" && (!confirmed || !valid))}
-          onClick={event => { if (byPerson(event)) void run(); }}>{phase === "idle" ? t("voices.recordStart") : t("sample.save")}</button>}
+          onClick={event => { if (byPerson(event)) void run(); }}>{phase === "idle" ? t("voices.recordStart") : t("uxsample.save", { target })}</button>}
       </div>
     </div>
   </div>;
