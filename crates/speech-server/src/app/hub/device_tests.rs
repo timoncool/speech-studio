@@ -189,6 +189,48 @@ async fn duplicate_phrases_count_one_take_and_mixed_devices_do_not_share_a_speed
     }
 }
 
+#[cfg(speech_profile = "index_tail")]
+#[tokio::test]
+async fn index_tts2_reports_only_its_standard_model_id_and_confirmed_backend() {
+    let receipt = run(JobKind::Synth, true, |_| {
+        publish(true, Model::IndexTts2, Some("vulkan"));
+        Ok(())
+    }).await.unwrap();
+    assert_eq!(receipt.models.iter().copied().collect::<Vec<_>>(), ["index_tts2"]);
+    assert_eq!(receipt.last, Some("vulkan"));
+    assert_eq!(receipt.speed(), Some(("index_tts2", 4.0, std::time::Duration::from_secs(2))));
+}
+
+#[cfg(speech_profile = "index_tail")]
+#[tokio::test]
+async fn index_tts2_without_confirmed_backend_does_not_invent_a_device() {
+    for backend in [None, Some("C:/PrivatePath")] {
+        let receipt = run(JobKind::Synth, true, move |_| {
+            publish(true, Model::IndexTts2, backend);
+            Ok(())
+        }).await.unwrap();
+        assert_eq!(receipt.models.iter().copied().collect::<Vec<_>>(), ["index_tts2"]);
+        assert_eq!(receipt.last, None);
+        assert!(receipt.speed().is_none());
+    }
+}
+
+#[cfg(speech_profile = "index_tail")]
+#[tokio::test]
+async fn index_tts2_is_not_counted_without_consent_or_successful_job_completion() {
+    assert!(run(JobKind::Synth, false, |_| {
+        publish(true, Model::IndexTts2, Some("cpu"));
+        Ok(())
+    }).await.is_none());
+
+    let failed = run(JobKind::Synth, true, |_| {
+        publish(true, Model::IndexTts2, Some("cpu"));
+        Err("failed".to_string())
+    }).await.unwrap();
+    assert!(failed.models.is_empty());
+    assert_eq!(failed.last, None);
+}
+
 #[tokio::test]
 async fn no_cpu_default_or_private_device_and_no_speed_for_unknown() {
     for device in [None, Some("C:/secret.wav")] {

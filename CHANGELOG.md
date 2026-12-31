@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Cancel stalled Higgs Audio requests while waiting for HTTP headers or an incomplete stream event. Report successful IndexTTS2 renders to Studio Hub only with telemetry enabled and only attribute confirmed backends.
+
 - Validated all 269 previous file bindings against pinned sources, including engine relocations and ASR replacements. Legacy clients never receive a new binary under a reused installation path.
 
 - The whole-book export check now rejects an empty selection before rendering, preserving the project and any previous export.

@@ -49,7 +49,11 @@ pub(crate) fn observed(server: &Arc<Server>, model: &str) -> Option<&'static str
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Model { Higgs, Drama, Supertonic, Audio8, Mat3, Voxcpm, Qwen, QwenStress }
+pub(crate) enum Model {
+    Higgs, Drama, Supertonic, Audio8, Mat3, Voxcpm, Qwen, QwenStress,
+    #[cfg(speech_profile = "index_tail")]
+    IndexTts2,
+}
 
 impl Model {
     fn key(self) -> &'static str {
@@ -62,6 +66,8 @@ impl Model {
             Self::Voxcpm => speech_engines::voxcpm::ENGINE,
             Self::Qwen => speech_engines::qwen::ENGINE,
             Self::QwenStress => speech_engines::qwen::ENGINE_STRESS,
+            #[cfg(speech_profile = "index_tail")]
+            Self::IndexTts2 => crate::engines::profiles::INDEX_MODEL,
         }
     }
 }

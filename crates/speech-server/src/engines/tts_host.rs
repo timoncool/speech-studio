@@ -2719,7 +2719,7 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
                 Voice::Supertonic(_) => Some(Model::Supertonic),
                 Voice::Audio8(_) => Some(Model::Audio8),
                 #[cfg(speech_profile = "index_tail")]
-                Voice::IndexTail(_) => None,
+                Voice::IndexTail(_) => Some(Model::IndexTts2),
                 Voice::Mat3(_) => Some(Model::Mat3),
                 Voice::Voxcpm(_) => Some(Model::Voxcpm),
                 Voice::Qwen(_) if matches!(&engine.0.key,
