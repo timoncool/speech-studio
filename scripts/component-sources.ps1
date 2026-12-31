@@ -1017,6 +1017,13 @@ function Get-ProfileSources([string]$Directory) {
 function Read-Sources([string]$Directory) {
     $catalogue = @{
         files=(New-Index); units=(New-Index); releases=(New-Index); bindings=(New-Index); providers=(New-Index)
+        withdrawals=(New-Index); upgrades=$null
+    }
+    $ledger = Get-LocalPath ([IO.Path]::Combine($Directory,'engine-upgrades.json'))
+    if (Test-Path -LiteralPath $ledger) {
+        $bytes = [IO.File]::ReadAllBytes($ledger)
+        $catalogue.providers.Add('engine-upgrades.json',(Get-Digest $bytes))
+        $catalogue.upgrades = Convert-Document $bytes
     }
     $pendingUnits = [Collections.Generic.List[object]]::new()
     $pins = @{}
@@ -1243,6 +1250,133 @@ function Get-SourceFindings($File) {
         ($File.Contains('override_sha256') -and $File.override_sha256 -cne $File.sha256)) { 'inventory_delta' }
 }
 
+# Changes of installation layout are not schema-1 overrides. The signed
+# packages use the host's module slots; an old client must never receive a
+# replacement binary under a path belonging to a different installation.
+function Connect-UpgradeLedger($Audit, $Catalogue, $Digest, $InventoryLinks) {
+    if (!$Catalogue.providers.ContainsKey('engine-upgrades.json')) { return }
+    $ledger = $Catalogue.upgrades
+    Assert-Fields $ledger 'format inventory_sha256 moves withdrawals'
+    Assert-Arrays $ledger 'moves withdrawals'
+    if ($ledger.format -isnot [uint64] -or $ledger.format -ne 1 -or
+        $ledger.inventory_sha256 -isnot [string] -or $ledger.inventory_sha256 -cne $Digest -or
+        $Digest -cne '6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15') {
+        throw 'upgrade_inventory_mismatch'
+    }
+    if ($ledger.moves.Count -ne 25) { throw 'incomplete_upgrade_ledger' }
+    # Only explicit, non-installable tombstones can be carried into the
+    # signed document. Keep the node blocked, including for dependency checks.
+    foreach ($entry in $ledger.withdrawals) {
+        Assert-Fields $entry 'unit_id release_id reason_sha256'
+        Assert-Id $entry.unit_id
+        Assert-Id $entry.release_id
+        $key = "$($entry.unit_id):$($entry.release_id)"
+        $release = $Catalogue.releases[$key]
+        if (!(Test-Hash $entry.reason_sha256) -or !$release -or
+            $release.source -cne 'audio.json' -or $release.unit.kind -cne 'model' -or
+            !$release.data.withdrawn -or !$release.data.reason -or $release.data.builds.Count -or
+            $release.rows.Count -or $release.consumers.Count -or $release.extension -or
+            $release.errors.Count -ne 1 -or !$release.errors.Contains('withdrawn') -or
+            (Get-Digest ([Text.Encoding]::UTF8.GetBytes($release.data.reason))) -cne $entry.reason_sha256) {
+            throw 'unsafe_withdrawal'
+        }
+        $Catalogue.withdrawals.Add($key,$entry.reason_sha256)
+    }
+
+    $legacy = New-Index
+    foreach ($key in $Audit.rows.Keys) {
+        $row = $Audit.rows[$key]
+        if ($row.data.kind -cne 'engine' -or $row.files.Count -ne 1) { continue }
+        $original = $row.data.files[0]
+        if (!(Test-Hash $original.sha256)) { continue }
+        $legacy.Add("$($row.data.platform):$($original.sha256)",$key)
+    }
+    $retired = New-ReasonSet
+    $servers = New-Index
+    $migrations = New-Index
+    foreach ($move in $ledger.moves) {
+        Assert-Fields $move 'action platform backend from_sha256 unit_id release_id'
+        foreach ($field in 'action','platform','backend','unit_id','release_id') { Assert-Id $move[$field] }
+        if (!(Test-Hash $move.from_sha256)) { throw 'bad_upgrade_hash' }
+        $key = $legacy["$($move.platform):$($move.from_sha256)"]
+        if (!$key) { throw 'unknown_upgrade_source' }
+        $row = $Audit.rows[$key]
+        $path = $row.data.files[0].dest_rel
+        $os = $row.data.platform
+        $arch = $row.data.arch
+        $backend = $row.data.backend
+        if ($os -ceq 'macos' -and $backend -ceq 'metal/cpu-slot') { $backend = 'metal' }
+        if ($row.migration -or $InventoryLinks.ContainsKey("$key/$path") -or $row.errors.Count -or
+            $move.backend -cne $backend) { throw 'upgrade_source_conflict' }
+        $llama = $row.data.family -ceq 'llama.cpp'
+        $slot = if ($llama) {
+            switch ($backend) { 'metal' { 'llama-cpu' } 'cuda13' { 'llama' } default { "llama-$backend" } }
+        } elseif ($backend -ceq 'cuda13') { 'audiocpp' } else { "audiocpp-$backend" }
+        $exe = if ($llama) { 'llama-server' } else { 'audiocpp_server' }
+        if ($os -ceq 'windows') { $exe += '.exe' }
+        if ($move.action -ceq 'retire-asr') {
+            if ($migrations.ContainsKey("$os/$backend") -or !$retired.Add($move.from_sha256)) {
+                throw 'unexpected_retirement'
+            }
+            $migrations.Add("$os/$backend","$($move.unit_id):$($move.release_id)")
+        } elseif ($move.action -ceq 'relocate') {
+            $identity = if ($llama) { if ($backend -ceq 'metal') { 'llama-cpu' } else { "llama-$backend" } }
+                        else { "audiocpp-$backend" }
+            $stem = if ($llama) { '_llama' } else { '_server' }
+            $suffix = if ($os -ceq 'windows') { '.zip' } else { '.tar.gz' }
+            $lookup = if ($llama) { 'llama' } else { 'higgs-engine' }
+            if ((!$llama -and $row.data.family -cne 'audio.cpp') -or $row.data.id -cne $identity -or
+                $lookup -cnotin $row.data.runtime_ids -or $path -cne "tools/$slot/$stem$suffix" -or
+                $row.markers.Count -ne 1 -or !$row.markers.ContainsKey("tools/$slot/$exe")) {
+                throw 'upgrade_slot_mismatch'
+            }
+            if (!$llama) { $servers.Add("$os/$backend","$($move.unit_id):$($move.release_id)") }
+        } else { throw 'bad_upgrade_action' }
+
+        $release = $Catalogue.releases["$($move.unit_id):$($move.release_id)"]
+        $contract = if ($llama) { 'analysis.json:analysis:llama-server:openai-v1' } else { 'audio.json:audio:audiocpp:v1' }
+        if (!$release -or !$release.extension -or $release.unit.kind -cne 'engine' -or
+            "$($release.source):$($release.unit.family):$($release.data.protocol):$($release.data.abi)" -cne $contract -or
+            $release.errors.Count -or $release.data.withdrawn) { throw 'invalid_upgrade_release' }
+        $build = $release.builds["bundle-$backend" + ":$os" + ":$arch" + ":$backend"]
+        if (!$build -or $build.needs.Count -or $build.roles.Count -ne 1 -or
+            $build.roles[0].role -cne 'server') { throw 'missing_upgrade_build' }
+        $file = $Catalogue.files[$build.roles[0].file_id]
+        $base = "modules/$($move.unit_id)/$($move.release_id)/$os-$arch/$slot"
+        if (!$file -or $file.source -cne $release.source -or $file.errors.Count -or
+            $file.data.marker -cne "$base/$exe" -or $file.data.root -cne 'tools' -or
+            $file.data.extract -cne 'flat' -or $file.data.role -cne 'server') { throw 'invalid_upgrade_file' }
+        $row.migration = [ordered]@{
+            action=$move.action; from_sha256=$move.from_sha256; source=$release.source
+            unit_id=$move.unit_id; release_id=$move.release_id; variant=$build.variant
+            file_id=$file.data.file_id; marker=$file.data.marker; artifact_sha256=$file.data.sha256
+        }
+        $release.rows.Add($key,$true)
+    }
+    # SPE-ENG-REMOVE: all seven retired native ASR hashes in the original
+    # inventory, sorted ordinally and joined with LF. No other retirements.
+    if ($retired.Count -ne 7 -or $servers.Count -ne 9 -or (Get-Digest ([Text.Encoding]::UTF8.GetBytes((@($retired) -join [char]10)))) -cne
+        'ed05bd6ba17591ec4a574b4b4997e21b9850ed673bda9e91eb72d9f21d2c529c') {
+        throw 'unexpected_retirement'
+    }
+    foreach ($target in $migrations.Keys) {
+        if ($servers[$target] -cne $migrations[$target]) { throw 'different_asr_server' }
+    }
+    # A replacement engine alone is not an ASR migration. Preserve the
+    # independently installed recognition, language and VAD model bindings.
+    foreach ($model in 'parakeet','parakeet-ultra','asr-gguf-gigaam-v4','asr-gguf-gigaam-multilingual',
+        'asr-gguf-nemotron','crisperwhisper-turbo','langid','silero-vad') {
+        $weights = $Audit.rows["all:$model"]
+        if (!$weights -or !$weights.files.Count) { throw 'missing_asr_weights' }
+        foreach ($path in $weights.files.Keys) {
+            $link = $InventoryLinks["all:$model/$path"]
+            if (!$link -or $link.release.unit.kind -cne 'model' -or
+                $link.release.unit.unit_id -cne $model -or $link.release.errors.Count -or
+                $link.release.data.withdrawn -or $link.file.errors.Count) { throw 'missing_asr_weights' }
+        }
+    }
+}
+
 function Compare-Inventory($Audit, $Catalogue, $Digest) {
     foreach ($release in $Catalogue.releases.Values) {
         if ($release.unit.unit_id -cin $Audit.reserved -or $release.unit.unit_id -cin $Audit.adjacent.Values.id) {
@@ -1304,6 +1438,7 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
         }
         $inventoryLinks.Add("$rowKey/$path",$link)
     }
+    Connect-UpgradeLedger $Audit $Catalogue $Digest $inventoryLinks
     foreach ($key in $Audit.rows.Keys) {
         $row = $Audit.rows[$key]
         $inputRow = $row.data
@@ -1320,6 +1455,7 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
             }
             $errors = New-ReasonSet
             $row.links.Add($path,@{ source=$link; findings=$findings; errors=$errors })
+            if ($row.migration) { continue }
             if (!$link) {
                 if ($path.Split('/')[-1].Equals('.gitattributes')) { [void]$errors.Add('unsupported_path') }
                 [void]$errors.Add('missing_source')
@@ -1376,6 +1512,7 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
                 [void]$errors.Add('undeclared_marker')
             }
         }
+        if ($row.migration) { continue }
         foreach ($name in $row.markers.Keys) {
             if (!$targets.ContainsKey($name)) { [void]$row.errors.Add('missing_marker') }
             elseif ($row.markers[$name] -and $row.markers[$name] -ne $targets[$name]) {
@@ -1430,6 +1567,11 @@ function New-DraftDocuments($Audit, $Catalogue, $Digest, $Number, $Date) {
     $issues = New-Index
     foreach ($key in $Catalogue.releases.Keys) {
         $release = $Catalogue.releases[$key]
+        if ($Catalogue.withdrawals.ContainsKey($key)) {
+            # No files, no installation. Retain the signed denial for exact-pin clients.
+            $release.unit.releases += $release.data
+            continue
+        }
         if ($release.errors.Count) { $issues.Add("release:$key",@($release.errors)); continue }
         $release.unit.releases += $release.data
         foreach ($build in $release.data.builds) {
@@ -1455,6 +1597,7 @@ function New-DraftDocuments($Audit, $Catalogue, $Digest, $Number, $Date) {
     }
     $coverage = [ordered]@{
         provenance=$provenance; counts=$Audit.counts; confirmed=0; blocked=0
+        relocated=0; retired=0; withdrawals=$Catalogue.withdrawals
         accounted=0; artifacts=$approved.Count; bindings=@(); non_filespec=@(); extensions=@(); issues=$issues
     }
     foreach ($release in $Catalogue.releases.Values) {
@@ -1500,7 +1643,11 @@ function New-DraftDocuments($Audit, $Catalogue, $Digest, $Number, $Date) {
                 $record.alias = $binding.alias
                 $record.replacement = [bool]$binding.replaces
             }
-            if ($errors.Count) {
+            if ($row.migration -and !$errors.Count) {
+                $record.status = if ($row.migration.action -ceq 'retire-asr') { 'retired' } else { 'relocated' }
+                $record.migration = $row.migration
+                $coverage[$record.status]++
+            } elseif ($errors.Count) {
                 $coverage.blocked++
                 $record.reasons = @($errors)
             } else {
@@ -1522,7 +1669,7 @@ function New-DraftDocuments($Audit, $Catalogue, $Digest, $Number, $Date) {
     }
     $coverage.counts.non_filespec = $Audit.adjacent.Count
     if ($coverage.bindings.Count -ne $Audit.counts.bindings -or
-        ($coverage.confirmed + $coverage.blocked + $coverage.accounted) -ne
+        ($coverage.confirmed + $coverage.relocated + $coverage.retired + $coverage.blocked + $coverage.accounted) -ne
             ($Audit.counts.bindings + $Audit.adjacent.Count)) { throw 'incomplete_coverage' }
     return [ordered]@{
         'inventory.json'=$inventory; 'coverage.json'=$coverage; 'components.draft.json'=$draft
@@ -1549,4 +1696,4 @@ $documents = New-DraftDocuments $audit $catalogue $digest $Revision $UpdatedAt
 $report = $documents['coverage.json']
 if ($Strict -and ($report.blocked -or $report.issues.Count)) { throw 'strict_blockers' }
 Write-Results $outputPath $documents
-Write-Output "bindings=$($report.bindings.Count) confirmed=$($report.confirmed) blocked=$($report.blocked) issues=$($report.issues.Count)"
+Write-Output "bindings=$($report.bindings.Count) confirmed=$($report.confirmed) relocated=$($report.relocated) retired=$($report.retired) blocked=$($report.blocked) issues=$($report.issues.Count)"

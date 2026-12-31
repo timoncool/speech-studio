@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Validated all 269 previous file bindings against pinned sources, including engine relocations and ASR replacements. Legacy clients never receive a new binary under a reused installation path.
+
 - The whole-book export check now rejects an empty selection before rendering, preserving the project and any previous export.
 
 - Routed the nine official audio.cpp server packages to their versioned launch slots, protected retired component identifiers from reuse and included llama.cpp Metal with its verified dynamic library aliases.

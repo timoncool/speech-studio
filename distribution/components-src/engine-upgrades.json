@@ -1,0 +1,223 @@
+{
+  "format": 1,
+  "inventory_sha256": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15",
+  "moves": [
+    {
+      "action": "relocate",
+      "platform": "windows",
+      "backend": "cuda13",
+      "from_sha256": "9aa6a886353169669c5c9d832ae9c0bcf414387208a4e8d7f027a6613e17a927",
+      "unit_id": "timoncool-audiocpp-cuda13",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "relocate",
+      "platform": "windows",
+      "backend": "cuda12",
+      "from_sha256": "17dd9fbdd60b1c1b9ced2109d88b8ad70bcbba6d0598a826fca00ef7f6c2a0e1",
+      "unit_id": "timoncool-audiocpp-cuda12",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "relocate",
+      "platform": "windows",
+      "backend": "vulkan",
+      "from_sha256": "74325ed6eaa0c2839c10cb27ac4ed98869eea16ba8bdbd6a0dfbb88cdc9b43fe",
+      "unit_id": "timoncool-audiocpp-vulkan",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "relocate",
+      "platform": "windows",
+      "backend": "cpu",
+      "from_sha256": "3264e9ec94c41e85ca3733422c98e2a49152e79d8c15b3fb71278215d291b62e",
+      "unit_id": "timoncool-audiocpp-cpu",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "retire-asr",
+      "platform": "windows",
+      "backend": "cuda13",
+      "from_sha256": "82d5a570f3413ab6621aa4fa71662095ec0d0724630a67bf7a7ed01b7e291121",
+      "unit_id": "timoncool-audiocpp-cuda13",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "retire-asr",
+      "platform": "windows",
+      "backend": "cpu",
+      "from_sha256": "ca1588e239fde0d7159d9f24e08187591c42d570ed72f753fc64640631145e5f",
+      "unit_id": "timoncool-audiocpp-cpu",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "retire-asr",
+      "platform": "windows",
+      "backend": "vulkan",
+      "from_sha256": "80dbf642c1912959e3bde8f22d2d9f4ef5ef866727627f6fc84d4344376fdf2c",
+      "unit_id": "timoncool-audiocpp-vulkan",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "relocate",
+      "platform": "windows",
+      "backend": "cuda13",
+      "from_sha256": "3b15a668b8babfc45914ff85b1a5e8ec9fc3927dced4fd530be07074913a7e18",
+      "unit_id": "ggml-llama-cuda13",
+      "release_id": "b13815"
+    },
+    {
+      "action": "relocate",
+      "platform": "windows",
+      "backend": "cuda12",
+      "from_sha256": "5f65acd7c7f9c00be902b79d7fc40d405203c2bd3447672f331f5b237d99aeb9",
+      "unit_id": "ggml-llama-cuda12",
+      "release_id": "b13815"
+    },
+    {
+      "action": "relocate",
+      "platform": "windows",
+      "backend": "vulkan",
+      "from_sha256": "19059082b3e4d7bc300a0283c15238fb0e3050d366195a4d1248df429b3c33fa",
+      "unit_id": "ggml-llama-vulkan",
+      "release_id": "b13815"
+    },
+    {
+      "action": "relocate",
+      "platform": "windows",
+      "backend": "cpu",
+      "from_sha256": "a6e7c6fc3473e09dd2af53cb6a1ee5db97278afa27e8e423d88098e698819938",
+      "unit_id": "ggml-llama-cpu",
+      "release_id": "b13815"
+    },
+    {
+      "action": "relocate",
+      "platform": "linux",
+      "backend": "cuda13",
+      "from_sha256": "f28bb6537a3f5fbd5565258dd45ccc56a23c6d7618f447ae010777d68ee51e0c",
+      "unit_id": "timoncool-audiocpp-cuda13",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "relocate",
+      "platform": "linux",
+      "backend": "cuda12",
+      "from_sha256": "6a02cead788e4c1ce54b38fa428e9be529d09b978c5dee058370a4fd53bd2822",
+      "unit_id": "timoncool-audiocpp-cuda12",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "relocate",
+      "platform": "linux",
+      "backend": "vulkan",
+      "from_sha256": "447640c26e1a246bb88ac91a5c111c8a4acb779f673473802fd8c1104ee6a08b",
+      "unit_id": "timoncool-audiocpp-vulkan",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "relocate",
+      "platform": "linux",
+      "backend": "cpu",
+      "from_sha256": "d5fdb22e1b069e8712705391af53d0364cf35d89aceb4f47a892d2b54595a43b",
+      "unit_id": "timoncool-audiocpp-cpu",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "retire-asr",
+      "platform": "linux",
+      "backend": "cuda13",
+      "from_sha256": "1b94dc22bdfd22b627a4028941b393e8ef5cfc3b81307c72c7f9d225864ed247",
+      "unit_id": "timoncool-audiocpp-cuda13",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "retire-asr",
+      "platform": "linux",
+      "backend": "cpu",
+      "from_sha256": "2104d0cb380e965e6be3965917c3375d1b731113af5c2b0ec0870edfcd588a16",
+      "unit_id": "timoncool-audiocpp-cpu",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "retire-asr",
+      "platform": "linux",
+      "backend": "vulkan",
+      "from_sha256": "5728d6f294626cdd53b71f29677fd2e67d38bf394b75f84412c0e2891c3002dc",
+      "unit_id": "timoncool-audiocpp-vulkan",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "relocate",
+      "platform": "linux",
+      "backend": "cuda13",
+      "from_sha256": "d5036be2ef712a47d37339cd78d438a90d2e1d31a03fe4f14041e950eec86612",
+      "unit_id": "ggml-llama-cuda13",
+      "release_id": "b13815"
+    },
+    {
+      "action": "relocate",
+      "platform": "linux",
+      "backend": "cuda12",
+      "from_sha256": "bacf304de36f0c606f18c9d68a211365c3c9f238f2ff157c1c8adaf57e27a330",
+      "unit_id": "ggml-llama-cuda12",
+      "release_id": "b13815"
+    },
+    {
+      "action": "relocate",
+      "platform": "linux",
+      "backend": "vulkan",
+      "from_sha256": "96e875d4870a1d0607132b4447a19ef01ea1551f51c25515e97ff4fbf6ad5b2f",
+      "unit_id": "ggml-llama-vulkan",
+      "release_id": "b13815"
+    },
+    {
+      "action": "relocate",
+      "platform": "linux",
+      "backend": "cpu",
+      "from_sha256": "881768c96a88784bfd9e90e68855612ab3929a03c2e58c80b5492fa396588529",
+      "unit_id": "ggml-llama-cpu",
+      "release_id": "b13815"
+    },
+    {
+      "action": "relocate",
+      "platform": "macos",
+      "backend": "metal",
+      "from_sha256": "fa5afc009fbafb09c48bfc48b8e15a77256d52623d72bd855d0f0664ddb1f345",
+      "unit_id": "timoncool-audiocpp-metal",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "retire-asr",
+      "platform": "macos",
+      "backend": "metal",
+      "from_sha256": "2a5204cd63156a58ac476610acdb0333bddf929dc9b941da422e8ba703a2e17c",
+      "unit_id": "timoncool-audiocpp-metal",
+      "release_id": "server-9ffd5b13"
+    },
+    {
+      "action": "relocate",
+      "platform": "macos",
+      "backend": "metal",
+      "from_sha256": "32af61fb235f2cced4a291977c425926884e6f2dc59bdd72017fa8285cabe7db",
+      "unit_id": "ggml-llama-metal",
+      "release_id": "b13815"
+    }
+  ],
+  "withdrawals": [
+    {
+      "unit_id": "fish-audio",
+      "release_id": "6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6",
+      "reason_sha256": "233a85970976ea5ecc557815c45e722cb4e17a8fd37cb5ad326dd5be6ce4967f"
+    },
+    {
+      "unit_id": "voxcpm2",
+      "release_id": "445cb2157d72040b54cff1809424bd072fa9707b",
+      "reason_sha256": "bb612a238855e23af332b75e956d823378f1976c87c8d77c9cd38027f829765d"
+    },
+    {
+      "unit_id": "amphionlive_9b_fp8",
+      "release_id": "9f3dcbe79c1cc92c7c68e1ccd0268589b9a24a05",
+      "reason_sha256": "2c3f28ae59836ff40d99c6f75138e8c2f5ea4641f99d8d8131e44b5c22730b25"
+    }
+  ]
+}

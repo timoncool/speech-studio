@@ -44,15 +44,28 @@ pwsh -NoProfile -File scripts/test-component-sources.ps1
   ревизия черновика и хеши прочитанных деклараций. Свободный текст, probe,
   переменные среды и локальные пути не копируются. Детали ищут в оригинале по
   хешу и ключу, в том числе после подтверждённой замены.
-* `coverage.json`: `bindings` со статусом `confirmed` либо `blocked`, причинами
+* `coverage.json`: `bindings` со статусом `confirmed`, `relocated`, `retired` либо `blocked`, причинами
   и обратной ссылкой на декларацию, файл, выпуск, вариант и legacy-ключ.
   `non_filespec` связывается по отсортированным платформам и id. Известные
   смежные роли — `accounted`, не пакеты. Неизвестный id или неполные пины
   членов voice-pack — `blocked`. `issues` содержит также ошибки файлов и
   выпусков без исходной связи. Для полной сверки проверьте
-  `confirmed + accounted + blocked == counts.bindings + counts.non_filespec`,
+  `confirmed + relocated + retired + accounted + blocked == counts.bindings + counts.non_filespec`,
   отсутствие `blocked` и пустой `issues`. `artifacts` — число разных file_id,
   не сумма файлов по сборкам.
+* `engine-upgrades.json` — декларация перехода с инвентаря от 25.12. Её SHA
+  входит в проверяемые источники. Каждая запись сопоставляет старый SHA-256
+  и платформу с новой поставкой в каталоге: 18 перемещений audio.cpp и
+  llama.cpp, 7 замен старого ASR тем же audio.cpp, что выбран для этого
+  устройства. Проверяются платформа, backend, ABI, точка запуска и сохранение
+  моделей распознавания, определения языка и VAD. В `components` старого
+  клиента такие замены не записываются. Путь и контрольная сумма новой
+  поставки доступны в `bindings[].migration`.
+  Отозванные выпуски без файлов и сборок остаются запретами для клиентов
+  с закреплённой ревизией. Их идентификаторы и SHA-256 причин перечислены
+  в `withdrawals` — это не разрешения на установку или публикацию весов.
+  При изменении поставок обновите только соответствующие привязки, не меняйте
+  инвентарь. Повторите `python -I -B scripts/test-engine-upgrades.py input/audit.json`.
 * `components.draft.json`: schema 1, product `speech-studio`, заданные
   `revision` (>0), `updated_at` (yyyy-MM-dd), старые `components` только как
   группы `files` по полным путям и, если есть подтверждения, `packages`
