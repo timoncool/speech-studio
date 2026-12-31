@@ -99,6 +99,9 @@ export default function FieldDictation(props: Props) {
       // offsetWidth and clientWidth round independently at non-integer page zoom.
       const gutter = input.offsetWidth - input.clientWidth - Math.round(borders);
       container.style.setProperty("--dictation-gutter", gutter > 1 ? `${gutter}px` : "0px");
+      // Leave the native resize grip clickable even at the field's minimum height.
+      const grip = css.resize !== "none" && input.offsetHeight < 52 && gutter <= 1;
+      container.style.setProperty("--dictation-clip", grip ? "polygon(-3px -3px,35px -3px,35px 21px,21px 35px,-3px 35px)" : "none");
     });
     observer.observe(input);
     return () => observer.disconnect();
@@ -115,6 +118,11 @@ export default function FieldDictation(props: Props) {
   useEscapeLayer(cancel, !!phase, false);
 
   useLayoutEffect(() => {
+    if (latest.current.targetKey !== targetKey || latest.current.lang !== props.lang) {
+      setError("");
+      setPackFailure(null);
+      cancel();
+    }
     latest.current = props;
     const input = area.current;
     const session = active.current;
@@ -225,6 +233,7 @@ export default function FieldDictation(props: Props) {
           active.current = null;
           setDraft(null);
           setPhase(null);
+          if (latest.current.targetKey !== targetKey || latest.current.lang !== props.lang) return;
           const pack = tinyAsrPackFailure(cause);
           if (pack) {
             setPackFailure(pack);
@@ -287,7 +296,7 @@ export default function FieldDictation(props: Props) {
   const activeTone = " dictation-live text-[var(--color-bad)]";
   const glyph = "col-start-1 row-start-1 motion-safe:transition-[opacity,scale] motion-safe:duration-[110ms] motion-safe:ease-out";
   // Same inset on both sides. The 32px start/stop target is centred on the first line.
-  const placement = props.inset ? " col-start-1 row-start-1 self-start justify-self-end mt-[3px] mr-[calc(3px+var(--dictation-gutter,0px))]" : "";
+  const placement = props.inset ? " col-start-1 row-start-1 self-start justify-self-end mt-[3px] mr-[calc(3px+var(--dictation-gutter,0px))] [clip-path:var(--dictation-clip)]" : "";
   return <span ref={controls} {...(props.privateProse ? { "data-mcp-secret": "" } : {})} className={props.inset ? "contents text-xs" : "relative inline-flex flex-wrap items-center gap-1 text-xs"}
     onKeyDown={event => event.stopPropagation()} onMouseDown={event => event.preventDefault()}
     onClick={event => event.stopPropagation()}>
@@ -303,7 +312,7 @@ export default function FieldDictation(props: Props) {
         {waiting && <LoaderCircle size={17} className="col-start-1 row-start-1 motion-safe:animate-spin" />}
       </span>
     </button>
-    {props.inset && phase && <InFieldPreview area={area} draft={draft} text={textareaText(value)} {...range}
+    {props.inset && phase && phase !== "cancelling" && <InFieldPreview area={area} draft={draft} text={textareaText(value)} {...range}
       placeholder={phase === "recording" ? t("voiceGate.speakNow") : t(`idea15.${phase}`)} />}
     {phase && <span role="status" className={props.inset ? "sr-only" : undefined}>{t(`idea15.${phase}`)}</span>}
     {!props.inset && draft?.text && <DictationPreview draft={draft} anchor={controls} popup={preview} />}
