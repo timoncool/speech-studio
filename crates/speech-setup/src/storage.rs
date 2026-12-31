@@ -46,7 +46,18 @@ impl Roots {
     pub(crate) fn part(&self, f: &crate::FileSpec) -> PathBuf {
         match f.extract {
             crate::Extract::None => crate::with_suffix(&self.target(f.dest_rel), ".part"),
-            _ => self.models.join(".download").join(format!("{}.part", f.dest_rel.replace('/', "_"))),
+            _ => {
+                let mut key = f.dest_rel.replace('/', "_");
+                // Leave room for both suffixes in a single filesystem component.
+                // Keep existing resumable names when they fit.
+                if key.len() + ".part.done".len() > 255 {
+                    use sha2::{Digest, Sha256};
+                    let digest: String = Sha256::digest(f.dest_rel.as_bytes()).iter()
+                        .map(|b| format!("{b:02x}")).collect();
+                    key = format!("archive-{digest}");
+                }
+                self.models.join(".download").join(format!("{key}.part"))
+            }
         }
     }
 
@@ -259,6 +270,27 @@ mod tests {
         ] {
             assert_eq!(roots.target(&format!("models/{rel}")), models.join(rel));
         }
+    }
+
+    #[test]
+    fn long_archive_paths_keep_resume_files_writable_and_distinct() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = Roots::new(temp.path(), &temp.path().join("models"));
+        let pin = |rel| crate::FileSpec { dest_rel: rel, url: "", sha256: "", size: 1, extract: crate::Extract::Flat };
+        let name = |generation: char| {
+            let rel = format!("models/.speech-incoming/{}/tools/voxcpm-runner/{}/voxcpm-runner-0.14.0-{}-windows-x64-msvc-cuda13-sm89.zip",
+                generation.to_string().repeat(64), "b".repeat(64), "c".repeat(40));
+            roots.part(&pin(Box::leak(rel.into_boxed_str())))
+        };
+        let part = name('a');
+        assert_eq!(part, name('a'));
+        assert_ne!(part, name('d'));
+        assert_eq!(roots.part(&pin("models/foo.zip")), roots.models.join(".download/models_foo.zip.part"));
+        std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+        let done = crate::with_suffix(&part, ".done");
+        assert!(done.file_name().unwrap().len() <= 255);
+        std::fs::write(&part, b"data").unwrap();
+        std::fs::write(done, b"offsets").unwrap();
     }
 
     #[test]
