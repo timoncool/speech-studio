@@ -262,6 +262,8 @@ async fn q8_base_post_repairs_the_codec_and_reopens_without_selecting_q8() {
     let mode = |status: &Value| status["requirements"].as_array().unwrap().iter()
         .find(|r| r["key"] == KEY).unwrap().clone();
     let summary = response_json(setup_status(State(st.clone()), axum::http::Uri::from_static("/setup/status?summary=1"), Default::default()).await).await;
+    let startup = response_json(setup_status(State(st.clone()), axum::http::Uri::from_static("/setup/status?startup=1"), Default::default()).await).await;
+    assert_eq!(startup, json!({"ready": summary["ready"]}));
     assert!(summary.get("requirements").is_none());
     assert_eq!(summary["queue"], json!({"revision":0,"items":[]}));
     let before = response_json(setup_status(State(st.clone()), axum::http::Uri::from_static("/setup/status"), Default::default()).await).await;

@@ -15,7 +15,8 @@ pub(super) fn replacement(url: &str) -> FileOverride {
 
 pub(super) fn fixture(catalogue: Catalogue) -> Loaded {
     let json = serde_json::to_vec(&catalogue).unwrap();
-    Loaded { catalogue: parse(&json).unwrap(), json, signature: vec![], source: "downloaded" }
+    Loaded { catalogue: parse(&json).unwrap(), json, signature: vec![], source: "downloaded",
+        package_digest: Default::default() }
 }
 
 fn catalogue(entries: impl IntoIterator<Item = (String, ComponentOverride)>) -> Loaded {

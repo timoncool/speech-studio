@@ -171,6 +171,18 @@ pub(super) fn internal_error(detail: String) -> Response {
 /// GET /setup/status — статус каждого компонента (installed/missing/размер/место), папка моделей и свободное
 /// место, видеокарта против CUDA 13 и фоновая закачка (active). Читает только диск — безопасно до закачки.
 pub(super) async fn setup_status(State(st): State<AppState>, uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
+    // The startup gate reads only readiness. Do not plan every optional package
+    // or enumerate per-engine device targets before displaying a project.
+    if uri.query() == Some("startup=1") {
+        let root = st.repo_root.clone();
+        let catalog = st.downloads.catalog;
+        return match tokio::task::spawn_blocking(move || {
+            app::engine_setup::status_for(&root, &app::models_root(&root), &catalog(), false).ready
+        }).await {
+            Ok(ready) => Json(json!({ "ready": ready })).into_response(),
+            Err(error) => internal_error(error.to_string()),
+        };
+    }
     let participant = subscriber(&headers).unwrap_or_default();
     // Progress doesn't require re-reading every model, package and GPU while
     // the installer is replacing files. Keep the same dictionary boundary.

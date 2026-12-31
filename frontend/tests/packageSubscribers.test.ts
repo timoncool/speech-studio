@@ -13,6 +13,13 @@ const snapshot = { active: job, queue: { revision: 7, items: [job] }, components
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
+it("uses the readiness-only check on startup without fetching installation plans", async () => {
+  const call = vi.fn().mockResolvedValueOnce(Response.json({ ready: false }));
+  vi.stubGlobal("fetch", call);
+  expect(await api.setupReadiness()).toEqual({ ready: false });
+  expect(call.mock.calls.map(([url]) => url)).toEqual([BASE + "/setup/status?startup=1"]);
+});
+
 it("polls progress without a disk inventory but reloads installed files at completion", async () => {
   const seed = snapshot as unknown as SetupStatus;
   const advanced = { ...job, downloaded: 72 };

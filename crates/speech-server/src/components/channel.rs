@@ -43,7 +43,7 @@ impl Loaded {
         let catalogue = verify_with_keys(&json, &signature, keys)
             .map_err(|_| anyhow::anyhow!("invalid component catalogue signature or contents"))?;
         let source = if json == BUILT_IN { "built-in" } else { "downloaded" };
-        Ok(Arc::new(Self { catalogue, json, signature, source }))
+        Ok(Arc::new(Self { catalogue, json, signature, source, package_digest: Default::default() }))
     }
 }
 

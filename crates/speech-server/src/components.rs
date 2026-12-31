@@ -125,6 +125,8 @@ impl std::ops::Deref for Envelope {
 struct Loaded {
     catalogue: Envelope,
     json: Vec<u8>,
+    // Immutable after verification. Every replacement gets its own cell.
+    package_digest: std::sync::OnceLock<[u8; 32]>,
     signature: Vec<u8>,
     source: &'static str,
 }
@@ -246,6 +248,7 @@ fn built_in() -> Arc<Loaded> {
             Arc::new(Loaded {
                 catalogue: verify(BUILT_IN, BUILT_IN_SIGNATURE).expect("the built-in component catalogue is signed"),
                 json: BUILT_IN.to_vec(),
+                package_digest: Default::default(),
                 signature: BUILT_IN_SIGNATURE.to_vec(),
                 source: "built-in",
             })

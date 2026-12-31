@@ -96,7 +96,7 @@ export default function App() {
   // Сетевая ошибка (fetch отклонён TypeError) = сервиса нет на порту -> экран «сервер не отвечает»; HTTP-ошибка
   // значит, что сервис ответил, и ведёт к режимам.
   useEffect(() => {
-    api.setupStatus()
+    api.setupReadiness()
       .then((s) => setStage(s.ready ? "ready" : "setup"))
       .catch((e: unknown) => setStage(e instanceof TypeError ? "offline" :
         e instanceof Error && e.name === "TimeoutError" ? "setup" : "ready"));

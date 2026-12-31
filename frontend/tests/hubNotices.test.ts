@@ -15,7 +15,7 @@ vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: ui.t, i18n: { lang
 vi.mock("../src/lib/api", () => ({
   jobProgressVersion: () => 0,
   BASE: "", SELECTION_CHANGED: "selection", WINDOW_ID: "test",
-  api: { setupStatus: async () => ({ ready: true }), capabilities: async () => ({ device: "cpu" }) },
+  api: { setupReadiness: async () => ({ ready: true }), capabilities: async () => ({ device: "cpu" }) },
 }));
 vi.mock("../src/lib/livePlayback", () => ({
   useAloudPlayback: () => undefined,

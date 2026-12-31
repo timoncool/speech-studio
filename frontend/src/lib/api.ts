@@ -1205,6 +1205,8 @@ export const api = {
     return window.__SPEECH_DICTIONARIES__(action);
   },
   capabilities: () => getJson<Capabilities>("/engine/capabilities"),
+  setupReadiness: () => fetch(`${BASE}/setup/status?startup=1`,
+    { headers: POLLED, signal: AbortSignal.timeout(100_000) }).then(j<Pick<SetupStatus, "ready">>),
   setupStatus: async (poll?: SetupStatus) => {
     const active = poll?.active;
     if (poll?.queue && active && (active.status === "downloading" || active.status === "paused")) {

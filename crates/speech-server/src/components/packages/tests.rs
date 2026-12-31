@@ -27,8 +27,24 @@ fn document() -> Value {
 fn snapshot(doc: &Value) -> Snapshot {
     let json = serde_json::to_vec(doc).unwrap();
     Snapshot::from_loaded(Arc::new(Loaded {
+        package_digest: Default::default(),
         catalogue: parse(&json).unwrap(), json, signature: Vec::new(), source: "downloaded",
     }))
+}
+
+#[test]
+fn cached_digest_follows_the_exact_catalogue_not_the_source_name() {
+    use sha2::Digest;
+    let mut doc = document();
+    let first = snapshot(&doc);
+    let same = Snapshot::from_loaded(first.loaded.clone());
+    assert_eq!(first.loaded.package_digest.get(), Some(&same.digest()));
+    doc["packages"]["files"][0]["bytes"] = json!(18);
+    let replacement = snapshot(&doc);
+    assert_ne!(first.digest(), replacement.digest());
+    for snap in [first, same, replacement] {
+        assert_eq!(snap.digest(), <[u8; 32]>::from(sha2::Sha256::digest(&snap.loaded.json)));
+    }
 }
 
 fn choose(snapshot: &Snapshot, id: &str) -> Result<Selection> {
@@ -169,6 +185,7 @@ async fn invalid_packages_never_publish_or_replace_a_signed_snapshot() {
 fn source_roundtrip_uses_production_registry() {
     let bytes = include_bytes!("../../../tests/fixtures/components/source-roundtrip.json");
     let snap = Snapshot::from_loaded(Arc::new(Loaded {
+        package_digest: Default::default(),
         catalogue: parse(bytes).unwrap(), json: bytes.to_vec(), signature: Vec::new(), source: "downloaded",
     }));
     assert_eq!(snap.units().unwrap().len(), 4);

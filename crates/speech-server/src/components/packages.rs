@@ -27,7 +27,8 @@ impl Snapshot {
         let mut loaded = super::parse(super::tests::TEST_JSON.as_bytes()).unwrap();
         let json = serde_json::to_vec(&doc).unwrap();
         loaded.packages = Some(doc);
-        Self::from_loaded(Arc::new(Loaded { catalogue: loaded, json, signature: Vec::new(), source: "downloaded" }))
+        Self::from_loaded(Arc::new(Loaded { catalogue: loaded, json, signature: Vec::new(), source: "downloaded",
+            package_digest: Default::default() }))
     }
 
     pub(crate) fn current() -> Self {
@@ -36,7 +37,7 @@ impl Snapshot {
 
     fn from_loaded(loaded: Arc<Loaded>) -> Self {
         use sha2::Digest;
-        let digest = sha2::Sha256::digest(&loaded.json).into();
+        let digest = *loaded.package_digest.get_or_init(|| sha2::Sha256::digest(&loaded.json).into());
         Self { loaded, digest }
     }
 
