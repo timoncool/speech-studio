@@ -113,6 +113,7 @@ pub(crate) fn check_running(entry: &acpp_server::ModelEntry, config: &acpp_serve
     ensure!(matching.next().is_none() && model.get("schema").is_none()
         && model["family"] == UNIT && model["task"] == "s2s" && model["mode"] == "streaming"
         && model.get("backend").is_none_or(|backend| backend == "cuda")
+        && model.get("output_rate").is_none_or(|rate| rate == 48_000)
         && ["load_options", "session_options", "default_request_options"].iter()
             .all(|key| model.get(*key).is_none_or(|value| value.as_object().is_some_and(|map| map.is_empty())))
         && model["params"].as_array().is_some_and(Vec::is_empty), "amphion_contract_mismatch");

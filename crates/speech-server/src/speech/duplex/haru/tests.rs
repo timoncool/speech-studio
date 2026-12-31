@@ -6,6 +6,7 @@ use std::sync::mpsc::channel;
 
 #[derive(Default)]
 struct Peer {
+    restarted: bool,
     events: VecDeque<LiveSpeechEvent>,
     cuts: Vec<(String, u64)>,
     marker: i16,
@@ -19,7 +20,10 @@ struct Peer {
 impl Peer {
     fn reply(&self) -> DuplexReply {
         DuplexReply {
-            session: DuplexSession { session_id: "private".into(), epoch: 9 },
+            session: DuplexSession {
+                session_id: "private".into(),
+                epoch: if self.restarted { 10 } else { 9 },
+            },
             reply_id: format!("segment{}", self.cuts.len()),
         }
     }
@@ -93,12 +97,24 @@ impl Client for ClientEnd<'_> {
     fn cancel(&self) { self.0.lock().unwrap().cancelled += 1; }
 }
 
-fn conversation(silence: bool) {
+enum Scenario<'a> {
+    Silence,
+    TwoCuts,
+    CancelAfterResume,
+    Restart(&'a Native, &'a NativeBlock),
+}
+
+fn conversation(scenario: Scenario<'_>) -> (Native, NativeBlock) {
+    let silence = matches!(scenario, Scenario::Silence);
     let root = tempfile::tempdir().unwrap();
     let native = Native::default();
-    let mut endpoint = Peer { blocked: true, ..Peer::default() };
+    let mut endpoint = Peer {
+        restarted: matches!(scenario, Scenario::Restart(..)),
+        blocked: true,
+        ..Peer::default()
+    };
     let session = endpoint.reply().session;
-    endpoint.events.push_back(LiveSpeechEvent::Duplex(DuplexEvent::SessionStarted(session)));
+    endpoint.events.push_back(LiveSpeechEvent::Duplex(DuplexEvent::SessionStarted(session.clone())));
     let peer = Mutex::new(endpoint);
     let (to, from) = channel();
     let mut source = Some(to);
@@ -112,7 +128,7 @@ fn conversation(silence: bool) {
         samples
     };
     source.as_ref().unwrap().send(phrase(0.125)).unwrap();
-    duplex::drive(&native.stop, || Ok(ClientEnd(&peer)), |tx, rx| {
+    let result = duplex::drive(&native.stop, || Ok(ClientEnd(&peer)), |tx, rx| {
         rx.negotiate_haru()?;
         peer.lock().unwrap().blocked = true;
         native.stream(root.path(), from, 24000, tx, rx, || {
@@ -128,13 +144,21 @@ fn conversation(silence: bool) {
                 match item {
                     NativeOutput::Pcm48 { from, samples } => {
                         assert!(!peer.lock().unwrap().eof);
+                        assert_eq!(block.reply.session, session);
+                        assert_eq!(block.reply.reply_id, format!("segment{}", outputs.len()));
                         assert_eq!(from, 0);
                         assert_eq!(samples, vec![[2048, 4096, 8192][outputs.len()]; 3200]);
                         outputs.push(samples);
                         if outputs.len() == 1 { first = Some(block.clone()); }
                         if outputs.len() == 3 {
-                            native.finish_input();
-                            source.take();
+                            assert_eq!(native.cut_receipt(first.as_ref().unwrap(), 2101).unwrap_err(), "stale_reply");
+                            assert!(native.next_output()?.is_none());
+                            if matches!(scenario, Scenario::CancelAfterResume) {
+                                native.cancel();
+                            } else {
+                                native.finish_input();
+                                source.take();
+                            }
                         } else {
                             let level = if silence { 0.0 } else if outputs.len() == 1 { 0.25 } else { 0.5 };
                             source.as_ref().unwrap().send(phrase(level)).unwrap();
@@ -142,6 +166,18 @@ fn conversation(silence: bool) {
                     }
                     NativeOutput::Cut { .. } => {
                         assert!(!silence && native.next_output()?.is_none());
+                        assert_eq!(block.reply.session, session);
+                        assert_eq!(block.reply.reply_id, format!("segment{}", outputs.len() - 1));
+                        if let Scenario::Restart(old, stale) = scenario {
+                            if outputs.len() == 1 {
+                                assert_eq!(stale.reply.reply_id, block.reply.reply_id);
+                                assert_ne!(stale.reply.session.epoch, block.reply.session.epoch);
+                                old.cancel();
+                                assert_eq!(native.control(stale, DuplexCommand::PlayedFrames(2500)).unwrap_err(), "stale_reply");
+                                assert_eq!(native.cut_receipt(stale, 2500).unwrap_err(), "stale_reply");
+                                assert!(native.next_output()?.is_none());
+                            }
+                        }
                         let n = if outputs.len() == 1 { 2100 } else { 470 };
                         if outputs.len() == 2 {
                             assert!(native.cut_receipt(first.as_ref().unwrap(), 2101).is_err());
@@ -161,9 +197,20 @@ fn conversation(silence: bool) {
             }
             Ok(())
         })
-    }).unwrap();
+    });
     let peer = peer.into_inner().unwrap();
-    assert!(peer.eof && peer.cancelled == 0);
+    if matches!(scenario, Scenario::CancelAfterResume) {
+        assert_eq!(result.unwrap_err(), crate::jobs::CANCELLED);
+        assert!(!peer.eof);
+        assert_eq!(peer.cancelled, 1);
+        assert!(matches!(native.next_output(), Err(error) if error == crate::jobs::CANCELLED));
+        let state = native.state.lock().unwrap();
+        assert!(state.closed && state.current.is_none() && state.tails.is_empty());
+        assert_eq!(floor::pending(), None);
+    } else {
+        result.unwrap();
+        assert!(peer.eof && peer.cancelled == 0);
+    }
     if silence {
         assert!(peer.cuts.is_empty());
         assert_eq!(outputs.len(), 1);
@@ -174,18 +221,29 @@ fn conversation(silence: bool) {
         assert_eq!(retained, [vec![2048; 2100], vec![4096; 470]].concat());
         assert_eq!(outputs.len(), 3);
     }
+    (native, first.unwrap())
 }
 
 #[test]
 fn two_cuts_before_eof() {
     let _floor = floor::TEST_SLOT.blocking_lock();
     floor::clear_for_test();
-    conversation(false);
+    conversation(Scenario::TwoCuts);
     floor::clear_for_test();
 }
 
 #[test]
-fn silence_control() { conversation(true); }
+fn silence_control() { conversation(Scenario::Silence); }
+
+#[test]
+fn cancelled_dialogue_cannot_acknowledge_reused_segment_in_new_epoch() {
+    let _slot = floor::TEST_SLOT.blocking_lock();
+    floor::clear_for_test();
+    let (old, stale) = conversation(Scenario::CancelAfterResume);
+    floor::new_conversation();
+    conversation(Scenario::Restart(&old, &stale));
+    floor::clear_for_test();
+}
 
 fn overlap(mode: floor::Mode) -> (Native, NativeBlock) {
     let native = Native::default();

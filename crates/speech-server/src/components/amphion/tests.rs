@@ -249,6 +249,32 @@ fn server_metadata_is_not_running_model_support() {
     config.exe = profile.path().join("next.exe");
     assert_eq!(check_running(&entry, &config, &old).unwrap_err().to_string(), "model_missing");
     check_running(&entry, &config, &new).unwrap();
+    let mut spec = new.clone();
+    spec["data"][0]["backend"] = json!("cuda");
+    spec["data"][0]["output_rate"] = json!(48_000);
+    check_running(&entry, &config, &spec).unwrap();
+    for (field, value) in [
+        ("output_rate", json!(24_000)),
+        ("output_rate", json!("48000")),
+        ("backend", json!("cpu")),
+        ("family", json!("haru")),
+        ("mode", json!("batch")),
+        ("task", json!("tts")),
+    ] {
+        let mut incompatible = spec.clone();
+        incompatible["data"][0][field] = value;
+        assert_eq!(check_running(&entry, &config, &incompatible).unwrap_err().to_string(),
+            "amphion_contract_mismatch", "{field}");
+    }
+    let mut stale = spec.clone();
+    stale["data"][0]["id"] = json!("previous-generation");
+    assert_eq!(check_running(&entry, &config, &stale).unwrap_err().to_string(), "model_missing");
+    let duplicate = json!({"data":[new["data"][0], spec["data"][0]]});
+    assert_eq!(check_running(&entry, &config, &duplicate).unwrap_err().to_string(),
+        "amphion_contract_mismatch");
+    config.models.push(entry.clone());
+    assert!(check_running(&entry, &config, &spec).is_err());
+    config.models.pop();
     config.models[0].session_options.insert("seed".into(), json!(0));
     assert!(check_running(&entry, &config, &new).is_err());
     assert_eq!(lease.amphion_entry().unwrap(), entry);
