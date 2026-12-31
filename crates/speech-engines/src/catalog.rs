@@ -192,6 +192,18 @@ pub fn audio8() -> Engine {
     }
 }
 
+/// IndexTTS2 is an offline Chinese/English voice clone, using a reference WAV.
+pub fn index_tts2() -> Engine {
+    Engine {
+        id: "index_tts2", name: "IndexTTS2", languages: &["zh", "en"], params: Vec::new(),
+        seed_modes: &["random"], tag_format: "", tags: Vec::new(), sentence_tags: &[], glued_tags: &[],
+        clone: "timbre", continuation: false, streaming: false, deterministic_seed: false,
+        max_chars: 400, reads: Reads { stress: false, yo: true, phonemes: false, accent: false },
+        direction: false, direction_presets_only: false, presets: Vec::new(), needs_voice: true,
+        ref_text_required: false, ref_max_secs: None, unavailable: None,
+    }
+}
+
 pub fn voxcpm() -> Engine {
     Engine {
         id: crate::voxcpm::ENGINE,

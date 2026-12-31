@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Connected IndexTTS2’s optional `trim_tail_noise` to the audio.cpp offline speech request. Verify the selected weights, server features and output sample rate, and reject a stale selection before rendering.
+
 - Verified the original Apple Silicon BS-Roformer archive and its loader aliases. Restrict that build to macOS 15 and later, including legacy installations.
 
 - Respect deployment targets for Apple Silicon component downloads and managed ONNX Runtime loading. Metal users can use a compatible CPU runtime without changing their selected compute backend.

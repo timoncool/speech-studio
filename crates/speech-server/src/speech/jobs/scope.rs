@@ -660,7 +660,7 @@ fn engines_not_ready(
                 }
             }
         }
-        if ["higgs", crate::engines::audio8::ENGINE, VOXCPM].contains(&id) {
+        if ["higgs", crate::engines::audio8::ENGINE, VOXCPM, "index_tts2"].contains(&id) {
             if let Err(e) = crate::engines::acpp::build_for(crate::engines::models::server_choice(&p.models_root, "tts_backend")) {
                 return Some(("no_device", e));
             }
@@ -712,6 +712,9 @@ fn required_components(
             supertonic::ENGINE => supertonic::installed(&p.models_root),
             audio8::ENGINE => audio8::resolved(&p.repo_root, &p.models_root)?.is_file(),
             VOXCPM => true,
+            #[cfg(speech_profile = "index_tail")]
+            crate::engines::profiles::INDEX_MODEL => acpp::audio_snapshot(&p.repo_root)?
+                .acquire(crate::engines::profiles::INDEX_PACKAGE).is_ok(),
             _ => qwen_tts::dir(&p.models_root).join(qwen_tts::CODEC).is_file(),
         };
         if !installed {

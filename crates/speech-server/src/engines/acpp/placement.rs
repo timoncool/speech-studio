@@ -129,6 +129,8 @@ fn destination(config: &ServerConfig, model: &str, snapshot: &JobSnapshot)
     let model = if model.starts_with("higgs-custom-") { HIGGS } else { model };
     let spec = capabilities::audio_specs().into_iter().find(|s| s.0 == model)
         .or_else(|| profiles::analysis::asset(model).map(|a| (a.route.model, a.route.family, a.route.task, a.route.mode)))
+        .or_else(|| profiles::slots::tts_models().find(|route| route.model == model)
+            .map(|route| (route.model, route.family, route.task, route.mode)))
         .or_else(|| (model == mat3::MAT).then_some((mat3::MAT, "mat_tts_v3", "tts", acpp_server::Mode::Streaming)));
     let row = if let Some((id, family, task, mode)) = spec {
         json!({"engine":"audio.cpp", "family":family, "task":task, "mode":mode, "model":id,

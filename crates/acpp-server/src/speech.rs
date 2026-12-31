@@ -149,6 +149,19 @@ impl Server {
         body
     }
 
+    /// The local offline speech endpoint of this server instance.
+    pub fn speech_wav_endpoint(&self) -> String {
+        format!("{}/v1/audio/speech", self.base)
+    }
+
+    /// Builds an offline WAV request without requesting streaming from the model.
+    pub fn speech_wav_body(req: &SpeechRequest) -> Value {
+        let mut body = Self::speech_body(req);
+        body["response_format"] = json!("wav");
+        body.as_object_mut().expect("speech body is an object").remove("stream_format");
+        body
+    }
+
     /// The rate of a model's speech deltas, from its entry.
     pub fn speech_rate(&self, model: &str) -> Result<u32, AcppError> {
         self.config

@@ -316,7 +316,7 @@ fn describe(row: &Value, sessions: &Arc<Sessions>, snapshot: &Snapshot, models_r
             "package":(!installed).then(|| json!({"unitId":id,"releaseId":choice.release_id,
                 "variant":choice.variant,"digest":digest,"action":"install","offline":local == selection.bytes()}))
         });
-        if row["family"] == "gigaam_asr" || row["analysisProfile"] == true {
+        if row["family"] == "gigaam_asr" || row["analysisProfile"] == true || row["model"] == "index_tts2" {
             package["unitSelected"] = json!(installed && status["selected"] == plan.generation());
         }
         if let Some(params) = params {
@@ -417,6 +417,28 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
                 row["packageReason"] = reason.into();
             }
         }
+        #[cfg(speech_profile = "index_tail")]
+        if row["model"] == super::index_tail::MODEL {
+            let mut candidates = row["packages"].as_array().into_iter().flatten()
+                .filter(|p| p["unitSelected"] == true && p["installed"] == true && p["restartRequired"] != true);
+            let selected = candidates.next().filter(|_| candidates.next().is_none()).cloned();
+            if let Some(pkg) = selected {
+                for key in ["release_id", "protocol", "abi", "generation", "files"] {
+                    if row[key].is_null() { row[key] = pkg[key].clone(); }
+                    else if row[key] != pkg[key] { row["packageReason"] = "generation_changed".into(); }
+                }
+                if row["usable"] == true && row["running"] == true && row["runningTargetId"] == pkg["targetId"]
+                    && row["packageReason"].is_null() && row["generation"] == pkg["generation"] {
+                    if row["runningReleaseId"].is_null() || row["runningReleaseId"] == pkg["release_id"] {
+                        row["runningReleaseId"] = pkg["release_id"].clone();
+                        row["runningReason"] = Value::Null;
+                    } else { row["packageReason"] = "generation_changed".into(); }
+                }
+                row["canActivate"] = json!(row["installed"] == true && row["available"] == true
+                    && row["packageReason"].is_null() && row["plannedTargetId"].is_string()
+                    && (row["reason"].is_null() || row["reason"] == "not_running"));
+            }
+        }
         if row["engine"] == "audio.cpp" && row["family"] == "gigaam_asr" {
             row["batchReason"] = json!("missing_contract");
             let receipt = silero.get_or_init(|| -> Check<String> {
@@ -492,6 +514,29 @@ pub(crate) fn probe_for_selection(root: &Path, library: &Path, settings: &Value,
     let target = row["route_id"].as_str().and_then(acpp::probe_target);
     if row["reason"] != "not_running" && target.as_deref().is_none_or(|id| row["runningTargetId"] == id) {
         return Ok(None);
+    }
+    #[cfg(speech_profile = "index_tail")]
+    if row["model"] == super::index_tail::MODEL {
+        if row["release_id"] != release || !row["generation"].is_string() { return Err("selection_changed"); }
+        let job = crate::model_storage::sessions(root).pin().map_err(|_| "selection_changed")?;
+        let lease = job.acquire(super::index_tail::PACKAGE).map_err(|_| "package_not_selected")?;
+        let path = lease.lookup(super::index_tail::MEMBER).map_err(|_| "artifact_missing")?;
+        if row["generation"] != lease.generation() { return Err("generation_changed"); }
+        let build = route_build(row)?.ok_or("backend_unavailable")?;
+        drop(lease);
+        super::index_tail::probe(root, library, build, &job, &path)?;
+        let caps = crate::components::capabilities::refresh_index(root, library, settings);
+        let mut rows = caps["routes"].as_array().ok_or("route_missing")?.iter()
+            .filter(|candidate| candidate["route_id"] == row["route_id"]);
+        let probed = rows.next().ok_or("route_missing")?;
+        if rows.next().is_some() || ["generation", "release_id", "protocol", "abi", "revision"]
+            .iter().any(|&key| probed[key] != row[key]) { return Err("generation_changed"); }
+        if probed["plannedTargetId"].as_str() != target.as_deref().or_else(|| row["plannedTargetId"].as_str())
+            || probed["runningTargetId"] != probed["plannedTargetId"] { return Err("target_conflict"); }
+        if probed["runningReleaseId"] != release || probed["usable"] != true || probed["running"] != true {
+            return Err("probe_failed");
+        }
+        return Ok(Some(probed.clone()));
     }
     let id = super::analysis::registered_id(row).ok_or("unsupported_model")?;
     if row["release_id"] != release || !row["generation"].is_string() { return Err("selection_changed"); }

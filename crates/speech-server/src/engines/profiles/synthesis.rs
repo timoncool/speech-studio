@@ -124,6 +124,15 @@ pub(super) fn package<'a>(row: &'a Value, generation: &str) -> Result<&'a Value,
     if selected.next().is_some() || package["generation"] != generation || package["installed"] != true {
         return Err("generation_changed".into());
     }
+    #[cfg(speech_profile = "index_tail")]
+    if row["model"] == super::index_tail::MODEL {
+        if package["unitId"] != super::index_tail::PACKAGE || package["variant"] != "q8_0"
+            || package["protocol"] != super::index_tail::MODEL || package["abi"] != "gguf"
+            || package["restartRequired"] == true
+            || package["files"].as_array().is_none_or(|f| f.len() != 1 || f[0]["role"] != "weights" || f[0]["missing"] != false)
+        { return Err("package_incompatible".into()); }
+        return Ok(package);
+    }
     let known = package["unitId"] == acpp::AUDIO8 && package["variant"] == "q8_0";
     let compatible = package["interface"] == acpp::AUDIO8 && package["variant"] == "portable-q8_0"
         && package["unitId"].as_str().is_some_and(|id| !id.is_empty());
@@ -166,8 +175,25 @@ impl Session {
         if super::pocket::matches(route) {
             return Err(super::pocket::reason(route).into());
         }
+        #[cfg(speech_profile = "index_tail")]
         if slots::speech_slug(route)? == "index_tail" {
-            return Err(route["reason"].as_str().unwrap_or("missing_contract").into());
+            let job = acpp::audio_snapshot(root)?;
+            let lease = job.acquire(super::index_tail::PACKAGE).map_err(|error| {
+                let reason = error.to_string();
+                if matches!(reason.as_str(), "not_selected" | "missing_unit" | "packages_absent") {
+                    "missing_release".to_string()
+                } else { format!("index_tts2: {error:#}") }
+            })?;
+            if !job.belongs_to(root, library) { return Err("selection_changed".into()); }
+            let path = lease.lookup(super::index_tail::MEMBER).map_err(|_| "artifact_missing")?;
+            let build = acpp::build_for(models::server_choice(library, "tts_backend"))?;
+            let entry = super::index_tail::entry(&path);
+            let caps = capabilities::synthesis(root, library, &entry)?;
+            let routes = caps["routes"].as_array().ok_or("route_missing")?;
+            let mut matching = routes.iter().filter(|row| row["route_id"] == selection.route_id);
+            let row = matching.next().ok_or("route_missing")?;
+            if matching.next().is_some() { return Err("ambiguous_route".into()); }
+            return Self::admit(root, library, path, build, lease.generation(), row.clone(), selection);
         }
         #[cfg(speech_profile = "zonos_mini")]
         if engine == super::zonos_mini::MODEL {
@@ -198,7 +224,7 @@ impl Session {
         Self::admit(root, library, path, build, lease.generation(), row.clone(), selection)
     }
 
-    fn admit(root: &Path, library: &Path, path: PathBuf, build: Build, generation: &str,
+    pub(super) fn admit(root: &Path, library: &Path, path: PathBuf, build: Build, generation: &str,
         mut row: Value, selection: &ProfileSelection) -> Result<Self, String>
     {
         let selected = package(&row, generation)?.clone();
@@ -221,6 +247,14 @@ impl Session {
         let mut address = selection.clone();
         address.request.clear();
         address.session.clear();
+        #[cfg(speech_profile = "index_tail")]
+        let mut snapshot = if row["model"] == super::index_tail::MODEL {
+            super::resolve_with(std::slice::from_ref(&row), &address, None, |candidate|
+                candidate["engine"] == "audio.cpp" && candidate["family"] == super::index_tail::MODEL
+                && candidate["model"] == super::index_tail::MODEL && candidate["task"] == "tts"
+                && candidate["mode"] == "offline").map_err(str::to_owned)?
+        } else { super::resolve(std::slice::from_ref(&row), &address, None).map_err(str::to_owned)? };
+        #[cfg(not(speech_profile = "index_tail"))]
         let mut snapshot = super::resolve(std::slice::from_ref(&row), &address, None).map_err(str::to_owned)?;
         snapshot.selection.session.clone_from(&selection.session);
         crate::jobs::check_cancelled()?;
@@ -232,7 +266,8 @@ impl Session {
     }
 
     pub(crate) fn verify(&self) -> Result<(), String> {
-        let current = Self::capture(&self.root, &self.library, acpp::AUDIO8, &self.snapshot.selection)?;
+        let model = self.row["model"].as_str().ok_or("route_missing")?;
+        let current = Self::capture(&self.root, &self.library, model, &self.snapshot.selection)?;
         if self != &current {
             return Err("generation_changed".into());
         }
@@ -240,6 +275,11 @@ impl Session {
     }
 
     pub(crate) fn entry(&self) -> ModelEntry {
+        #[cfg(speech_profile = "index_tail")]
+        let mut entry = if self.row["model"] == super::index_tail::MODEL {
+            super::index_tail::entry(&self.path)
+        } else { ModelEntry::audio8_tts(acpp::AUDIO8, &self.path) };
+        #[cfg(not(speech_profile = "index_tail"))]
         let mut entry = ModelEntry::audio8_tts(acpp::AUDIO8, &self.path);
         for (name, value) in &self.snapshot.selection.session {
             entry.session_options.insert(name.clone(), Value::String(json!(value).to_string()));
@@ -253,6 +293,12 @@ impl Session {
     {
         let mut row = self.row.clone();
         capabilities::check_speech(config, &self.entry(), &mut row, self.build, cancel)?;
+        #[cfg(speech_profile = "index_tail")]
+        if row["model"] == super::index_tail::MODEL {
+            // The live probe has matched the exact path, mode, backend and options
+            // against the pinned entry. Only now may the cold release be marked running.
+            row["runningReleaseId"] = row["release_id"].clone();
+        }
         self.prepare(row, selection, cancel, handler, request)
     }
 

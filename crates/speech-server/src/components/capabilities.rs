@@ -194,6 +194,11 @@ fn parameters(entry: &ModelEntry, observation: &Observation) -> Check<(Vec<Strin
     {
         return Err("unsupported_mode");
     }
+    if entry.family == "index_tts2" && (model["family"] != "index_tts2" || model["task"] != "tts"
+        || model["mode"] != "offline" || health["status"] != "ok")
+    {
+        return Err("unsupported_mode");
+    }
     if entry.family == "mat_tts_v3" && (model["family"] != entry.family || model["task"] != "tts"
         || model["mode"] != "streaming" || health["status"] != "ok")
     {
@@ -245,6 +250,7 @@ fn parameters(entry: &ModelEntry, observation: &Observation) -> Check<(Vec<Strin
             ("gigaam_asr", "endpoint_silence_ms") if entry.mode == Mode::Streaming => &mut request,
             ("gigaam_asr", "audio_chunk_mode" | "audio_chunk_duration_sec") if entry.mode == Mode::Offline => &mut request,
             ("mat_tts_v3", "seed" | "gender" | "emotion" | "style" | "prev_text" | "ref_mode")
+            | ("index_tts2", "trim_tail_noise")
             | ("audio8_tts", "stream_chunk_frames" | "seed") | ("qwen3_tts", "text_conditioning_mode")
             | ("crisperwhisper", "transcription_mode" | "return_timestamps")
             | ("gigaam_asr", "return_timestamps") => &mut request,
@@ -391,6 +397,23 @@ pub(crate) fn recognition(root: &Path, library: &Path, model: &str, generation: 
     planned_capabilities(root, library, entry)
 }
 
+#[cfg(speech_profile = "index_tail")]
+pub(crate) fn index_ready(root: &Path, library: &Path) -> bool {
+    let Ok(selection) = models::try_load_selection(library) else { return false };
+    let mut caps = collect_paths(root, library, &selection, None);
+    engines::profiles::packages::publish(root, library, &mut caps);
+    let Some(routes) = caps["routes"].as_array_mut() else { return false };
+    engines::profiles::describe(routes);
+    routes.iter().any(|row| row["model"] == engines::profiles::INDEX_MODEL && row["selectable"] == true)
+}
+
+#[cfg(speech_profile = "index_tail")]
+pub(crate) fn refresh_index(root: &Path, library: &Path, settings: &Value) -> Value {
+    let mut caps = collect_paths(root, library, settings, None);
+    engines::profiles::packages::publish(root, library, &mut caps);
+    caps
+}
+
 pub(crate) fn synthesis(root: &Path, library: &Path, entry: &ModelEntry) -> Result<Value, String> {
     planned_capabilities(root, library, entry)
 }
@@ -497,6 +520,38 @@ fn inspect_analysis(row: &mut Value, root: &Path, library: &Path, build: Build, 
     Ok(())
 }
 
+#[cfg(speech_profile = "index_tail")]
+fn inspect_index(row: &mut Value, root: &Path, library: &Path, build: Build, expected: Option<&ModelEntry>) -> Check<()> {
+    let snapshot = crate::model_storage::sessions(root).pin().map_err(|_| "verification_failed")?;
+    if !snapshot.belongs_to(root, library) { return Err("selection_changed"); }
+    let (generation, path) = snapshot.inspect_member(engines::profiles::INDEX_PACKAGE, engines::profiles::INDEX_MEMBER)
+        .map_err(|_| "verification_failed")?.ok_or("artifact_missing")?;
+    let entry = engines::profiles::index_entry(&path);
+    if expected.is_some_and(|planned| *planned != entry) { return Err("generation_changed"); }
+    let program = acpp::program_in(&snapshot, build).map_err(|_| "verification_failed")?;
+    if !program.ready(root, build) { return Err("artifact_missing"); }
+    row["installed"] = true.into(); row["available"] = true.into(); row["generation"] = generation.into();
+    let target = acpp::recognition_target(root, build, engines::profiles::INDEX_MODEL, &snapshot)
+        .map_err(|_| "selection_changed")?;
+    let lane = target.as_deref().unwrap_or(acpp::backend_key(build.backend()));
+    let _guard = acpp::try_one_at_a_time(lane).ok_or("busy")?;
+    let resident = || acpp::DeviceSession::current(build, target.as_deref(), None);
+    let server = resident().map_err(|_| "busy")?.filter(|s| s.alive()).ok_or("not_running")?;
+    if server.config().exe != program.path || server.config().backend != build.backend()
+        || !server.config().models.iter().any(|candidate| candidate == &entry) {
+        return Err("generation_changed");
+    }
+    let config = acpp::instance_config(&server).map_err(|_| "generation_changed")?;
+    let observed = speech_observation(&config, &std::sync::atomic::AtomicBool::new(false)).map_err(|_| "probe_failed")?;
+    if !server.alive() || !resident().ok().flatten().is_some_and(|same| Arc::ptr_eq(&same, &server)) {
+        return Err("generation_changed");
+    }
+    inspect(row, &entry, build, Ok(&observed))?;
+    row["runningTargetId"] = json!(target);
+    crate::app::hub::device::observe(&server, &observed.health, &observed.models);
+    Ok(())
+}
+
 fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option<&ModelEntry>) -> Value {
     use acpp::*;
     use models::AsrChoice;
@@ -552,7 +607,9 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
     };
     use engines::profiles::analysis;
     let registered = analysis::assets().map(|a| (a.id(), a.route.family, a.route.task, a.route.mode));
-    for (id, family, task, mode) in audio_specs().into_iter().chain(registered) {
+    let profile_tts = engines::profiles::slots::tts_models()
+        .map(|route| (route.model, route.family, route.task, route.mode));
+    for (id, family, task, mode) in audio_specs().into_iter().chain(registered).chain(profile_tts) {
         if planned.is_some_and(|entry| entry.id != id) { continue; }
         let canonical = analysis::asset(id).map_or(id, |a| a.route.model);
         let mut row = route("audio.cpp", family, canonical, task, mode, local_asr && id == selected);
@@ -576,6 +633,10 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
             package?;
             if let Some(id) = registered {
                 return inspect_analysis(&mut row, root, library, build, id, planned);
+            }
+            #[cfg(speech_profile = "index_tail")]
+            if id == engines::profiles::INDEX_MODEL {
+                return inspect_index(&mut row, root, library, build, planned);
             }
             let bound;
             let entry = if id == AUDIO8 {
@@ -630,7 +691,7 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
         row["route_id"] = engines::profiles::route_id(row).into();
         let (_, build, package) = stage(row["task"].as_str().expect("audio task"));
         devices.publish(row, build, package, external, snapshot.digest());
-        if row["analysisProfile"] == true && row["usable"] == true {
+        if (row["analysisProfile"] == true || row["model"] == "index_tts2") && row["usable"] == true {
             if let Some(proposed) = row["route_id"].as_str().and_then(acpp::probe_target) {
                 row["plannedTargetId"] = json!(proposed);
             }

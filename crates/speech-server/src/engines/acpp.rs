@@ -619,8 +619,17 @@ pub(crate) fn server_unit(build: Build) -> &'static str {
 fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str, snapshot: &JobSnapshot,
     profile: Option<&super::profiles::synthesis::Session>, call: Option<&placement::Call<'_>>) -> Result<Arc<Server>, String>
 {
-    if let Ok(entry) = PROFILE_ENTRY.try_with(Clone::clone) {
+    let probe_entry = PROFILE_ENTRY.try_with(Clone::clone).ok();
+    if let Some(entry) = &probe_entry {
         if entry.id != model { return Err("selection_changed".into()); }
+        config.models.retain(|old| old.id != model);
+        config.models.push(entry.clone());
+    }
+    #[cfg(speech_profile = "index_tail")]
+    if model == super::profiles::INDEX_MODEL {
+        let entry = match profile { Some(profile) => profile.entry(),
+            None => probe_entry.clone().ok_or("profile_required")? };
+        if entry.id != model { return Err("generation_changed".into()); }
         config.models.retain(|old| old.id != model);
         config.models.push(entry);
     }
@@ -647,6 +656,15 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
             registered.session_options.clone_from(&entry.session_options);
         }
         if &registered != entry { return Err("generation_changed".into()); }
+        leases.push(lease);
+    }
+    #[cfg(speech_profile = "index_tail")]
+    if model == super::profiles::INDEX_MODEL {
+        let lease = snapshot.acquire(super::profiles::INDEX_PACKAGE).map_err(|_| "package_not_selected")?;
+        let path = lease.lookup(super::profiles::INDEX_MEMBER).map_err(|_| "artifact_missing")?;
+        if profile.is_some_and(|p| p.path != path || p.generation() != lease.generation())
+            || profile.is_none() && probe_entry.as_ref() != Some(&super::profiles::index_entry(&path))
+        { return Err("generation_changed".into()); }
         leases.push(lease);
     }
     let weights = match model {
@@ -687,7 +705,10 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
     }
     if let Some(profile) = profile {
         let entry = config.models.iter_mut().find(|m| m.id == model).ok_or("model_missing")?;
-        if entry.path != profile.path || model != AUDIO8 || build.backend() != profile.build.backend() {
+        let permitted = model == AUDIO8;
+        #[cfg(speech_profile = "index_tail")]
+        let permitted = permitted || model == super::profiles::INDEX_MODEL;
+        if !permitted || entry.path != profile.path || entry.id != model || build.backend() != profile.build.backend() {
             return Err("generation_changed".into());
         }
         *entry = profile.entry();
@@ -1184,6 +1205,23 @@ impl SpeechServer {
         drop(held);
         Ok((Self { repo_root: repo.into(), models_root: library.into(), build: profile.build,
             model: AUDIO8, current: Mutex::new(server) }, rate))
+    }
+
+    #[cfg(speech_profile = "index_tail")]
+    pub(super) fn load_index(repo: &Path, library: &Path, profile: &super::profiles::synthesis::Session)
+        -> Result<Self, String>
+    {
+        let stop = AtomicBool::new(false);
+        let job = crate::jobs::current();
+        let cancel = job.as_ref().and_then(|job| job.probe_stop()).unwrap_or(&stop);
+        let held = one_at_a_time_or_cancel(backend_key(profile.build.backend()), cancel)?;
+        crate::jobs::check_cancelled()?;
+        let server = launch_bound(repo, config(repo, models(library), profile.build), profile.build,
+            super::profiles::INDEX_MODEL, &audio_snapshot(repo)?, Some(profile), Some(&placement::Call::backend(cancel)))?;
+        if cancel.load(Ordering::SeqCst) { return Err(crate::jobs::CANCELLED.into()); }
+        drop(held);
+        Ok(Self { repo_root: repo.into(), models_root: library.into(), build: profile.build,
+            model: super::profiles::INDEX_MODEL, current: Mutex::new(server) })
     }
 
     pub(super) fn refresh_profile(&self, held: &MutexGuard<'_, ()>, stop: &AtomicBool,

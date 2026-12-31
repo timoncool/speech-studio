@@ -468,6 +468,16 @@ pub(crate) fn analysis_route(row: &Value) -> Option<&'static Route> {
     })
 }
 
+/// Published TTS routes remain owned by their model profile, not by the reserved base inventory.
+pub(crate) fn tts_models() -> impl Iterator<Item = &'static Route> {
+    SLOTS.iter().filter_map(|slot| {
+        let r = &slot.registration;
+        (slot.slug == "index_tail" && r.route.engine == "audio.cpp" && r.route.family == "index_tts2"
+            && r.route.model == "index_tts2" && r.route.task == "tts" && r.route.mode == Mode::Offline
+            && matches!(r.handler, Handler::Tts(_)) && matches!(r.unit, Unit::Model { .. })).then_some(&r.route)
+    })
+}
+
 pub(crate) fn analysis_models() -> impl Iterator<Item = (&'static Route, &'static str, &'static str)> {
     SLOTS.iter().filter_map(|slot| {
         let r = &slot.registration;
@@ -821,6 +831,20 @@ mod tests {
         }
         assert!(discovery::parse("a\taudio\tasr\na\taudio\ttts").is_err());
         assert!(discovery::parse("a\taudio\tasr,asr").is_err());
+    }
+
+    #[cfg(speech_profile = "index_tail")]
+    #[test]
+    fn index_tts_profile_never_claims_a_reserved_model() {
+        assert!(!crate::components::capabilities::audio_specs().iter().any(|r| r.0 == "index_tts2"));
+        assert!(collect(super::super::registrations()).is_ok());
+        assert_eq!(tts_models().filter(|route| route.model == "index_tts2").count(), 1);
+        let mut foreign = super::super::index_tail::register().pop().unwrap();
+        foreign.route.model = crate::engines::acpp::AUDIO8;
+        assert_eq!(collect(vec![("index_tail", vec![foreign])]).err(), Some("reserved_model"));
+        let mut duplicated = super::super::index_tail::register();
+        duplicated.extend(super::super::index_tail::register());
+        assert!(collect(vec![("index_tail", duplicated)]).is_err());
     }
 
     #[test]

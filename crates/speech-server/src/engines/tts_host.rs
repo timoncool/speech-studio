@@ -70,6 +70,8 @@ enum Voice {
     Supertonic(crate::engines::supertonic::Model),
     Qwen(crate::engines::qwen_tts::Engine),
     Audio8(crate::engines::audio8::Model),
+    #[cfg(speech_profile = "index_tail")]
+    IndexTail(super::profiles::IndexModel),
     Mat3(mat3::Model),
     Voxcpm(crate::engines::voxcpm::Model),
 }
@@ -84,6 +86,8 @@ impl Tts {
             Voice::Supertonic(e) => e.cancel(),
             Voice::Qwen(e) => e.cancel(),
             Voice::Audio8(e) => e.cancel(),
+            #[cfg(speech_profile = "index_tail")]
+            Voice::IndexTail(e) => e.cancel(),
             Voice::Mat3(e) => e.cancel(),
             Voice::Voxcpm(e) => e.cancel(),
         }
@@ -96,6 +100,8 @@ impl Tts {
             Voice::Supertonic(_) => "Supertonic 3",
             Voice::Qwen(_) => "Qwen3-TTS",
             Voice::Audio8(_) => "Audio8 TTS",
+            #[cfg(speech_profile = "index_tail")]
+            Voice::IndexTail(_) => "IndexTTS2",
             Voice::Mat3(_) => "Mat-TTS v3",
             Voice::Voxcpm(_) => "VoxCPM2",
         }
@@ -524,6 +530,8 @@ impl HostSnapshot {
             super::profiles::synthesis::NEUTTS => super::profiles::synthesis::NEUTTS,
             crate::engines::supertonic::ENGINE => crate::engines::supertonic::ENGINE,
             crate::engines::audio8::ENGINE => crate::engines::audio8::ENGINE,
+            #[cfg(speech_profile = "index_tail")]
+            super::profiles::INDEX_MODEL => super::profiles::INDEX_MODEL,
             models::DRAMA_TTS => models::DRAMA_TTS,
             #[cfg(speech_profile = "drama_nv")]
             super::profiles::DRAMA_NV => super::profiles::DRAMA_NV,
@@ -597,6 +605,8 @@ impl HostSnapshot {
                     super::profiles::synthesis::NEUTTS => Err("missing_release".into()),
                     crate::engines::supertonic::ENGINE => supertonic(repo_root, root),
                     crate::engines::audio8::ENGINE => audio8_selected(repo_root, root, session.get().cloned()),
+                    #[cfg(speech_profile = "index_tail")]
+                    super::profiles::INDEX_MODEL => index_selected(repo_root, root, session.get().cloned().ok_or("profile_required")?),
                     models::DRAMA_TTS => drama(root),
                     #[cfg(speech_profile = "drama_nv")]
                     super::profiles::DRAMA_NV => Err(super::profiles::DRAMA_NV_REASON.into()),
@@ -688,6 +698,9 @@ enum HostKey {
     Mat3(mat3::Identity),
     Audio8 { repo: PathBuf, root: PathBuf, build: Build, weights: speech_setup::FileIdentity,
         profile: Option<super::profiles::synthesis::Session>, placement: acpp::VoicePlacement },
+    #[cfg(speech_profile = "index_tail")]
+    IndexTail { root: PathBuf, profile: super::profiles::synthesis::Session, placement: acpp::VoicePlacement,
+        weights: speech_setup::FileIdentity },
     Other(String),
 }
 
@@ -1382,12 +1395,32 @@ fn audio8_selected(repo_root: &Path, models_root: &Path, profile: Option<super::
     Ok(Tts(engine, None))
 }
 
+#[cfg(speech_profile = "index_tail")]
+fn index_selected(repo: &Path, root: &Path, profile: super::profiles::synthesis::Session) -> Result<Tts, String> {
+    profile.verify()?;
+    let build = profile.build;
+    let key = HostKey::IndexTail {
+        root: root.into(), placement: acpp::VoicePlacement::capture(root, build, super::profiles::INDEX_MODEL, super::profiles::INDEX_PACKAGE)?,
+        weights: revision(&profile.path)?, profile: profile.clone(),
+    };
+    let engine = load_or_reuse(&HOST, key.clone(), build.backend(), &PENDING_UNLOADS, || key.check_index(), || {
+        let model = super::profiles::IndexModel::load(repo, root, profile)?;
+        key.check_index()?;
+        if model.backend() != build.backend() { return Err("backend_conflict".into()); }
+        Ok(Voice::IndexTail(model))
+    })?;
+    touch();
+    Ok(Tts(engine, None))
+}
+
 impl HostKey {
     fn server(&self) -> Option<&acpp::VoicePlacement> {
         match self {
             Self::Model(Model { destination: Destination::Server(server), .. }) |
             Self::Supertonic { placement: server, .. } | Self::Audio8 { placement: server, .. } => Some(server),
             Self::Mat3(identity) => Some(&identity.placement),
+            #[cfg(speech_profile = "index_tail")]
+            Self::IndexTail { placement, .. } => Some(placement),
             _ => None,
         }
     }
@@ -1407,6 +1440,18 @@ impl HostKey {
             acpp::VoicePlacement::capture(root, *build, acpp::SUPERTONIC, super::supertonic::DIR)? != *placement {
             return Err("selection_changed".into());
         }
+        Ok(())
+    }
+
+    #[cfg(speech_profile = "index_tail")]
+    fn check_index(&self) -> Result<(), String> {
+        let Self::IndexTail { root, profile, weights, placement } = self else { return Err("route_changed".into()) };
+        crate::jobs::check_cancelled()?;
+        profile.verify()?;
+        if acpp::build_for(models::server_choice(root, "tts_backend"))? != profile.build
+            || acpp::VoicePlacement::capture(root, profile.build, super::profiles::INDEX_MODEL,
+                super::profiles::INDEX_PACKAGE)? != *placement || revision(&profile.path)? != *weights
+        { return Err("generation_changed".into()); }
         Ok(())
     }
 
@@ -1522,6 +1567,8 @@ impl Tts {
         match &self.0.engine {
             Voice::Supertonic(_) => Ok(fixed_tag(crate::engines::supertonic::ENGINE)),
             Voice::Mat3(model) => model.checked_tag(),
+            #[cfg(speech_profile = "index_tail")]
+            Voice::IndexTail(_) => { self.0.key.check_index()?; Ok(fixed_tag(super::profiles::INDEX_MODEL)) }
             Voice::Audio8(_) => {
                 self.0.key.check_audio8()?;
                 Ok(fixed_tag(crate::engines::audio8::ENGINE))
@@ -2031,6 +2078,8 @@ fn validate_admission(backend: Option<Backend>) -> Result<(), String> {
         }
         match &resident.key {
             HostKey::Audio8 { .. } => resident.key.check_audio8(),
+            #[cfg(speech_profile = "index_tail")]
+            HostKey::IndexTail { .. } => resident.key.check_index(),
             HostKey::Mat3(identity) => identity.verify(),
             HostKey::Supertonic { .. } => resident.key.check_supertonic(),
             HostKey::Model(model) if model.talker == Talker::Higgs => model.check_selection(),
@@ -2193,6 +2242,8 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
     let drama = matches!(engine.0.engine, Voice::Drama(_));
     let gate = match &engine.0.engine {
         Voice::Drama(_) => Some(&DRAMA_GATE),
+        #[cfg(speech_profile = "index_tail")]
+        Voice::IndexTail(_) => Some(&engine.0.gate),
         Voice::Higgs(_) | Voice::Qwen(_) | Voice::Mat3(_) | Voice::Audio8(_) | Voice::Voxcpm(_) => Some(&engine.0.gate),
         _ => None,
     };
@@ -2265,6 +2316,14 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
                     .map(|samples| (samples, sr as i32, None))
                 })
             }
+            #[cfg(speech_profile = "index_tail")]
+            (Voice::IndexTail(model), Some(reference)) => {
+                eng.0.key.check_index()?;
+                let selection = profile.as_ref().ok_or("profile_required")?;
+                model.speak(&t, &lang, &reference, selection).map(|(samples, rate)| (samples, rate as i32, None))
+            }
+            #[cfg(speech_profile = "index_tail")]
+            (Voice::IndexTail(_), None) => Err("reference_missing".into()),
             (Voice::Voxcpm(e), rw) => {
                 streamed = live.is_some();
                 let sr = e.sample_rate();
@@ -2529,6 +2588,8 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
         }
         error
     })?;
+    #[cfg(speech_profile = "index_tail")]
+    if let HostKey::IndexTail { profile, .. } = &engine.0.key { profile.verify()?; crate::jobs::check_cancelled()?; }
     if let HostKey::Audio8 { profile: Some(session), .. } = &engine.0.key {
         session.verify()?;
         crate::jobs::check_cancelled()?;
@@ -2577,14 +2638,18 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
     let cap = speech_limit(req, chars) as usize;
     let profile = req.params.model_profile.as_ref();
     if profile.is_some() {
-        if !matches!(&engine.0.key, HostKey::Audio8 { profile: Some(_), .. })
-            || req.preset.is_some() || req.instruct.is_some()
-        {
+        let audio8 = matches!(&engine.0.key, HostKey::Audio8 { profile: Some(_), .. });
+        #[cfg(speech_profile = "index_tail")]
+        let index = matches!(&engine.0.key, HostKey::IndexTail { .. });
+        #[cfg(not(speech_profile = "index_tail"))]
+        let index = false;
+        if (!audio8 && !index) || req.preset.is_some() || req.instruct.is_some() {
             return Err("unsupported_mode".into());
         }
-        if req.ref_wav.is_none() || req.ref_text.is_none_or(|text| text.trim().is_empty()) {
+        if audio8 && (req.ref_wav.is_none() || req.ref_text.is_none_or(|text| text.trim().is_empty())) {
             return Err("reference_text_required".into());
         }
+        if index && req.ref_wav.is_none() { return Err("reference_missing".into()); }
     }
     let requested_seed = match profile.and_then(|p| p.request.get("seed")) {
         Some(super::profiles::Parameter::Integer(seed)) => Some(*seed),
@@ -2649,17 +2714,19 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
         if ran.is_ok() && matches!(operation, Operation::Block { .. }) {
             use crate::app::hub::device::{self, Model};
             let model = match &engine.0.engine {
-                Voice::Higgs(_) => Model::Higgs,
-                Voice::Drama(_) => Model::Drama,
-                Voice::Supertonic(_) => Model::Supertonic,
-                Voice::Audio8(_) => Model::Audio8,
-                Voice::Mat3(_) => Model::Mat3,
-                Voice::Voxcpm(_) => Model::Voxcpm,
+                Voice::Higgs(_) => Some(Model::Higgs),
+                Voice::Drama(_) => Some(Model::Drama),
+                Voice::Supertonic(_) => Some(Model::Supertonic),
+                Voice::Audio8(_) => Some(Model::Audio8),
+                #[cfg(speech_profile = "index_tail")]
+                Voice::IndexTail(_) => None,
+                Voice::Mat3(_) => Some(Model::Mat3),
+                Voice::Voxcpm(_) => Some(Model::Voxcpm),
                 Voice::Qwen(_) if matches!(&engine.0.key,
-                    HostKey::Model(self::Model { talker: Talker::Qwen { stress: true, .. }, .. })) => Model::QwenStress,
-                Voice::Qwen(_) => Model::Qwen,
+                    HostKey::Model(self::Model { talker: Talker::Qwen { stress: true, .. }, .. })) => Some(Model::QwenStress),
+                Voice::Qwen(_) => Some(Model::Qwen),
             };
-            device::phrase(model, timing.observed.get().copied().flatten());
+            if let Some(model) = model { device::phrase(model, timing.observed.get().copied().flatten()); }
         }
         let cold = timing.cold.load(std::sync::atomic::Ordering::Acquire);
         tracing::info!(engine = %pace_key, cold, ?elapsed, timeout = ?timing.timeout(), "voicing attempt");

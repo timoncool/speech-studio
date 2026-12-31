@@ -135,7 +135,7 @@ impl RenderChoice {
 
     fn uses_settings(engine: &str) -> bool {
         use crate::engines::{audio8, qwen_tts, supertonic};
-        matches!(engine, "higgs" | supertonic::ENGINE | audio8::ENGINE | VOXCPM) || qwen_tts::is_engine(engine)
+        matches!(engine, "higgs" | supertonic::ENGINE | audio8::ENGINE | VOXCPM | "index_tts2") || qwen_tts::is_engine(engine)
     }
 
     fn read(p: &SpeechPaths, engine: &str, base_talker: bool) -> Result<Self, String> {

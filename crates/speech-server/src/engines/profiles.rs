@@ -1,4 +1,7 @@
 use serde::{Deserialize, Serialize};
+#[cfg(speech_profile = "index_tail")]
+pub(crate) use index_tail::{entry as index_entry, Model as IndexModel, MODEL as INDEX_MODEL, PACKAGE as INDEX_PACKAGE, MEMBER as INDEX_MEMBER};
+
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -667,9 +670,13 @@ pub(crate) fn resolve_activation<'a>(
     let mut rows = routes.iter().filter(|r| r["route_id"] == selection.route_id);
     let row = rows.next().ok_or("route_missing")?;
     if rows.next().is_some() { return Err("ambiguous_route"); }
-    if row["analysisProfile"] != true || row["canActivate"] != true || row["usable"] != true
+    #[cfg(speech_profile = "index_tail")]
+    let index = slots::speech_slug(row) == Ok("index_tail");
+    #[cfg(not(speech_profile = "index_tail"))]
+    let index = false;
+    if (row["analysisProfile"] != true && !index) || row["canActivate"] != true || row["usable"] != true
         || row["running"] != true || row["runningReleaseId"] != row["release_id"]
-        || row["runningTargetId"] != row["plannedTargetId"] || analysis::registered_id(row).is_none() {
+        || row["runningTargetId"] != row["plannedTargetId"] || (!index && analysis::registered_id(row).is_none()) {
         return resolve(routes, selection, None);
     }
     let packages = row["packages"].as_array().ok_or("packages_absent")?;
@@ -930,6 +937,12 @@ pub(crate) fn describe(routes: &mut (impl RouteInventory + ?Sized)) {
     }
     slots::describe(routes);
     for row in routes {
+        #[cfg(speech_profile = "index_tail")]
+        if slots::speech_slug(row) == Ok("index_tail") {
+            // Registration identity is visible even while a cold route is not yet selectable.
+            row["profile_slug"] = "index_tail".into();
+            row["profile_stage"] = "tts".into();
+        }
         #[cfg(speech_profile = "neutts")]
         if slots::speech_slug(row) == Ok("neutts") && row["selection_reason"] == "missing_release" {
             row["profile_slug"] = "neutts".into();

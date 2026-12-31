@@ -1,11 +1,20 @@
 use super::slots::{Cancel, Check, Handler, Registration, Route, Session, Tts, Unit};
-use super::{Fields, Parameter};
+use super::{Fields, Parameter, ProfileSelection};
 use acpp_server::{Mode, SpeechRequest, VoiceRef};
 use serde_json::{json, Value};
 
-const MODEL: &str = "index_tts2";
-const PACKAGE: &str = "index_tts2_q8_0";
+pub(crate) const MODEL: &str = "index_tts2";
+pub(crate) const PACKAGE: &str = "index_tts2_q8_0";
+pub(crate) const MEMBER: &str = "models/IndexTTS2-GGUF/index-tts2-q8_0.gguf";
 pub(super) const TRIM: &str = "trim_tail_noise";
+
+pub(crate) fn entry(path: &std::path::Path) -> acpp_server::ModelEntry {
+    acpp_server::ModelEntry {
+        id: MODEL.into(), family: MODEL.into(), task: "tts".into(), mode: Mode::Offline,
+        path: path.into(), load_options: Default::default(), session_options: Default::default(),
+        default_request_options: Default::default(), output_rate: None, busy_timeout_ms: None,
+    }
+}
 
 pub(super) fn route() -> Value {
     let mut row = crate::components::capabilities::route("audio.cpp", MODEL, MODEL, "tts", Mode::Offline, false);
@@ -52,6 +61,100 @@ fn verify(row: &Value) -> Check<()> {
         return Err("missing_contract");
     }
     Ok(())
+}
+
+/// The IndexTTS2 route is offline. Keep the server's WAV rate and every sample;
+/// Audio8's 44.1 kHz codec-tail removal does not apply to this model.
+pub(super) fn request_wav(endpoint: &str, request: &SpeechRequest,
+    cancelled: &std::sync::atomic::AtomicBool) -> Result<(Vec<f32>, u32), String>
+{
+    if request.model != MODEL { return Err("route_changed".into()); }
+    let body = acpp_server::Server::speech_wav_body(request);
+    crate::engines::acpp::request_wav_rate(endpoint, &body,
+        request.stall, cancelled)
+}
+
+/// A selection probe only observes the pinned local model and its advertised contract.
+pub(super) fn probe(root: &std::path::Path, library: &std::path::Path, build: acpp_server::asset::Build,
+    job: &crate::app::component_sessions::JobSnapshot, expected: &std::path::Path) -> Check<()>
+{
+    use std::sync::atomic::AtomicBool;
+    if !job.belongs_to(root, library) { return Err("selection_changed"); }
+    let lease = job.acquire(PACKAGE).map_err(|_| "package_not_selected")?;
+    let path = lease.lookup(MEMBER).map_err(|_| "artifact_missing")?;
+    if path != expected { return Err("generation_changed"); }
+    let expected_entry = entry(&path);
+    let stop = AtomicBool::new(false);
+    let opened = crate::engines::acpp::PROFILE_ENTRY.sync_scope(expected_entry.clone(), ||
+        crate::engines::acpp::open_device(root, library, build, MODEL, job, &stop));
+    let device = opened.map_err(|_| "server_unavailable")?;
+    let server = device.server.clone();
+    let result = (|| {
+        let config = crate::engines::acpp::instance_config(&server).map_err(|_| "generation_changed")?;
+        let mut observed = json!({});
+        crate::components::capabilities::check_speech(&config, &expected_entry, &mut observed, build, &stop)
+            .map_err(|_| "probe_failed")?;
+        if observed["request_params"].as_array().is_none_or(|params| !params.iter().any(|p| p == TRIM)) {
+            return Err("missing_contract");
+        }
+        lease.confirm(lease.generation(), true).map_err(|_| "generation_changed")?;
+        Ok(())
+    })();
+    drop(device);
+    crate::engines::acpp::DeviceSession::release_probe(&server, MODEL).map_err(|_| "busy")?;
+    result
+}
+
+pub(crate) struct Model {
+    profile: super::synthesis::Session,
+    handler: std::sync::Mutex<Option<Box<dyn Session<Tts>>>>,
+    connection: crate::engines::acpp::SpeechServer,
+    cancel: std::sync::Mutex<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl Model {
+    pub(crate) fn load(root: &std::path::Path, library: &std::path::Path,
+        profile: super::synthesis::Session) -> Result<Self, String>
+    {
+        let connection = crate::engines::acpp::SpeechServer::load_index(root, library, &profile)?;
+        Ok(Self { profile, handler: Default::default(), connection,
+            cancel: std::sync::Mutex::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))) })
+    }
+
+    pub(crate) fn backend(&self) -> acpp_server::Backend { self.connection.backend() }
+
+    pub(crate) fn cancel(&self) {
+        self.cancel.lock().unwrap_or_else(|e| e.into_inner()).store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn speak(&self, text: &str, lang: &str, reference: &std::path::Path,
+        selection: &ProfileSelection) -> Result<(Vec<f32>, u32), String>
+    {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let token = Arc::new(AtomicBool::new(false));
+        *self.cancel.lock().unwrap_or_else(|e| e.into_inner()) = token.clone();
+        let held = crate::engines::acpp::one_at_a_time_or_cancel(
+            crate::engines::acpp::backend_key(self.backend()), &token)?;
+        crate::engines::tts_host::admitted()?;
+        let server = self.connection.refresh_profile(&held, &token, &self.profile)?;
+        let mut handler = self.handler.lock().map_err(|_| "session_unavailable")?;
+        let request = SpeechRequest {
+            model: MODEL.into(), input: text.into(), language: Some(lang.into()),
+            voice_ref: Some(VoiceRef::Path(reference.to_owned())), reference_text: None,
+            options: Default::default(), stall: std::time::Duration::from_secs(120),
+        };
+        let request = self.profile.request(server.config(), selection, &token, &mut handler, request)?;
+        crate::engines::acpp::speech_session(&server, MODEL)?;
+        if token.load(Ordering::SeqCst) { return Err(crate::jobs::CANCELLED.into()); }
+        let result = request_wav(&server.speech_wav_endpoint(), &request, &token)?;
+        if token.load(Ordering::SeqCst) { return Err(crate::jobs::CANCELLED.into()); }
+        self.profile.verify()?;
+        Ok(result)
+    }
+}
+
+impl Drop for Model {
+    fn drop(&mut self) { crate::engines::acpp::defer_unload(self.connection.current(), &[MODEL]); }
 }
 
 struct IndexTail;
@@ -145,6 +248,173 @@ mod tests {
         request.language = Some("zh".into());
         std::fs::remove_file(path).unwrap();
         assert_eq!(handler.process((request, Fields::new()), &|| false).err(), Some("reference_missing"));
+    }
+
+    #[test]
+    fn selected_profile_reaches_the_http_serializer_without_losing_false() {
+        let (row, mut selection) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let reference = dir.path().join("reader.wav");
+        crate::audio::wavio::write_mono_f32(&reference, &[0.2; 1600], 16000).unwrap();
+        let request = SpeechRequest {
+            model: MODEL.into(), input: "Hello".into(), language: Some("en".into()),
+            voice_ref: Some(VoiceRef::Path(reference.clone())), reference_text: None,
+            options: Default::default(), stall: Duration::from_secs(2),
+        };
+        for flag in [Some(true), Some(false), None] {
+            selection.request.clear();
+            if let Some(flag) = flag { selection.request.insert(TRIM.into(), Parameter::Flag(flag)); }
+            let bound = slots::resolve::<Tts>("index_tail", std::slice::from_ref(&row), &selection, None)
+                .unwrap().unwrap();
+            let mut handler = bound.open(&|| false).unwrap();
+            let output = handler.process((request.clone(), bound.selection().request.clone()), &|| false).unwrap();
+            let serialized = serde_json::to_vec(&acpp_server::Server::speech_wav_body(&output)).unwrap();
+            let body: Value = serde_json::from_slice(&serialized).unwrap();
+            assert_eq!(body["model"], MODEL);
+            assert_eq!(body["language"], "en");
+            assert_eq!(body["response_format"], "wav");
+            assert!(body.get("stream_format").is_none());
+            assert_eq!(body["voice_ref"]["path"], reference.to_string_lossy().as_ref());
+            match flag {
+                Some(value) => assert_eq!(body["options"][TRIM], json!(value)),
+                None => assert!(body.get("options").is_none()),
+            }
+            assert_eq!(handler.process((request.clone(), bound.selection().request.clone()), &|| true).err(),
+                Some("cancelled"));
+        }
+    }
+
+    #[test]
+    fn admitted_profile_probes_then_sends_offline_wav_with_exact_flag() {
+        use acpp_server::asset::Build;
+        use std::{fs, io::Write, net::TcpListener, sync::atomic::AtomicBool};
+        let dir = tempfile::tempdir().unwrap();
+        let reference = dir.path().join("reference.wav");
+        crate::audio::wavio::write_mono_f32(&reference, &[0.2; 1600], 16000).unwrap();
+        let weights = dir.path().join("index.gguf");
+        fs::write(&weights, b"synthetic fixture, not model weights").unwrap();
+        let (mut row, mut selection) = fixture();
+        row["reason"] = "not_running".into(); row["running"] = false.into(); row["usable"] = false.into();
+        row["backend"] = Value::Null; row["runningReleaseId"] = Value::Null;
+        let session = profiles::synthesis::Session::admit(dir.path(), dir.path(), weights, Build::Cpu,
+            "first", row, &selection).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1/audio/speech", listener.local_addr().unwrap());
+        let config = crate::engines::acpp::config(dir.path(), vec![session.entry()], Build::Cpu);
+        fs::create_dir_all(&config.data_dir).unwrap();
+        fs::write(config.config_path(), json!({"host":"127.0.0.1", "port":listener.local_addr().unwrap().port(),
+            "backend":"cpu", "device":0, "models":config.models}).to_string()).unwrap();
+        std::thread::scope(|scope| {
+            // receive has a five-second deadline, including when the caller fails before a request.
+            scope.spawn(|| {
+                for flag in [true, false] {
+                    for body in [json!({"backend":"cpu","status":"ok"}),
+                        json!({"data":[{"id":MODEL,"family":MODEL,"task":"tts","mode":"offline","params":[{"name":TRIM}]}]})] {
+                        let (mut socket, _, _) = crate::engines::acpp::tests::receive(&listener);
+                        let text = body.to_string();
+                        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{text}", text.len()).unwrap();
+                    }
+                    let (mut socket, route, bytes) = crate::engines::acpp::tests::receive(&listener);
+                    assert!(route.contains("/v1/audio/speech"), "{route}");
+                    let body: Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(body["model"], MODEL);
+                    assert_eq!(body["response_format"], "wav");
+                    assert!(body.get("stream_format").is_none());
+                    assert_eq!(body["options"][TRIM], flag);
+                    let wav = crate::audio::wavio::encode_wav(&[0.2; 100], 24000, 1);
+                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", wav.len()).unwrap();
+                    socket.write_all(&wav).unwrap();
+                }
+            });
+            let cancelled = AtomicBool::new(false);
+            let mut handler = None;
+            for flag in [true, false] {
+                selection.request.insert(TRIM.into(), Parameter::Flag(flag));
+                let input = SpeechRequest { model: MODEL.into(), input: "Hello".into(), language: Some("en".into()),
+                    voice_ref: Some(VoiceRef::Path(reference.clone())), reference_text: None,
+                    options: Default::default(), stall: Duration::from_secs(5) };
+                let request = session.request(&config, &selection, &cancelled, &mut handler, input).unwrap();
+                let (samples, rate) = request_wav(&base, &request, &cancelled).unwrap();
+                assert_eq!(rate, 24000);
+                assert_eq!(samples.len(), 100);
+            }
+            cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+            let req = SpeechRequest { model: MODEL.into(), input: "Hello".into(), language: Some("en".into()),
+                voice_ref: Some(VoiceRef::Path(reference.clone())), reference_text: None,
+                options: Default::default(), stall: Duration::from_secs(5) };
+            assert!(request_wav(&base, &req, &cancelled).is_err());
+        });
+    }
+
+    #[test]
+    fn activation_requires_the_probed_unit_generation_target_and_contract() {
+        let (mut row, mut selection) = fixture();
+        row["canActivate"] = true.into();
+        row["requestedTargetId"] = "cpu-card".into();
+        row["plannedTargetId"] = "cpu-card".into();
+        row["runningTargetId"] = "cpu-card".into();
+        row["revision"] = "rev".into();
+        row["targets"] = json!([{"targetId":"cpu-card", "kind":"cpu", "backend":"cpu",
+            "capability":"tts", "state":"ready", "reason":null}]);
+        row["packages"][0]["selected"] = false.into();
+        row["packages"][0]["unitSelected"] = true.into();
+        row["packages"][0]["restartRequired"] = false.into();
+        row["packages"][0]["targetId"] = "cpu-card".into();
+        row["packages"][0]["revision"] = "rev".into();
+        selection.target_id = Some("cpu-card".into());
+        assert!(profiles::resolve(std::slice::from_ref(&row), &selection, None).is_err());
+        assert!(profiles::resolve_activation(std::slice::from_ref(&row), &selection).is_ok());
+        for (field, value) in [("generation", json!("other")), ("targetId", json!("other")),
+            ("revision", json!("other")), ("release_id", json!("other"))] {
+            let mut changed = row.clone(); changed["packages"][0][field] = value;
+            assert!(profiles::resolve_activation(&[changed], &selection).is_err(), "{field}");
+        }
+        let mut no_contract = row.clone(); no_contract["request_params"] = json!([]);
+        assert!(profiles::resolve_activation(&[no_contract], &selection).is_err());
+        let mut not_running = row; not_running["running"] = false.into();
+        assert!(profiles::resolve_activation(&[not_running], &selection).is_err());
+    }
+
+    #[test]
+    fn offline_rejects_foreign_model_and_cancelled_before_transport() {
+        use std::sync::atomic::AtomicBool;
+        let mut request = SpeechRequest { model: "other".into(), input: "Hello".into(),
+            language: Some("en".into()), voice_ref: None, reference_text: None,
+            options: Default::default(), stall: Duration::from_millis(1) };
+        let stop = AtomicBool::new(false);
+        assert_eq!(request_wav("http://127.0.0.1:1/v1/audio/speech", &request, &stop).unwrap_err(), "route_changed");
+        request.model = MODEL.into();
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(request_wav("http://127.0.0.1:1/v1/audio/speech", &request, &stop).unwrap_err(), crate::jobs::CANCELLED);
+    }
+
+    #[test]
+    fn missing_profile_does_not_start_or_modify_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project.json");
+        std::fs::write(&project, b"untouched project").unwrap();
+        let host = crate::engines::tts_host::HostSnapshot::capture(dir.path(), MODEL, None)
+            .unwrap().expect("registered index engine");
+        assert_eq!(host.bind(dir.path(), MODEL, None).err().as_deref(), Some("profile_required"));
+        assert_eq!(std::fs::read(project).unwrap(), b"untouched project");
+    }
+
+    #[test]
+    fn offline_server_errors_are_not_audio() {
+        use std::{io::Write, net::TcpListener, sync::atomic::AtomicBool};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1/audio/speech", listener.local_addr().unwrap());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let (mut socket, _, _) = crate::engines::acpp::tests::receive(&listener);
+                let text = r#"{"error":{"message":"synthetic failure"}}"#;
+                write!(socket, "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\n\r\n{text}", text.len()).unwrap();
+            });
+            let request = SpeechRequest { model: MODEL.into(), input: "Hello".into(), language: Some("en".into()),
+                voice_ref: None, reference_text: None, options: Default::default(), stall: Duration::from_secs(5) };
+            let error = request_wav(&base, &request, &AtomicBool::new(false)).unwrap_err();
+            assert!(error.contains("400") && error.contains("synthetic failure"), "{error}");
+        });
     }
 
     #[test]

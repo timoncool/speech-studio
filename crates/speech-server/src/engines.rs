@@ -12,12 +12,24 @@ fn audio8_voice_requirement(mut engine: Engine) -> Engine {
     engine
 }
 
+#[cfg(speech_profile = "index_tail")]
+fn index_tts2() -> Engine {
+    let mut engine = speech_engines::catalog::index_tts2();
+    engine.unavailable = Some(t!("audio-tools-missing", model = "IndexTTS2".to_string()));
+    engine
+}
+
 pub fn get(id: &str) -> Option<Engine> {
+    #[cfg(speech_profile = "index_tail")]
+    if id == profiles::INDEX_MODEL { return Some(index_tts2()); }
     speech_engines::catalog::get(id).map(audio8_voice_requirement)
 }
 
 pub fn all() -> Vec<Engine> {
-    speech_engines::catalog::all().into_iter().map(audio8_voice_requirement).collect()
+    let mut engines: Vec<_> = speech_engines::catalog::all().into_iter().map(audio8_voice_requirement).collect();
+    #[cfg(speech_profile = "index_tail")]
+    engines.push(index_tts2());
+    engines
 }
 
 pub(crate) mod acpp;
@@ -511,7 +523,13 @@ pub(crate) struct QwenVoiceModes {
 }
 
 pub(crate) fn window_snapshot(repo: &std::path::Path, models_root: &std::path::Path) -> (Vec<Engine>, QwenVoiceModes) {
-    window_with_audio8(models_root, crate::engines::audio8::resolved(repo, models_root).is_ok_and(|p| p.is_file()))
+    let mut window = window_with_audio8(models_root, crate::engines::audio8::resolved(repo, models_root).is_ok_and(|p| p.is_file()));
+    #[cfg(speech_profile = "index_tail")]
+    if let Some(engine) = window.0.iter_mut().find(|e| e.id == profiles::INDEX_MODEL) {
+        let ready = crate::components::capabilities::index_ready(repo, models_root);
+        if ready { engine.unavailable = None; }
+    }
+    window
 }
 
 fn window_with_audio8(models_root: &std::path::Path, audio8_ready: bool) -> (Vec<Engine>, QwenVoiceModes) {
@@ -532,6 +550,8 @@ fn window_with_audio8(models_root: &std::path::Path, audio8_ready: bool) -> (Vec
             e.unavailable = acpp::mat3::Identity::capture(models_root).err();
         } else if e.id == crate::engines::audio8::ENGINE && !audio8_ready {
             e.unavailable = Some(t!("render-audio8-missing"));
+        } else if e.id == "index_tts2" {
+            e.unavailable = Some(t!("audio-tools-missing", model = "IndexTTS2".to_string()));
         } else if e.id == speech_engines::voxcpm::ENGINE && !speech_engines::voxcpm::installed(models_root) {
             e.unavailable = Some(t!("render-voxcpm-missing"));
         } else if e.id == qwen_tts::ENGINE && !modes.presets && !modes.library {
