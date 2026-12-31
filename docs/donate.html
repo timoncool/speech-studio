@@ -170,6 +170,7 @@ footer p { margin: 0 0 8px; }
 }
 @media (max-width: 560px) {
   .hero { padding-top: 36px; }
+  h1 { font-size: clamp(24px, 6.2vw, 30px); max-width: 11em; overflow-wrap: anywhere; text-wrap: balance; }
   .name { display: none; }
   .utility-bar { flex-direction: column; align-items: stretch; gap: 0; }
   .langs { order: -1; justify-content: flex-end; padding: 8px 0 0; }
@@ -214,7 +215,7 @@ footer p { margin: 0 0 8px; }
 .donate .apps .label{margin-bottom:12px}
 .donate .appgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 @media (max-width:820px){.donate .appgrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (max-width:480px){.donate .appgrid{grid-template-columns:1fr}}
+@media (max-width:560px){.donate .appgrid{grid-template-columns:minmax(0,1fr)}}
 .donate .app{display:flex;flex-direction:column;gap:4px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r2);padding:14px;color:var(--body);transition:border-color .3s,transform .4s var(--ease)}
 .donate .app:hover{border-color:var(--accent-line);transform:translateY(-2px);text-decoration:none}
 .donate .atop{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
@@ -353,6 +354,7 @@ footer p { margin: 0 0 8px; }
     <li role="option" tabindex="-1" data-lang="pt"><img class="flag" src="https://cdn.jsdelivr.net/npm/flag-icons@7.5.0/flags/4x3/br.svg" alt="">Português</li>
     <li role="option" tabindex="-1" data-lang="es"><img class="flag" src="https://cdn.jsdelivr.net/npm/flag-icons@7.5.0/flags/4x3/es.svg" alt="">Español</li>
     <li role="option" tabindex="-1" data-lang="fr"><img class="flag" src="https://cdn.jsdelivr.net/npm/flag-icons@7.5.0/flags/4x3/fr.svg" alt="">Français</li>
+    <li role="option" tabindex="-1" data-lang="tr"><img class="flag" src="https://cdn.jsdelivr.net/npm/flag-icons@7.5.0/flags/4x3/tr.svg" alt="">Türkçe</li>
   </ul>
 </div>
     </div>
@@ -591,6 +593,7 @@ footer p { margin: 0 0 8px; }
 
   var I18N = {
     en:{
+      lang_label:"Language",
       bs_1:"Boosty asks you to sign in first: VK, OK, Mail.ru, YouTube, Google, Twitch or a phone number.",
       bs_2:"One-time donation: press Donate on the page and type any amount (from 10 ₽).",
       bs_3:"From Russia: SBP, or a Russian card — Mir, Visa, Mastercard or SberPay.",
@@ -698,6 +701,7 @@ footer p { margin: 0 0 8px; }
       foot_p:"Every star, every share and every dollar keeps this going."
     },
     ru:{
+      lang_label:"Язык",
       bs_1:"Сначала Boosty попросит войти: VK, OK, Mail.ru, YouTube, Google, Twitch или номер телефона.",
       bs_2:"Разовый донат: нажмите «Донат» на странице и введите любую сумму (от 10 ₽).",
       bs_3:"Из России: СБП или карта банка РФ — «Мир», Visa, Mastercard или SberPay.",
@@ -805,6 +809,7 @@ footer p { margin: 0 0 8px; }
       foot_p:"Каждая звезда, каждый репост и каждый доллар помогают этому продолжаться."
     },
     zh:{
+      lang_label:"语言",
       bs_1:"Boosty 会先要求登录：VK、OK、Mail.ru、YouTube、Google、Twitch 或手机号。",
       bs_2:"一次性捐助：点击页面上的“捐助”（Донат），输入任意金额（10 卢布起）。",
       bs_3:"在俄罗斯境内：SBP，或俄罗斯银行卡——Mir、Visa、Mastercard 或 SberPay。",
@@ -912,6 +917,7 @@ footer p { margin: 0 0 8px; }
       foot_p:"每一个 star、每一次分享、每一美元，都让这一切得以继续。"
     },
     ja:{
+      lang_label:"言語",
       bs_1:"Boosty ではまずログインが必要です：VK、OK、Mail.ru、YouTube、Google、Twitch、または電話番号。",
       bs_2:"一回限りの寄付：ページの「寄付」（Донат）を押し、任意の金額（10 ₽から）を入力します。",
       bs_3:"ロシア国内から：SBP、またはロシアのカード — Mir、Visa、Mastercard、SberPay。",
@@ -1019,6 +1025,7 @@ footer p { margin: 0 0 8px; }
       foot_p:"一つひとつのスター、シェア、そして 1 ドルが、この活動を続ける力になっています。"
     },
     ko:{
+      lang_label:"언어",
       bs_1:"Boosty는 먼저 로그인을 요청합니다: VK, OK, Mail.ru, YouTube, Google, Twitch 또는 전화번호.",
       bs_2:"일회성 후원: 페이지에서 «후원»(Донат)을 누르고 금액(10 ₽부터)을 입력하세요.",
       bs_3:"러시아에서: SBP 또는 러시아 카드 — Mir, Visa, Mastercard, SberPay.",
@@ -1126,6 +1133,7 @@ footer p { margin: 0 0 8px; }
       foot_p:"스타 하나, 공유 한 번, 1달러 하나하나가 이 일을 계속 이어 가게 합니다."
     },
     pt:{
+      lang_label:"Idioma",
       bs_1:"Primeiro o Boosty pede login: VK, OK, Mail.ru, YouTube, Google, Twitch ou número de telefone.",
       bs_2:"Doação única: toque em Doar (Донат) na página e digite qualquer valor (a partir de 10 ₽).",
       bs_3:"Da Rússia: SBP, ou cartão russo — Mir, Visa, Mastercard ou SberPay.",
@@ -1233,6 +1241,7 @@ footer p { margin: 0 0 8px; }
       foot_p:"Cada estrela, cada compartilhamento e cada dólar mantêm tudo isso vivo."
     },
     es:{
+      lang_label:"Idioma",
       bs_1:"Primero Boosty pide iniciar sesión: VK, OK, Mail.ru, YouTube, Google, Twitch o un número de teléfono.",
       bs_2:"Donación única: pulsa Donar (Донат) en la página y escribe cualquier importe (desde 10 ₽).",
       bs_3:"Desde Rusia: SBP, o una tarjeta rusa — Mir, Visa, Mastercard o SberPay.",
@@ -1340,6 +1349,7 @@ footer p { margin: 0 0 8px; }
       foot_p:"Cada estrella, cada recomendación y cada dólar mantienen todo esto en marcha."
     },
     fr:{
+      lang_label:"Langue",
       bs_1:"Boosty demande d'abord de se connecter : VK, OK, Mail.ru, YouTube, Google, Twitch ou un numéro de téléphone.",
       bs_2:"Don ponctuel : appuyez sur Faire un don (Донат) sur la page et saisissez un montant (à partir de 10 ₽).",
       bs_3:"Depuis la Russie : SBP, ou une carte russe — Mir, Visa, Mastercard ou SberPay.",
@@ -1445,6 +1455,78 @@ footer p { margin: 0 0 8px; }
       help_4:'Suivez les streams sur <a href="https://www.twitch.tv/nerual_dreming">Twitch</a>, <a href="https://www.youtube.com/@nerual_dreming">YouTube</a> ou <a href="https://live.vkvideo.ru/nerual_dreming">VK&nbsp;Video</a>, et dites bonjour sur <a href="https://t.me/nerual_dreming">Telegram</a>, <a href="https://x.com/nerualdreming">X</a> ou <a href="https://vk.com/nerual_dreming">VK</a>',
       ty:"Merci.",
       foot_p:"Chaque étoile, chaque partage et chaque dollar permettent à tout cela de continuer."
+    },
+    tr:{
+      lang_label:"Dil",
+      bs_1:"Boosty önce giriş yapmanızı ister: VK, OK, Mail.ru, YouTube, Google, Twitch veya telefon numarasıyla.",
+      bs_2:"Tek seferlik destek: sayfadaki Donate düğmesine basıp istediğiniz tutarı yazın (10 ₽'den itibaren).",
+      bs_3:"Rusya'dan: SBP veya Rus kartı — Mir, Visa, Mastercard ya da SberPay.",
+      bs_4:"Diğer ülkelerden: «Bank card outside of Russia» seçeneğini, ardından USD veya EUR'yu seçin. Fiyat ruble cinsindendir; bankanız kendi para biriminizde tahsil eder.",
+      bs_5:"Aylık abonelik: bir destek düzeyinde Subscribe'a basıp 1, 3, 6 veya 12 ay seçin. Ödeme yukarıdaki yöntemlerle yapılır ve istediğiniz zaman iptal edilebilir.",
+      lava_q:"Şu para biriminde destek ver:", lava_usd:"Dolar", lava_eur:"Euro", lava_rub:"Ruble",
+      ls_1:"Yukarıdan bir destek düzeyi seçin, ardından ödemenin ne sıklıkla alınacağını belirleyin.",
+      ls_2:"Card veya PayPal'ı seçip Pay'e basın.",
+      lavasub_h:"Aylık destek — Çin ana karası dahil her ülkeden",
+      lavasub_p:"Aynı lava.top. Her ay otomatik tahsil edilen düzenli destek; istediğiniz zaman iptal edebilirsiniz. Ödül sağlamaz: tüm bunların dayandığı araç ve zamanı karşılar, böylece güncellemeler daha sık yayımlanabilir.",
+      lavasub_btn:"Abone ol", lava_subq:"Düzeyler:",
+      lava_h:"Tek seferlik destek — Çin ana karası dahil her ülkeden",
+      lava_p:"lava.top, 95'ten fazla ülkede kullanılabilen uluslararası bir içerik üreticisi ödeme platformudur. Bir tutar seçip bir kez ödeme yapın: hesap veya abonelik gerekmez, yalnızca makbuz için e-posta girersiniz.",
+      lava_meth:"Visa · Mastercard · Apple Pay · PayPal · JCB · Diners Club · Discover · PIX · SEPA · iDEAL / Wero · Bancontact · MB WAY · Mir · SBP",
+      lavasub_meth:"Visa · Mastercard · PayPal · JCB · Diners Club · Discover",
+      lv_1:"Bir tutar seçip e-posta adresinizi girin.", lv_2:"Para birimini seçin.", lv_3:"Ödeme yöntemini seçip Pay'e basın.", lava_btn:"Destek ol",
+      about_p3:"Premium sürümler ya da kullanıcıları ödeme yapanlar ve yapmayanlar diye ayırmak istemiyorum. Mümkün olduğunca çok kişinin en yeni yapay zekâya erişmesini istiyorum. Bu yüzden yaptığım her şey platformlar arası çalışıyor ve yönetebildiğim kadar çok donanımı destekliyor: eski ekran kartları, yalnızca işlemci, Linux ve macOS. Zaman alıyor ama buna değiyor.",
+      help_7:"Uygulamalarımda yaptığınız işleri sosyal medyada paylaşın ve uygulamanın adını belirtin",
+      cost_power_h:"İnternet ve elektrik", boosty_h:"Kartla aylık destek — Rusya, Belarus, BDT",
+      cost_or:"Testler için bulut modelleri: işleri başka modellerde deniyor, güvenlik konularını ve Claude'un üstlenmediği görevleri ele alıyor, en iyisini seçmek için modelleri karşılaştırıyorum.",
+      cost_ai_h:"Diğer yapay zekâ abonelikleri ve testler", apps_label:"Öne çıkan uygulamalar", apps_all:"GitHub'daki tüm projeler",
+      app_yue2:"Vokalli tam şarkılar ve düzenlenebilir nota", app_ace:"Evde Suno: vokalli şarkılar, cover'lar ve videolar",
+      app_dub:"Yapay zekâ dublajı için açık kaynaklı CapCut", app_mm:"MiniMax Music 3 üzerinde yapay zekâ müzik stüdyosu",
+      app_speech:"Ses stüdyosu: metinden konuşma, ses klonlama ve konuşma tanıma",
+      app_bulka:"Yapay zekâ ajanıyla canlı kodlama müziği", stars_total:"toplam yıldız",
+      help_5:"İşine yarayabilecek veya ilgisini çekebilecek arkadaşlarınıza anlatın: bağlantıyı bir sohbette ya da forumda paylaşın",
+      help_6:"YouTube'da veya başka bir platformda video incelemesi yapın",
+      cost_intro:"Bunlar masraflarımın yalnızca birkaçı; hepsi bunlardan ibaret değil.", per_month:"aylık",
+      cost_claude_h:"Claude Code, Max 20× planı",
+      cost_claude:"Ana aracım. Kullanım limitlerinin neredeyse tamamı hata düzeltmeye gidiyor; yeni uygulamalar için pek bir şey kalmıyor. Video ve görsel stüdyoları planlarım arasında ama şimdilik bütçem yetmiyor. Desteğiniz ikinci bir hesabı karşılayıp daha fazlasını geliştirmeme yardımcı olur.",
+      cost_cf:"Uygulamaların dayandığı birçok hizmet burada çalışıyor ve fatura yük arttıkça büyüyor.",
+      cost_dom_h:"Alan adları", cost_dom:"Projelerin ve hizmetlerinin adresleri.",
+      cost_gh:"Sürümlerin derleme dakikaları. Şu an limite ulaştım; bu nedenle macOS derlemeleri beklemede.",
+      cost_life_h:"Yemek ve diğer her şey", cost_life:"Başka bir işim yok; bütün zamanımı buna ayırıyorum. Bu yüzden her dolar gerçekten yardımcı oluyor. İmkânınız varsa destek olun.",
+      about_h:"Bunu kim yapıyor",
+      about_p1:"Ünlü bir blog yazarı ya da gözde bir girişimin kurucusu değilim. Beni finanse eden dev bir şirket yok; patent gelirleriyle veya kirayla yaşamıyorum — sinir ağlarını ve vibe coding'i seviyorum. Yirmi yıl boyunca ürün ve proje yöneticisi olarak ürün geliştirmeye liderlik ettim: özellikler tasarladım, onlarca kişilik ekiplere görev verdim ve işleri gözden geçirdim. Şimdi yapay zekâ sayesinde fikirlerimi tek başıma hayata geçiriyor, onları dünyayla ve ihtiyaç duyan, fayda gören insanlarla paylaşıyorum.",
+      about_p2:"Uygulamalarım çoğu zaman benzeri olmayan işler: kendi tasarlayıp geliştirdiğim arayüzlerde en yeni yapay zekâ modelleri. İlkem, mümkün olan en yüksek hız ve verimi elde etmek; modelleri ve karşılaştırma sonuçlarını kendim test ediyorum. Uygulamaları kurup kullanmak kolay, hatalar birkaç sürüm içinde düzeltiliyor ve neredeyse her hafta yeni sürüm çıkıyor. Bence yazılım böyle olmalı; ücretli her uygulama bu düzeye ulaşamıyor.",
+      faq_h:"Sık sorulan sorular", q1:"Kart kullanmadan destek olabilir miyim?",
+      a1:"Evet. <a href=\"#lava\">lava.top</a> üzerinde para biriminizi seçerek USD için PayPal veya EUR için SEPA gibi seçenekleri görebilirsiniz.",
+      q2:"Güvenli mi?", a2:"Evet. Ödemeyi doğrudan ödeme hizmetlerinin kendi sayfalarında yaparsınız; kart bilgileriniz yalnızca onlara gider. Kartınızı veya kişisel verilerinizi hiçbir zaman görmem.",
+      q3:"Anonim destek olabilir miyim?", a3:"DaLink'te «Anonymous» olarak destek verebilirsiniz. lava.top'ta ödeme sırasında e-posta adresinizi girmeniz gerekir.",
+      q4:"Desteğin benden geldiğini nasıl bileceksiniz?", a4:"DaLink ve Boosty'de bıraktığınız adı ve mesajı görürüm. lava.top desteğinin sizden geldiğini söylemek isterseniz bana mesaj gönderin.",
+      q5:"Karşılığında bir şey alacak mıyım?", a5:"Teşekkürümü. Destek; öncelik, özellik garantisi veya ayrıcalık satın almaz: sırada öne geçmek için değil, çalışmayı sürdürmek içindir. Boosty aboneleri ayrıca sayfasında açıklanan düzey avantajlarından yararlanır.",
+      q6:"Bir şey ters gitti. Ne yapmalıyım?", a6:'Ödeme gerçekleşmediyse ilgili hizmetin desteğiyle iletişime geçin; ödemenizi yalnızca onlar görebilir. Uygulamalarımda bir sorun varsa <a href="https://github.com/timoncool">GitHub</a> üzerinden issue açın veya uygulamanın içinden rapor gönderin.',
+      copy_addr:"Adresi kopyala", app_dungeon:"Çevrimdışı yapay zekâ zindan yöneticisi",
+      title:"Çalışmalarıma destek olun", eyebrow:"Açık kaynak",
+      lede:"Kendi bilgisayarınızda çalışan ücretsiz uygulamalar geliştiriyorum: müzik, dublaj, ses ve daha fazlası. Tüm kaynak kodu açık ve GitHub'da.",
+      why_h:"Neden önemli", why_p1:"Destek olmazsa uygulamalar bir gecede yok olmaz ama zamanla yavaşlar: daha az güncelleme, bekleyen hatalar, geç gelen yeni modeller. Destekle bunun tersi olur. Hangisinin yaşanacağı size bağlı.",
+      how_h:"Nasıl destek olunur", addr_label:"USDT adresim · TRON (TRC20)", from:"en az", howto:"Talimatlar",
+      show_qr:"QR kodunu göster", qr_note:"Yalnızca yukarıda belirtilen ağ üzerinden gönderin.",
+      send_p:"Herhangi bir borsa veya cüzdandan gönderin: Binance, Bybit, OKX, Trust Wallet ve diğerleri.",
+      send_1:"Withdraw veya Send'i açıp USDT'yi seçin.", send_2:"TRON (TRC20) ağını seçin. ERC20 veya BEP20 değil, yalnızca TRON.",
+      send_3:"Adresimi yapıştırın, tutarı girip onaylayın. Ağ ücreti göndermeden önce gösterilir.",
+      send_4:"Bitcoin veya Ether için aşağıdaki adresleri aynı şekilde, Bitcoin ya da Ethereum (ERC20) ağında kullanın.",
+      dalink_h:"Kartla tek seferlik destek — Rusya, Belarus, BDT",
+      dalink_p:"DaLink (DonationAlerts tarafından) yayıncıların kullandığı bir destek hizmetidir. Basit bir kart ödeme sayfası: tutarı girip ödeme yapın.", dalink_btn:"Destek ol",
+      dalink_meth:"Her ülkeden Visa / Mastercard (USD, EUR) · Rus kartları (Mir) · SBP · SberPay",
+      dl_1:"Tutarı girip para birimini seçin. Ad ve mesaj isteğe bağlıdır; ad yazmazsanız destek anonim olur. DONATE'a basın.",
+      dl_2:"Banka kartını seçin, makbuz için e-postanızı girip turuncu düğmeye basın.",
+      dl_3:"Ödeme sayfasında kart bilgilerinizi girip onaylayın. Tamamdır, teşekkürler!",
+      boosty_p:"Boosty, Patreon benzeri bir içerik üreticisi destek platformudur. Bir kez abone olursunuz ve ödeme her ay alınır; istediğiniz zaman iptal edebilirsiniz. Tek seferlik destek de mümkündür.",
+      boosty_meth:"Her ülkeden Visa / Mastercard (USD, EUR) · Rus kartları (Mir) · SBP · SberPay", boosty_btn:"Abone ol",
+      crypto_h:"Zaten kriptonuz varsa", crypto_p:"Aracı komisyonu olmadan doğrudan cüzdana. Kodu tarayın veya adresi kopyalayın:",
+      copy:"Kopyala", copied:"Kopyalandı", does_h:"Para nereye gidiyor", help_h:"Başka nasıl yardımcı olabilirsiniz?",
+      help_1:"Depoya yıldız verin — başkaları projeyi böyle keşfediyor",
+      help_2:"Motor günlüğüyle hata bildirin — günlük, şikâyeti düzeltmeye dönüştürür",
+      help_3:"Arayüzde hata görürseniz çeviriyi düzeltin",
+      help_4:'<a href="https://www.twitch.tv/nerual_dreming">Twitch</a>, <a href="https://www.youtube.com/@nerual_dreming">YouTube</a> veya <a href="https://live.vkvideo.ru/nerual_dreming">VK&nbsp;Video</a> yayınlarını izleyin; <a href="https://t.me/nerual_dreming">Telegram</a>, <a href="https://x.com/nerualdreming">X</a> veya <a href="https://vk.com/nerual_dreming">VK</a> üzerinden selam verin',
+      ty:"Teşekkür ederim.", foot_p:"Her yıldız, her paylaşım ve her dolar bu çalışmanın sürmesini sağlıyor."
     }
   };
 
@@ -1458,6 +1540,8 @@ footer p { margin: 0 0 8px; }
   function applyLang(lang){
     var d=I18N[lang]||I18N.en;
     document.documentElement.lang=lang;
+    document.getElementById('lang').setAttribute('aria-label', d.lang_label);
+    document.getElementById('langlist').setAttribute('aria-label', d.lang_label);
     if(d.title) document.title=d.title;
     document.querySelectorAll('[data-i18n]').forEach(function(el){
       var k=el.getAttribute('data-i18n');
@@ -1566,7 +1650,8 @@ footer p { margin: 0 0 8px; }
     ko:{h:"함께하는 사람들",p:"지금 이 앱들은 {countries}개국 {langs}개 언어로 {people}명이 사용하고 있습니다. 당신의 후원은 그들 모두에게 도움이 됩니다.",issues:"개 이슈 해결",commits:"커밋/년",releases:"개 릴리스",see:"공개 통계 보기 →"},
     pt:{h:"Você estaria em boa companhia",p:"Agora mesmo estes aplicativos são usados por {people} pessoas, em {langs} idiomas, de {countries} países — e o seu apoio ajuda cada uma delas.",issues:"issues resolvidas",commits:"commits por ano",releases:"versões lançadas",see:"Ver as estatísticas abertas →"},
     es:{h:"Estarías en buena compañía",p:"Ahora mismo estas aplicaciones las usan {people} personas, en {langs} idiomas, desde {countries} países — y tu apoyo ayuda a cada una de ellas.",issues:"issues cerradas",commits:"commits al año",releases:"versiones publicadas",see:"Ver las estadísticas abiertas →"},
-    fr:{h:"Vous seriez en bonne compagnie",p:"En ce moment, ces applications sont utilisées par {people} personnes, en {langs} langues, depuis {countries} pays — et votre soutien aide chacune d'elles.",issues:"tickets résolus",commits:"commits par an",releases:"versions publiées",see:"Voir les statistiques ouvertes →"}
+    fr:{h:"Vous seriez en bonne compagnie",p:"En ce moment, ces applications sont utilisées par {people} personnes, en {langs} langues, depuis {countries} pays — et votre soutien aide chacune d'elles.",issues:"tickets résolus",commits:"commits par an",releases:"versions publiées",see:"Voir les statistiques ouvertes →"},
+    tr:{h:"İyi bir topluluğa katılmış olursunuz",p:"Bu uygulamalar şu anda {countries} ülkede, {langs} dilde {people} kişi tarafından kullanılıyor — desteğiniz onların her birine yardımcı olur.",issues:"kapatılan issue",commits:"yıllık commit",releases:"yayımlanan sürüm",see:"Açık istatistikleri gör →"}
   };
   function fmtN(n){try{return new Intl.NumberFormat(document.documentElement.lang).format(n);}catch(e){return String(n);}}
   function renderCommunity(){
