@@ -49,7 +49,7 @@ function Test-PublicationArchive($Mode, [string[]]$Declared, [string[]]$Names, $
     if ($Reason) { throw "accepted $Mode archive: expected $Reason" }
 }
 
-function Set-TestInputs([string]$Scenario) {
+function Set-TestInputs([string]$Scenario, $Legacy) {
     $sample = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($fixture))
     $audit = @{
         format='speech-studio-audit-v1-not-installable'; date='2026-12-01'; speech_commit=('a'*40)
@@ -66,6 +66,15 @@ function Set-TestInputs([string]$Scenario) {
         $source = @{format=1;files=@($file);units=@($unit);bindings=@();proofs=@()}
         if ($file.extract -ceq 'none') {
             $source.extensions = @($id)
+            if ($id -eq 'new-asr') {
+                $file.url = 'https://example.org/Cohere-Transcribe-2-GGUF/model.gguf'
+                if ($Scenario -eq 'unit') {
+                    $unit.unit_id = $Legacy.id
+                    $source.extensions = @($Legacy.id)
+                    $file.path = $file.path.Replace($id,$Legacy.id)
+                    $file.marker = $file.path
+                }
+            }
             if ($Scenario -eq 'cycle' -and $id -eq 'new-asr') {
                 $build.needs = @(@{unit_id=$id;release_id=$release.release_id;abi=$release.abi})
             }
@@ -89,6 +98,14 @@ function Set-TestInputs([string]$Scenario) {
             $file.bytes = [IO.FileInfo]::new($temp).Length
             $file.sha256 = Get-TestHash $temp
             [IO.File]::Copy($temp,(Join-Path $artifacts $file.sha256),$true)
+            if ($file.extract -eq 'tree' -and $Legacy) {
+                switch ($Scenario) {
+                    'alias' { $id = $Legacy.id }
+                    'url' { $file.url = $Legacy.url }
+                    'mirror' { $file | Add-Member -Force NoteProperty mirrors @($Legacy.url) }
+                    'pin' { $file.sha256 = $Legacy.sha256; $file.bytes = $Legacy.size }
+                }
+            }
             $prefix = if ($file.root -eq 'runtime') { 'models/runtime' } else { 'tools' }
             $dest = "$prefix/$($file.path)"
             $audit.rows += @{
@@ -100,11 +117,11 @@ function Set-TestInputs([string]$Scenario) {
                     extract=[Globalization.CultureInfo]::InvariantCulture.TextInfo.ToTitleCase($file.extract)
                     version='1';unit=$id;effective_schema1=$null;match='exact'})
             }
-            $source.bindings = @(@{platform='windows';id=$id;dest_rel=$dest;alias="$id@windows";file_id=$id
-                unit_id=$id;release_id=$release.release_id;variant=$build.variant})
+            $source.bindings = @(@{platform='windows';id=$id;dest_rel=$dest;alias="$id@windows";file_id=$file.file_id
+                unit_id=$unit.unit_id;release_id=$release.release_id;variant=$build.variant})
         }
         if ($Scenario -ne 'blocked' -or $id -ne 'new-asr') {
-            $source.proofs = @(@{file_id=$id;bytes=$file.bytes;sha256=$file.sha256;url=$file.url
+            $source.proofs = @(@{file_id=$file.file_id;bytes=$file.bytes;sha256=$file.sha256;url=$file.url
                 contents=$file.contents;marker=$file.marker})
         }
         $name = "$($unit.family).json"
@@ -117,8 +134,8 @@ function Set-TestInputs([string]$Scenario) {
 }
 
 $state = @{fault='';signs=0;checks=0;trusted=@{}}
-function Set-TestPair($Path,$Number) {
-    [IO.File]::WriteAllText($Path,"{`"revision`":$Number}")
+function Set-TestPair($Path,$Number,$Components=@{}) {
+    [IO.File]::WriteAllText($Path,(ConvertTo-Json @{revision=$Number;components=$Components} -Depth 5))
     $state.trusted[(Get-TestHash $Path)] = "fixture-$Number"
     [IO.File]::WriteAllText("$Path.sig","fixture-$Number")
 }
@@ -213,7 +230,24 @@ try {
     Test-PublicationArchive pick $tools ($tools + 'bin/ffplay.exe')
     Test-PublicationArchive pick $tools ($tools + 'bin/ffmpeg.exe') unexpected_member
     Write-Output '[OK] local Libs, Flat, Tree and Pick archives'
-    Set-TestPair $active 1
+    $oldComponents = @{}
+    $legacyArchives = @(
+        @{id='transcribe-engine';backend='cuda13';size=131057853;sha256='82d5a570f3413ab6621aa4fa71662095ec0d0724630a67bf7a7ed01b7e291121'}
+        @{id='transcribe-engine-cpu';backend='cpu';size=4632963;sha256='ca1588e239fde0d7159d9f24e08187591c42d570ed72f753fc64640631145e5f'}
+        @{id='transcribe-engine-vulkan';backend='vulkan';size=18821488;sha256='80dbf642c1912959e3bde8f22d2d9f4ef5ef866727627f6fc84d4344376fdf2c'}
+    )
+    foreach ($legacy in $legacyArchives) {
+        $legacy.url = "https://github.com/timoncool/transcribe.cpp/releases/download/engine-0.2.1/transcribe-windows-$($legacy.backend)-x64.zip"
+        $oldComponents["$($legacy.id)@windows"] = @{url=$legacy.url;size=$legacy.size;sha256=$legacy.sha256;mirrors=@()}
+    }
+    Set-TestPair $active 1 $oldComponents
+    foreach ($legacy in $legacyArchives) {
+        foreach ($case in 'unit','alias','url','mirror','pin') {
+            Set-TestInputs $case $legacy
+            $reason = switch ($case) { 'mirror' { 'url' } 'pin' { 'file' } default { $case } }
+            Assert-Refusal "$($legacy.backend)-$case" "retired_transcribe_$reason" 7
+        }
+    }
     Set-TestInputs 'valid'
     if ((Invoke-ComponentPublication $destination $settings $mock 7) -ne 7 -or
         (Invoke-ComponentPublication $destination $settings $mock) -ne 8 -or $state.checks -ne 2) { throw 'repeat failed' }

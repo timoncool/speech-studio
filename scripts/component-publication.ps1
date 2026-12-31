@@ -144,6 +144,32 @@ function New-PublicationDraft($Inputs, [uint64]$Number) {
         if (!$draft.packages.units.Count -or !$draft.packages.files.Count -or $report.blocked -or $report.issues.Count) {
             throw 'incomplete_catalogue'
         }
+        $retiredIds = 'transcribe-engine','transcribe-engine-cpu','transcribe-engine-vulkan'
+        foreach ($id in $retiredIds) {
+            if ($draft.components.ContainsKey("$id@windows")) { throw "retired_transcribe_alias: $id@windows" }
+        }
+        foreach ($unit in $draft.packages.units) {
+            if ($unit.unit_id -in $retiredIds -and ($unit.releases | Where-Object { !$_.withdrawn })) {
+                throw "retired_transcribe_unit: $($unit.unit_id)"
+            }
+        }
+        # Keep the engine-0.2.1 pins independent of the channel being replaced.
+        $retiredHashes = @(
+            '82d5a570f3413ab6621aa4fa71662095ec0d0724630a67bf7a7ed01b7e291121'
+            'ca1588e239fde0d7159d9f24e08187591c42d570ed72f753fc64640631145e5f'
+            '80dbf642c1912959e3bde8f22d2d9f4ef5ef866727627f6fc84d4344376fdf2c'
+        )
+        $retiredArchive = '(^|/)transcribe-windows-(cuda13|cpu|vulkan)-x64\.zip\z'
+        foreach ($file in $draft.packages.files) {
+            if ($file.file_id -in $retiredIds -or $file.sha256 -in $retiredHashes -or $file.path -match $retiredArchive) {
+                throw "retired_transcribe_file: $($file.file_id)"
+            }
+            foreach ($address in @($file.url) + $file.mirrors) {
+                if ([uri]::UnescapeDataString(([uri]$address).AbsolutePath) -match $retiredArchive) {
+                    throw "retired_transcribe_url: $($file.file_id)"
+                }
+            }
+        }
         $bytes = Read-PublicationFile (Join-Path $output 'components.draft.json')
         $expected = (ConvertTo-Json -InputObject $draft -Depth 64 -WarningAction Stop).Replace("`r`n","`n") + "`n"
         if (!([Text.UTF8Encoding]::new($false,$true).GetString($bytes)).Equals($expected)) { throw 'draft_changed' }
