@@ -42,6 +42,7 @@ impl TransferPlan {
             if storage::linked(&std::fs::symlink_metadata(parent)?) { return Err(invalid()); }
         }
         for file in files {
+            if !supported_archive(&file.sha256) { return Err(invalid()); }
             let rel = file.root.destination(&file.path);
             if !safe_relative(&rel) { return Err(invalid()); }
             let source = folder.join(&rel);
@@ -115,6 +116,9 @@ impl TransferPlan {
         let (files, _) = installation::plan(&roots, &selected, &addresses, &mut installation::Names::default())?;
         let pins: Vec<_> = files.into_iter().map(|p| p.f).collect();
         for pin in &pins {
+            if !supported_archive(pin.sha256) {
+                return Err(DlError::new("missing_feature", speech_sys::macos::ORT_MINIMUM));
+            }
             if pin.url.trim().is_empty() || pin.size == 0 || pin.sha256.len() != 64
                 || !pin.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(DlError::new("invalid_installation", pin.dest_rel));

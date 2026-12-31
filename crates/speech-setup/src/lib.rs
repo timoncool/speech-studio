@@ -631,6 +631,18 @@ mod platform {
     };
 }
 
+// LC_BUILD_VERSION in Microsoft's arm64 1.31.1 dylib requires macOS 14.
+// Identify the bytes, not a URL or alias: an older compatible pin is not this build.
+const MACOS_ORT_SHA256: &str = "2e1344a1926ee50eb25b38153cb6992c3567515aef0e677a1a520a1798896d6f";
+
+fn archive_compatible(sha256: &str, supports_macos_ort: bool) -> bool {
+    supports_macos_ort || !sha256.eq_ignore_ascii_case(MACOS_ORT_SHA256)
+}
+
+fn supported_archive(sha256: &str) -> bool {
+    archive_compatible(sha256, speech_sys::macos::managed_ort_supported())
+}
+
 #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
 compile_error!("Speech Studio for macOS is built for Apple silicon only: ONNX Runtime 1.31.1 has no Intel build");
 
@@ -709,7 +721,7 @@ mod platform {
     pub const ORT: Parts = Parts {
         size: 36_936_435,
         files: &[
-            FileSpec { url: "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-osx-arm64-1.31.1.tgz", dest_rel: "models/runtime/_ort.tgz", size: 36_936_435, sha256: "2e1344a1926ee50eb25b38153cb6992c3567515aef0e677a1a520a1798896d6f", extract: Extract::Tree },
+            FileSpec { url: "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-osx-arm64-1.31.1.tgz", dest_rel: "models/runtime/_ort.tgz", size: 36_936_435, sha256: super::MACOS_ORT_SHA256, extract: Extract::Tree },
         ],
         markers: &[Marker { rel: "models/runtime/onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib", expect: 0 }],
     };
@@ -1003,9 +1015,43 @@ mod tests {
     }
 
     #[test]
+    fn macos_legacy_ort_pin_is_checked_even_outside_the_manifest() {
+        assert!(!archive_compatible(MACOS_ORT_SHA256, false));
+        assert!(!archive_compatible(&MACOS_ORT_SHA256.to_ascii_uppercase(), false));
+        assert!(archive_compatible(MACOS_ORT_SHA256, true));
+        assert!(archive_compatible(&"b".repeat(64), false));
+        let supported = speech_sys::macos::managed_ort_supported();
+        assert_eq!(manifest().iter().any(|c| c.id == "onnxruntime"), supported);
+        let component = Component {
+            id: "onnxruntime", name: "ORT".into(), purpose: String::new(),
+            requirement: Requirement::Required, delivery: Delivery::Download, size: 36_936_435,
+            files: &[FileSpec {
+                url: "https://example.org/mirror.tgz", dest_rel: "models/runtime/_ort.tgz",
+                size: 36_936_435, sha256: MACOS_ORT_SHA256, extract: Extract::Tree,
+            }],
+            markers: &[Marker {
+                rel: "models/runtime/onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib", expect: 0,
+            }],
+            external_url: None,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let plan = TransferPlan::full(root, &root.join("models"), vec![component], &["onnxruntime".into()]);
+        if supported {
+            assert_eq!(plan.unwrap().bytes(), 36_936_435);
+        } else {
+            assert_eq!(plan.err().unwrap().code, "missing_feature");
+            let rejected = fetch_components(root, &["onnxruntime".into()], &|| false,
+                &|_| panic!("incompatible download started"), |_| panic!("incompatible archive installed"));
+            assert_eq!(rejected.unwrap_err().code, "unknown_component");
+        }
+    }
+
+    #[test]
     fn completion_and_removal_hooks_keep_the_component_claimed() {
         let root = tempfile::tempdir().unwrap();
-        let c = manifest().into_iter().find(|c| c.id == "onnxruntime").unwrap();
+        let id = if speech_sys::macos::managed_ort_supported() { "onnxruntime" } else { "bsroformer-engine-cpu" };
+        let c = manifest().into_iter().find(|c| c.id == id).unwrap();
         let ids = vec![c.id.to_string()];
         assert!(c.files.iter().all(|f| f.extract != Extract::None));
         for marker in c.markers {

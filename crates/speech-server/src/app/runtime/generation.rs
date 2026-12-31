@@ -184,6 +184,9 @@ pub(super) fn activate(snapshot: &JobSnapshot) -> Result<()> {
     let inherited = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
     let explicit = std::env::var_os("DUB_ASR_ORT_DYLIB").map(PathBuf::from);
     let plan = resolve(root, inherited.as_deref(), explicit.as_deref(), report.cuda_build, report.cuda13_ok, |unit, member| {
+        if unit == "onnxruntime" && !dub_core::runtime::macos::managed_ort_supported() {
+            return Ok(None);
+        }
         match snapshot.acquire(unit) {
             Ok(lease) => lease.lookup(member).map(Some),
             Err(error) if error.to_string() == "not_selected" => Ok(None),

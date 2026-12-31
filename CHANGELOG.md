@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Respect deployment targets for Apple Silicon component downloads and managed ONNX Runtime loading. Metal users can use a compatible CPU runtime without changing their selected compute backend.
+
 - Validate TinyASR catalogue inputs against the pinned upstream Git tree and both generated tables. Verify compressed and decoded data, language tags in tokenizer order, the header and licenses without loading the recognizer.
 
 - Pinned Microsoft ONNX Runtime 1.31.1 for Apple Silicon in the component source catalogue, including the macOS 14 minimum, license files and verified library aliases.

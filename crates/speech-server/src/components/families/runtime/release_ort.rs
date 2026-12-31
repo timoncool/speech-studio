@@ -21,7 +21,8 @@ fn full_tree(unit: &str, host: &Host) -> Option<FileRule> {
         serde_json::from_str(speech_setup::package_catalogue::RUNTIME_LAYOUTS)
             .expect("invalid built-in runtime ABI table")
     });
-    let key = format!("{unit}:{}:{}:{}", host.os, host.arch, host.backend);
+    let backend = if host.macos_cpu_ort() { "cpu" } else { &host.backend };
+    let key = format!("{unit}:{}:{}:{backend}", host.os, host.arch);
     let archive = layouts.get(&key)?.roles.get("runtime")?;
     Some(FileRule {
         role: "runtime".into(), root: archive.root, path: archive.path.clone(),
@@ -32,6 +33,7 @@ fn full_tree(unit: &str, host: &Host) -> Option<FileRule> {
 pub(super) fn register(registry: &mut Registry) {
     let (unit, variant) = match registry.host.backend.as_str() {
         "cpu" => ("onnxruntime", "cpu"),
+        "metal" if registry.host.macos_cpu_ort() => ("onnxruntime", "cpu"),
         "cuda13" => ("onnxruntime-gpu", "bundle-cuda13"),
         _ => return,
     };
@@ -71,7 +73,7 @@ mod tests {
     fn platform(os: &str, backend: &str) -> Registry {
         let mut registry = Registry {
             host: Host {
-                os: os.into(), arch: "x86_64".into(), backend: backend.into(),
+                os: os.into(), arch: (if os == "macos" { "aarch64" } else { "x86_64" }).into(), backend: backend.into(),
                 variants: Default::default(), features: Default::default(),
                 driver: Some(vec![580]), libc: Some(vec![2, 28]), adapters: Vec::new(),
             },
@@ -113,6 +115,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn macos_cpu_ort_is_available_to_metal_only_from_its_deployment_target() {
+        let mut source = runtime_doc();
+        let ids = ["onnxruntime".to_owned()];
+        for declared in [true, false] {
+            if !declared {
+                // Removing the feature from an older manifest cannot make these bytes compatible.
+                let unit = source["units"].as_array_mut().unwrap().iter_mut()
+                    .find(|u| u["unit_id"] == "onnxruntime").unwrap();
+                let build = unit["releases"][0]["builds"].as_array_mut().unwrap().iter_mut()
+                    .find(|b| b["os"] == "macos").unwrap();
+                build.as_object_mut().unwrap().remove("requirements");
+            }
+            let doc = pkg::parse(&serde_json::to_vec(&source).unwrap()).unwrap();
+            for backend in ["cpu", "metal"] {
+                let mut reg = platform("macos", backend);
+                assert_eq!(doc.resolve(&reg.host, &ids).unwrap_err().code, "missing_feature");
+                reg.host.features.insert("macos-13.3".into());
+                assert_eq!(doc.resolve(&reg.host, &ids).unwrap_err().code, "missing_feature");
+                reg.host.features.insert("macos-14".into());
+                let plan = doc.resolve_scoped(&reg.host, &ids, &Default::default(), |i, u| reg.accepts(i, u)).unwrap();
+                assert_eq!(plan.units[0].build.backend, "cpu");
+                assert_eq!(plan.files[0].file_id, "onnxruntime-macos-runtime");
+                assert_eq!(plan.files[0].marker_bytes(), Some(44_797_256));
+                assert_eq!(reg.host.backend, backend);
+            }
+        }
+    }
+
+    #[test]
+    fn macos_update_skips_a_higher_target_but_an_exact_pin_refuses_it() {
+        let mut source = runtime_doc();
+        let unit = source["units"].as_array_mut().unwrap().iter_mut()
+            .find(|u| u["unit_id"] == "onnxruntime").unwrap();
+        let releases = unit["releases"].as_array_mut().unwrap();
+        let mut next = releases[0].clone();
+        next["order"] = json!(2);
+        next["version"] = json!("1.31.1-r2");
+        next["release_id"] = json!("r2");
+        let build = next["builds"].as_array_mut().unwrap().iter_mut().find(|b| b["os"] == "macos").unwrap();
+        build["requirements"]["features"] = json!(["macos-15"]);
+        releases.push(next);
+        let doc = pkg::parse(&serde_json::to_vec(&source).unwrap()).unwrap();
+        let ids = ["onnxruntime".to_owned()];
+        let mut reg = platform("macos", "metal");
+        reg.host.features.insert("macos-14".into());
+        let plan = doc.resolve(&reg.host, &ids).unwrap();
+        assert_eq!(plan.units[0].release_id, "1.31.1");
+        assert_eq!(plan.units[0].skipped[0].cause.code, "missing_feature");
+        let exact = BTreeMap::from([(ids[0].clone(), "r2".to_string())]);
+        assert_eq!(doc.resolve_exact(&reg.host, &ids, &exact).unwrap_err().code, "missing_feature");
+        reg.host.features.insert("macos-15".into());
+        assert_eq!(doc.resolve(&reg.host, &ids).unwrap().units[0].release_id, "r2");
     }
 
     #[test]

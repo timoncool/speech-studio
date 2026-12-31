@@ -35,6 +35,7 @@ impl Registry {
             Build::Metal => "metal",
         };
         let mut features = std::collections::BTreeSet::new();
+        features.extend(dub_core::runtime::macos::features().map(str::to_owned));
         #[cfg(target_arch = "x86_64")]
         if std::is_x86_feature_detected!("avx2") {
             features.insert("avx2".into());

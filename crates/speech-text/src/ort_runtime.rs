@@ -54,7 +54,8 @@ pub fn cuda_provider_files(library: &Path) -> bool {
 }
 
 fn candidates(root: &Path) -> (Vec<PathBuf>, bool) {
-    if !matches!((std::env::consts::OS, std::env::consts::ARCH),
+    if !dub_core::runtime::macos::managed_ort_supported()
+        || !matches!((std::env::consts::OS, std::env::consts::ARCH),
         ("windows" | "linux", "x86_64") | ("macos", "aarch64")) {
         return (Vec::new(), false);
     }
@@ -81,6 +82,14 @@ pub fn set_ort_dylib_env(repo_root: &Path) {
         if inherited != *ours {
             *ours = None;
         }
+        return;
+    }
+    if !dub_core::runtime::macos::managed_ort_supported() {
+        // An inherited path here is a retired local binding. Keep an explicit
+        // DUB_ASR_ORT_DYLIB, but never manufacture a managed placeholder.
+        if inherited.is_some() { std::env::remove_var("ORT_DYLIB_PATH"); }
+        *ours = None;
+        dub_core::runtime::ensure_ort_dylib();
         return;
     }
     let (candidates, cuda) = candidates(repo_root);

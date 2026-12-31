@@ -29,6 +29,7 @@ fn isolated_with_restart(
     let mut child = Command::new(env::current_exe().unwrap());
     child
         .current_dir(dir.path())
+        .env_remove("DUB_ASR_ORT_DYLIB")
         .arg("--nocapture")
         .arg("--exact")
         .arg(std::thread::current().name().unwrap())
@@ -43,7 +44,7 @@ fn isolated_with_restart(
     assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr.contains("ONNX Runtime: restart_required"), restart_required, "{stderr}");
-    if first_run {
+    if first_run && dub_core::runtime::macos::managed_ort_supported() {
         assert!(stderr.contains(&format!("ONNX Runtime ({ORT_LIBRARY}) not found")), "{stderr}");
     }
 }
@@ -59,6 +60,18 @@ fn selected() -> PathBuf {
 
 fn cpu(root: &Path) -> PathBuf {
     ort_candidates(&root.join("models")).pop().unwrap()
+}
+
+// On macOS below 14, even putting the managed dylib on disk must not
+// re-enable discovery through the shared loader or the post-download hook.
+fn incompatible_runtime(root: &Path) -> bool {
+    if dub_core::runtime::macos::managed_ort_supported() { return false; }
+    assert_eq!(env::var_os(ORT_PATH), None);
+    install(&cpu(root));
+    point_ort(root);
+    dub_core::runtime::ensure_ort_dylib();
+    assert_eq!(env::var_os(ORT_PATH), None);
+    true
 }
 
 fn old_cpu(root: &Path) -> PathBuf {
@@ -104,7 +117,9 @@ fn missing_old_cpu_uses_the_only_current_build() {
             install(&cpu(root));
             Some(old_cpu(root))
         },
-        |root, _| assert_eq!(selected(), cpu(root)),
+        |root, _| {
+            if !incompatible_runtime(root) { assert_eq!(selected(), cpu(root)); }
+        },
     );
 }
 
@@ -215,6 +230,7 @@ fn unset_without_a_runtime_tracks_the_first_download() {
         |_| None,
         |root, inherited| {
             assert_eq!(inherited, None);
+            if incompatible_runtime(root) { return; }
             let pending = cpu(root);
             assert_eq!(selected(), pending);
             assert!(!pending.exists());
@@ -249,6 +265,7 @@ fn waits_for_this_installation_then_picks_the_downloaded_cpu() {
     isolated(
         |root| Some(old_cpu(root)),
         |root, _| {
+            if incompatible_runtime(root) { return; }
             assert_eq!(selected(), cpu(root));
             assert!(!selected().exists());
             install(&cpu(root));
@@ -326,6 +343,7 @@ fn unset_selects_the_installed_cpu() {
         },
         |root, inherited| {
             assert_eq!(inherited, None);
+            if incompatible_runtime(root) { return; }
             assert_eq!(selected(), cpu(root));
             point_ort(root);
             assert_eq!(selected(), cpu(root));

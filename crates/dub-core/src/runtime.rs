@@ -2,6 +2,8 @@
 //! архивов релиза, GPU-сборка (суперсет CPU и CUDA) первой — и файл библиотеки в их `lib/`. С фичей `ort` —
 //! ещё выбор этой библиотеки для ort (load-dynamic) и единственное окружение ONNX Runtime процесса.
 
+pub mod macos;
+
 #[cfg(windows)]
 pub const ORT_DIRS: &[&str] = &["onnxruntime-win-x64-gpu_cuda13-1.31.1", "onnxruntime-win-x64-1.31.1"];
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -35,10 +37,12 @@ pub fn ensure_ort_dylib() {
         if std::env::var_os("ORT_DYLIB_PATH").is_some() {
             return;
         }
-        let mut cands: Vec<PathBuf> = Vec::new();
-        if let Some(p) = std::env::var_os("DUB_ASR_ORT_DYLIB") {
-            cands.push(PathBuf::from(p));
+        if let Some(p) = std::env::var_os("DUB_ASR_ORT_DYLIB").map(PathBuf::from).filter(|p| p.is_file()) {
+            std::env::set_var("ORT_DYLIB_PATH", p);
+            return;
         }
+        if !macos::managed_ort_supported() { return; }
+        let mut cands: Vec<PathBuf> = Vec::new();
         let mut roots: Vec<PathBuf> = Vec::new();
         if let Some(m) = std::env::var_os("DUBENGINE_MODELS_ROOT") {
             roots.push(PathBuf::from(m));
@@ -82,6 +86,7 @@ pub fn ort_env() -> Result<ort::environment::Environment, String> {
     let path = match std::env::var_os("ORT_DYLIB_PATH").map(std::path::PathBuf::from) {
         Some(path) if path.is_file() => path,
         Some(path) => return Err(format!("ONNX Runtime {} is not downloaded yet", path.display())),
+        None if !macos::managed_ort_supported() => return Err("ONNX Runtime 1.31.1 requires macOS 14 or newer".into()),
         None => return Err(format!("ONNX Runtime ({ORT_LIBRARY}) is not downloaded yet")),
     };
     // init_from loads the library and says why it did not load (a missing Visual C++ runtime, error 1114), where

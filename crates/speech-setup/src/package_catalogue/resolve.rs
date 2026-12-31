@@ -14,6 +14,13 @@ fn meets(actual: Option<&[u32]>, minimum: Option<&[u32]>) -> bool {
     version.iter().copied().chain(std::iter::repeat(0)).take(required.len()).ge(required.iter().copied())
 }
 
+impl Host {
+    /// The Metal compute choice does not change the CPU runtime used by ORT.
+    pub fn macos_cpu_ort(&self) -> bool {
+        self.os == "macos" && self.arch == "aarch64" && matches!(self.backend.as_str(), "cpu" | "metal")
+    }
+}
+
 impl FileRule {
     fn permits(&self, unit: &Unit, release: &Release, file: &FileEntry) -> bool {
         let mut release_seen = false;
@@ -72,7 +79,13 @@ impl<'a> Resolver<'a, '_> {
         if builds.is_empty() {
             return Err(fail("arch_unavailable"));
         }
-        builds.retain(|b| b.backend == "any" || b.backend == self.host.backend);
+        let backend = if self.host.macos_cpu_ort() && unit.unit_id == "onnxruntime"
+            && unit.kind == Kind::Runtime && release.protocol == "onnxruntime" {
+            "cpu"
+        } else {
+            &self.host.backend
+        };
+        builds.retain(|b| b.backend == "any" || b.backend == backend);
         if builds.is_empty() {
             return Err(fail("backend_unavailable"));
         }
@@ -86,6 +99,12 @@ impl<'a> Resolver<'a, '_> {
             _ => return Err(fail("ambiguous_variant")),
         };
         let req = &build.requirements;
+        // Earlier catalogues can omit the deployment target. The known Microsoft
+        // archive still has that floor, whatever its file ID or delivery URL.
+        let ort_supported = self.host.os != "macos" || self.host.features.contains(speech_sys::macos::ORT_MINIMUM);
+        if build.roles.iter().any(|r| !crate::archive_compatible(&self.files[r.file_id.as_str()].sha256, ort_supported)) {
+            return Err(fail("missing_feature"));
+        }
         if !req.features.iter().all(|f| self.host.features.contains(f)) {
             return Err(fail("missing_feature"));
         }

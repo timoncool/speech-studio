@@ -28,3 +28,6 @@ object = { version = "0.41", default-features = false, features = ["read_core", 
 # PR_SET_PDEATHSIG: дети не переживают студию на Linux (proc::dies_with_parent).
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+sysinfo = "0.40"
