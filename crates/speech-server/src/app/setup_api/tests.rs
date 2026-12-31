@@ -141,7 +141,7 @@ async fn conflicts() {
 }
 
 #[tokio::test]
-async fn mat_download_needs_separate_window_consent() {
+async fn mat_download_needs_no_consent_but_rejects_injected_selection() {
     use axum::handler::Handler;
     use crate::engines::models;
     let tmp = tempfile::tempdir().unwrap();
@@ -155,13 +155,10 @@ async fn mat_download_needs_separate_window_consent() {
     };
     assert_eq!(select(true).await.status(), StatusCode::FORBIDDEN);
     let single = r#"{"ids":["mat-tts-v3"]}"#;
-    let mixed = r#"{"ids":["mat-tts-v3-campplus","mat-tts-v3"]}"#;
     let injected = r#"{"ids":["mat-tts-v3"],"mat3_openrail":"1"}"#;
     assert_eq!(post_download(&st, injected).await.status(), StatusCode::BAD_REQUEST);
-    for body in [single, mixed, single] {
-        let failure = error(post_download(&st, body).await).await;
-        assert_eq!(failure["code"], "requirement_blocked");
-        assert!(failure["detail"].as_str().unwrap().contains("OpenRAIL"));
+    for ids in [vec!["mat-tts-v3".into()], vec!["mat-tts-v3-campplus".into(), "mat-tts-v3".into()]] {
+        app::engine_setup::repair::Prepared::full(&st.repo_root, &st.models_root, &ids, false).unwrap().check_admission().unwrap();
     }
     assert_eq!(select(false).await.status(), StatusCode::OK);
     assert_eq!(models::try_load_selection(&st.models_root).unwrap()["mat3_openrail"], "1");
@@ -174,19 +171,20 @@ async fn mat_download_needs_separate_window_consent() {
 }
 
 #[tokio::test]
-async fn mat_resume_and_retry_do_not_inherit_consent() {
+async fn mat_resume_and_retry_reject_corrupt_selection() {
     for (status, action) in [("paused", "resume"), ("failed", "retry")] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("data");
         let models = root.join("models");
         std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(models.join("active.json"), "broken").unwrap();
         let active = json!({"id":"mat", "ids":["mat-tts-v3"], "status":status,
             "phase":"download","downloaded":5,"total":9,"speedBps":0,"waitingS":0,
             "parts":[],"startedAt":12,"updatedAt":13});
         std::fs::write(models.join(".setup-download.json"), json!({"active":active}).to_string()).unwrap();
         let st = AppState::new(root);
         let body = json!({"id":"mat","attempt":1,"action":action}).to_string();
-        assert_eq!(error(post_download(&st, &body).await).await["code"], "requirement_blocked");
+        assert_eq!(error(post_download(&st, &body).await).await["code"], "selection_invalid");
         assert_eq!(st.downloads.active().unwrap().attempt, 1);
     }
 }
@@ -297,6 +295,65 @@ async fn q8_base_post_repairs_the_codec_and_reopens_without_selecting_q8() {
     assert_eq!(mode(&status)["downloadBytes"], 0);
     assert_eq!(fs::read(data.join(CODEC)).unwrap(), b"abc");
     assert_eq!(fs::read_to_string(active).unwrap(), selection);
+}
+
+#[tokio::test]
+async fn mat_downloads_queue_and_cancel_without_consent_or_network() {
+    use crate::app::engine_setup::repair_tests::tiny;
+    use std::sync::{mpsc, Mutex};
+    use std::time::Duration;
+
+    static GATE: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = Mutex::new(None);
+    fn catalog() -> Vec<setup::Component> {
+        use acpp_server::asset::Build;
+        if std::thread::current().name() == Some("setup-download") {
+            let guard = GATE.lock().unwrap();
+            let (entered, release) = guard.as_ref().unwrap();
+            entered.send(()).unwrap();
+            release.recv_timeout(Duration::from_secs(15)).unwrap();
+        }
+        let build = if cfg!(target_os = "macos") { Build::Metal } else { Build::Cpu };
+        vec![
+            tiny(crate::engines::acpp::component(build), "models/server.bin"),
+            tiny("qwen3-tts-engine", "models/qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf"),
+            tiny("qwen3-tts-q8_0", "models/qwen3-tts/qwen-talker-1.7b-base-Q8_0.gguf"),
+        ]
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut st = AppState::new(tmp.path().join("data"));
+    st.downloads.catalog = catalog;
+    std::fs::create_dir_all(&st.models_root).unwrap();
+    let active = st.models_root.join("active.json");
+    let selection = r#"{"tts_backend":"cpu","local_backend":"cpu"}"#;
+    std::fs::write(&active, selection).unwrap();
+    let (entered, wait) = mpsc::channel();
+    let (release, recv) = mpsc::channel();
+    *GATE.lock().unwrap() = Some((entered, recv));
+    let running = response_json(post_download(&st, r#"{"requirement":"qwen-base:Q8_0"}"#).await).await;
+    wait.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    for body in [r#"{"ids":["mat-tts-v3"]}"#, r#"{"ids":["mat-tts-v3-campplus","mat-tts-v3"]}"#] {
+        let queued = response_json(post_download(&st, body).await).await;
+        assert_eq!(queued["download"]["status"], "queued");
+        assert_eq!(queued["download"]["position"], 1);
+        assert_eq!(queued["download"]["attempt"], 1);
+        let control = json!({"id":queued["download"]["id"],"attempt":1,"action":"cancel"}).to_string();
+        let cancelled = response_json(post_cancel(&st, &control).await).await;
+        assert_eq!(cancelled["download"]["id"], queued["download"]["id"]);
+        assert_eq!(cancelled["download"]["attempt"], 1);
+        assert_eq!(cancelled["download"]["status"], "cancelled");
+        assert_eq!(st.downloads.active().unwrap().id, running["download"]["id"]);
+    }
+    assert_eq!(std::fs::read_to_string(active).unwrap(), selection);
+    assert_eq!(response_json(post_cancel(&st, "").await).await["paused"], true);
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while model_storage::reserve(&st.repo_root).is_err() {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    *GATE.lock().unwrap() = None;
 }
 
 #[tokio::test]

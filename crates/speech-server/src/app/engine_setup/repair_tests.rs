@@ -14,35 +14,35 @@ pub(in crate::app) fn tiny(id: &'static str, dest_rel: &'static str) -> Componen
 }
 
 #[test]
-fn mat_transfer_requires_current_library_consent_even_without_activation() {
+fn mat_transfer_publishes_without_license_flag_and_checks_selection() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path();
     let models = data.join("library");
     fs::create_dir_all(models.join("mat-tts-v3")).unwrap();
-    models::set_selection(&data.join("models"), "mat3_openrail", "1").unwrap();
     let active = models.join("active.json");
     let prepare = || repair::Prepared::from_components(data, &models,
         vec![tiny("mat-tts-v3", "models/mat-tts-v3/test")], &["mat-tts-v3".into()], false);
-    assert_eq!(prepare().err().unwrap().code, "requirement_blocked");
-    for invalid in [json!(true), json!(1), json!("0"), Value::Null] {
-        fs::write(&active, json!({"mat3_openrail":invalid}).to_string()).unwrap();
-        assert_eq!(prepare().err().unwrap().code, "requirement_blocked");
-    }
-    models::set_selection(&models, "mat3_openrail", "1").unwrap();
-    let prepared = prepare().unwrap();
-    prepared.check_admission().unwrap();
     let part = models.join("mat-tts-v3/test.part");
-    fs::write(&part, b"abc").unwrap();
-    models::set_selection(&models, "mat3_openrail", "0").unwrap();
-    assert_eq!(prepared.run(&|| false, &|_| panic!("unexpected transfer")).unwrap_err().code, "requirement_blocked");
-    assert_eq!(fs::read(&part).unwrap(), b"abc");
-    fs::write(&active, "broken").unwrap();
-    assert_eq!(prepared.check_admission().unwrap_err().code, "selection_invalid");
+    let target = models.join("mat-tts-v3/test");
+    for saved in ["{}", r#"{"mat3_openrail":"0"}"#, r#"{"mat3_openrail":"1"}"#] {
+        fs::write(&active, saved).unwrap();
+        fs::write(&part, b"abc").unwrap();
+        let prepared = prepare().unwrap();
+        prepared.check_admission().unwrap();
+        assert_eq!(prepared.run(&|| true, &|_| {}).unwrap_err().code, setup::CANCELLED);
+        prepared.run(&|| false, &|_| {}).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"abc");
+        assert_eq!(fs::read_to_string(&active).unwrap(), saved);
+        fs::remove_file(&target).unwrap();
+    }
     fs::write(&active, "{}").unwrap();
-    repair::Prepared::full(data, &models, &["mat-tts-v3-campplus".into()], true).unwrap().check_admission().unwrap();
-    models::set_selection(&models, "mat3_openrail", "1").unwrap();
-    prepared.run(&|| false, &|_| {}).unwrap();
-    assert_eq!(fs::read(models.join("mat-tts-v3/test")).unwrap(), b"abc");
+    fs::write(&part, b"abc").unwrap();
+    let prepared = prepare().unwrap();
+    fs::write(&active, "broken").unwrap();
+    assert_eq!(prepared.run(&|| false, &|_| {}).unwrap_err().code, "selection_invalid");
+    assert!(!target.exists());
+    assert_eq!(fs::read(&part).unwrap(), b"abc");
+    assert_eq!(prepare().err().unwrap().code, "selection_invalid");
 }
 
 #[test]

@@ -173,9 +173,6 @@ impl Identity {
         let build = super::build_for(crate::engines::models::server_choice(library, "tts_backend"))?;
         let placement = super::VoicePlacement::capture(library, build, MAT, MAT)?;
         let git = revision(placement.build)?;
-        if !settings.get("mat3_openrail").is_some_and(|v| v == "1") {
-            return Err("Mat-TTS requires OpenRAIL acceptance".into());
-        }
         let job = super::audio_snapshot(&repo)?;
         if !job.belongs_to(&repo, library) { return Err("generation_changed".into()); }
         let mut tag = format!("{MAT}:int8:{git}");
@@ -210,9 +207,7 @@ impl Model {
         let cancel = current.as_ref().and_then(|job| job.probe_stop()).unwrap_or(&stop);
         let stopped = || crate::jobs::cancelled() || cancel.load(Ordering::SeqCst);
         identity.verify()?;
-        let settings = crate::engines::models::try_load_selection(&identity.library).map_err(|e| e.to_string())?;
-        let accepted = settings.get("mat3_openrail").is_some_and(|v| v == "1");
-        let package = prepare(root, &job, identity.cam, accepted, &stopped).map_err(|e| format!("{e:#}"))?;
+        let package = prepare(root, &job, identity.cam, &stopped).map_err(|e| format!("{e:#}"))?;
         let _gate = super::one_at_a_time_or_cancel(super::backend_key(build.backend()), cancel)?;
         let session = package.load(revision(build)?, &stopped, |entry| {
             let config = super::config(root, vec![entry], build);
@@ -342,10 +337,8 @@ pub(crate) fn prepare(
     root: &Path,
     job: &JobSnapshot,
     clone_voice: bool,
-    openrail_accepted: bool,
     stop: &dyn Fn() -> bool,
 ) -> Result<Package> {
-    ensure!(openrail_accepted, "Mat-TTS requires OpenRAIL acceptance");
     let manifest = speech_setup::manifest();
     assemble(root, job, clone_voice, stop, |rel| {
         manifest.iter().flat_map(|c| c.files.iter())
@@ -424,7 +417,7 @@ mod tests {
         use std::{env, sync::atomic::AtomicBool, time::Duration};
         let root = std::path::PathBuf::from(env::var("MAT_ROOT")?);
         let job = crate::model_storage::sessions(&root).pin()?;
-        let package = prepare(&root, &job, true, env::var("MAT_OPENRAIL")? == "accepted", &|| false)?;
+        let package = prepare(&root, &job, true, &|| false)?;
         let model = "mat-tts-v3";
         let revision = env::var("MAT_SERVER_GIT")?;
         let data = tempfile::tempdir()?;
@@ -519,10 +512,10 @@ mod tests {
         };
         install(MAT, "int8")?;
         assert!(assemble(root, &sessions.pin()?, false, &|| false, pin).is_err());
+        assert!(format!("{:#}", prepare(root, &sessions.pin()?, false, &|| false).err().unwrap()).contains("RUAccent"));
         install(STRESS, "small")?;
         let job = sessions.pin()?;
-        assert!(prepare(root, &job, false, false, &|| false).err().unwrap().to_string().contains("OpenRAIL"));
-        assert!(prepare(root, &job, false, true, &|| false).is_err());
+        assert!(prepare(root, &job, false, &|| false).is_err());
         let accepted = assemble(root, &job, false, &|| false, pin)?;
         let view = accepted.view.path().to_owned();
         assert!(!view.join(native_path(CAM)).exists());
@@ -579,7 +572,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let job = crate::model_storage::sessions(dir).pin().unwrap();
-        assert!(prepare(dir, &job, false, true, &|| false).is_err());
+        assert!(prepare(dir, &job, false, &|| false).is_err());
         assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
         let src = dir.join("source");
         fs::write(&src, b"abc").unwrap();

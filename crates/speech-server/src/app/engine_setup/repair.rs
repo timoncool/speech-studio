@@ -128,9 +128,6 @@ fn mat_selection(models: &Path, transfer: &TransferPlan) -> Result<Option<Value>
     }
     let selection = models::try_load_selection(models)
         .map_err(|_| DlError::new("selection_invalid", "Cannot read model selection"))?;
-    if selection["mat3_openrail"] != "1" {
-        return Err(DlError::new("requirement_blocked", "Mat-TTS requires OpenRAIL acceptance"));
-    }
     Ok(Some(selection))
 }
 
@@ -171,7 +168,7 @@ impl Prepared {
 
     pub(super) fn from_components(data: &Path, models: &Path, all: Vec<Component>, ids: &[String], activate: bool) -> Result<Self, DlError> {
         let transfer = TransferPlan::full(data, models, all, ids)?;
-        let accepted = mat_selection(models, &transfer)?;
+        let mat_snapshot = mat_selection(models, &transfer)?;
         let mut choices = Vec::new();
         if activate {
             for c in transfer.components().iter().filter(|c| transfer.ids().iter().any(|id| id == c.id)) {
@@ -182,7 +179,7 @@ impl Prepared {
             }
         }
         let before = if choices.is_empty() { Value::Null }
-            else if let Some(selection) = accepted { selection }
+            else if let Some(selection) = mat_snapshot { selection }
             else { models::try_load_selection(models)? };
         Ok(Self { data: data.into(), models: models.into(), transfer, choices, before, modes: Vec::new(), generation: None })
     }
@@ -286,11 +283,11 @@ impl Prepared {
     }
 
     fn selection(&self) -> Result<Option<Vec<u8>>, DlError> {
-        let accepted = mat_selection(&self.models, &self.transfer)?;
+        let mat_snapshot = mat_selection(&self.models, &self.transfer)?;
         if self.choices.is_empty() && self.modes.is_empty() {
             return Ok(None);
         }
-        let mut current = match accepted {
+        let mut current = match mat_snapshot {
             Some(selection) => selection,
             None => models::try_load_selection(&self.models)?,
         };
