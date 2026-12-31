@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import studioI18n, { numeralLocale } from "../../lib/i18n";
 import { api, ApiError, bindQueueSignal, isObsoleteSnapshot, JobCancelledError, jobFailure, jobProgressVersion, JobStreamError, onQueueRemoved, projectRev, queueResponseTicket, reconcileJobProgress, type JobSnapshot } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
-import { activeTake, engineOf, fxOf, newId, reviewableTake, sameRecording, sourceOffsets, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
+import { activeTake, engineOf, fxOf, MAT3, newId, reviewableTake, sameRecording, sourceOffsets, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
 import { useSpeechProject } from "../../lib/useSpeechProject";
 import { ActingContext } from "../../lib/performance/editor";
@@ -1635,6 +1635,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       (!retry || !!submission.dispatch || retry());
     setJobError(null);
     let startedJob: typeof job = null;
+    let missingModelTarget = "models";
     try {
       // Both consent and flushing may yield to an engine change.
       while (currentRun() && latestProject.current) {
@@ -1678,6 +1679,11 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       // Only recordings made after dispatch can be results of this synthesis.
       const editorAtStart = latestProject.current;
       if (!allowed()) throw new Error(t("fk019.blocked"));
+      if (scope.ids?.length === 1) {
+        const [id] = scope.ids;
+        const selected = blockList(editorAtStart).find(b => b.id === id);
+        if (selected && engineOf(editorAtStart, selected) === MAT3) missingModelTarget = `models:${MAT3}`;
+      }
       const { at: submittedAt, searchUntil } = discoveryWindow(30_000);
       submission.dispatch = {
         at: submittedAt, version: jobProgressVersion(),
@@ -1912,7 +1918,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
         document.getElementById("speech-cast")?.scrollIntoView({ block: "nearest" });
       }
       const mend = e instanceof ApiError ? NOT_READY_SETTINGS[e.code] : undefined;
-      if (mend) openSettings(mend);
+      if (mend) openSettings(e instanceof ApiError && e.code === "model_missing" ? missingModelTarget : mend);
       if (e instanceof ApiError && e.code === "no_model") setSettings(true);
     } finally {
       submitted();

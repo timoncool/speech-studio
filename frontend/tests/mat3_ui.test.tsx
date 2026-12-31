@@ -140,6 +140,19 @@ it("blocks English and unverified engines, including a reopened project on an ol
   expect(host.querySelector('option[value="happy"]')).toBeNull();
 });
 
+it("shows one localized warning for an unverified server without package rows", async () => {
+  const unavailable = "Mat-TTS requires a verified server";
+  vi.spyOn(speechApi, "engines").mockResolvedValue({ engines: [{ ...mat, unavailable }] });
+  const status = { packages: [], components: [] } as unknown as SetupStatus;
+  const setup = { catalogue: null } as unknown as ComponentProps<typeof MatTts>["setup"];
+  await act(async () => {
+    refreshEngines();
+    root.render(<MatTts status={status} setup={setup} disabled={false} queuePanel={createRef<HTMLDivElement>()} />);
+  });
+  expect(host.querySelectorAll(".text-warn")).toHaveLength(1);
+  expect(host.querySelector('[role="status"]')?.textContent).toBe(i18n.t("mat3.blocked"));
+});
+
 it("installs directly and uses the real queue controls for cancellation and reinstallation", async () => {
   const queuePanel = createRef<HTMLDivElement>();
   let status = { packages: [release(MAT3, 123), release(MAT_CAM, 42)], components: [],
@@ -157,6 +170,7 @@ it("installs directly and uses the real queue controls for cancellation and rein
   </>);
   const consent = vi.spyOn(api, "setSelection");
   await act(async () => render());
+  expect(host.querySelector(`[data-settings-part="${MAT3}"]`)?.textContent).toContain("CAM++");
   expect(host.textContent).toContain("123");
   expect(host.textContent).toContain("42");
   expect(host.textContent).not.toContain("OpenRAIL");

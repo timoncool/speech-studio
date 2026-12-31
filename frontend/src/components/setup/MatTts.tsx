@@ -26,7 +26,9 @@ export default function MatTts({ status, setup, disabled, queuePanel }: Props) {
   const base = groups?.get(MAT3)?.filter(row => row.variant === "int8");
   const cam = groups?.get(MAT_CAM)?.filter(row => row.variant === "campplus");
   const busy = pending || disabled || !!setup.catalogueBusy || !!setup.error;
-  const reason = engine?.unavailable || (!matReady(engine) && t("mat3.blocked"));
+  const unavailable = engine?.unavailable;
+  const reason = unavailable === "Mat-TTS requires a verified server" ? t("mat3.blocked")
+    : unavailable || ((!matReady(engine) || !base?.length) && t("mat3.blocked"));
   const button = "rounded-md border border-border px-2 py-1 text-accent disabled:text-muted focus-visible:outline-accent";
   const focusQueue = () => queuePanel.current?.querySelector("section")?.focus();
   useLayoutEffect(() => {
@@ -56,12 +58,11 @@ export default function MatTts({ status, setup, disabled, queuePanel }: Props) {
       setPending(false);
     }
   }
-  return <section className="space-y-2 rounded-lg border border-border p-3 text-xs wrap-anywhere">
+  return <section data-settings-part={MAT3} className="space-y-2 rounded-lg border border-border p-3 text-xs wrap-anywhere">
     <h4 className="font-medium">{t("mat3.title")}</h4>
     {reason && <p role="status" className="text-warn">{reason}</p>}
     {[base, cam].map((rows, index) => <div key={index} className="space-y-1">
       {index === 1 && <p>{t("mat3.wav")}</p>}
-      {!rows?.length && <p className="text-warn">{t("mat3.blocked")}</p>}
       {rows?.map(row => {
         const active = row.selectedReleaseId === row.releaseId;
         const install = row.actions.includes("install");

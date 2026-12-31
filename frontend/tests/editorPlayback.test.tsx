@@ -2,7 +2,8 @@
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ProjectEditor from "../src/components/speech/ProjectEditor";
-import { api } from "../src/lib/api";
+import { api, ApiError } from "../src/lib/api";
+import { OPEN_SETTINGS_EVENT } from "../src/lib/settingsNav";
 import { CONTINUOUS_KEY, currentPlaybackTake } from "../src/lib/continuousPlayback";
 import type { EditorPlayer } from "../src/lib/editorBridge";
 import { followJob } from "../src/lib/followJob";
@@ -133,6 +134,22 @@ async function editor(book: SpeechProject, continuous = false) {
   };
   return Object.assign(click, { unmount });
 }
+
+it("opens the missing Mat-TTS card for a single block overriding the project engine", async () => {
+  const book = pair();
+  book.chapters[0].blocks[0].engine = "mat-tts-v3";
+  const click = await editor(book);
+  vi.mocked(speechApi.synth).mockRejectedValueOnce(new ApiError("model_missing", "missing"));
+  const targets: string[] = [];
+  const capture = (e: Event) => targets.push((e as CustomEvent<string>).detail);
+  window.addEventListener(OPEN_SETTINGS_EVENT, capture);
+  try {
+    await click("speech.newTake", "a");
+    expect(targets).toEqual(["models:mat-tts-v3"]);
+  } finally {
+    window.removeEventListener(OPEN_SETTINGS_EVENT, capture);
+  }
+});
 
 it("creates only A while A plays", async () => {
   const click = await editor(pair(), true);
