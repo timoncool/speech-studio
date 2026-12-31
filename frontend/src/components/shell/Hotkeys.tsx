@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Keyboard, X } from "lucide-react";
 import { named } from "../../lib/a11y";
@@ -6,15 +6,14 @@ import { useEscapeLayer } from "../../lib/escape";
 import { openHelp, openSettings } from "../../lib/settingsNav";
 import { useStore } from "../../store";
 import { useCommands } from "../../lib/commands";
-import CommandPalette from "./CommandPalette";
-import { matches, typingIn, useShortcuts } from "../../lib/shortcuts";
+import CommandPalette, { OPEN_PALETTE_EVENT } from "./CommandPalette";
+import { canStartFresh } from "./TopBarLayout";
+import { matches, modalOpen, typingIn, useShortcuts } from "../../lib/shortcuts";
 
 // Фокус в поле ввода или открытая модалка -> горячие клавиши окна не перехватываем.
 function typing(e: KeyboardEvent): boolean {
   return typingIn(e.target) || e.target instanceof HTMLSelectElement;
 }
-
-const modalOpen = () => document.querySelector('[aria-modal="true"]') !== null;
 
 // Полноэкранное окно через браузерный Fullscreen API: окно грузится с http://127.0.0.1, IPC Tauri здесь не нужен.
 function toggleFullscreen() {
@@ -24,7 +23,9 @@ function toggleFullscreen() {
 
 function ShortcutsHelp({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  useEscapeLayer(onClose);
+  const dialog = useRef<HTMLDivElement>(null);
+  useEscapeLayer(onClose, true, true, dialog);
+  useLayoutEffect(() => { dialog.current?.querySelector("button")?.focus(); }, []);
   const keys = useShortcuts();
   const rows: [string, string][] = [
     [keys.modeSpeech, t("hotkeys.modeSpeech")],
@@ -43,7 +44,7 @@ function ShortcutsHelp({ onClose }: { onClose: () => void }) {
   ];
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-labelledby="hotkeys-title" className="w-[min(92vw,480px)] rounded-xl glass-panel anim-pop overflow-hidden" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="hotkeys-title" className="w-[92%] max-w-[480px] max-h-[92%] min-w-0 rounded-xl glass-panel anim-pop overflow-y-auto overscroll-contain wrap-anywhere" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 px-4 py-3 border-b border-[var(--color-border)]">
           <Keyboard size={16} className="text-[var(--color-accent)]" />
           <span id="hotkeys-title" className="text-[14px] font-semibold">{t("hotkeys.title")}</span>
@@ -51,9 +52,9 @@ function ShortcutsHelp({ onClose }: { onClose: () => void }) {
         </div>
         <div className="p-2">
           {rows.map(([key, act]) => (
-            <div key={key} className="flex items-center justify-between px-3 py-1.5 rounded-lg hover:bg-[var(--color-surface-2)] transition-colors">
+            <div key={act} className="flex flex-wrap gap-2 items-center justify-between px-3 py-1.5 rounded-lg hover:bg-[var(--color-surface-2)] transition-colors">
               <span className="text-[13px] text-[var(--color-text)]">{act}</span>
-              <kbd className="mono text-[11px] px-2 py-0.5 rounded bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[var(--color-muted)] shrink-0 ml-4">{key}</kbd>
+              <kbd className="mono text-[11px] px-2 py-0.5 rounded bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[var(--color-muted)]">{key}</kbd>
             </div>
           ))}
         </div>
@@ -62,33 +63,39 @@ function ShortcutsHelp({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** The window's own shortcuts: modes, a fresh start, settings, help, full screen and the `?` list of them all. */
 export default function Hotkeys() {
   const { t } = useTranslation();
   const [shown, setShown] = useState(false);
   const [palette, setPalette] = useState(false);
   const group = t("palette.groups.window");
+  const keys = useShortcuts();
   useCommands("hotkeys", [
-    { id: "fullscreen", label: t("hotkeys.fsWindow"), group, run: toggleFullscreen },
-    { id: "shortcuts", label: t("hotkeys.title"), group, run: () => setShown(true) },
+    { id: "fullscreen", label: `${t("hotkeys.fsWindow")} (${keys.fullscreen})`, group, run: toggleFullscreen },
+    { id: "shortcuts", label: `${t("hotkeys.title")} (${keys.shortcuts})`, group, run: () => setShown(true) },
   ]);
   useEffect(() => {
+    const openPalette = () => { if (!modalOpen()) setPalette(true); };
     const h = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat) return;
       if (matches(e, "fullscreen")) { e.preventDefault(); toggleFullscreen(); return; }
       if (matches(e, "palette") && !modalOpen()) { e.preventDefault(); setPalette(true); return; }
       if (typing(e) || modalOpen()) return;
       const s = useStore.getState();
       if (matches(e, "help")) { e.preventDefault(); openHelp(); return; }
       if (matches(e, "settings")) { e.preventDefault(); openSettings("models"); return; }
-      if (s.stage !== "ready") { if (matches(e, "shortcuts")) setShown(true); return; }
+      if (matches(e, "shortcuts")) { e.preventDefault(); setShown(true); return; }
+      if (s.stage !== "ready") return;
       if (matches(e, "modeSpeech")) { e.preventDefault(); s.setMode("speech"); }
       else if (matches(e, "modeListening")) { e.preventDefault(); s.setMode("listening"); }
       else if (matches(e, "modeLive")) { e.preventDefault(); s.setMode("talk"); }
-      else if (matches(e, "new")) { e.preventDefault(); s.startFresh(); }
-      else if (matches(e, "shortcuts")) setShown(true);
+      else if (matches(e, "new")) { e.preventDefault(); if (canStartFresh(s.mode)) s.startFresh(); }
     };
     window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
+    window.addEventListener(OPEN_PALETTE_EVENT, openPalette);
+    return () => {
+      window.removeEventListener("keydown", h);
+      window.removeEventListener(OPEN_PALETTE_EVENT, openPalette);
+    };
   }, []);
   return (
     <>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AudioLines, Bot, ChevronDown, Ear, HelpCircle, Loader2, MoreHorizontal, Plus, Radio, ScrollText, Settings, Users, type LucideIcon } from "lucide-react";
+import { AudioLines, Bot, ChevronDown, Ear, HelpCircle, Loader2, MoreHorizontal, Plus, Radio, ScrollText, Search, Settings, Users, type LucideIcon } from "lucide-react";
 import { interfaceLanguageName, LANGS, setLang, type Lang } from "../../lib/i18n";
 import { appVersion } from "../../lib/appVersion";
 import { OPEN_HELP_EVENT, OPEN_SETTINGS_EVENT, SETTINGS_SECTIONS } from "../../lib/settingsNav";
@@ -21,7 +21,8 @@ import ModelsSection from "../setup/ModelsSection";
 import PresetsSection from "../setup/PresetsSection";
 import HelpModal from "./HelpModal";
 import MicIndicator from "./MicIndicator";
-import { useTopBarLayout } from "./TopBarLayout";
+import { useCanStartFresh, useTopBarLayout } from "./TopBarLayout";
+import { OPEN_PALETTE_EVENT } from "./CommandPalette";
 import VoiceLibrary from "../voices/VoiceLibrary";
 import AssistantPanel from "../AssistantPanel";
 
@@ -159,7 +160,7 @@ function MoreMenu({ ready, assistant, onVoices, onAssistant, onNew, onHelp, onSe
   assistant: boolean;
   onVoices: () => void;
   onAssistant: () => void;
-  onNew: () => void;
+  onNew: (() => void) | null;
   onHelp: () => void;
   onSettings: () => void;
 }) {
@@ -202,9 +203,10 @@ function MoreMenu({ ready, assistant, onVoices, onAssistant, onNew, onHelp, onSe
           <div id="dock-slot" className="flex shrink-0 items-center gap-2 empty:hidden group-data-[fit=compact]:flex-wrap group-data-[fit=compact]:[&>button]:max-w-full group-data-[fit=compact]:[&>button]:whitespace-normal" />
           {ready && item(Users, t("voices.open"), onVoices, { title: t("voices.title") })}
           {ready && item(Bot, t("chat.title"), onAssistant, { pressed: assistant })}
-          {ready && item(Plus, t("nav.new"), onNew, { title: t("nav.newTitle", { keys: keys.new }) })}
-          {item(HelpCircle, t("help.title"), onHelp, { secondary: true })}
-          {item(Settings, t("prefs.title"), onSettings, { secondary: true })}
+          {onNew && item(Plus, t("nav.new"), onNew, { title: t("nav.newTitle", { keys: keys.new }) })}
+          {item(Search, t("hotkeys.palette"), () => window.dispatchEvent(new Event(OPEN_PALETTE_EVENT)), { secondary: true, title: `${t("hotkeys.palette")} (${keys.palette})` })}
+          {item(HelpCircle, t("help.title"), onHelp, { secondary: true, title: `${t("help.title")} (${keys.help})` })}
+          {item(Settings, t("prefs.title"), onSettings, { secondary: true, title: `${t("prefs.title")} (${keys.settings})` })}
           <LanguageSwitcher />
         </div>
       </div>
@@ -217,6 +219,8 @@ export default function TopBar() {
   const version = appVersion();
   const ready = useStore((s) => s.stage === "ready");
   const startFresh = useStore((s) => s.startFresh);
+  const mode = useStore((s) => s.mode);
+  const canStart = useCanStartFresh(mode, ready);
   // Открытые настройки: цель «раздел[:часть]» и номер запроса — повторный запрос той же цели снова ведёт к ней.
   const [settings, setSettings] = useState<{ target: string; request: number } | null>(null);
   const [help, setHelp] = useState(false);
@@ -250,16 +254,16 @@ export default function TopBar() {
   const simple = useSimpleMode();
   useCommands("topbar", [
     ...(ready ? [
-      { id: "mode-speech", label: t("hotkeys.modeSpeech"), group, run: () => setMode("speech") },
-      { id: "mode-listening", label: t("hotkeys.modeListening"), group, run: () => setMode("listening") },
-      { id: "mode-live", label: t("hotkeys.modeLive"), group, run: () => setMode("talk") },
-      { id: "new", label: t("nav.newTitle", { keys: keys.new }), group, run: startFresh },
+      { id: "mode-speech", label: `${t("hotkeys.modeSpeech")} (${keys.modeSpeech})`, group, run: () => setMode("speech") },
+      { id: "mode-listening", label: `${t("hotkeys.modeListening")} (${keys.modeListening})`, group, run: () => setMode("listening") },
+      { id: "mode-live", label: `${t("hotkeys.modeLive")} (${keys.modeLive})`, group, run: () => setMode("talk") },
+      { id: "new", label: t("nav.newTitle", { keys: keys.new }), group, run: startFresh, disabled: !canStart },
       { id: "voices", label: t("voices.title"), group, run: () => setVoices(true) },
       { id: "assistant", label: t("chat.title"), group, run: () => setAssistant((open) => !open) },
     ] : []),
-    { id: "help", label: t("help.title"), group, run: () => setHelp(true) },
+    { id: "help", label: `${t("help.title")} (${keys.help})`, group, run: () => setHelp(true) },
     { id: "simple", label: simple ? t("simple.turnOff") : t("simple.turnOn"), group, run: () => setSimpleMode(!simple) },
-    ...SETTINGS_SECTIONS.map((section): Command => ({ id: `settings-${section}`, label: `${t("prefs.title")}: ${t(`prefs.sections.${section}`)}`, group, run: () => openSettingsAt(section) })),
+    ...SETTINGS_SECTIONS.map((section): Command => ({ id: `settings-${section}`, label: `${t("prefs.title")}: ${t(`prefs.sections.${section}`)}${section === "models" ? ` (${keys.settings})` : ""}`, group, run: () => openSettingsAt(section) })),
   ]);
   return (
     <header className="w-full min-w-0 h-14 shrink-0 border-b border-[var(--color-border)] bg-[var(--color-surface)]">
@@ -275,7 +279,7 @@ export default function TopBar() {
           <MicIndicator />
         </div>
         <WhatsNew />
-        <MoreMenu ready={ready} assistant={assistant} onVoices={() => setVoices(true)} onAssistant={() => setAssistant((open) => !open)} onNew={startFresh} onHelp={() => setHelp(true)} onSettings={() => openSettingsAt("models")} />
+        <MoreMenu ready={ready} assistant={assistant} onVoices={() => setVoices(true)} onAssistant={() => setAssistant((open) => !open)} onNew={canStart ? startFresh : null} onHelp={() => setHelp(true)} onSettings={() => openSettingsAt("models")} />
       </div>
       {help && <HelpModal onClose={() => setHelp(false)} />}
       {voices && <VoiceLibrary onClose={() => setVoices(false)} />}

@@ -1,5 +1,24 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { UI_SCALE_EVENT } from "../../lib/uiScale";
+import type { Mode } from "../../store";
+
+export function canStartFresh(mode: Mode) {
+  return mode === "talk" || document.querySelector("main[data-mcp-page]") !== null;
+}
+
+export function useCanStartFresh(mode: Mode, ready: boolean) {
+  const [available, setAvailable] = useState(false);
+  useLayoutEffect(() => {
+    const sync = () => setAvailable(ready && canStartFresh(mode));
+    sync();
+    if (!ready || mode === "talk") return;
+    // Both editors mark their main, while their home pages and loading screens do not.
+    const observer = new MutationObserver(sync);
+    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ["data-mcp-page"] });
+    return () => observer.disconnect();
+  }, [mode, ready]);
+  return available;
+}
 
 export function useTopBarLayout(language: string, ready: boolean, assistant: boolean) {
   const menu = useRef<HTMLDivElement>(null);
