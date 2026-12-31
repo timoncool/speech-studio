@@ -22,6 +22,7 @@ use dub_llm::openrouter::Capability;
 use dub_llm::{ChatClient, LlamaServer, ServerOpts};
 
 use crate::app::localize::Localize;
+use crate::app::tools::assistant::AgentJob;
 use crate::engines::models::LlmBackend;
 
 /// Режим вызова: плоский текст (перевод/ремикс) или мультимодальный (vision-анализ кадров).
@@ -53,6 +54,7 @@ pub enum LlmProvider {
     Remote {
         client: ChatClient,
         label: String,
+        _agent_job: Option<std::sync::Arc<AgentJob>>,
     },
 }
 
@@ -351,7 +353,7 @@ fn open_server(o: &LlmOpen, mode: LlmMode) -> Result<LlmProvider, String> {
     }
     let client = ChatClient::openai_compatible(&url, model.clone(), crate::platform::credentials::local_server_key_for(&url))
         .map_err(|e| t!("llm-local-client", error = e.localize()))?;
-    Ok(LlmProvider::Remote { client, label: t!("llm-local-label", url = url.clone(), model = model.clone()) })
+    Ok(LlmProvider::Remote { client, label: t!("llm-local-label", url = url.clone(), model = model.clone()), _agent_job: None })
 }
 
 /// OpenRouter: ключ, модель стадии из настроек, запись каталога (что модель принимает и как думает).
@@ -377,7 +379,7 @@ fn open_openrouter(o: &LlmOpen, mode: LlmMode) -> Result<LlmProvider, String> {
     let client = ChatClient::openrouter(key, model.clone())
         .map_err(|e| e.localize())?
         .with_profile(entry.as_ref().map(|entry| entry.profile()));
-    Ok(LlmProvider::Remote { client, label: format!("OpenRouter · {model}") })
+    Ok(LlmProvider::Remote { client, label: format!("OpenRouter · {model}"), _agent_job: None })
 }
 
 /// The agent connected over MCP: the studio's own chat client, pointed at this server's `/mcp/agent-llm`, which
@@ -391,10 +393,12 @@ fn open_agent(mode: LlmMode, connected: bool) -> Result<LlmProvider, String> {
         return Err(t!("llm-agent-absent"));
     }
     let port = crate::app::service::bound_port().ok_or_else(|| t!("llm-agent-no-port"))?;
-    let client = ChatClient::openai_compatible(&format!("http://127.0.0.1:{port}/mcp/agent-llm"), "agent", None)
+    let job = crate::jobs::current().map(AgentJob::bind);
+    let model = job.as_ref().map_or("agent", |job| job.model.as_str());
+    let client = ChatClient::openai_compatible(&format!("http://127.0.0.1:{port}/mcp/agent-llm"), model, None)
         .map_err(|e| t!("llm-local-client", error = e.localize()))?
         .with_retries(0);
-    Ok(LlmProvider::Remote { client, label: t!("llm-agent-label") })
+    Ok(LlmProvider::Remote { client, label: t!("llm-agent-label"), _agent_job: job })
 }
 
 /// Открыть провайдер одной стадии: Text — перевод (своя Gemma без mmproj), Vision — кадры (своя Gemma с

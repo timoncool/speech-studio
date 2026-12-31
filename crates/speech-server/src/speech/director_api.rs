@@ -180,6 +180,7 @@ fn commit_cast(
     lines: &[director::Line],
     people: Vec<director::Person>,
 ) -> Result<usize, String> {
+    jobs::check_cancelled()?;
     let blocks = cast_blocks(snapshot, lines, narrator)?;
     let accepted = blocks.iter().filter(|b| !b.hidden && !b.text.trim().is_empty());
     let made = accepted.clone().count();
@@ -187,7 +188,7 @@ fn commit_cast(
     let people: Vec<_> = people.into_iter().filter(|p| {
         speakers.contains(p.name.as_str()) && (!p.gender.is_empty() || !p.age.is_empty())
     }).collect();
-    super::storage::try_edit(workspace, pid, |fresh| {
+    let save = || super::storage::try_edit(workspace, pid, |fresh| {
         let chapter = fresh.chapters.iter_mut().find(|c| c.id == snapshot.id)
             .filter(|c| **c == *snapshot).ok_or_else(|| t!("director-cue-changed"))?;
         chapter.blocks = blocks;
@@ -201,7 +202,11 @@ fn commit_cast(
             }
         }
         Ok(made)
-    })
+    });
+    let Some(job) = jobs::current() else { return save() };
+    let mut result = None;
+    job.commit_preview(|| result = Some(save()))?;
+    result.expect("commit_preview ran the publication")
 }
 
 /// POST /projects/{pid}/cast {chapter} — разметить главу на рассказчика и персонажей задачей.
@@ -217,6 +222,7 @@ pub async fn cast(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(
     let pid2 = pid.clone();
     let job: jobs::JobFn = Box::new(move |progress: jobs::ProgressFn| {
         let cb = |ev: Value| progress(ev);
+        jobs::check_cancelled()?;
         let project = crate::speech::load(&p.workspace, &pid2)?;
         let chapter = project.chapters.iter().find(|c| c.id == req.chapter).ok_or_else(|| req.chapter.clone())?;
         let text = cast_text(chapter);
@@ -229,8 +235,10 @@ pub async fn cast(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(
         for b in project.blocks().filter(|b| b.speaker != lines_speaker) {
             director::register(&mut known, director::Person { name: b.speaker.clone(), ..Default::default() }, &narrator);
         }
+        jobs::check_cancelled()?;
         step(&cb, t!("director-starting"), 2);
         let provider = llm(&p, &cb)?;
+        jobs::check_cancelled()?;
         let (lines, people) = director::cast_audiobook(provider.client(), &text, &narrator, &known, &project.settings.lang, &|n, of| {
             step(&cb, t!("director-casting", n = n as i64, total = of as i64), (5 + n * 90 / of.max(1)) as i64);
         })?;
@@ -634,6 +642,33 @@ mod tests {
             block.speaker = "Оля".into();
         }
         assert_eq!(load(ws, &pid).unwrap(), fresh);
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_casting_refuses_publication() {
+        let narrator = t!("speech-narrator");
+        let (root, pid, snapshot) = saved(sp::from_text("P", "Hello.", &narrator));
+        let ws = root.path().to_owned();
+        let revision = crate::app::project_revision_at(&ws.join(&pid)).unwrap();
+        let queue = jobs::JobQueue::new();
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let chapter = snapshot.chapters[0].clone();
+        let project = pid.clone();
+        let meta = jobs::JobMeta::new(jobs::JobKind::Cast, Some(&pid));
+        let id = queue.enqueue(meta, Box::new(move |_| {
+            let lines = [line("Alice", "Hello.", "calm")];
+            ready.send(()).unwrap();
+            wait.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            let made = commit_cast(&ws, &project, &chapter, &narrator, &lines, vec![])?;
+            Ok(json!({"blocks":made}))
+        })).await.unwrap();
+        started.await.unwrap();
+        queue.cancel(&id).await.unwrap();
+        release.send(()).unwrap();
+        assert_eq!(queue.wait(&id, 3).await.unwrap()["status"], "cancelled");
+        assert_eq!(crate::app::project_revision_at(&root.path().join(&pid)).unwrap(), revision);
+        assert_eq!(load(root.path(), &pid).unwrap(), snapshot);
     }
 
     #[test]

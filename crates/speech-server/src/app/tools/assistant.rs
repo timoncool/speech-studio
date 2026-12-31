@@ -4,7 +4,7 @@
 //! `assistant_request_answer`.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -19,6 +19,34 @@ const AGENT_AS_MODEL: Duration = Duration::from_secs(570);
 struct AgentQuestion {
     question: Value,
     answer: tokio::sync::oneshot::Sender<String>,
+    job: Option<Weak<AgentJob>>,
+}
+
+// Only the loopback client carries this key. A pending HTTP request must not keep its provider alive.
+static AGENT_JOBS: LazyLock<Mutex<std::collections::HashMap<String, Weak<AgentJob>>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+pub(crate) struct AgentJob {
+    pub(crate) model: String,
+    ctl: Arc<crate::jobs::JobCtl>,
+}
+
+impl AgentJob {
+    pub(crate) fn bind(ctl: Arc<crate::jobs::JobCtl>) -> Arc<Self> {
+        let job = Arc::new(Self { model: format!("agent-{}", uuid::Uuid::new_v4()), ctl });
+        AGENT_JOBS.lock().unwrap_or_else(|p| p.into_inner()).insert(job.model.clone(), Arc::downgrade(&job));
+        job
+    }
+}
+
+impl Drop for AgentJob {
+    fn drop(&mut self) {
+        AGENT_JOBS.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.model);
+    }
+}
+
+fn cancelled(job: &Weak<AgentJob>) -> bool {
+    job.upgrade().is_none_or(|job| job.ctl.is_cancelled())
 }
 
 static QUESTIONS: Mutex<Vec<AgentQuestion>> = Mutex::new(Vec::new());
@@ -73,15 +101,15 @@ pub(crate) fn follow_agent_steps(steps: tokio::sync::mpsc::Sender<Value>) -> imp
 
 pub(super) fn open_questions() -> Vec<Value> {
     let mut waiting = QUESTIONS.lock().unwrap_or_else(|p| p.into_inner());
-    waiting.retain(|question| !question.answer.is_closed());
+    waiting.retain(|question| !question.answer.is_closed() && !question.job.as_ref().is_some_and(cancelled));
     waiting.iter().map(|question| question.question.clone()).collect()
 }
 
 pub(crate) async fn ask_agent(question: Value) -> Result<String, String> {
-    ask_agent_within(question, AGENT_ANSWER).await
+    ask_agent_within(question, AGENT_ANSWER, None).await
 }
 
-async fn ask_agent_within(question: Value, wait: Duration) -> Result<String, String> {
+async fn ask_agent_within(question: Value, wait: Duration, job: Option<Weak<AgentJob>>) -> Result<String, String> {
     struct PendingQuestion(String);
     impl Drop for PendingQuestion {
         fn drop(&mut self) {
@@ -96,9 +124,28 @@ async fn ask_agent_within(question: Value, wait: Duration) -> Result<String, Str
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let mut question = question;
     question["id"] = json!(id);
-    QUESTIONS.lock().unwrap_or_else(|p| p.into_inner()).push(AgentQuestion { question, answer: sender });
+    {
+        let mut waiting = QUESTIONS.lock().unwrap_or_else(|p| p.into_inner());
+        if job.as_ref().is_some_and(cancelled) {
+            return Err(crate::jobs::CANCELLED.into());
+        }
+        waiting.push(AgentQuestion { question, answer: sender, job: job.clone() });
+    }
     let _pending = PendingQuestion(id);
-    match tokio::time::timeout(wait, receiver).await {
+    let cancellation = async {
+        if let Some(job) = &job {
+            while !cancelled(job) {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    let result = tokio::select! {
+        _ = cancellation => return Err(crate::jobs::CANCELLED.into()),
+        result = tokio::time::timeout(wait, receiver) => result,
+    };
+    match result {
         Ok(Ok(answer)) => Ok(answer),
         _ => Err(t!("assistant-no-answer", minutes = (wait.as_secs() / 60) as i64)),
     }
@@ -127,8 +174,19 @@ pub(crate) async fn agent_llm(axum::Json(body): axum::Json<Value>) -> axum::resp
     if !super::agent_present() {
         return fail(axum::http::StatusCode::CONFLICT, t!("assistant-no-agent"));
     }
-    match ask_agent_within(question, AGENT_AS_MODEL).await {
+    let job = match body["model"].as_str() {
+        Some(model) if model.starts_with("agent-") => {
+            let binding = AGENT_JOBS.lock().unwrap_or_else(|p| p.into_inner()).get(model).cloned();
+            let Some(binding) = binding else {
+                return fail(axum::http::StatusCode::CONFLICT, crate::jobs::CANCELLED.into());
+            };
+            Some(binding)
+        }
+        _ => None,
+    };
+    match ask_agent_within(question, AGENT_AS_MODEL, job).await {
         Ok(answer) => axum::Json(json!({ "choices": [{ "message": { "role": "assistant", "content": answer }, "finish_reason": "stop" }] })).into_response(),
+        Err(e) if e == crate::jobs::CANCELLED => fail(axum::http::StatusCode::CONFLICT, e),
         Err(e) => fail(axum::http::StatusCode::GATEWAY_TIMEOUT, e),
     }
 }
@@ -173,7 +231,7 @@ pub(super) fn answer_question(args: &Value) -> Result<Value, String> {
         let mut waiting = QUESTIONS.lock().unwrap_or_else(|p| p.into_inner());
         waiting.iter().position(|question| question.question["id"] == id.as_str()).map(|at| waiting.remove(at))
     };
-    let Some(question) = found else {
+    let Some(question) = found.filter(|q| !q.job.as_ref().is_some_and(cancelled)) else {
         return Err(format!("No request {id} is waiting; assistant_requests_wait lists the open ones."));
     };
     let model_work = question.question["kind"] == "studio_model";
@@ -186,6 +244,110 @@ pub(super) fn answer_question(args: &Value) -> Result<Value, String> {
 mod tests {
     use super::*;
     use futures_util::poll;
+
+    #[tokio::test]
+    async fn cast_cancel_retracts_only_its_model_request_and_preserves_the_book() {
+        // The loopback port is write-once and other tests use the same broker.
+        const CHILD: &str = "SPEECH_TEST_CAST_CANCEL_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "app::tools::assistant::tests::cast_cancel_retracts_only_its_model_request_and_preserves_the_book", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        crate::app::service::record_port(listener.local_addr().unwrap().port());
+        let router = axum::Router::new().route("/mcp/agent-llm/v1/chat/completions", axum::routing::post(agent_llm));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        crate::engines::models::set_selection(&state.models_root, "llm_provider", "agent").unwrap();
+        let book = crate::speech::from_text("Book", "Hello.", &t!("speech-narrator"));
+        crate::speech::save(&state.workspace, "book", &book).unwrap();
+        let revision = || crate::app::project_revision_at(&state.workspace.join("book")).unwrap();
+        let initial = revision();
+        super::super::seen("tools/list");
+        let mut other = Box::pin(ask_agent(json!({"kind":"studio_model","request":"unrelated"})));
+        assert!(poll!(&mut other).is_pending());
+        let neighbor = open_questions()[0]["id"].clone();
+        let (bound, binding) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let meta = crate::jobs::JobMeta::new(crate::jobs::JobKind::Cast, Some("book"));
+        let id = state.jobs.enqueue(meta, Box::new(move |_| {
+            let job = AgentJob::bind(crate::jobs::current().unwrap());
+            bound.send(job.model.clone()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            crate::jobs::check_cancelled()?;
+            Ok(Value::Null)
+        })).await.unwrap();
+        let model = binding.await.unwrap();
+        state.jobs.cancel(&id).await.unwrap();
+        let body = json!({"model":model, "messages":[{"role":"user","content":"Hello."}]});
+        let mut request = Box::pin(agent_llm(axum::Json(body)));
+        assert_eq!(poll!(&mut request).map(|r| r.status()), std::task::Poll::Ready(axum::http::StatusCode::CONFLICT));
+        release.send(()).unwrap();
+        assert_eq!(state.jobs.wait(&id, 3).await.unwrap()["status"], "cancelled");
+        assert_eq!(QUESTIONS.lock().unwrap().len(), 1);
+
+        for cancel_at in [Some(1), Some(2), None] {
+            let first_id = QUESTION_ID.load(Ordering::Relaxed);
+            let response = crate::speech::http::director::cast(
+                axum::extract::State(state.clone()), axum::extract::Path("book".into()),
+                axum::Json(serde_json::from_value(json!({"chapter":book.chapters[0].id})).unwrap()),
+            ).await;
+            let bytes = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+            let submitted: Value = serde_json::from_slice(&bytes).unwrap();
+            let id = submitted["job_id"].as_str().expect("cast queued");
+            for pass in 1..=2 {
+                let question = tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        if let Some(q) = open_questions().into_iter().find(|q| q["request"] == "Hello.") {
+                            break q;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }).await.unwrap();
+                assert_eq!(question["kind"], "studio_model");
+                let answer = if pass == 1 {
+                    json!({"characters":[{"name":"Alice","gender":"female","age":"adult"}]})
+                } else {
+                    json!({"lines":[{"speaker":"Alice","text":"Hello.","direction":"calm"}]})
+                };
+                let reply = json!({"request_id":question["id"],"answer":answer});
+                if cancel_at == Some(pass) {
+                    assert_eq!(state.jobs.cancel(id).await.unwrap()["status"], "cancelling");
+                    if pass == 2 {
+                        assert!(answer_question(&reply).is_err());
+                    }
+                    assert_eq!(state.jobs.wait(id, 3).await.unwrap()["status"], "cancelled");
+                    assert_eq!(QUESTIONS.lock().unwrap().len(), 1);
+                    assert!(answer_question(&reply).is_err());
+                    assert_eq!(revision(), initial);
+                    assert_eq!(crate::speech::load(&state.workspace, "book").unwrap(), book);
+                    break;
+                }
+                answer_question(&reply).unwrap();
+            }
+            if cancel_at.is_none() {
+                assert_eq!(state.jobs.wait(id, 3).await.unwrap()["status"], "done");
+                assert_eq!(revision(), initial + 1);
+                let result = crate::speech::load(&state.workspace, "book").unwrap();
+                assert_eq!(result.chapters[0].blocks[0].direction, "calm");
+                assert_eq!(result.chapters[0].blocks[0].speaker, "Alice");
+            }
+            assert_eq!(QUESTION_ID.load(Ordering::Relaxed), first_id + cancel_at.unwrap_or(2));
+            assert!(AGENT_JOBS.lock().unwrap().is_empty());
+            assert!(poll!(&mut other).is_pending());
+        }
+        answer_question(&json!({"request_id":neighbor,"answer":"ok"})).unwrap();
+        assert_eq!(other.await.unwrap(), "ok");
+        server.abort();
+    }
 
     #[tokio::test]
     async fn polling_tracks_only_live_waits() {
@@ -242,7 +404,7 @@ mod tests {
         assert!(!queued("cancel me"));
         assert!(queued("still waiting"));
 
-        let mut timed = Box::pin(ask_agent_within(json!({"kind":"studio_model","request":"time out"}), Duration::from_millis(10)));
+        let mut timed = Box::pin(ask_agent_within(json!({"kind":"studio_model","request":"time out"}), Duration::from_millis(10), None));
         assert!(poll!(&mut timed).is_pending());
         assert!(queued("time out"));
         assert!(timed.await.is_err());
@@ -255,7 +417,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_reaches_the_question_it_names() {
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        QUESTIONS.lock().unwrap().push(AgentQuestion { question: json!({ "id": "q-test", "request": "hi" }), answer: sender });
+        QUESTIONS.lock().unwrap().push(AgentQuestion { question: json!({ "id": "q-test", "request": "hi" }), answer: sender, job: None });
         assert!(open_questions().iter().any(|q| q["id"] == "q-test"));
         assert!(answer_question(&json!({ "request_id": "q-nobody", "answer": "x" })).is_err());
         answer_question(&json!({ "request_id": "q-test", "answer": "привет" })).unwrap();

@@ -318,12 +318,16 @@ fn cast_chunk(llm: &ChatClient, chunk: &str, narrator: &str, known: &[String], l
     let speakers: Vec<String> = std::iter::once(narrator.to_string()).chain(known.iter().cloned()).collect();
     let (system, schema) = if closed { (closed_casting_rules(narrator, known), lines_schema(Some(&speakers))) } else { (casting_rules(narrator, &known_list, lang), lines_schema(None)) };
     let max_tokens = ((chunk.chars().count() * 2) as u32).clamp(1_024, 8_192);
+    crate::jobs::check_cancelled()?;
     let lines = ask(llm, &system, chunk, &schema, max_tokens)?;
+    crate::jobs::check_cancelled()?;
     if let Some(kept) = verbatim_lines(chunk, &lines) {
         return Ok(kept);
     }
     let again = format!("{chunk}\n\n(The previous split changed or dropped words. Keep every word of the text exactly.)");
+    crate::jobs::check_cancelled()?;
     let lines = ask(llm, &system, &again, &schema, max_tokens)?;
+    crate::jobs::check_cancelled()?;
     verbatim_lines(chunk, &lines).ok_or_else(|| {
         tracing::warn!(chunk = %chunk, answer = ?lines, "director: the split does not line up with the text");
         t!("director-not-verbatim", start = chunk.chars().take(60).collect::<String>())
@@ -450,9 +454,12 @@ pub fn cast_audiobook(llm: &ChatClient, text: &str, narrator: &str, known: &[Per
         register(&mut people, p.clone(), narrator);
     }
     for (i, chunk) in parts.iter().enumerate() {
+        crate::jobs::check_cancelled()?;
         progress(i + 1, steps);
         let max_tokens = ((chunk.chars().count() / 2) as u32).clamp(512, 2_048);
+        crate::jobs::check_cancelled()?;
         let found: People = ask_json(llm, &registry_rules(narrator, &people, lang), chunk, &people_schema(), max_tokens)?;
+        crate::jobs::check_cancelled()?;
         for p in found.characters {
             register(&mut people, p, narrator);
         }
@@ -460,6 +467,7 @@ pub fn cast_audiobook(llm: &ChatClient, text: &str, narrator: &str, known: &[Per
     let names: Vec<String> = people.iter().map(|p| p.name.clone()).collect();
     let mut out = Vec::new();
     for (i, chunk) in parts.iter().enumerate() {
+        crate::jobs::check_cancelled()?;
         progress(parts.len() + i + 1, steps);
         let lines = cast_chunk(llm, chunk, narrator, &names, lang, !names.is_empty())?;
         for l in &lines {
@@ -467,6 +475,7 @@ pub fn cast_audiobook(llm: &ChatClient, text: &str, narrator: &str, known: &[Per
         }
         out.extend(lines);
     }
+    crate::jobs::check_cancelled()?;
     Ok((out, people))
 }
 
