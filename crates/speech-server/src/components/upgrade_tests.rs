@@ -2,6 +2,11 @@ use super::*;
 use super::tests::{historical_channel, TEST_JSON, TEST_KEYS, TEST_SIGNATURE};
 use std::cell::Cell;
 
+// RFC 8032 test vector 1 key, never accepted by the production channel.
+pub(super) const UPGRADE_KEYS: &[&str] = &[PUBLIC_KEYS[0], "RWRyMzEtdGVzdNdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea"];
+pub(super) const R3_JSON: &[u8] = br#"{"schema":1,"product":"speech-studio","revision":3,"updated_at":"2026-12-31","components":{"audiocpp-cpu@windows":{"files":{"tools/audiocpp-cpu/_server.zip":{"url":"https://example.org/audio/3.zip","size":139,"sha256":"50764fb9bf51d2a3b782c66b32dacd001227049a74dcb1a7176714dff216e9dd","mirrors":[]}}}}}"#.as_slice();
+pub(super) const R3_SIGNATURE: &[u8] = b"dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3QKUlVSeU16RXRkR1Z6ZEZXcXpFZ1lTdnBhMFZpdWxiQ3JaV2loYUxYN1cwS1gxVEswdnl3bkV0YnRzZThKUm5FdCs1UCt6bExabUQ1L25FenhpVDhqbHNBUFFiTmhsdUJxY2dZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzA0NjczCk5mV2pYMWpyOWNtL2RJV1BtMlJkS1VJUTFEZUIvNXpEZGR0OGdTQmxyb2JoSzVraWJnZGpRNlh5bnFtU2oyMVUxWVJoNGpNOHI2eXQySkhQTjMzUURnPT0K".as_slice();
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[tokio::test]
 async fn signed_cpu_audio_upgrade_survives_recovery_and_rejects_substitution() {
@@ -11,8 +16,8 @@ async fn signed_cpu_audio_upgrade_survives_recovery_and_rejects_substitution() {
 
     let _history = historical_channel();
 
-    // RFC 8032 test vector 1 key, never accepted by the production channel.
-    const KEYS: &[&str] = &[PUBLIC_KEYS[0], "RWRyMzEtdGVzdNdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea"];
+
+    use self::UPGRADE_KEYS as KEYS;
     let releases = [
         (
             2,
@@ -23,8 +28,8 @@ async fn signed_cpu_audio_upgrade_survives_recovery_and_rejects_substitution() {
         ),
         (
             3,
-            br#"{"schema":1,"product":"speech-studio","revision":3,"updated_at":"2026-12-31","components":{"audiocpp-cpu@windows":{"files":{"tools/audiocpp-cpu/_server.zip":{"url":"https://example.org/audio/3.zip","size":139,"sha256":"50764fb9bf51d2a3b782c66b32dacd001227049a74dcb1a7176714dff216e9dd","mirrors":[]}}}}}"#.as_slice(),
-            b"dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3QKUlVSeU16RXRkR1Z6ZEZXcXpFZ1lTdnBhMFZpdWxiQ3JaV2loYUxYN1cwS1gxVEswdnl3bkV0YnRzZThKUm5FdCs1UCt6bExabUQ1L25FenhpVDhqbHNBUFFiTmhsdUJxY2dZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzA0NjczCk5mV2pYMWpyOWNtL2RJV1BtMlJkS1VJUTFEZUIvNXpEZGR0OGdTQmxyb2JoSzVraWJnZGpRNlh5bnFtU2oyMVUxWVJoNGpNOHI2eXQySkhQTjMzUURnPT0K".as_slice(),
+            R3_JSON,
+            R3_SIGNATURE,
             "UEsDBBQAAAAAAAAAIQBFRONrAwAAAAMAAAATAAAAYXVkaW9jcHBfc2VydmVyLmV4ZW5ld1BLAQIUABQAAAAAAAAAIQBFRONrAwAAAAMAAAATAAAAAAAAAAAAAAAAAAAAAABhdWRpb2NwcF9zZXJ2ZXIuZXhlUEsFBgAAAAABAAEAQQAAADQAAAAAAA==",
             b"new",
         ),

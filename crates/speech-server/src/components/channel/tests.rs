@@ -64,6 +64,22 @@ async fn check_both_copies_without_publishing_and_confirm_the_exact_digest() {
 }
 
 #[tokio::test]
+async fn different_signed_revision_three_cannot_replace_the_real_builtin() {
+    use super::super::upgrade_tests::{R3_JSON, R3_SIGNATURE, UPGRADE_KEYS};
+    let root = tempfile::tempdir().unwrap();
+    let store = CatalogueStore::new(UPGRADE_KEYS);
+    let alternate = |_| async { Ok((R3_JSON.to_vec(), R3_SIGNATURE.to_vec())) };
+    let state = store.check(root.path(), false, false, alternate).await.unwrap();
+    assert_eq!((state.revision, state.highest_revision), (3, 3));
+    assert_eq!(state.check_status, "conflict");
+    assert!(state.candidate.is_none());
+    let error = store.check(root.path(), false, true, alternate).await.unwrap_err();
+    assert_eq!(error.to_string(), "different signed catalogues for revision 3");
+    assert_eq!(store.current().json, BUILT_IN);
+    assert!(!cache_dir(root.path()).exists());
+}
+
+#[tokio::test]
 async fn older_signed_revision_cannot_replace_the_real_builtin() {
     let root = tempfile::tempdir().unwrap();
     let store = CatalogueStore::new(KEYS);
