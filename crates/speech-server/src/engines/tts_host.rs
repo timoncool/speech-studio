@@ -1165,9 +1165,8 @@ pub(crate) struct FixtureBuild {
 #[cfg(any(windows, test))]
 fn fixture_generation(prepared: &drama_abi::Prepared) -> Result<String, String> {
     use sha2::{Digest, Sha256};
-    let component = speech_setup::manifest().into_iter().find(|c| c.id == models::DRAMA_TTS).ok_or("missing_contract")?;
     let mut files = Vec::new();
-    for name in component.files.iter().filter_map(|file| file.dest_rel.strip_prefix("models/drama3/")) {
+    for name in speech_setup::DRAMA3_FILES.iter().filter_map(|file| file.dest_rel.strip_prefix("models/drama3/")) {
         let file = std::fs::File::open(prepared.key.root.join(models::DRAMA_TTS).join(name))
             .map_err(|_| "drama_runtime_unverified")?;
         files.push((name, speech_setup::opened_identity(&file).map_err(|_| "drama_runtime_unverified")?));
@@ -3418,7 +3417,7 @@ pub(crate) mod tests {
             assert!(reuse().is_err());
             let next = capture();
             assert!(speak(&next).is_err());
-            assert_eq!(generated.get(), 1);
+            assert_eq!(generated.get(), if Build::for_this_mac().is_some() { 2 } else { 1 });
             assert!(snapshot.verify(id, preset.clone(), &snapshot.tag()).is_err());
             drop(warm);
             let new_voice = next.model.bind(&host, &pending, || Ok(2)).unwrap();

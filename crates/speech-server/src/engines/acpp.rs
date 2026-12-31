@@ -1596,7 +1596,12 @@ mod changes {
                 let flag = unsafe { *flags.add(index) };
                 let path = unsafe { CStr::from_ptr(*paths.add(index)) };
                 let name = Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())).file_name();
-                if flag & LOST != 0 || name.is_some_and(|s| super::super::higgs_input(&s.to_string_lossy())) {
+                // Delayed creation/metadata events for files still present
+                // are covered by the dev/ino/ctime comparison. A removed or
+                // renamed input may have disappeared before that comparison.
+                const REMOVED_OR_RENAMED: u32 = 0x200 | 0x800;
+                if flag & LOST != 0 || (flag & REMOVED_OR_RENAMED != 0
+                    && name.is_some_and(|s| super::super::higgs_input(&s.to_string_lossy()))) {
                     invalid.store(true, Ordering::Release);
                     break;
                 }

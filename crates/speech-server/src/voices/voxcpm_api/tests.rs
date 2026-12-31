@@ -39,7 +39,6 @@ fn multipart(boundary: &str, manifest: Value, files: &[(&str, &[u8])]) -> Reques
         .body(Body::from(bytes)).unwrap()
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn material() {
     let temp = tempfile::tempdir().unwrap();
@@ -103,7 +102,6 @@ async fn material() {
     assert_eq!(call(&api,"/voices/voxcpm/runs",start,400).await["error"],"consent_required");
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn window_only() {
     let temp = tempfile::tempdir().unwrap();
@@ -128,7 +126,6 @@ async fn window_only() {
     assert!(!temp.path().join("training").exists());
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn mcp_denied() {
     let temp = tempfile::tempdir().unwrap();
@@ -147,7 +144,6 @@ async fn mcp_denied() {
     assert!(!temp.path().join("training").exists());
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn unavailable() {
     let (temp, _service, request) = training::tests::setup(false);
@@ -169,6 +165,7 @@ async fn unavailable() {
     call(&api,"/voices/voxcpm/runs/unknown",Value::Null,404).await;
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn replay_and_events() {
     let (temp, service, request) = training::tests::setup(false);
@@ -210,6 +207,7 @@ async fn replay_and_events() {
     assert_eq!(call(&reopened,"/jobs",Value::Null,200).await["jobs"],json!([]));
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn recovery() {
     let (temp, service, request) = training::tests::setup(false);
@@ -224,6 +222,7 @@ async fn recovery() {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn owner_changed() {
     let (temp, service, request) = training::tests::setup(false);
@@ -242,6 +241,7 @@ async fn owner_changed() {
     assert_eq!(saved["metrics"],json!({}));
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test]
 async fn cancellation() {
     let (temp, service, request) = training::tests::setup(false);

@@ -823,7 +823,13 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(250));
         aired(p, "qw-3", 0.05, 0.1);
         let wait = queue_wait_ms("qw-3").unwrap();
-        assert!((120..=260).contains(&wait), "ready only well after the phrase before it ended: {wait}");
+        // A busy host can oversleep. Compare with the actual gap between
+        // scheduled phrases, not a wall-clock upper bound for thread::sleep.
+        let blocks = aired_blocks();
+        let second = blocks.iter().find(|a| a.block == "qw-2").unwrap();
+        let third = blocks.iter().find(|a| a.block == "qw-3").unwrap();
+        let gap = third.from.duration_since(second.to).as_millis() as u64;
+        assert!(wait >= 120 && wait.abs_diff(gap) <= 1, "wait={wait}, scheduled gap={gap}");
         std::thread::sleep(std::time::Duration::from_millis(200));
         crate::app::arrived("qw-4");
         aired(p, "qw-4", 0.05, 0.1);

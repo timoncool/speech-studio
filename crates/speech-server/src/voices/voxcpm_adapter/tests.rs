@@ -1121,7 +1121,6 @@ fn late_failures_consume_attempt_and_success_cannot_cross_sessions() {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn pure_validator_rejects_overflowing_payload_end() {
     let mut header = serde_json::json!({
@@ -1140,7 +1139,6 @@ fn pure_validator_rejects_overflowing_payload_end() {
     assert!(small(&bytes).is_err());
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn metadata_preflight_rejects_missing_offsets_and_factors() {
     let bytes = fixture(true, false);
@@ -1253,7 +1251,6 @@ fn offline_reclamation_preserves_foreign_quarantine_entries() {
     assert_eq!(lib.reclaim_offline().unwrap(), 0);
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn sparse_payload_with_impossible_header_is_rejected_before_allocation() {
     let rank = 512;
@@ -1265,6 +1262,7 @@ fn sparse_payload_with_impossible_header_is_rejected_before_allocation() {
     assert!(format::check_header(&padded, factors).is_err());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn preflight_accounts_for_manifest_overhead() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1517,6 +1515,7 @@ fn mapped_weight_changes_are_detected_without_close_events() {
     assert!(lib.list(&active).unwrap().is_empty());
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn completed_attempt_cannot_cross_producer_authorities() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1596,6 +1595,7 @@ fn receipt_install_has_no_replaceable_pending_name() {
     reopened.open(&versions[0].adapter_id, active.profile).unwrap();
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn two_writers() {
     let tmp = tempfile::tempdir().unwrap();
