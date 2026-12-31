@@ -1,6 +1,6 @@
 import { useState, type ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
-import { checks, packagesFor, validCandidate, validDigest } from "../../lib/componentUpdates";
+import { checks, matchesTarget, packagesFor, validCandidate, validDigest } from "../../lib/componentUpdates";
 import { api } from "../../lib/api";
 import ComponentUpdates from "./ComponentUpdates";
 import RemoveComponent from "../RemoveComponent";
@@ -24,7 +24,10 @@ export default function TinyAsrLanguages(props: Props) {
     && validDigest(catalog.digest) && catalog.check_status && checks.includes(catalog.check_status)
     && catalog.status !== "error" && (!catalog.candidate || validCandidate(catalog.candidate));
   const names = new Intl.DisplayNames(i18n.language, { type: "language" });
-  const label = (code: string) => names.of(code) + " (" + code + ")";
+  const label = (code: string) => {
+    try { return names.of(code) + " (" + code + ")"; }
+    catch (error) { if (error instanceof RangeError) return code; throw error; }
+  };
   const codes = new Set<string>();
   const matches = new Set<string>();
   const query = search.trim().toLocaleLowerCase(i18n.language);
@@ -37,8 +40,8 @@ export default function TinyAsrLanguages(props: Props) {
       }
       const languages = support.get(unit);
       if (!trusted || !languages) continue;
-      const variants = rows.filter(row => row.kind === "model" && row.family === "audio" && row.backend === "cpu"
-        && ["tinyasr-engine", "tinyasr-silero"].every(id => row.dependencies.some(dep => dep.unitId === id)));
+      const variants = rows.filter(row => row.kind === "model" && row.family === "audio" && row.backend === "any"
+        && row.variant === "q4_0" && row.dependencies.length === 0);
       if (!variants.length) continue;
       languages.forEach(code => codes.add(code));
       if (language && !languages.includes(language)) continue;
@@ -51,12 +54,10 @@ export default function TinyAsrLanguages(props: Props) {
   const sorted = [...codes].sort((a, b) => rank(a) - rank(b) || label(a).localeCompare(label(b), i18n.language));
   const installedPacks = trusted && groups ? [...groups.entries()].flatMap(([unit, rows]) => {
     if (!unit.startsWith("tinyasr-") || !support.has(unit)) return [];
-    const installed = rows.find(row => row.kind === "model" && row.family === "audio" && row.backend === "cpu"
-      && row.installedReleaseId === row.releaseId && row.selectedReleaseId === row.releaseId
-      && !row.damaged && !row.restartRequired && row.dependencies.length === 2
-      // Active package receipts cover both dependencies; neither has a standalone row.
-      && ["tinyasr-engine", "tinyasr-silero"].every(id => row.dependencies.some(dep =>
-        dep.unitId === id && dep.variant === "cpu" && !!dep.releaseId)));
+    const installed = rows.find(row => row.kind === "model" && row.family === "audio" && row.backend === "any"
+      && row.variant === "q4_0" && row.dependencies.length === 0
+      && row.installedReleaseId === row.releaseId && matchesTarget(row, row.selected, row.selectedReleaseId)
+      && !row.damaged && !row.restartRequired);
     return installed ? [{ unit, label: unit + " · " + support.get(unit)!.join(", ") }] : [];
   }) : [];
   const preferredPack = props.preferredPack || "auto";

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import TinyAsrLanguages from "../src/components/setup/TinyAsrLanguages";
 import type { Release } from "../src/lib/componentUpdates";
 import { api, type SetupStatus } from "../src/lib/api";
+import { asrLanguageChoices } from "../src/lib/asrLanguageChoices";
 
 vi.hoisted(() => vi.stubGlobal("fetch", async () => new Response()));
 vi.mock("react-i18next", async importOriginal => ({
@@ -15,11 +16,11 @@ vi.mock("react-i18next", async importOriginal => ({
 const digest = "a".repeat(64);
 function pack(id: string): Release {
   return {
-    unitId: "tinyasr-" + id, releaseId: "v1", variant: "cpu", kind: "model",
-    family: "audio", version: "10", backend: "cpu", label: { en: "opaque" }, digest,
+    unitId: "tinyasr-" + id, releaseId: "v1", variant: "q4_0", kind: "model",
+    family: "audio", version: "10", backend: "any", label: { en: "opaque" }, digest,
     installedReleaseId: null, selectedReleaseId: null, runningReleaseId: null, previousReleaseId: null,
     held: false, busy: false, restartRequired: false, reason: null, downloadBytes: 33400935,
-    dependencies: ["tinyasr-engine", "tinyasr-silero"].map(unitId => ({ unitId, releaseId: "v1", variant: "cpu" })),
+    dependencies: [],
     actions: ["install"],
   };
 }
@@ -71,7 +72,7 @@ it("lists each language once, keeps all variants and never activates a language 
   const codes = Array.from(languageSelect.options, option => option.value);
   expect(codes.slice(1, 3)).toEqual(["ru", "en"]);
   expect(codes.filter(code => code === "en")).toHaveLength(1);
-  for (const [code, count] of [["ru", 2], ["en", 3], ["fr", 1], ["es", 1], ["zh", 1], ["pt", 1]] as const) {
+  for (const [code, count] of [["ru", 1], ["en", 2], ["fr", 1], ["es", 1], ["zh", 1], ["pt", 1]] as const) {
     choose(code);
     expect(host.querySelectorAll('button[aria-label^="up08.install:"]')).toHaveLength(count);
   }
@@ -115,7 +116,7 @@ it("submits one confirmed package through the manager, surfaces interruption and
   await confirm();
   expect(String(request.mock.calls[1][0])).toMatch(/\/setup\/download$/);
   expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({ package: {
-    unitId: "tinyasr-en-ru-uk", releaseId: "v1", variant: "cpu", action: "install", digest, offline: false,
+    unitId: "tinyasr-en-ru-uk", releaseId: "v1", variant: "q4_0", action: "install", digest, offline: false,
   } });
   expect(settlePackage).toHaveBeenCalledWith(expect.anything(), { id: "job", attempt: 2 });
 });
@@ -125,7 +126,7 @@ it("keeps verified offline installations visible but rejects missing dependencie
   show([installed], "offline");
   expect(host.querySelector("article")?.textContent).toContain("up08.installed");
   expect(host.querySelector('button[aria-label^="up08.install:"]')).toBeNull();
-  for (const rows of [[], [{ ...installed, dependencies: [] }], [{ ...installed, digest: "b".repeat(64) }]]) {
+  for (const rows of [[], [{ ...installed, dependencies: [{ unitId: "old", releaseId: "v1", variant: "cpu" }] }], [{ ...installed, digest: "b".repeat(64) }]]) {
     show(rows);
     expect(host.querySelector("article")).toBeNull();
     expect(host.textContent).toContain("tinyAsrLanguages.unavailable");
@@ -162,4 +163,44 @@ it("keeps a selected English preference while Russian remains available and neve
   expect(Array.from(preference.options, option => option.value)).toContain("tinyasr-en-ru-uk");
   expect(host.querySelectorAll('button[aria-label^="up08.install:"]')).toHaveLength(0);
   expect(request).not.toHaveBeenCalled();
+});
+
+it("shows exact package languages and keeps unusual language tags renderable", () => {
+  show([pack("zh"), pack("uz"), pack("ar")]);
+  choose("uz-Latin-Russian");
+  expect(host.querySelectorAll("article")).toHaveLength(1);
+  expect(host.textContent).toContain("uz-Latin-Russian");
+  choose("ar-Levantine");
+  expect(host.querySelectorAll("article")).toHaveLength(1);
+  expect(host.textContent).toContain("ar-Levantine");
+  choose("zh-Hant");
+  expect(host.querySelectorAll("article")).toHaveLength(1);
+  expect(host.textContent).toContain("zh-Hant");
+});
+
+it("rejects invalid variants and preferences for damaged or outdated releases", () => {
+  const row = pack("zh");
+  show([{ ...row, variant: "cpu" }, { ...pack("fr-de"), dependencies: [{ unitId: "old", releaseId: "v1", variant: "cpu" }] },
+    { ...pack("uz"), installedReleaseId: null, selectedReleaseId: "v1", damaged: true },
+    { ...pack("ar"), installedReleaseId: "old", selectedReleaseId: "old" }], "current", "tinyasr-ar");
+  expect(host.querySelectorAll("article")).toHaveLength(2);
+  expect(host.textContent).not.toContain("tinyasr-fr-de");
+  expect(host.textContent).not.toContain("tinyasr-zh");
+  const preference = host.querySelector<HTMLSelectElement>('select[aria-label="tinyAsrLanguages.preference"]')!;
+  expect(preference.value).toBe("tinyasr-ar");
+  expect(preference.selectedOptions[0].disabled).toBe(true);
+});
+
+it("uses the selected TinyASR pack's exact languages without changing ordinary routes", () => {
+  const route = { task: "asr", route_id: "route", model: "tinyasr-zh", profile_slug: "tinyasr" };
+  expect(asrLanguageChoices([route], "route")).toEqual(["zh", "zh-Hans", "zh-Hant"]);
+  expect(asrLanguageChoices([{ ...route, model: "tinyasr-uz", languages: ["uz-latin-russian", "en", "ja", "auto"] }], "route"))
+    .toEqual(["uz-Latin-Russian", "en"]);
+  expect(asrLanguageChoices([{ ...route, model: "tinyasr-ar" }], "route")).toContain("ar-Levantine");
+  expect(asrLanguageChoices([{ ...route, model: "" }], "route")).toEqual(["en", "ru", "uk"]);
+  expect(asrLanguageChoices([{ ...route, model: "tinyasr-unknown" }], "route")).toEqual([]);
+  expect(asrLanguageChoices([{ ...route, packages: [{ unitId: "tinyasr-uz", selected: true } as never] }], "route"))
+    .toContain("uz-Latin-Russian");
+  expect(asrLanguageChoices([{ ...route, model: "other", profile_slug: "other", languages: ["JA", "auto"] }], "route"))
+    .toEqual(["ja", "auto"]);
 });
