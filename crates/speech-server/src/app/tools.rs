@@ -551,6 +551,16 @@ async fn route_answer(
         };
         value
     };
+    // say_start returns a generated speech project id, not a login session.
+    // Keep the generic redactor (including the journal and nested objects) strict.
+    let speech_id = if name == "say_start" && asked == "/speech/say" {
+        let id = value["session"].as_str().filter(|id| {
+            id.len() == 10 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }).ok_or("say_start: missing speech project id")?;
+        Some(id.to_owned())
+    } else {
+        None
+    };
     let value = if read_tool == Some("project_get") && value["kind"] != "listening" {
         speech_copy(value)
     } else {
@@ -569,6 +579,9 @@ async fn route_answer(
         journal(Some(&value));
     }
     let mut result = shape(name, args, value);
+    if let Some(id) = speech_id {
+        result["session"] = id.into();
+    }
     if let Some(owner) = transfer_owner {
         if !result["job_id"].is_string() {
             return Err("missing transfer job_id".into());

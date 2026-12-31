@@ -574,6 +574,30 @@ fn say_reading_is_optional_and_pieces_are_verbatim() {
     assert_eq!(body["text"], piece);
 }
 
+#[tokio::test]
+async fn say_start_returns_only_the_public_speech_id_after_redaction() {
+    let tool = tools().iter().find(|tool| tool.name == "say_start").unwrap();
+    let args = json!({});
+    for id in ["ab19ce305d", "PRIVATE-session", "0123456789abcdef", "../invalid"] {
+        let api = Router::new().route("/speech/say", axum::routing::post(move || async move {
+            Json(json!({"session":id, "engine":"supertonic", "session_key":"PRIVATE-key",
+                "other":{"session":"0123456789"}}))
+        }));
+        let answer = route_answer(api, (tool.call)(&args).unwrap(), tool.name, &args, |item| {
+            assert!(item.unwrap().get("session").is_none());
+        }).await;
+        if id != "ab19ce305d" {
+            assert!(answer.is_err());
+            continue;
+        }
+        let Answer::Json(result) = answer.unwrap() else { panic!("expected JSON") };
+        assert_eq!(result["session"], id);
+        assert!(result["other"].get("session").is_none());
+        assert!(!result.to_string().contains("PRIVATE"));
+        assert!(redact(result).get("session").is_none());
+    }
+}
+
 fn private_project() -> Value {
     let nested = json!({
         "wordNotes":"PRIVATE-words","IPA":"PRIVATE-ipa","ownRef":"PRIVATE-ref",
