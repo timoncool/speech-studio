@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, ApiError, slot, type Capabilities, type EngineRoute } from "../../lib/api";
 import type { ListenEngine, Start } from "../../lib/listen";
+import { asrLanguageChoices } from "../../lib/asrLanguageChoices";
 import { errorText } from "../../lib/voices";
 
 export const tasks = ["asr", "vad", "align", "diar"] as const;
@@ -60,5 +61,6 @@ export function useListeningRoutes(value: Start) {
     return chosen && !rows.some(row => row.task === task && row.route_id === chosen.route_id && !unavailable(row)
       && (!chosen.targetId || chosen.targetId === (row.requestedTargetId || row.plannedTargetId)));
   }) || (!asr && !legacy.includes(value.engine));
-  return { rows, legacy, whisper, local, invalid, error, refresh: () => retry(n => n + 1) };
+  const unsupportedLanguage = !asrLanguageChoices(rows, asr?.route_id).includes(value.lang);
+  return { rows, legacy, whisper, local, invalid, unsupportedLanguage, error, refresh: () => retry(n => n + 1) };
 }

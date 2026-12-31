@@ -24,7 +24,7 @@ export default function QuickListen({ start, onOpen, onClose }: { start: Start; 
   const input = useRef<HTMLInputElement>(null);
   useEscapeLayer(() => { if (!busy) onClose(); }, true, true, dialog);
   const run = async (f: File) => {
-    if (busy || routes.invalid) return;
+    if (busy || routes.invalid || routes.unsupportedLanguage) return;
     setBusy(true);
     setError(null);
     setMade(null);
@@ -51,7 +51,7 @@ export default function QuickListen({ start, onOpen, onClose }: { start: Start; 
         <p className="text-[12px] text-[var(--color-muted)]">{t("listen.quickHint")}</p>
         <ListeningProfile value={config} routes={routes} onChange={setConfig} disabled={busy} />
         <div className="flex items-center gap-2">
-          <button onClick={() => input.current?.click()} disabled={busy || routes.invalid} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+          <button onClick={() => input.current?.click()} disabled={busy || routes.invalid || routes.unsupportedLanguage} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
             {busy ? <Loader2 size={14} className="animate-spin" /> : <FileAudio size={14} />}{t("listen.quickPick")}
           </button>
           <input ref={input} type="file" accept={MEDIA} hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void run(f); }} />

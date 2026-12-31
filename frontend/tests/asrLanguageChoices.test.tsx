@@ -85,6 +85,35 @@ it("keeps the previous language visible but unavailable until explicitly changed
   expect(available(language)).toEqual(expect.arrayContaining(["auto", "be", "uk"]));
 });
 
+it.each(["quick", "folder"])("blocks %s until the restored language matches the TinyASR pack", async mode => {
+  const { container } = await home("be", "tiny");
+  const status = {
+    config: { engine: "", lang: "be", profiles: { asr: { route_id: "tiny" } }, folder: "recordings",
+      out: "", formats: ["txt"], keep: false, rules: "", digits: false },
+    on: false, running: false, items: [], done: 0, errors: 0, queued: 0,
+  } satisfies Awaited<ReturnType<typeof listenApi.watchStatus>>;
+  vi.spyOn(listenApi, "watchStatus").mockResolvedValue(status);
+  vi.spyOn(listenApi, "subtitleRules").mockResolvedValue({ rules: [] });
+  const watch = vi.spyOn(listenApi, "watchStart").mockResolvedValue(status);
+  const button = (label: string) => Array.from(container.querySelectorAll("button")).find(b => b.textContent === label)!;
+  await act(async () => {
+    if (mode === "quick") button(i18n.t("listen.quickTitle")).click();
+    else container.querySelector<HTMLButtonElement>("#listen-source-folder")!.click();
+  });
+  const submit = button(i18n.t(mode === "quick" ? "listen.quickPick" : "listen.watchStart"));
+  expect(submit.disabled).toBe(true);
+  const scope = mode === "quick" ? container.querySelector('[role="dialog"]')! : container;
+  const language = scope.querySelector<HTMLSelectElement>('select[aria-label="' + i18n.t("speech.lang") + '"]')!;
+  await choose(language, "ru");
+  expect(submit.disabled).toBe(false);
+  await choose(language, "uk");
+  expect(submit.disabled).toBe(false);
+  if (mode === "folder") {
+    await act(async () => submit.click());
+    expect(watch).toHaveBeenCalledWith({ ...status.config, lang: "uk" });
+  }
+});
+
 it("passes the restored language to live microphone capture", async () => {
   vi.spyOn(api, "recordDevices").mockResolvedValue({ devices: ["mic"] });
   vi.spyOn(person, "byPerson").mockReturnValue(true);
