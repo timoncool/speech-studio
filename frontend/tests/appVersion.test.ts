@@ -68,7 +68,7 @@ it("preserves the exact preview version in an explicitly generated issue URL", (
   expect(new URL(issueReportUrl(preview)).searchParams.get("version")).toBe(preview);
 });
 
-it.each([preview, "0.7.0"])("shows %s locally and shares only an opted-in release without submitting", async version => {
+it.each([preview, "0.7.0"])("shows %s locally and prefills only release versions and respects opting out without submitting", async version => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("__SPEECH_STUDIO_VERSION__", version);
   const container = document.createElement("div");
@@ -78,10 +78,13 @@ it.each([preview, "0.7.0"])("shows %s locally and shares only an opted-in releas
     expect(container.querySelector("h2 + span")?.textContent).toBe("v" + version);
     const link = new URL(container.querySelector("a")!.href);
     expect(link.hostname).toBe("github.com");
-    expect(link.searchParams.has("version")).toBe(false);
+    expect(link.searchParams.get("version")).toBe(version === preview ? null : version);
     const prefill = [...container.querySelectorAll("label")]
       .find(label => label.textContent?.includes("report.githubPrefill"))!.querySelector("input")!;
+    expect(prefill.checked).toBe(true);
+    await act(async () => prefill.click());
     expect(prefill.checked).toBe(false);
+    expect(new URL(container.querySelector("a")!.href).searchParams.has("version")).toBe(false);
     await act(async () => prefill.click());
     expect(prefill.checked).toBe(true);
     const optedIn = new URL(container.querySelector("a")!.href);

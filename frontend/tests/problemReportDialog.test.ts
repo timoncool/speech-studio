@@ -127,7 +127,7 @@ it.each([[375, 812, 150], [1440, 900, 100], [1440, 900, 150]])("contains review 
     const log = "x".repeat(4096);
     apiFetch.mockResolvedValueOnce(preview("bug", "review", log));
     boxes()[0].focus();
-    act(() => boxes()[0].click());
+    expect(Array.from(boxes(), box => box.checked)).toEqual([true, true]);
     expect(document.activeElement).toBe(boxes()[0]);
     button("report.review").focus();
     await act(async () => button("report.review").click());
@@ -154,7 +154,7 @@ it.each([[375, 812, 150], [1440, 900, 100], [1440, 900, 150]])("contains review 
     await render(true);
     expect(document.activeElement).toBe(container.querySelector("button"));
     expect(button("report.submit")).toBeUndefined();
-    expect(boxes()[0].checked).toBe(false);
+    expect(boxes()[0].checked).toBe(true);
     await render(false);
     expect(document.activeElement).toBe(launcher);
   } finally {
@@ -235,6 +235,7 @@ it("keeps a refused draft through cancellation and starts fresh after success", 
   act(() => container.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1].click());
   const draft = ["  Add a shortcut  ", "Press F2", "Rename"];
   fill(...draft);
+  act(() => boxes()[0].click());
   await act(async () => submit());
   await act(async () => button("report.submit").click());
   expect(container.querySelector('[role="alert"]')?.textContent).toBe("report.error.refused");
@@ -245,6 +246,7 @@ it("keeps a refused draft through cancellation and starts fresh after success", 
   await render(true);
   expect(container.querySelector('[aria-checked="true"]')?.textContent).toBe("report.kind.idea");
   expect(Array.from(container.querySelectorAll("textarea"), field => field.value)).toEqual(draft);
+  expect(boxes()[0].checked).toBe(false);
   act(() => boxes()[0].click());
   await act(async () => submit());
   await act(async () => button("report.submit").click());
@@ -263,7 +265,7 @@ it("keeps a refused draft through cancellation and starts fresh after success", 
   await render(true);
   expect(container.querySelector('[aria-checked="true"]')?.textContent).toBe("report.kind.bug");
   expect(Array.from(container.querySelectorAll("textarea"), field => field.value)).toEqual(["", "", ""]);
-  expect(boxes()[0].checked).toBe(false);
+  expect(boxes()[0].checked).toBe(true);
   expect(container.querySelector('[role="alert"], a[href="https://github.com/timoncool/speech-studio/issues/42"]')).toBeNull();
   fill("Playback stops", "", "");
   await act(async () => submit());
@@ -274,7 +276,7 @@ it("keeps a refused draft through cancellation and starts fresh after success", 
   expect(requests()).toEqual([
     { action: "preview", ...first, includeLog: false }, { action: "confirm", token: "first" },
     { action: "preview", ...first, includeLog: true }, { action: "confirm", token: "second" },
-    { action: "preview", kind: "bug", what: "Playback stops", includeLog: false }, { action: "confirm", token: "third" },
+    { action: "preview", kind: "bug", what: "Playback stops", includeLog: true }, { action: "confirm", token: "third" },
   ]);
 });
 
@@ -303,8 +305,9 @@ it.each(["done", "background", "Escape"])("blocks actions while pending, then cl
   expect(apiFetch).toHaveBeenCalledTimes(1);
   expect(container.textContent).toContain("Normalized <img src=x>\nSecond line");
   expect(container.querySelector("img")).toBeNull();
-  expect(container.textContent).toContain('"active": "cpu"');
-  expect(container.textContent).toContain('"machine": true');
+  expect(container.textContent).toContain("active: cpu");
+  expect(container.textContent).toContain("report.machineId: report.included");
+  expect(container.textContent).toContain("report.installId: report.excluded");
   apiFetch.mockReturnValueOnce(new Promise<Response>(finish => { resolve = finish; }));
   act(() => {
     button("report.submit").click();
@@ -331,7 +334,7 @@ it.each(["done", "background", "Escape"])("blocks actions while pending, then cl
   expect(parentClose).not.toHaveBeenCalled();
 });
 
-it("keeps each kind's own draft with keyboard navigation, never its log or URL consent", async () => {
+it("retains both opt-outs across edits, navigation and reopening an unfinished draft", async () => {
   await render(true);
   fill("Playback stops", "Press play", "Sound");
   act(() => boxes().forEach(box => box.click()));
@@ -346,7 +349,16 @@ it("keeps each kind's own draft with keyboard navigation, never its log or URL c
   expect(document.activeElement).toBe(button("report.kind.bug"));
   expect(Array.from(container.querySelectorAll("textarea"), t => t.value)).toEqual(["Playback stops", "Press play", "Sound"]);
   expect(Array.from(boxes()).every(box => !box.checked)).toBe(true);
-  expect(requests()).toHaveLength(0);
+  await render(false);
+  await render(true);
+  expect(Array.from(boxes(), box => box.checked)).toEqual([false, false]);
+  apiFetch.mockResolvedValueOnce(preview());
+  await act(async () => button("report.review").click());
+  expect(requests()[0].includeLog).toBe(false);
+  expect(container.querySelector('a')).toBeNull();
+  act(() => button("report.editDraft").click());
+  expect(Array.from(boxes(), box => box.checked)).toEqual([false, false]);
+  expect(requests()).toHaveLength(1);
 });
 
 it.each([
@@ -362,7 +374,11 @@ it.each([
   await act(async () => button("report.submit").click());
   expect(container.querySelector('[role="alert"]')?.textContent).toBe("report.error.hubUnreachable");
   expect(container.querySelector("textarea")?.value).toBe("Playback stops");
-  expect(container.querySelector("a")?.href).toBe("https://github.com/timoncool/speech-studio/issues/new?template=1-bug.yml");
+  const fallback = new URL(container.querySelector("a")!.href);
+  expect(fallback.origin + fallback.pathname).toBe("https://github.com/timoncool/speech-studio/issues/new");
+  expect(fallback.searchParams.get("template")).toBe("1-bug.yml");
+  expect(fallback.searchParams.get("what")).toBe("Playback stops");
+  expect(fallback.searchParams.has("log")).toBe(false);
 });
 
 it("reviews the selected excerpt, allows removal, and resets irrelevant fields on kind changes", async () => {
@@ -371,7 +387,7 @@ it("reviews the selected excerpt, allows removal, and resets irrelevant fields o
     .mockResolvedValueOnce(preview("question", "new-kind"));
   await render(true);
   fill("Playback stops", "Press play", "Sound");
-  act(() => boxes()[0].click());
+  expect(boxes()[0].checked).toBe(true);
   await act(async () => button("report.review").click());
   expect(container.textContent).toContain("stage=tts");
   act(() => button("report.editDraft").click());
@@ -379,7 +395,7 @@ it("reviews the selected excerpt, allows removal, and resets irrelevant fields o
   await act(async () => button("report.review").click());
   expect(container.textContent).not.toContain("stage=tts");
   act(() => button("report.editDraft").click());
-  act(() => boxes()[0].click());
+  expect(boxes()[0].checked).toBe(false);
   act(() => button("report.kind.question").click());
   expect(boxes()[0].checked).toBe(false);
   fill("How can I play audio");
@@ -444,26 +460,27 @@ it.each([
   fill("Play audio stops", "", "");
   apiFetch.mockResolvedValueOnce(preview("idea", "updated"));
   await act(async () => button("report.review").click());
-  expect(requests()[2]).toEqual({ action: "preview", kind: "idea", what: "Play audio stops", includeLog: false });
+  expect(requests()[2]).toEqual({ action: "preview", kind: "idea", what: "Play audio stops", includeLog: true });
 });
 
 it("offers an explicit safe template with no Hub and leaves the draft intact", async () => {
   apiFetch.mockResolvedValueOnce(Response.json({ error: "hub_not_configured" }, { status: 503 }));
   await render(true);
   fill("Playback stops", "Press play", "Sound");
-  act(() => boxes()[0].click());
+  expect(Array.from(boxes(), box => box.checked)).toEqual([true, true]);
   await act(async () => button("report.review").click());
   const link = () => new URL(container.querySelector("a")!.href);
-  expect(link().search).toBe("?template=1-bug.yml");
-  act(() => boxes()[1].click());
+  expect(link().searchParams.get("steps")).toBe("Press play");
+
   expect(link().searchParams.get("what")).toBe("Playback stops");
   expect(link().searchParams.has("log")).toBe(false);
   fill("Playback stops", "me@example.com", "Sound");
-  expect(boxes()[1].checked).toBe(false);
-  act(() => boxes()[1].click());
+  expect(boxes()[1].checked).toBe(true);
+
   expect(link().search).toBe("?template=1-bug.yml");
   expect(container.querySelector('[role="status"]')?.textContent).toBe("report.cleanTemplate");
   expect(container.querySelectorAll("textarea")[1].value).toBe("me@example.com");
+  act(() => boxes()[1].click());
   fill("Playback stops", "Press play", "Sound");
   expect(boxes()[1].checked).toBe(false);
   expect(link().search).toBe("?template=1-bug.yml");

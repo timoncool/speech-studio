@@ -37,6 +37,12 @@ fn client() -> Option<&'static studio_hub_client::Hub> {
     controller().map(|controller| &controller.hub)
 }
 
+pub(super) fn language_changed() {
+    if let Some(hub) = client() {
+        hub.set_ui_lang(&crate::i18n::language().to_string());
+    }
+}
+
 /// Starts the hub once, inside the tokio runtime of the server; a state file that cannot be read leaves the studio
 /// without it, said once.
 pub fn start(repo_root: &Path, _workspace: &Path) {
@@ -80,7 +86,7 @@ pub fn start(repo_root: &Path, _workspace: &Path) {
                 compute: gpu.compute.clone(),
                 active: None,
             },
-            ui_lang: "en".into(),
+            ui_lang: crate::i18n::language().to_string(),
             urls: Vec::new(),
         };
         match studio_hub_client::Hub::new(config) {

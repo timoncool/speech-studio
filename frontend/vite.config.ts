@@ -48,6 +48,8 @@ export default defineConfig({
   base: "./", // portable: assets load from any path (FastAPI-served / file://)
   server: {
     port: 5173,
+    // Locale initialization runs before the API module (which imports i18n).
+    proxy: { "/settings/ui-lang": "http://127.0.0.1:8797" },
     fs: { allow: studioResources },
   },
   define: { __APP_VERSION__: JSON.stringify(appVersion) },

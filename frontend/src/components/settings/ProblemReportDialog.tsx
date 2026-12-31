@@ -20,6 +20,16 @@ const KINDS: { id: Kind; icon: typeof Bug }[] = [
 ];
 
 const MIN_CHARS = 10;
+function formatGpu(gpu: Record<string, string>) {
+  return Object.entries(gpu).map(([field, value]) => {
+    switch (field) {
+      case "vendor": case "backend": return value.toUpperCase();
+      case "vram_gb": return `VRAM: ${value} GB`;
+      case "compute": return `Compute: ${value}`;
+      default: return `${field}: ${value}`;
+    }
+  }).join(" · ");
+}
 const empty = { what: "", steps: "", expected: "" };
 type DraftText = Omit<Draft, "kind">;
 const initialDrafts = { bug: empty, idea: empty, question: empty };
@@ -32,7 +42,7 @@ function validReceipt(data: Partial<Filed> | null): data is Filed {
 export default function ProblemReportDialog({ open, onClose: requestClose, gpu }: { open: boolean; onClose: () => void; gpu?: GpuReport | null }) {
   const { t, i18n } = useTranslation();
   const [kind, setKind] = useState<Kind>("bug");
-  // Separate local drafts like Art Studio. Consent and review tokens never follow a draft.
+  // Drafts are separate; the two form options stay as chosen until a successful submission.
   const [drafts, setDrafts] = useState<Record<Kind, DraftText>>(initialDrafts);
   const { what, steps, expected } = drafts[kind];
   const reportId = useId();
@@ -48,8 +58,8 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
   useLayoutEffect(() => {
     if (invalid) whatArea.current?.focus();
   }, [invalid]);
-  const [includeLog, setIncludeLog] = useState(false);
-  const [prefill, setPrefill] = useState(false);
+  const [includeLog, setIncludeLog] = useState(true);
+  const [prefill, setPrefill] = useState(true);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [language, setLanguage] = useState(i18n.language);
   const submitting = useRef(false);
@@ -81,9 +91,9 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
   if (!open) {
     if (invalid) setInvalid(false);
     if (preview) setPreview(null);
-    if (includeLog) setIncludeLog(false);
-    if (prefill) setPrefill(false);
     if (filed) {
+      setIncludeLog(true);
+      setPrefill(true);
       setFiled(null);
       setKind("bug");
       setDrafts(initialDrafts);
@@ -101,8 +111,6 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
     setInvalid(false);
     setKind(next);
     revision.current++;
-    setIncludeLog(false);
-    setPrefill(false);
     setError(null);
   };
 
@@ -134,7 +142,6 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
           setFiled(data);
         } else if (validPreview(data, kind, includeLog)) {
           setPreview(data);
-          setPrefill(false);
         } else {
           setError({ code: "hub_unreachable" });
         }
@@ -168,7 +175,6 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
       if (invalid && key === "what" && Array.from(text.trim()).length >= MIN_CHARS) setInvalid(false);
       setDrafts(current => ({ ...current, [kind]: { ...current[kind], [key]: text } }));
       setError(null);
-      setPrefill(false);
     };
     const id = `${reportId}-${key}`;
     const required = key === "what";
@@ -211,11 +217,11 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
           </div>
         </div>
       ) : (
-        <form noValidate role="dialog" aria-modal="true" aria-label={t("report.title")} className="w-[94%] max-w-[560px] max-h-[94%] overflow-y-auto overscroll-contain rounded-xl glass-panel anim-pop p-3 sm:p-5 space-y-3 [&_:focus-visible]:outline-2 [&_:focus-visible]:outline-[var(--color-accent)]" onClick={(e) => e.stopPropagation()}
+        <form noValidate role="dialog" aria-modal="true" aria-label={preview ? t("report.review") : t("report.title")} className="w-[94%] max-w-[560px] max-h-[94%] overflow-y-auto overscroll-contain rounded-xl glass-panel anim-pop p-3 sm:p-5 space-y-3 [&_:focus-visible]:outline-2 [&_:focus-visible]:outline-[var(--color-accent)]" onClick={(e) => e.stopPropagation()}
           onSubmit={(e) => { e.preventDefault(); e.stopPropagation(); if (!preview) void submit(); }}>
           <div className="flex items-center gap-2">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-              <h2 className="font-semibold">{t("report.title")}</h2>
+              <h2 className="font-semibold">{preview ? t("report.review") : t("report.title")}</h2>
               <span className="mono whitespace-nowrap text-[11px] text-[var(--color-muted)]">v{version}</span>
             </div>
             <button ref={closeButton} type="button" onClick={onClose} disabled={busy} className="ml-auto shrink-0 p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40" {...named(t("a11y.close"))}><X size={16} /></button>
@@ -249,15 +255,23 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
                   <strong>{kind === "idea" ? t("report.examplesLabel") : t("report.expectedLabel")}</strong>
                   <p className="whitespace-pre-wrap">{preview.public.expected}</p>
                 </div>}
-                <pre className="whitespace-pre-wrap text-[11px]">{JSON.stringify({
-                  version: preview.public.version, os: preview.public.os, gpu: preview.public.gpu,
-                }, null, 2)}</pre>
+                <p className="border-t border-[var(--color-border)] pt-2 text-[12px] text-[var(--color-muted)]">
+                  Speech Studio v{preview.public.version} · {preview.public.os}
+                </p>
+                {Object.keys(preview.public.gpu).length > 0 && <p className="text-[12px] text-[var(--color-muted)]">
+                  GPU · {formatGpu(preview.public.gpu)}
+                </p>}
                 {preview.public.log && <pre className="whitespace-pre-wrap text-[11px]">{preview.public.log}</pre>}
                 {includeLog && !preview.public.log && <p>{t("report.emptyLog")}</p>}
               </div>
               <h3 className="font-semibold">{t("report.hubOnly")}</h3>
-              <p className="text-[12px] text-[var(--color-muted)]">{t("report.identifiers")}</p>
-              <pre className="whitespace-pre-wrap text-[11px]">{JSON.stringify(preview.technical, null, 2)}</pre>
+              <div className="space-y-1 text-[12px] text-[var(--color-muted)]">
+                <p>{t("prefs.uiLanguage")}: {preview.technical.ui_lang.toUpperCase()} · {preview.technical.app}/{preview.technical.schema}
+                  {Object.keys(preview.technical.gpu).length > 0 && " · GPU · " + formatGpu(preview.technical.gpu)}
+                </p>
+                <p>{t("report.installId")}: {t(preview.technical.install ? "report.included" : "report.excluded")} · {t("report.machineId")}: {t(preview.technical.machine ? "report.included" : "report.excluded")}</p>
+                <p>{t("report.identifiers")}</p>
+              </div>
               <button type="button" disabled={busy} className="text-[var(--color-accent)] hover:underline" onClick={() => setPreview(null)}>{t("report.editDraft")}</button>
             </div>
           ) : (
@@ -296,14 +310,14 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
             <input type="checkbox" checked={prefill} disabled={busy} onChange={event => setPrefill(event.target.checked)} />
             {t("report.githubPrefill")}
           </label>
-          {github.omitted && <p role="status" className="text-[12px] text-[var(--color-warn)]">{t("report.cleanTemplate")}</p>}
+          {github.omitted && <p role="status" className="text-[12px] text-[var(--color-muted)]">{t("report.cleanTemplate")}</p>}
           </>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <a href={busy ? undefined : github.url} aria-disabled={busy} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 min-h-9 text-[12px] underline underline-offset-4 text-[var(--color-text)] hover:text-[var(--color-accent)] transition-colors">
+            {!preview && <a href={busy || dictating ? undefined : github.url} aria-disabled={busy || dictating !== null} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 min-h-9 text-[12px] underline underline-offset-4 text-[var(--color-text)] hover:text-[var(--color-accent)] transition-colors">
               <ExternalLink className="shrink-0" size={13} aria-hidden="true" />{t("report.githubFallback")}
-            </a>
-            <div className="flex flex-wrap gap-2">
+            </a>}
+            <div className="ml-auto flex flex-wrap gap-2">
               <button type="button" onClick={onClose} disabled={busy} className="px-3.5 py-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[13px] text-[var(--color-text)] hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors">{t("common.cancel")}</button>
               <button key={preview ? "confirm" : "preview"} type={preview ? "button" : "submit"} disabled={busy || dictating !== null}
                 onClick={preview ? (event) => { if (event.detail <= 1) void submit(); } : undefined}

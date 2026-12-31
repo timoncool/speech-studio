@@ -798,7 +798,7 @@
   },
   "report": {
     "title": "反馈问题",
-    "intro": "反馈经工作室 hub 提交，并自动在 GitHub 上创建 issue，无需账号。",
+    "intro": "确认后，Studio Hub 将在 GitHub 上公开发布反馈。无需账号。",
     "kindLabel": "反馈类型",
     "kind": {
       "bug": "缺陷",
@@ -821,8 +821,8 @@
     "questionPlaceholder": "关于 Speech Studio 你想了解什么",
     "requiredNote": "（必填）",
     "tooShort": "请至少输入 {{min}} 个字符。",
-    "submit": "发送反馈",
-    "githubFallback": "改到 GitHub 上提交",
+    "submit": "发布到 GitHub",
+    "githubFallback": "打开 GitHub 表单",
     "successTitle": "反馈已提交",
     "successBody": "已在仓库创建 issue #{{number}}：",
     "error": {

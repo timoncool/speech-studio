@@ -821,8 +821,8 @@
     "questionPlaceholder": "Что вы хотите узнать о Speech Studio",
     "requiredNote": "(обязательно)",
     "tooShort": "Введите не меньше {{min}} символов.",
-    "submit": "Отправить отчёт",
-    "githubFallback": "Открыть на GitHub",
+    "submit": "Опубликовать на GitHub",
+    "githubFallback": "Открыть форму GitHub",
     "successTitle": "Отчёт отправлен",
     "successBody": "Обращение №{{number}} опубликовано на GitHub:",
     "error": {

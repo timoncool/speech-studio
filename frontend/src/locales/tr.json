@@ -798,7 +798,7 @@
   },
   "report": {
     "title": "Sorun bildir",
-    "intro": "Bildirim stüdyo merkezi üzerinden GitHub'da konuya dönüşür. Hesap gerekmez.",
+    "intro": "Onayınızdan sonra Studio Hub bildiriminizi GitHub’da herkese açık olarak yayımlar. Hesap gerekmez.",
     "kindLabel": "Bildirim türü",
     "kind": {
       "bug": "Hata",
@@ -821,8 +821,8 @@
     "questionPlaceholder": "Speech Studio hakkında ne öğrenmek istiyorsunuz?",
     "requiredNote": "(zorunlu)",
     "tooShort": "En az {{min}} karakter girin.",
-    "submit": "Bildirim gönder",
-    "githubFallback": "Bunun yerine GitHub'da aç",
+    "submit": "GitHub’da yayımla",
+    "githubFallback": "GitHub formunu aç",
     "successTitle": "Bildirim kaydedildi",
     "successBody": "Depoda #{{number}} numaralı konu açıldı:",
     "error": {

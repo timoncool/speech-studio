@@ -798,7 +798,7 @@
   },
   "report": {
     "title": "Report a problem",
-    "intro": "The report goes through the studio hub and becomes a GitHub issue. No account needed.",
+    "intro": "After you confirm, Studio Hub will publish your report publicly on GitHub. No account needed.",
     "kindLabel": "What kind of report",
     "kind": {
       "bug": "Bug",
@@ -821,8 +821,8 @@
     "questionPlaceholder": "What you want to know about Speech Studio",
     "requiredNote": "(required)",
     "tooShort": "Enter at least {{min}} characters.",
-    "submit": "Send report",
-    "githubFallback": "Open on GitHub instead",
+    "submit": "Publish on GitHub",
+    "githubFallback": "Open GitHub form",
     "successTitle": "Report filed",
     "successBody": "Issue #{{number}} was created in the repository:",
     "error": {

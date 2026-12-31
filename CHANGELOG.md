@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Preview a report before publishing it on GitHub. Default the filtered log and safe GitHub template options on, preserve opt-outs while editing and pass the current window language to Studio Hub.
+
 - Give dictation a lighter sound-responsive stop button without shrinking the hit target. Label the required report field in all seven languages, validate it at review time, and keep unfinished dictation out of previews.
 
 - Give voice input a single stop button with a sound-reactive rim, private to its recording session. Preview the evolving phrase at the caret without moving the button or modifying the field before completion. Escape cancels input.

@@ -260,7 +260,11 @@ describe("HelpModal", () => {
     await key("Enter");
     const report = document.querySelector<HTMLFormElement>('form[role="dialog"]')!;
     expect(report.getAttribute("aria-label")).toBe(i18n.t("report.title"));
-    expect(report.querySelector("a")?.href).toBe(LINKS.issues + "/new?template=1-bug.yml");
+    const target = new URL(report.querySelector("a")!.href);
+    expect(target.origin + target.pathname).toBe(LINKS.issues + "/new");
+    expect(target.searchParams.get("template")).toBe("1-bug.yml");
+    expect(target.searchParams.has("log")).toBe(false);
+    expect(report.querySelectorAll('input[type="checkbox"]:checked')).toHaveLength(2);
     expect(dialog.contains(report)).toBe(false);
     expect(report.contains(document.activeElement)).toBe(true);
     await key("Escape");

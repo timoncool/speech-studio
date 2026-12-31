@@ -381,12 +381,13 @@ it.each([["prompt", "Prompt"], ["key_changes", "Key changes"], ["token_instructi
   expect(area.value).toBe("A\n\u{1f600}новый текст!");
 });
 
-it("dictates a report as a normal edit without prefilling GitHub or submitting", async () => {
+it("dictates a report as a normal edit without overriding a GitHub opt-out or submitting", async () => {
   const { container } = await mount(<ProblemReportDialog open onClose={vi.fn()} />);
   const prefill = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
     .find(input => input.closest("label")?.textContent === "report.githubPrefill")!;
-  await act(async () => prefill.click());
   expect(prefill.checked).toBe(true);
+  await act(async () => prefill.click());
+  expect(prefill.checked).toBe(false);
   const area = container.querySelector<HTMLTextAreaElement>('textarea[placeholder="report.whatPlaceholder"]')!;
   area.focus();
   area.setSelectionRange(0, 0);

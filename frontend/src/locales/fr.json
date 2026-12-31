@@ -798,7 +798,7 @@
   },
   "report": {
     "title": "Signaler un problème",
-    "intro": "Le signalement passe par le hub du studio et devient un issue GitHub. Aucun compte nécessaire.",
+    "intro": "Après confirmation, Studio Hub publiera votre message sur GitHub. Il sera visible de tous. Aucun compte requis.",
     "kindLabel": "Type de signalement",
     "kind": {
       "bug": "Bogue",
@@ -821,8 +821,8 @@
     "questionPlaceholder": "Ce que vous voulez savoir sur Speech Studio",
     "requiredNote": "(obligatoire)",
     "tooShort": "Saisissez au moins {{min}} caractères.",
-    "submit": "Envoyer le signalement",
-    "githubFallback": "Ouvrir sur GitHub",
+    "submit": "Publier sur GitHub",
+    "githubFallback": "Ouvrir le formulaire GitHub",
     "successTitle": "Signalement envoyé",
     "successBody": "L'issue #{{number}} a été créée dans le dépôt :",
     "error": {
