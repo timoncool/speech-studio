@@ -38,7 +38,7 @@ import RecastDialog from "./RecastDialog";
 import { MannerHost } from "../performance/ActingHelp";
 import EnsembleCast from "./EnsembleCast";
 import EditProposal from "./EditProposal";
-import CastActions from "./CastActions";
+import { CastRoles } from "./CastActions";
 import BlockRow, { ChapterVoicePicker } from "./BlockRow";
 import BlockTagMenu from "./BlockTagMenu";
 import BlockDictation from "./BlockDictation";
@@ -639,7 +639,7 @@ export function renderEditor(model: EditorModel) {
         <aside id="speech-cast" aria-labelledby="speech-cast-title"
           className={`${castOpen ? "absolute inset-y-0 left-0 z-20 flex bg-[var(--color-surface)] shadow-xl" : "hidden"} lg:static lg:flex lg:shadow-none w-64 min-h-0 shrink-0 flex-col border-r border-[var(--color-border)]`}>
           <h2 id="speech-cast-title" className="flex shrink-0 items-center gap-1.5 border-b border-[var(--color-border)] px-4 py-3 text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)]">
-            <Users size={12} aria-hidden="true" />{t("speech.castWithCount", { n: speakers.length })}
+            <Users size={12} aria-hidden="true" />{t("speech.castWithCount", { n: countText(speakers.length) })}
           </h2>
           <div role="group" aria-labelledby="speech-cast-title" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] p-4 space-y-3">
             <label className="block text-[11px] text-[var(--color-muted)]">{t("speech.projectVoice")} <Hint text={t("hint.projectVoice")} />
@@ -658,11 +658,9 @@ export function renderEditor(model: EditorModel) {
             </Tip>
             <EnsembleCast key={pid} pid={pid} project={project} engines={engines} edit={edit}
               flushStrict={flushStrict} isCurrent={model.isDiagnosticCurrent} onError={setJobError} />
-            <CastActions project={project} edit={edit} />
-            {speakers.map((s) => (
-            <div key={s} className={`block text-[11px] ${project.settings.one_voice ? "opacity-50" : ""}`}>
-              <span className="flex items-baseline gap-1.5"><span className="font-semibold" style={{ color: tintOf(s) }}>{s}</span><span className="text-[10px] tabnum text-[var(--color-muted)]">{t("speech.castBlocks", { n: blocks.filter((b) => b.speaker === s && !b.hidden).length })}</span><Hint text={t("hint.castCard")} /></span>
-              <CastActions project={project} edit={edit} role={s} />
+            <CastRoles key={`roles-${pid}`} project={project} model={model}>
+            {s => <>
+              <Hint text={t("hint.castCard")} />
               <VoicePicker mannerSpeaker={s} engine={project.cast_engines?.[s] || project.settings.engine} value={project.cast[s] ?? null} onChange={(v) => castVoice(s, v)} inherit={t("speech.voiceAsProject")} label={t("speech.voiceFor", { speaker: s })}
                 className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]" />
               <EngineSelect value={project.cast_engines?.[s] ?? null} projectEngine={project.settings.engine} inheritEngine={project.settings.engine} voice={project.cast[s] || project.settings.voice || null} lang={project.settings.lang}
@@ -688,8 +686,8 @@ export function renderEditor(model: EditorModel) {
                   {(["", "child", "teen", "adult", "senior"] as const).map((a) => <option key={a} value={a}>{a ? t(`voices.age_${a}`) : t("speech.ageAny")}</option>)}
                 </select>
               </div>
-            </div>
-            ))}
+            </>}
+            </CastRoles>
           </div>
         </aside>
         <div data-block-scroll className="flex-1 min-w-0 overflow-y-auto px-4 py-4">

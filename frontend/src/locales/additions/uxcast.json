@@ -1,0 +1,51 @@
+{
+  "en": {
+    "uxcast": {
+      "inherited": "Project: {{voice}}",
+      "overrides": "Voice overrides: {{n}}",
+      "saved": "Saved voice overrides: {{n}}"
+    }
+  },
+  "ru": {
+    "uxcast": {
+      "inherited": "Из проекта: {{voice}}",
+      "overrides": "Реплик с другим назначением голоса: {{n}}",
+      "saved": "Сохранено назначений для реплик: {{n}}"
+    }
+  },
+  "zh": {
+    "uxcast": {
+      "inherited": "继承项目：{{voice}}",
+      "overrides": "单独指定声音的台词：{{n}}",
+      "saved": "已保留单独指定的声音：{{n}}"
+    }
+  },
+  "es": {
+    "uxcast": {
+      "inherited": "Del proyecto: {{voice}}",
+      "overrides": "Líneas con voz específica: {{n}}",
+      "saved": "Asignaciones de voz guardadas: {{n}}"
+    }
+  },
+  "pt": {
+    "uxcast": {
+      "inherited": "Do projeto: {{voice}}",
+      "overrides": "Falas com voz específica: {{n}}",
+      "saved": "Atribuições de voz salvas: {{n}}"
+    }
+  },
+  "fr": {
+    "uxcast": {
+      "inherited": "Du projet : {{voice}}",
+      "overrides": "Répliques à voix spécifique : {{n}}",
+      "saved": "Voix de répliques conservées : {{n}}"
+    }
+  },
+  "tr": {
+    "uxcast": {
+      "inherited": "Projeden: {{voice}}",
+      "overrides": "Özel ses atanan replik: {{n}}",
+      "saved": "Saklanan ses ataması: {{n}}"
+    }
+  }
+}
