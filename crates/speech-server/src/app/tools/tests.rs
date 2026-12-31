@@ -369,6 +369,7 @@ async fn mcp_agent_edits_one_of_twenty_lines_and_reopens_the_project() {
     let snapshot = root.join("expected.json");
     if edit {
         assert_eq!(project["_studio_rev"], 3);
+        let mut stale = project.clone();
         let blocks = project["chapters"][0]["blocks"].as_array_mut().unwrap();
         assert_eq!(blocks.len(), 20);
         for (index, block) in blocks.iter().enumerate() {
@@ -380,6 +381,18 @@ async fn mcp_agent_edits_one_of_twenty_lines_and_reopens_the_project() {
         blocks[0]["text"] = json!("Я нашла на столе ключ, а дверь уже заперта.");
         let saved = call("project_update", json!({"pid":pid,"project":project})).await;
         assert_eq!(saved["_studio_rev"], 4);
+        let journal = call("journal_get", json!({})).await;
+        let expected = json!({"chapters":project["chapters"],"cast":project["cast"],"journal":journal});
+        std::fs::write(&snapshot, serde_json::to_vec(&expected).unwrap()).unwrap();
+
+        stale["chapters"][0]["blocks"][0]["text"] = json!("Ключ пропал, а дверь открыта.");
+        let conflict = rpc(&api, "full", "tools/call", json!({
+            "name":"project_update","arguments":{"pid":pid,"project":stale}
+        })).await;
+        assert_eq!(conflict["result"]["isError"], true, "{conflict}");
+        let error = conflict["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(error.contains("project_changed"), "{conflict}");
+        project = call("project_get", read.clone()).await;
     }
     let journal = call("journal_get", json!({})).await;
     assert_eq!(journal.as_array().unwrap().len(), 1);
@@ -387,16 +400,15 @@ async fn mcp_agent_edits_one_of_twenty_lines_and_reopens_the_project() {
     assert_eq!(journal[0]["verb"], "update");
     assert_eq!(journal[0]["kind"], "project");
     assert_eq!(journal[0]["target"], NAME);
-    if edit {
-        let expected = json!({"chapters":project["chapters"],"cast":project["cast"],"journal":journal});
-        std::fs::write(snapshot, serde_json::to_vec(&expected).unwrap()).unwrap();
-        return;
-    }
     let expected: Value = serde_json::from_slice(&std::fs::read(snapshot).unwrap()).unwrap();
     assert_eq!(journal, expected["journal"]);
     assert_eq!(project["_studio_rev"], 4);
+    assert_eq!(crate::app::project_revision_at(&state.workspace.join(pid)).unwrap(), 4);
     assert_eq!(project["chapters"], expected["chapters"]);
     assert_eq!(project["cast"], expected["cast"]);
+    if edit {
+        return;
+    }
     let chapter = &project["chapters"][0];
     let characters: Vec<_> = roles.iter().enumerate().map(|(i, name)| {
         json!({"name":name,"gender":if i % 2 == 0 { "female" } else { "male" },"age":"adult"})
