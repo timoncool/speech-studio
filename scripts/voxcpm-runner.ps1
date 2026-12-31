@@ -289,7 +289,7 @@ function Get-VoxProvider([string]$Name) {
     switch -Regex ($Name) {
         '^(kernel32|kernelbase|ntdll|user32|gdi32|gdi32full|advapi32|shell32|shlwapi|ole32|oleaut32|combase|comdlg32|comctl32|imm32|version|winmm|ws2_32|mswsock|iphlpapi|dnsapi|bcrypt|bcryptprimitives|crypt32|cryptbase|ncrypt|secur32|userenv|psapi|rpcrt4|dbghelp|imagehlp|msvcrt|ucrtbase|setupapi|cfgmgr32|powrprof|wintrust|winhttp|wininet|wtsapi32|shcore|normaliz|dwmapi|dxgi|d3d12|opengl32|hid|winspool)\.dll\z' { return 'system' }
         '^api-ms-win-(core|crt|security|eventing|service|shell|ntuser|downlevel)-[a-z0-9-]+-l[0-9]+-[0-9]+-[0-9]+\.dll\z' { return 'system' }
-        '^(cryptnet|cryptsp|devobj|drvstore|dxcore|gpapi|kernel\.appcore|msasn1|msvcp_win|profapi|rsaenh|sechost|win32u|windows\.storage|wldp)\.dll\z' { return 'system' }
+        '^(apphelp|cryptnet|cryptsp|devobj|drvstore|dxcore|gpapi|kernel\.appcore|msasn1|msvcp_win|profapi|rsaenh|sechost|win32u|windows\.storage|wldp)\.dll\z' { return 'system' }
         '^(nvcuda|nvcuda64|nvml|nvapi64|nvapi64_impl|nvmessagebus|nvdiagclt64|nvdxgdmal64|nvobjectloader64)\.dll\z' { return 'driver' }
         '^(cublas64_13|cublaslt64_13|cufft64_12)\.dll\z' { return 'cuda-runtime' }
         '^(msvcp140|msvcp140_1|msvcp140_atomic_wait|vcomp140|vcruntime140|vcruntime140_1)\.dll\z' { return 'vcruntime' }

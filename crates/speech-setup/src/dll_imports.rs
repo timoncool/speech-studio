@@ -203,9 +203,9 @@ mod tests {
         let vc = manifest.iter().find(|c| c.id == "vcruntime").unwrap();
         assert_eq!(vc.requirement, setup::Requirement::Required);
         assert_eq!(vc.delivery, Delivery::Bundled);
-        assert_eq!(vc.size, 1_187_464);
+        assert_eq!(vc.size, 1_555_528);
         assert!(vc.files.is_empty());
-        assert_eq!(vc.markers.len(), 6);
+        assert_eq!(vc.markers.len(), 7);
         assert!(vc.markers.iter().all(|marker| marker.expect == 0));
 
         let dir = root.join("models/higgs-engine");
@@ -219,6 +219,7 @@ mod tests {
         }
         names.sort_unstable();
         assert_eq!(names, [
+            "concrt140.dll",
             "msvcp140.dll",
             "msvcp140_1.dll",
             "msvcp140_atomic_wait.dll",

@@ -95,7 +95,7 @@ scripts\build-release.ps1 -Standalone -StandaloneStaging 'F:\build tree\staging'
 ## Проверка комплекта бандла
 
 В `<ModelsSource>\models\higgs-engine` нужны шесть DLL из одного комплекта VC145 x64 версии 14.52.37029.0:
-`MSVCP140.dll`, `MSVCP140_1.dll`, `MSVCP140_ATOMIC_WAIT.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`
+`CONCRT140.dll`, `MSVCP140.dll`, `MSVCP140_1.dll`, `MSVCP140_ATOMIC_WAIT.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`
 из `VC/Redist/MSVC/14.52.37025/x64/Microsoft.VC145.CRT` и `VCOMP140.DLL` из соседнего `Microsoft.VC145.OpenMP`.
 `onnxruntime_providers_cuda.dll` напрямую импортирует `MSVCP140_ATOMIC_WAIT.dll`. Системные копии не учитываются:
 «Первый запуск» не скачивает компоненты `Bundled`.

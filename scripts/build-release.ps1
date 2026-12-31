@@ -106,6 +106,7 @@ $bundleRoot = Join-Path $targetRoot 'release\bundle'
 
 # Update the VC145 x64 CRT and OpenMP pins together with vcruntime.size in speech-setup.
 $bundledRuntime = [ordered]@{
+    'CONCRT140.dll'            = @{ Size = 368064; Sha256 = '8efda0374a4b4df975feeefbea3d86cafdd36802a0144c3d261295bd268071c7' }
     'MSVCP140.dll'             = @{ Size = 652136; Sha256 = '59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685' }
     'MSVCP140_1.dll'           = @{ Size = 35696;  Sha256 = '1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9' }
     'MSVCP140_ATOMIC_WAIT.dll' = @{ Size = 58736;  Sha256 = '8b10c6bd4c3c427ce7c8be96ef0fef0f8187bc236962be62a03caef834b37dcd' }

@@ -94,7 +94,7 @@ try {
         'frontend/dist/assets/main-aB012_34.js' = 'run()'
         'frontend/dist/index.html' = '<div id="root"></div><script src="./assets/main-aB012_34.js"></script>'
     }
-    foreach ($name in 'MSVCP140.dll','MSVCP140_1.dll','MSVCP140_ATOMIC_WAIT.dll','VCOMP140.DLL','VCRUNTIME140.dll','VCRUNTIME140_1.dll') {
+    foreach ($name in 'CONCRT140.dll','MSVCP140.dll','MSVCP140_1.dll','MSVCP140_ATOMIC_WAIT.dll','VCOMP140.DLL','VCRUNTIME140.dll','VCRUNTIME140_1.dll') {
         $files.Add("models/higgs-engine/$name", 'abc')
         $pins.Add($name, @{ Size = 3; Sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' })
     }

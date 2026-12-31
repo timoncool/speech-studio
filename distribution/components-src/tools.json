@@ -191,6 +191,50 @@
       "path": "ffmpeg/_ffprobe.zip",
       "mirrors": [],
       "extract": "pick"
+    },
+    {
+      "file_id": "voxcpm-4ae4b4753eb65e05e93817b4a9f08d9e3261a9934aad2dda5aef6ff56b29c096",
+      "role": "bundle",
+      "root": "tools",
+      "path": "voxcpm-runner/4ae4b4753eb65e05e93817b4a9f08d9e3261a9934aad2dda5aef6ff56b29c096/voxcpm-runner-0.14.0-6e48c3f1b66ce9106e6e885810d1b57304dd23e4-windows-x64-msvc-cuda13-sm89.zip",
+      "extract": "flat",
+      "marker": "voxcpm-runner/4ae4b4753eb65e05e93817b4a9f08d9e3261a9934aad2dda5aef6ff56b29c096/voxcpm_finetune.exe",
+      "contents": [
+        {
+          "path": "NOTICE.txt",
+          "role": "notice",
+          "bytes": 256,
+          "sha256": "688dcc39740fc0b664a623b650fbffdb93f430a826c4ee5f29705d688529433e"
+        },
+        {
+          "path": "THIRD-PARTY-LICENSES.txt",
+          "role": "license",
+          "bytes": 8979,
+          "sha256": "e56e9aceb6d7a98bb25968261d792270090d1238d727e96900d954cddd7c3381"
+        },
+        {
+          "path": "voxcpm_clone.exe",
+          "role": "program",
+          "bytes": 217105408,
+          "sha256": "7ee6470ba8ad8d40f6bee477f87a72dcc9dd94d1bf25b78fcbee6fb0d0e95f53"
+        },
+        {
+          "path": "voxcpm_finetune.exe",
+          "role": "program",
+          "bytes": 217520640,
+          "sha256": "5e48a0affed333a0282dda0a135da419e344e8a6846cfdf4edebbaba39427243"
+        },
+        {
+          "path": "voxr-license.txt",
+          "role": "license",
+          "bytes": 10543,
+          "sha256": "5943c973e3df1ba29d91e6aff533893cf7450476c3885a1083bf717f4caa2180"
+        }
+      ],
+      "bytes": 434646398,
+      "sha256": "4ae4b4753eb65e05e93817b4a9f08d9e3261a9934aad2dda5aef6ff56b29c096",
+      "url": "https://github.com/timoncool/speech-studio/releases/download/voxcpm-runner-0.14.0-r1/voxcpm-runner-0.14.0-6e48c3f1b66ce9106e6e885810d1b57304dd23e4-windows-x64-msvc-cuda13-sm89.zip",
+      "mirrors": []
     }
   ],
   "proofs": [
@@ -332,6 +376,45 @@
           "role": "ffprobe",
           "bytes": 66158064,
           "sha256": "2738aa46a7f9acbc8ab09a6715554c90f7de603171ac403726765685df6a0059"
+        }
+      ]
+    },
+    {
+      "file_id": "voxcpm-4ae4b4753eb65e05e93817b4a9f08d9e3261a9934aad2dda5aef6ff56b29c096",
+      "url": "https://github.com/timoncool/speech-studio/releases/download/voxcpm-runner-0.14.0-r1/voxcpm-runner-0.14.0-6e48c3f1b66ce9106e6e885810d1b57304dd23e4-windows-x64-msvc-cuda13-sm89.zip",
+      "bytes": 434646398,
+      "sha256": "4ae4b4753eb65e05e93817b4a9f08d9e3261a9934aad2dda5aef6ff56b29c096",
+      "marker": "voxcpm-runner/4ae4b4753eb65e05e93817b4a9f08d9e3261a9934aad2dda5aef6ff56b29c096/voxcpm_finetune.exe",
+      "contents": [
+        {
+          "path": "NOTICE.txt",
+          "role": "notice",
+          "bytes": 256,
+          "sha256": "688dcc39740fc0b664a623b650fbffdb93f430a826c4ee5f29705d688529433e"
+        },
+        {
+          "path": "THIRD-PARTY-LICENSES.txt",
+          "role": "license",
+          "bytes": 8979,
+          "sha256": "e56e9aceb6d7a98bb25968261d792270090d1238d727e96900d954cddd7c3381"
+        },
+        {
+          "path": "voxcpm_clone.exe",
+          "role": "program",
+          "bytes": 217105408,
+          "sha256": "7ee6470ba8ad8d40f6bee477f87a72dcc9dd94d1bf25b78fcbee6fb0d0e95f53"
+        },
+        {
+          "path": "voxcpm_finetune.exe",
+          "role": "program",
+          "bytes": 217520640,
+          "sha256": "5e48a0affed333a0282dda0a135da419e344e8a6846cfdf4edebbaba39427243"
+        },
+        {
+          "path": "voxr-license.txt",
+          "role": "license",
+          "bytes": 10543,
+          "sha256": "5943c973e3df1ba29d91e6aff533893cf7450476c3885a1083bf717f4caa2180"
         }
       ]
     }
@@ -565,6 +648,56 @@
           ]
         }
       ]
+    },
+    {
+      "unit_id": "voxcpm-runner",
+      "family": "tools",
+      "kind": "trainer",
+      "label": {
+        "en": "VoxCPM2 · voxr CUDA 13 · SM 89",
+        "ru": "VoxCPM2 · voxr CUDA 13 · SM 89",
+        "zh": "VoxCPM2 · voxr CUDA 13 · SM 89",
+        "es": "VoxCPM2 · voxr CUDA 13 · SM 89",
+        "fr": "VoxCPM2 · voxr CUDA 13 · SM 89",
+        "pt": "VoxCPM2 · voxr CUDA 13 · SM 89"
+      },
+      "releases": [
+        {
+          "release_id": "0.14.0-r1",
+          "version": "0.14.0-r1",
+          "order": 1,
+          "protocol": "voxr-voxcpm2",
+          "abi": "windows-x64-msvc-cuda13-sm89",
+          "builds": [
+            {
+              "variant": "cuda13-sm89",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "bundle",
+                  "file_id": "voxcpm-4ae4b4753eb65e05e93817b4a9f08d9e3261a9934aad2dda5aef6ff56b29c096"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  580
+                ],
+                "training": {
+                  "base_revision": "c4e9349121809f40e16d9d1a7e254eff5aa7b2b5",
+                  "quant": "q8_0",
+                  "resume_schema": 1,
+                  "outputs": [
+                    "lora-ab-qv-v1"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
     }
   ],
   "bindings": [
@@ -678,5 +811,8 @@
       "file_id": "ffmpeg-macos-probe",
       "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     }
+  ],
+  "extensions": [
+    "voxcpm-runner"
   ]
 }

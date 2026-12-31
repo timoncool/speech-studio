@@ -20,7 +20,7 @@ pub struct Pin {
 }
 
 // Load the CRT dependencies before their consumers.
-const PINS: [Pin; 6] = [
+const PINS: [Pin; 7] = [
     Pin {
         name: "VCRUNTIME140.dll",
         size: 176488,
@@ -45,6 +45,11 @@ const PINS: [Pin; 6] = [
         name: "MSVCP140_ATOMIC_WAIT.dll",
         size: 58736,
         sha256: "8b10c6bd4c3c427ce7c8be96ef0fef0f8187bc236962be62a03caef834b37dcd",
+    },
+    Pin {
+        name: "CONCRT140.dll",
+        size: 368064,
+        sha256: "8efda0374a4b4df975feeefbea3d86cafdd36802a0144c3d261295bd268071c7",
     },
     Pin {
         name: "VCOMP140.DLL",
@@ -94,7 +99,7 @@ struct Library {
 
 pub(super) struct Kit {
     origin: Origin,
-    libraries: [Library; 6],
+    libraries: [Library; PINS.len()],
     _directories: Vec<File>,
 }
 
@@ -129,7 +134,7 @@ fn inspect(root: &Path, origin: Origin, runtime: &impl Runtime) -> Result<Kit, S
         }
     }
 
-    let mut paths: [Option<PathBuf>; 6] = Default::default();
+    let mut paths: [Option<PathBuf>; PINS.len()] = Default::default();
     for entry in fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
         let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
         let name = entry.file_name();
@@ -187,7 +192,7 @@ pub(super) fn select(executable: &Path, runtime: &impl Runtime) -> Result<Kit, S
 
 impl Kit {
     fn check_modules(&self, runtime: &impl Runtime, complete: bool) -> Result<(), String> {
-        let mut found = [false; 6];
+        let mut found = [false; PINS.len()];
         for path in runtime.modules()? {
             let Some(name) = path.file_name() else { continue };
             let Some(index) = PINS.iter().position(|pin| name.eq_ignore_ascii_case(OsStr::new(pin.name))) else {
@@ -295,7 +300,7 @@ mod tests {
             if let Some(other) = &self.redirect {
                 return Ok(other.clone());
             }
-            if !self.omit_last || self.attempts.len() != 6 {
+            if !self.omit_last || self.attempts.len() != PINS.len() {
                 self.loaded.push(path.into());
             }
             Ok(path.into())

@@ -212,7 +212,7 @@ def inspect_archive(data, system, backend, requirements=None, *, tag=None):
 
 def measure(folder, tag, asset):
     name = asset["name"]
-    system, arch, backend = NAMES[name]
+    system, arch, backend = NAMES[name.replace("-x64-r2.zip", "-x64.zip")]
     url = f"{RELEASES}/download/{tag}/{name}"
     require(asset["browser_download_url"] == url and asset.get("state", "uploaded") == "uploaded",
             f"unexpected release URL or state: {name}")
@@ -250,9 +250,16 @@ def generate(provider, release, assets, order):
     require(re.fullmatch(r"server-[0-9a-f]{7,40}", tag) and not release.get("draft")
             and release.get("html_url", f"{RELEASES}/tag/{tag}") == f"{RELEASES}/tag/{tag}", "bad release")
     inputs = unique((asset["name"], asset) for asset in release["assets"])
+    # A published Windows repack supersedes the earlier ZIP without changing its URL or digest.
+    for name in NAMES:
+        if name.endswith(".zip"):
+            repacked = name[:-4] + "-r2.zip"
+            if repacked in inputs:
+                inputs[name] = inputs.pop(repacked)
     require(inputs and inputs.keys() <= NAMES.keys(), f"empty release or unsupported assets: {sorted(inputs.keys()-NAMES.keys())}")
     found = {p.name for p in local(assets).iterdir()}
-    require(inputs.keys() <= found, f"missing or mis-cased assets: {sorted(inputs.keys()-found)}")
+    expected = {asset["name"] for asset in inputs.values()}
+    require(expected <= found, f"missing or mis-cased assets: {sorted(expected-found)}")
     out = deepcopy(provider)
     require(out["format"] == 1 and isinstance(out["bindings"], list), "expected format 1 provider")
     extensions = out.setdefault("extensions", [])

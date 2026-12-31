@@ -983,7 +983,7 @@ mod tests {
         #[cfg(target_os = "macos")]
         let builds = [(Build::Metal, "audiocpp-metal")];
 
-        let tag = if cfg!(target_os = "macos") { "server-6d6cb6a5" } else { "server-b257ecbf" };
+        let tag = if cfg!(target_os = "macos") { "server-6d6cb6a5" } else { "server-5367e6d4" };
         let archive = if cfg!(windows) { "_server.zip" } else { "_server.tar.gz" };
         let binary = if cfg!(windows) { "audiocpp_server.exe" } else { "audiocpp_server" };
         assert_eq!(builds.len(), assets.len());
@@ -1696,11 +1696,12 @@ mod tests {
         assert!(runtimes.next().is_none());
         assert_eq!(vc.requirement, Requirement::Required);
         assert_eq!(vc.delivery, Delivery::Bundled);
-        assert_eq!(vc.size, 1_187_464);
+        assert_eq!(vc.size, 1_555_528);
         assert!(vc.files.is_empty());
         assert!(vc.external_url.is_none());
 
-        assert_eq!(vc.markers.len(), 6);
+        assert_eq!(vc.markers.len(), 7);
+        assert!(vc.markers.iter().any(|m| m.rel == "models/higgs-engine/CONCRT140.dll"));
         let mut seen = std::collections::HashSet::new();
         for marker in vc.markers {
             assert_eq!(Path::new(marker.rel).parent(), Some(Path::new("models/higgs-engine")));

@@ -115,7 +115,7 @@ try {
         $staging = (New-Item -ItemType Directory -Path 'staging').FullName
         $copyDir = (New-Item -ItemType Directory -Path 'staging\models\higgs-engine').FullName
         $atomic = 'MSVCP140_ATOMIC_WAIT.dll'
-        $names = 'MSVCP140.dll', 'MSVCP140_1.dll', 'VCOMP140.DLL', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll', $atomic
+        $names = 'CONCRT140.dll','MSVCP140.dll', 'MSVCP140_1.dll', 'VCOMP140.DLL', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll', $atomic
         $pins = [ordered]@{}
         $sha = [Security.Cryptography.SHA256]::Create()
         try {

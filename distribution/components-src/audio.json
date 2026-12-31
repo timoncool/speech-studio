@@ -1806,6 +1806,1378 @@
       "path": "TinyASR-GGUF/tinyasr-zh-q4_0.gguf",
       "mirrors": [],
       "extract": "none"
+    },
+    {
+      "file_id": "timoncool-audiocpp-cpu-server-5367e6d4-linux",
+      "role": "server",
+      "root": "tools",
+      "path": "modules/timoncool-audiocpp-cpu/server-5367e6d4/linux-x86_64/audiocpp-cpu/_server.tar.gz",
+      "extract": "flat",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-linux-cpu-x64.tar.gz",
+      "mirrors": [],
+      "bytes": 52724300,
+      "sha256": "0e86ab5e94560684bb60c992551be3d920ddf5224a22ac29d2be87adb57a0cae",
+      "marker": "modules/timoncool-audiocpp-cpu/server-5367e6d4/linux-x86_64/audiocpp-cpu/audiocpp_server",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10277,
+          "sha256": "b9523d48ad1651a1ad4d14764212cf224eea3dc350061e6cf701afd586610af7"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 338088,
+          "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
+        },
+        {
+          "path": "audiocpp_server",
+          "role": "program",
+          "bytes": 79643680,
+          "sha256": "02f8efbcf46c13574c57271457d146826cc79a8dee46c9d5ed543f8355b7724e"
+        },
+        {
+          "path": "libggml-base.so",
+          "role": "libggml-base.so",
+          "bytes": 983536,
+          "sha256": "f692bcc0cff981b5cd546128405940ea6711406e4592da32db3fc26ba22413bf"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 983536,
+          "sha256": "f692bcc0cff981b5cd546128405940ea6711406e4592da32db3fc26ba22413bf"
+        },
+        {
+          "path": "libggml-base.so.0.12.0",
+          "role": "libggml-base.so.0.12.0",
+          "bytes": 983536,
+          "sha256": "f692bcc0cff981b5cd546128405940ea6711406e4592da32db3fc26ba22413bf"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1458272,
+          "sha256": "087fc603135be9e7a1e45e6b65ad7aae57a6eff231c847acb952847064d04d06"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1622112,
+          "sha256": "e6ac7cf8478b8946aa57f34eef35a2662d52a548629d4aa5c8a42465748ff773"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1618016,
+          "sha256": "260f4365cb0e40f1bac55de3e74c44944c58e7ea65df873c58c14009ccb8df29"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1618016,
+          "sha256": "bab2e928a6634b40fd402289c1441ecb3f9ca37a3f35ef7a9544cf5c6f205bc7"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1462368,
+          "sha256": "a47fbd792db02207dd2082396a94b4f89e9c39bde83e1d93c0de3ebe16a3e1d9"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1618016,
+          "sha256": "f9060db140ed9da8ef149b001037465df79275c218df4213f479e2b9d63ab5ab"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 1413224,
+          "sha256": "fe9d163a31084b9daefbf043ed4920ee5b7241647abce9a665c8ab2b39c2c020"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 1409120,
+          "sha256": "ef75baa30c7d6725b696a0e81cd8c79a3dfa138a4d11505e818ad19f63af25d6"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 1409128,
+          "sha256": "edff5c8e9cc4a0d76e2704e0c36ebe7bf33f74d9a9f7a0ccfe662c7e197d6b82"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1885424,
+          "sha256": "97efee6ebaaf8f70601a1b85b357ceab2e003a589a9f39c88f6905df4a373f1b"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1622112,
+          "sha256": "bae8312fb5ff09e8361a54962d2aae34c78b26025cf051fa6722cd43b939cf29"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 1196136,
+          "sha256": "f525350950f402cfef8875a8245391789f23d52856e0e63e95976d3a49b648be"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 1187960,
+          "sha256": "aac8489623a8d50382d0ab657f32d0d1f639bbaeddd9a043b60177de89d0b6c1"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1618016,
+          "sha256": "06618de8c6ed02a074a7952bf51294f914e577d97d34320ccc03cf011d7c5483"
+        },
+        {
+          "path": "libggml.so",
+          "role": "libggml.so",
+          "bytes": 60896,
+          "sha256": "bca242a8003926cd5fc0c79aefb4cb96b57c2debc8d35f53203ff9f498409d4b"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 60896,
+          "sha256": "bca242a8003926cd5fc0c79aefb4cb96b57c2debc8d35f53203ff9f498409d4b"
+        },
+        {
+          "path": "libggml.so.0.12.0",
+          "role": "libggml.so.0.12.0",
+          "bytes": 60896,
+          "sha256": "bca242a8003926cd5fc0c79aefb4cb96b57c2debc8d35f53203ff9f498409d4b"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "544381767564b4b770c51855c0b1cb39ad46e3ff41f8c2e92978c42e3a7b4fa6"
+        },
+        {
+          "path": "libonnxruntime.so",
+          "role": "libonnxruntime.so",
+          "bytes": 29345384,
+          "sha256": "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 56,
+          "sha256": "0e75aadf2613f9c1bba7a12f005564493f5744644cd8be8b130fb00c201fc8c7"
+        }
+      ]
+    },
+    {
+      "file_id": "timoncool-audiocpp-cpu-server-5367e6d4-windows",
+      "role": "server",
+      "root": "tools",
+      "path": "modules/timoncool-audiocpp-cpu/server-5367e6d4/windows-x86_64/audiocpp-cpu/_server.zip",
+      "extract": "flat",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-win-cpu-x64-r2.zip",
+      "mirrors": [],
+      "bytes": 32369917,
+      "sha256": "625c90c5b681c9929156625441229cbf55f4c66fdf2beb5108e314d21d7c3a6b",
+      "marker": "modules/timoncool-audiocpp-cpu/server-5367e6d4/windows-x86_64/audiocpp-cpu/audiocpp_server.exe",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10468,
+          "sha256": "3cc2aeaa1aba58eb57d8d539e79a9527dd128f7664ffa1a680be4d63e6813791"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 344457,
+          "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622"
+        },
+        {
+          "path": "audiocpp_server.exe",
+          "role": "program",
+          "bytes": 48278016,
+          "sha256": "0c9295471885c887d4194512dc5370588ee7a88da01fc6d7533a572e3ea18f17"
+        },
+        {
+          "path": "concrt140.dll",
+          "role": "concrt140.dll",
+          "bytes": 368064,
+          "sha256": "8efda0374a4b4df975feeefbea3d86cafdd36802a0144c3d261295bd268071c7"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 732672,
+          "sha256": "82f0b786b7f4f3bec183dbb1ce65ec826234a295ee02b89a5bfdf6c045762f00"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 1035264,
+          "sha256": "09761e3c5f703a4c181fad73617017bcb85215a9202bb03c2d5ad9b64c657d02"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 1150976,
+          "sha256": "c0ecee3bf34fd4ded17b1f85e6021a92e861b0f4333aad7f3cd63454fcb736a7"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 1147392,
+          "sha256": "db3a35d0ea1af93cc69d4b9068a0163ba339fff148ffe2a8cfaf3200562002c1"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 1037312,
+          "sha256": "8e81a4496c35004156240670ea4c3b48e36eb77c521c9d8496d4fc59249cc03b"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 1147392,
+          "sha256": "ec2bc023b28ffd2df31d916d2d2ed43d2f7cb30f5621a5589d2b5af42ab81175"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 1003520,
+          "sha256": "dc11c2789a5d4aae8b922d39197d79548ed7617f29fa9d8022d53cf0f6084b0b"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 1150976,
+          "sha256": "ee1e555caead5a3ae21a4263cb9d1e204b6fa7e3a23ae648c01f5efd1d0bb07f"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 865280,
+          "sha256": "b8d50667ad5bf50bdd5aac01697fe996edad6a24850d06c48dd9c2f59ace4b07"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 870400,
+          "sha256": "2f06153dc2086c3ed986a2609bc2ae39fee64d96686be519c6a688fbc1cbd20f"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 68608,
+          "sha256": "19b5e3d592731d6357862ef075b0836c4380fdf222e895fb8469e97874f19d55"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 57,
+          "sha256": "ed3fa2d98f906512c9175cedf81185ea38129d3f8ccdbad2ddd1970465bb1ac8"
+        },
+        {
+          "path": "msvcp140.dll",
+          "role": "msvcp140.dll",
+          "bytes": 652136,
+          "sha256": "59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685"
+        },
+        {
+          "path": "msvcp140_1.dll",
+          "role": "msvcp140_1.dll",
+          "bytes": 35696,
+          "sha256": "1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9"
+        },
+        {
+          "path": "msvcp140_codecvt_ids.dll",
+          "role": "msvcp140_codecvt_ids.dll",
+          "bytes": 31080,
+          "sha256": "695dbb4921cc1536429d238488cbee73581357a2fa05bb5c87b0f6ae48efcaca"
+        },
+        {
+          "path": "onnxruntime.dll",
+          "role": "onnxruntime.dll",
+          "bytes": 17253728,
+          "sha256": "cb2fa518b18356617f6f9f460c012501da2819ec7e5c1d80bd8f5de20492db0c"
+        },
+        {
+          "path": "vcomp140.dll",
+          "role": "vcomp140.dll",
+          "bytes": 213864,
+          "sha256": "294397f642d824a97de354aa625f993a97f34d729eca1bde56d5a897ae574888"
+        },
+        {
+          "path": "vcruntime140.dll",
+          "role": "vcruntime140.dll",
+          "bytes": 176488,
+          "sha256": "eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0"
+        },
+        {
+          "path": "vcruntime140_1.dll",
+          "role": "vcruntime140_1.dll",
+          "bytes": 50544,
+          "sha256": "a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63"
+        }
+      ]
+    },
+    {
+      "file_id": "timoncool-audiocpp-cuda12-server-5367e6d4-linux",
+      "role": "server",
+      "root": "tools",
+      "path": "modules/timoncool-audiocpp-cuda12/server-5367e6d4/linux-x86_64/audiocpp-cuda12/_server.tar.gz",
+      "extract": "flat",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-linux-cuda12-x64.tar.gz",
+      "mirrors": [],
+      "bytes": 220838191,
+      "sha256": "d96f2d8dc2178ff385f1c85539856718f15b5d77cdd2d64fc1e9cfa2e5760c03",
+      "marker": "modules/timoncool-audiocpp-cuda12/server-5367e6d4/linux-x86_64/audiocpp-cuda12/audiocpp_server",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10277,
+          "sha256": "b9523d48ad1651a1ad4d14764212cf224eea3dc350061e6cf701afd586610af7"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 338088,
+          "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
+        },
+        {
+          "path": "audiocpp_server",
+          "role": "program",
+          "bytes": 81057560,
+          "sha256": "a816ba34166a56f207afe32e3a8f5a1e9a202cfd4faae0a683553157b6145ccf"
+        },
+        {
+          "path": "libggml-base.so",
+          "role": "libggml-base.so",
+          "bytes": 983536,
+          "sha256": "f499ee62f199b9e65262996e9b52619495d1ea76407a944666396cc0e5687792"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 983536,
+          "sha256": "f499ee62f199b9e65262996e9b52619495d1ea76407a944666396cc0e5687792"
+        },
+        {
+          "path": "libggml-base.so.0.12.0",
+          "role": "libggml-base.so.0.12.0",
+          "bytes": 983536,
+          "sha256": "f499ee62f199b9e65262996e9b52619495d1ea76407a944666396cc0e5687792"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1458272,
+          "sha256": "8d36335a8219a959dcca21332652bab64492a073c0f91778a5f6038b32d0bdc2"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1622112,
+          "sha256": "f5446a87ea134860e0947794d84388cc2fd6926104cef6f6fb7b360a3df04c48"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1618016,
+          "sha256": "741530b9a353e198c8f61c0a721a3057bcf8fb791bb5d06517b69a975fba90d9"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1618016,
+          "sha256": "5927305c7e952fccc98a52f652a240ff43271560260b864991be897e42353158"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1462368,
+          "sha256": "7509d0849359a13fc467484f59f62e269fc4093ba14415bc7dd03523990077c2"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1618016,
+          "sha256": "5ad87d8ba19a8c72b699659816706544a8059fed573bfbba5a0eb918fcfa32b6"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 1413224,
+          "sha256": "d2f524ae1f14a045afaba4db2883a76b2759befae9c60bdcbd786139b1e5aefa"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 1409120,
+          "sha256": "fe84dd132af8510509c5688fbf9efde1b5d2596ca06545c6ae18a139513db0a1"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 1409128,
+          "sha256": "ea392667f87c9c79845152d867991d92a5513a32ad1369be2025fa77c0463bad"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1885424,
+          "sha256": "9648e6f92b27c5765edd0b15ba30f268a72617b503db4f487144c842efe31086"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1622112,
+          "sha256": "47b8d53058f8afc7f6de5cd0a1b517c0f9e75dc94ad0c94f1cbf11f5aa88870d"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 1196136,
+          "sha256": "29940286fcf4324e8a0b3e683f2ad063ef1dd8b8f090ee8b12d0465504d83e6f"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 1187960,
+          "sha256": "45911ed802b289c5372c35f16a9cf4d116dda62a3f764b5e627b6e0d1fe0bb73"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1618016,
+          "sha256": "01cd523fb9187d5f725e0c90b94b05be93caae6c261de0e27872b8ff65120f61"
+        },
+        {
+          "path": "libggml-cuda.so",
+          "role": "libggml-cuda.so",
+          "bytes": 188607080,
+          "sha256": "29dde7bd4045cd8226f211b4d1b5734a32b7ae83edf947477c665c23cf56e213"
+        },
+        {
+          "path": "libggml.so",
+          "role": "libggml.so",
+          "bytes": 60896,
+          "sha256": "19568533ddb3e6b167a90314058443780f9528e75e3956003d5414b63b0b4624"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 60896,
+          "sha256": "19568533ddb3e6b167a90314058443780f9528e75e3956003d5414b63b0b4624"
+        },
+        {
+          "path": "libggml.so.0.12.0",
+          "role": "libggml.so.0.12.0",
+          "bytes": 60896,
+          "sha256": "19568533ddb3e6b167a90314058443780f9528e75e3956003d5414b63b0b4624"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "92da9020425dac4bac9737cc8f5f74d9df382e349a4514415e897e5f6740da9c"
+        },
+        {
+          "path": "libonnxruntime.so",
+          "role": "libonnxruntime.so",
+          "bytes": 29345384,
+          "sha256": "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 57,
+          "sha256": "a19d9304a305e99f6ac5c01ed7865e17096d755537d54d86688aa8ca26015c2c"
+        }
+      ]
+    },
+    {
+      "file_id": "timoncool-audiocpp-cuda12-server-5367e6d4-windows",
+      "role": "server",
+      "root": "tools",
+      "path": "modules/timoncool-audiocpp-cuda12/server-5367e6d4/windows-x86_64/audiocpp-cuda12/_server.zip",
+      "extract": "flat",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-win-cuda12-x64-r2.zip",
+      "mirrors": [],
+      "bytes": 199706139,
+      "sha256": "c9e464ea2483db5229b14a38cec23a7a3b5bada1a2a2f4b009f0011cba1a0060",
+      "marker": "modules/timoncool-audiocpp-cuda12/server-5367e6d4/windows-x86_64/audiocpp-cuda12/audiocpp_server.exe",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10468,
+          "sha256": "3cc2aeaa1aba58eb57d8d539e79a9527dd128f7664ffa1a680be4d63e6813791"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 344457,
+          "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622"
+        },
+        {
+          "path": "audiocpp_server.exe",
+          "role": "program",
+          "bytes": 49737216,
+          "sha256": "f72df1d242cc7a0edd87bc2b16767d85794003bd6b84d3df751231a73814d10b"
+        },
+        {
+          "path": "concrt140.dll",
+          "role": "concrt140.dll",
+          "bytes": 368064,
+          "sha256": "8efda0374a4b4df975feeefbea3d86cafdd36802a0144c3d261295bd268071c7"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 697344,
+          "sha256": "92d3ea8b0fa482aba9c33a1d01e46d9ce412d55bfdc6a366b19b9fb0b1b4c5e1"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 983040,
+          "sha256": "3fb38142d52dddbda270a2f7bb5e406f0d862543930f90f0bc19a13e9cf1d541"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 1086464,
+          "sha256": "2d6ca08e95f6d01934fe99063c7243e75c109795b0c2877f51a256d4f7f19f58"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 1084928,
+          "sha256": "6c92a709786308d9b017e3975672983a7459dd59ff93cbcf0b21a8ff266de1b8"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 984576,
+          "sha256": "ddbd1708d6c6bd85a5862fbbb496875bbab60d71d68aa651e5f54dffc36d804c"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 1084928,
+          "sha256": "a26edc5a48af5b7cb1b21c3e71157ca09e02e2da9f367c1497cbb6a776511c7b"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 926208,
+          "sha256": "7cf4d3308074657de7f785cf422acbc2be0e8beedb1a63aa5fb64b14f9cd42b6"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 1086464,
+          "sha256": "7092dd6019c521479a5cff6f6360ab90f14a633d62938765402b8bb46768eb62"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 845312,
+          "sha256": "b9f74befc07261604508379294fa8ed8e6b1aa2d8c23b85a8199c1570377e6c6"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 846848,
+          "sha256": "500f28c6f63ef25b5ef0acf6bbd01674539547bc5f924368bef103ab55486b2a"
+        },
+        {
+          "path": "ggml-cuda.dll",
+          "role": "ggml-cuda.dll",
+          "bytes": 180082176,
+          "sha256": "1f35bbb0f86b73c715938c3c3d115a6a0a912209558f549f29c6a57385fb62d7"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 66560,
+          "sha256": "11ff4304304b4cc894a7e0039258826c4d886787a3e621f05217c93114fce95d"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 58,
+          "sha256": "6b45b1fa24c646be4f8198fd6ec4639c4d4423d110c9a26fd95d7e1140817950"
+        },
+        {
+          "path": "msvcp140.dll",
+          "role": "msvcp140.dll",
+          "bytes": 652136,
+          "sha256": "59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685"
+        },
+        {
+          "path": "msvcp140_1.dll",
+          "role": "msvcp140_1.dll",
+          "bytes": 35696,
+          "sha256": "1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9"
+        },
+        {
+          "path": "msvcp140_codecvt_ids.dll",
+          "role": "msvcp140_codecvt_ids.dll",
+          "bytes": 31080,
+          "sha256": "695dbb4921cc1536429d238488cbee73581357a2fa05bb5c87b0f6ae48efcaca"
+        },
+        {
+          "path": "onnxruntime.dll",
+          "role": "onnxruntime.dll",
+          "bytes": 17253728,
+          "sha256": "cb2fa518b18356617f6f9f460c012501da2819ec7e5c1d80bd8f5de20492db0c"
+        },
+        {
+          "path": "vcomp140.dll",
+          "role": "vcomp140.dll",
+          "bytes": 213864,
+          "sha256": "294397f642d824a97de354aa625f993a97f34d729eca1bde56d5a897ae574888"
+        },
+        {
+          "path": "vcruntime140.dll",
+          "role": "vcruntime140.dll",
+          "bytes": 176488,
+          "sha256": "eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0"
+        },
+        {
+          "path": "vcruntime140_1.dll",
+          "role": "vcruntime140_1.dll",
+          "bytes": 50544,
+          "sha256": "a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63"
+        }
+      ]
+    },
+    {
+      "file_id": "timoncool-audiocpp-cuda13-server-5367e6d4-linux",
+      "role": "server",
+      "root": "tools",
+      "path": "modules/timoncool-audiocpp-cuda13/server-5367e6d4/linux-x86_64/audiocpp/_server.tar.gz",
+      "extract": "flat",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-linux-cuda13-x64.tar.gz",
+      "mirrors": [],
+      "bytes": 172608432,
+      "sha256": "1229f573d307dd9055261a7cc6da053a446b98e6abd05678824d21d83cef3402",
+      "marker": "modules/timoncool-audiocpp-cuda13/server-5367e6d4/linux-x86_64/audiocpp/audiocpp_server",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10277,
+          "sha256": "b9523d48ad1651a1ad4d14764212cf224eea3dc350061e6cf701afd586610af7"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 338088,
+          "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
+        },
+        {
+          "path": "audiocpp_server",
+          "role": "program",
+          "bytes": 80627496,
+          "sha256": "3844646a73a4eba020d2fc3ef754ab2edad161fbc204cbad52cbce39714c4686"
+        },
+        {
+          "path": "libggml-base.so",
+          "role": "libggml-base.so",
+          "bytes": 983536,
+          "sha256": "a62b2ede410b88800acdc26577ba49072e15a175e53d69618205e3250064012c"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 983536,
+          "sha256": "a62b2ede410b88800acdc26577ba49072e15a175e53d69618205e3250064012c"
+        },
+        {
+          "path": "libggml-base.so.0.12.0",
+          "role": "libggml-base.so.0.12.0",
+          "bytes": 983536,
+          "sha256": "a62b2ede410b88800acdc26577ba49072e15a175e53d69618205e3250064012c"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1458272,
+          "sha256": "84c3890cf26c894230519afd028ab387a8c1e145296ed9645fdd52a82b0da132"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1622112,
+          "sha256": "411dcf87d1330d109089f8e383ee347b502f9304d6dd37d917511a8da29a6b65"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1618016,
+          "sha256": "690c7cc0aa60df096bb9625ad54b34658f53fa79ac93172dc76f7602656d6d6e"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1618016,
+          "sha256": "af978a7c4531e65e2c33b35723d2ece84c3832189485fd6ce7d04f3c2f1cbfa6"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1462368,
+          "sha256": "eccac06dfbea32d4abd5beccf206bbf34cd8c3d5b5bca9345adbe6fee0f0d6e6"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1618016,
+          "sha256": "a92abbf1c89c989887883c39b80a2e68aaf9968ddc21f870bbe12fea4774f733"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 1413224,
+          "sha256": "893ae323a861c9df769088fdf335c76905d328d865960454a9e546b76b9afd61"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 1409120,
+          "sha256": "1355ae460fdc8a0b5e2812c210cffaaaf631dbd4ac7f11c2d276b96f0de43b1a"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 1409128,
+          "sha256": "b4d4a4c2e4ecd2d690e28a4c399d2ca74ddee403abdf0116733b4214ac67d586"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1885424,
+          "sha256": "f7e206f802c38ff66ce6f4796cb0610a26e7459552c6fe293b9210d732f4af5c"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1622112,
+          "sha256": "d108ffa1b0e307af807c7f33958e5546e9d6af986a26fd8cea11f9a13f4ef793"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 1196136,
+          "sha256": "71a6b8c3063ca924d6a67fee3a1a6d5fd1306299df8c22f3553af9f1fa577725"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 1187960,
+          "sha256": "ad9c43a5d498050be8822b402da41cd3c780905ab3860fda2f6adedd9c650653"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1618016,
+          "sha256": "95f18363699c4f3e6201f93672cacd9174e12780a82e0101776e9d5083e20d3c"
+        },
+        {
+          "path": "libggml-cuda.so",
+          "role": "libggml-cuda.so",
+          "bytes": 144215880,
+          "sha256": "98e7dc10f8964f816940c454075943652964988b664d879e0d6c83d443749e79"
+        },
+        {
+          "path": "libggml.so",
+          "role": "libggml.so",
+          "bytes": 60896,
+          "sha256": "c3cd9c3c15bca50d673db39332757f19432a699dbad31d0a20dcd29e94954b02"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 60896,
+          "sha256": "c3cd9c3c15bca50d673db39332757f19432a699dbad31d0a20dcd29e94954b02"
+        },
+        {
+          "path": "libggml.so.0.12.0",
+          "role": "libggml.so.0.12.0",
+          "bytes": 60896,
+          "sha256": "c3cd9c3c15bca50d673db39332757f19432a699dbad31d0a20dcd29e94954b02"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "d46f9225c1883039e8a6853e6d96ca1af11d034ce186a090952e4a7c8a7c2fdc"
+        },
+        {
+          "path": "libonnxruntime.so",
+          "role": "libonnxruntime.so",
+          "bytes": 29345384,
+          "sha256": "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 57,
+          "sha256": "a19d9304a305e99f6ac5c01ed7865e17096d755537d54d86688aa8ca26015c2c"
+        }
+      ]
+    },
+    {
+      "file_id": "timoncool-audiocpp-cuda13-server-5367e6d4-windows",
+      "role": "server",
+      "root": "tools",
+      "path": "modules/timoncool-audiocpp-cuda13/server-5367e6d4/windows-x86_64/audiocpp/_server.zip",
+      "extract": "flat",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-win-cuda13-x64-r2.zip",
+      "mirrors": [],
+      "bytes": 151767722,
+      "sha256": "8b81c43091d808d5af4d2bd4dcc644dab792af0793378a693b63114a67a1fb17",
+      "marker": "modules/timoncool-audiocpp-cuda13/server-5367e6d4/windows-x86_64/audiocpp/audiocpp_server.exe",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10468,
+          "sha256": "3cc2aeaa1aba58eb57d8d539e79a9527dd128f7664ffa1a680be4d63e6813791"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 344457,
+          "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622"
+        },
+        {
+          "path": "audiocpp_server.exe",
+          "role": "program",
+          "bytes": 49528320,
+          "sha256": "68d532434090cd63e0a2cf58be17ee7cbe9288884b90b2e4ec1953bd2f7e2e66"
+        },
+        {
+          "path": "concrt140.dll",
+          "role": "concrt140.dll",
+          "bytes": 368064,
+          "sha256": "8efda0374a4b4df975feeefbea3d86cafdd36802a0144c3d261295bd268071c7"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 732672,
+          "sha256": "8cfad8252f8852125651a04e6b4d21137d12c95e7ca77a473a945e60a9188558"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 1035264,
+          "sha256": "abbb05b1f38f6621520ac21540591fccd88bbbdb9bc8fceb7cb2608b6d17919c"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 1150976,
+          "sha256": "c8f1dbc95e531573ea67817f07b38e67bbf46b2b434b340de4de09493f091d74"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 1147392,
+          "sha256": "5d3a3eb2d3761ad54a1c1ca518ac51e06a521122635adbddd2b3fa6895b667b1"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 1037312,
+          "sha256": "0d3d4df7e7f030f4b789b1485cd5da255efd4c8c7aae34487562f4bb6dcf985f"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 1147392,
+          "sha256": "3ba5fc9e00c1511cb503f5fb4bfd5d294a2c8f039f64ab7d4eaf4918c62286a9"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 1003520,
+          "sha256": "cddbed2c655d7f9eace8f73af5190e7f36c5d6921bfc8c2e67a00bfd8ba6db1e"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 1150976,
+          "sha256": "bc1e5a49decf05ed0885a5ea3e73ba535c09622acde1cf64502900e12b6f0fa0"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 865280,
+          "sha256": "7b1a28221c5f9cddb354adac50d6badde2a900ed7d3ec06ce1871c763d689edf"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 870400,
+          "sha256": "821725cd5bd4ccd5a9fc3ebc850840d8585afa2b5c68dc28e198806aaffe3bbc"
+        },
+        {
+          "path": "ggml-cuda.dll",
+          "role": "ggml-cuda.dll",
+          "bytes": 131762688,
+          "sha256": "d72cc3319ad8c6a67e4153f77fdc4b11f03dd28ec34d192e2c2706fcfb786d45"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 68608,
+          "sha256": "0723f43dcfa279e97cba591e9b97e737679e85bb8f926ee57d8e549075de16c9"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 58,
+          "sha256": "6b45b1fa24c646be4f8198fd6ec4639c4d4423d110c9a26fd95d7e1140817950"
+        },
+        {
+          "path": "msvcp140.dll",
+          "role": "msvcp140.dll",
+          "bytes": 652136,
+          "sha256": "59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685"
+        },
+        {
+          "path": "msvcp140_1.dll",
+          "role": "msvcp140_1.dll",
+          "bytes": 35696,
+          "sha256": "1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9"
+        },
+        {
+          "path": "msvcp140_codecvt_ids.dll",
+          "role": "msvcp140_codecvt_ids.dll",
+          "bytes": 31080,
+          "sha256": "695dbb4921cc1536429d238488cbee73581357a2fa05bb5c87b0f6ae48efcaca"
+        },
+        {
+          "path": "onnxruntime.dll",
+          "role": "onnxruntime.dll",
+          "bytes": 17253728,
+          "sha256": "cb2fa518b18356617f6f9f460c012501da2819ec7e5c1d80bd8f5de20492db0c"
+        },
+        {
+          "path": "vcomp140.dll",
+          "role": "vcomp140.dll",
+          "bytes": 213864,
+          "sha256": "294397f642d824a97de354aa625f993a97f34d729eca1bde56d5a897ae574888"
+        },
+        {
+          "path": "vcruntime140.dll",
+          "role": "vcruntime140.dll",
+          "bytes": 176488,
+          "sha256": "eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0"
+        },
+        {
+          "path": "vcruntime140_1.dll",
+          "role": "vcruntime140_1.dll",
+          "bytes": 50544,
+          "sha256": "a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63"
+        }
+      ]
+    },
+    {
+      "file_id": "timoncool-audiocpp-vulkan-server-5367e6d4-linux",
+      "role": "server",
+      "root": "tools",
+      "path": "modules/timoncool-audiocpp-vulkan/server-5367e6d4/linux-x86_64/audiocpp-vulkan/_server.tar.gz",
+      "extract": "flat",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-linux-vulkan-x64.tar.gz",
+      "mirrors": [],
+      "bytes": 70303029,
+      "sha256": "e5af2f5814a3df668b1727f6ebeebc719333bbef5f84c4a915a41f851092c5a7",
+      "marker": "modules/timoncool-audiocpp-vulkan/server-5367e6d4/linux-x86_64/audiocpp-vulkan/audiocpp_server",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10277,
+          "sha256": "b9523d48ad1651a1ad4d14764212cf224eea3dc350061e6cf701afd586610af7"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 338088,
+          "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
+        },
+        {
+          "path": "audiocpp_server",
+          "role": "program",
+          "bytes": 79643680,
+          "sha256": "31c7489694079cab8147aa2af56cb03c898a7e9d23821b186462e6ecf520d2e2"
+        },
+        {
+          "path": "libggml-base.so",
+          "role": "libggml-base.so",
+          "bytes": 983536,
+          "sha256": "f692bcc0cff981b5cd546128405940ea6711406e4592da32db3fc26ba22413bf"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 983536,
+          "sha256": "f692bcc0cff981b5cd546128405940ea6711406e4592da32db3fc26ba22413bf"
+        },
+        {
+          "path": "libggml-base.so.0.12.0",
+          "role": "libggml-base.so.0.12.0",
+          "bytes": 983536,
+          "sha256": "f692bcc0cff981b5cd546128405940ea6711406e4592da32db3fc26ba22413bf"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1458272,
+          "sha256": "087fc603135be9e7a1e45e6b65ad7aae57a6eff231c847acb952847064d04d06"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1622112,
+          "sha256": "e6ac7cf8478b8946aa57f34eef35a2662d52a548629d4aa5c8a42465748ff773"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1618016,
+          "sha256": "260f4365cb0e40f1bac55de3e74c44944c58e7ea65df873c58c14009ccb8df29"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1618016,
+          "sha256": "bab2e928a6634b40fd402289c1441ecb3f9ca37a3f35ef7a9544cf5c6f205bc7"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1462368,
+          "sha256": "a47fbd792db02207dd2082396a94b4f89e9c39bde83e1d93c0de3ebe16a3e1d9"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1618016,
+          "sha256": "f9060db140ed9da8ef149b001037465df79275c218df4213f479e2b9d63ab5ab"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 1413224,
+          "sha256": "fe9d163a31084b9daefbf043ed4920ee5b7241647abce9a665c8ab2b39c2c020"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 1409120,
+          "sha256": "ef75baa30c7d6725b696a0e81cd8c79a3dfa138a4d11505e818ad19f63af25d6"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 1409128,
+          "sha256": "edff5c8e9cc4a0d76e2704e0c36ebe7bf33f74d9a9f7a0ccfe662c7e197d6b82"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1885424,
+          "sha256": "97efee6ebaaf8f70601a1b85b357ceab2e003a589a9f39c88f6905df4a373f1b"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1622112,
+          "sha256": "bae8312fb5ff09e8361a54962d2aae34c78b26025cf051fa6722cd43b939cf29"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 1196136,
+          "sha256": "f525350950f402cfef8875a8245391789f23d52856e0e63e95976d3a49b648be"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 1187960,
+          "sha256": "aac8489623a8d50382d0ab657f32d0d1f639bbaeddd9a043b60177de89d0b6c1"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1618016,
+          "sha256": "06618de8c6ed02a074a7952bf51294f914e577d97d34320ccc03cf011d7c5483"
+        },
+        {
+          "path": "libggml-vulkan.so",
+          "role": "libggml-vulkan.so",
+          "bytes": 58719224,
+          "sha256": "8f249b56eab86c711450082cf3a6102688cee6c80a1f7a296ff2d72b9521b393"
+        },
+        {
+          "path": "libggml.so",
+          "role": "libggml.so",
+          "bytes": 60896,
+          "sha256": "bca242a8003926cd5fc0c79aefb4cb96b57c2debc8d35f53203ff9f498409d4b"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 60896,
+          "sha256": "bca242a8003926cd5fc0c79aefb4cb96b57c2debc8d35f53203ff9f498409d4b"
+        },
+        {
+          "path": "libggml.so.0.12.0",
+          "role": "libggml.so.0.12.0",
+          "bytes": 60896,
+          "sha256": "bca242a8003926cd5fc0c79aefb4cb96b57c2debc8d35f53203ff9f498409d4b"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "544381767564b4b770c51855c0b1cb39ad46e3ff41f8c2e92978c42e3a7b4fa6"
+        },
+        {
+          "path": "libonnxruntime.so",
+          "role": "libonnxruntime.so",
+          "bytes": 29345384,
+          "sha256": "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 56,
+          "sha256": "0e75aadf2613f9c1bba7a12f005564493f5744644cd8be8b130fb00c201fc8c7"
+        }
+      ]
+    },
+    {
+      "file_id": "timoncool-audiocpp-vulkan-server-5367e6d4-windows",
+      "role": "server",
+      "root": "tools",
+      "path": "modules/timoncool-audiocpp-vulkan/server-5367e6d4/windows-x86_64/audiocpp-vulkan/_server.zip",
+      "extract": "flat",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-win-vulkan-x64-r2.zip",
+      "mirrors": [],
+      "bytes": 49656250,
+      "sha256": "4c0e58e802f66555c0fbbebabcf479df8b1dac38d2cf159b0c9070fd85e0845a",
+      "marker": "modules/timoncool-audiocpp-vulkan/server-5367e6d4/windows-x86_64/audiocpp-vulkan/audiocpp_server.exe",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10468,
+          "sha256": "3cc2aeaa1aba58eb57d8d539e79a9527dd128f7664ffa1a680be4d63e6813791"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 344457,
+          "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622"
+        },
+        {
+          "path": "audiocpp_server.exe",
+          "role": "program",
+          "bytes": 48278016,
+          "sha256": "e3ed25df6a7139cf9caa25fef73e52d36a906954c7a784110ec4dbe8eecb9527"
+        },
+        {
+          "path": "concrt140.dll",
+          "role": "concrt140.dll",
+          "bytes": 368064,
+          "sha256": "8efda0374a4b4df975feeefbea3d86cafdd36802a0144c3d261295bd268071c7"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 732672,
+          "sha256": "6a4eb3737934993d24db486911d53800209f50d4447c2588334839215e247d5b"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 1035264,
+          "sha256": "b755c705d2307cad7bdbb47a5a723c45aeef0b8796bf5d62f3ff1ece145874a7"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 1150976,
+          "sha256": "972f8e5c8dc26ba9e505c7f84be4d5d512e242fbb346524c0b74cc6bc2c132b7"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 1147392,
+          "sha256": "62f3bb495521114f492e021ff772778bebfe0b9ec239a3b5c204d83cc91983f6"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 1037312,
+          "sha256": "1223bc825b82ec5d29fd836becb7783cc93746364433be2fec8266c85369ba40"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 1147392,
+          "sha256": "3a9fd221e23a6a62a3487f8e58a6cdb9552a2c6b713559f799a90489e8ef0e2d"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 1003520,
+          "sha256": "5c91489e1b75d8ea973a2586aa65bdb55dee5e8f582736b8dc5ba5c09082330a"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 1150976,
+          "sha256": "038f364f97888fbbc647ebe0152f08d061e0f101e018ce44c2b8a24f1bf3b934"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 865280,
+          "sha256": "a7e021f51caee610e6acb9f6b86ae6c928631475e21e96698c97a21cd3ffb9fe"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 870400,
+          "sha256": "67b3b46168c9b53235093a2ad08f59a2949c11a5700e19f0587bc956c00c4387"
+        },
+        {
+          "path": "ggml-vulkan.dll",
+          "role": "ggml-vulkan.dll",
+          "bytes": 57740800,
+          "sha256": "db28cb620e8a7d5412630d0584426cbbbda6f458778ab1fbd082ce48700ceccd"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 68608,
+          "sha256": "40c3cd4a79d47bf5fc1241cf347bd3953b49a685071c0888bd2f43ead1cfbdd3"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 57,
+          "sha256": "ed3fa2d98f906512c9175cedf81185ea38129d3f8ccdbad2ddd1970465bb1ac8"
+        },
+        {
+          "path": "msvcp140.dll",
+          "role": "msvcp140.dll",
+          "bytes": 652136,
+          "sha256": "59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685"
+        },
+        {
+          "path": "msvcp140_1.dll",
+          "role": "msvcp140_1.dll",
+          "bytes": 35696,
+          "sha256": "1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9"
+        },
+        {
+          "path": "msvcp140_codecvt_ids.dll",
+          "role": "msvcp140_codecvt_ids.dll",
+          "bytes": 31080,
+          "sha256": "695dbb4921cc1536429d238488cbee73581357a2fa05bb5c87b0f6ae48efcaca"
+        },
+        {
+          "path": "onnxruntime.dll",
+          "role": "onnxruntime.dll",
+          "bytes": 17253728,
+          "sha256": "cb2fa518b18356617f6f9f460c012501da2819ec7e5c1d80bd8f5de20492db0c"
+        },
+        {
+          "path": "vcomp140.dll",
+          "role": "vcomp140.dll",
+          "bytes": 213864,
+          "sha256": "294397f642d824a97de354aa625f993a97f34d729eca1bde56d5a897ae574888"
+        },
+        {
+          "path": "vcruntime140.dll",
+          "role": "vcruntime140.dll",
+          "bytes": 176488,
+          "sha256": "eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0"
+        },
+        {
+          "path": "vcruntime140_1.dll",
+          "role": "vcruntime140_1.dll",
+          "bytes": 50544,
+          "sha256": "a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63"
+        }
+      ]
     }
   ],
   "proofs": [
@@ -3311,6 +4683,1338 @@
       "sha256": "454eea47ce2dbbc803755cb979039c7aabccea8b41b76838354320cc6c434f7d",
       "marker": "TinyASR-GGUF/tinyasr-zh-q4_0.gguf",
       "contents": []
+    },
+    {
+      "file_id": "timoncool-audiocpp-cpu-server-5367e6d4-linux",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-linux-cpu-x64.tar.gz",
+      "bytes": 52724300,
+      "sha256": "0e86ab5e94560684bb60c992551be3d920ddf5224a22ac29d2be87adb57a0cae",
+      "marker": "modules/timoncool-audiocpp-cpu/server-5367e6d4/linux-x86_64/audiocpp-cpu/audiocpp_server",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10277,
+          "sha256": "b9523d48ad1651a1ad4d14764212cf224eea3dc350061e6cf701afd586610af7"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 338088,
+          "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
+        },
+        {
+          "path": "audiocpp_server",
+          "role": "program",
+          "bytes": 79643680,
+          "sha256": "02f8efbcf46c13574c57271457d146826cc79a8dee46c9d5ed543f8355b7724e"
+        },
+        {
+          "path": "libggml-base.so",
+          "role": "libggml-base.so",
+          "bytes": 983536,
+          "sha256": "f692bcc0cff981b5cd546128405940ea6711406e4592da32db3fc26ba22413bf"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 983536,
+          "sha256": "f692bcc0cff981b5cd546128405940ea6711406e4592da32db3fc26ba22413bf"
+        },
+        {
+          "path": "libggml-base.so.0.12.0",
+          "role": "libggml-base.so.0.12.0",
+          "bytes": 983536,
+          "sha256": "f692bcc0cff981b5cd546128405940ea6711406e4592da32db3fc26ba22413bf"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1458272,
+          "sha256": "087fc603135be9e7a1e45e6b65ad7aae57a6eff231c847acb952847064d04d06"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1622112,
+          "sha256": "e6ac7cf8478b8946aa57f34eef35a2662d52a548629d4aa5c8a42465748ff773"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1618016,
+          "sha256": "260f4365cb0e40f1bac55de3e74c44944c58e7ea65df873c58c14009ccb8df29"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1618016,
+          "sha256": "bab2e928a6634b40fd402289c1441ecb3f9ca37a3f35ef7a9544cf5c6f205bc7"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1462368,
+          "sha256": "a47fbd792db02207dd2082396a94b4f89e9c39bde83e1d93c0de3ebe16a3e1d9"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1618016,
+          "sha256": "f9060db140ed9da8ef149b001037465df79275c218df4213f479e2b9d63ab5ab"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 1413224,
+          "sha256": "fe9d163a31084b9daefbf043ed4920ee5b7241647abce9a665c8ab2b39c2c020"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 1409120,
+          "sha256": "ef75baa30c7d6725b696a0e81cd8c79a3dfa138a4d11505e818ad19f63af25d6"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 1409128,
+          "sha256": "edff5c8e9cc4a0d76e2704e0c36ebe7bf33f74d9a9f7a0ccfe662c7e197d6b82"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1885424,
+          "sha256": "97efee6ebaaf8f70601a1b85b357ceab2e003a589a9f39c88f6905df4a373f1b"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1622112,
+          "sha256": "bae8312fb5ff09e8361a54962d2aae34c78b26025cf051fa6722cd43b939cf29"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 1196136,
+          "sha256": "f525350950f402cfef8875a8245391789f23d52856e0e63e95976d3a49b648be"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 1187960,
+          "sha256": "aac8489623a8d50382d0ab657f32d0d1f639bbaeddd9a043b60177de89d0b6c1"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1618016,
+          "sha256": "06618de8c6ed02a074a7952bf51294f914e577d97d34320ccc03cf011d7c5483"
+        },
+        {
+          "path": "libggml.so",
+          "role": "libggml.so",
+          "bytes": 60896,
+          "sha256": "bca242a8003926cd5fc0c79aefb4cb96b57c2debc8d35f53203ff9f498409d4b"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 60896,
+          "sha256": "bca242a8003926cd5fc0c79aefb4cb96b57c2debc8d35f53203ff9f498409d4b"
+        },
+        {
+          "path": "libggml.so.0.12.0",
+          "role": "libggml.so.0.12.0",
+          "bytes": 60896,
+          "sha256": "bca242a8003926cd5fc0c79aefb4cb96b57c2debc8d35f53203ff9f498409d4b"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "544381767564b4b770c51855c0b1cb39ad46e3ff41f8c2e92978c42e3a7b4fa6"
+        },
+        {
+          "path": "libonnxruntime.so",
+          "role": "libonnxruntime.so",
+          "bytes": 29345384,
+          "sha256": "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 56,
+          "sha256": "0e75aadf2613f9c1bba7a12f005564493f5744644cd8be8b130fb00c201fc8c7"
+        }
+      ]
+    },
+    {
+      "file_id": "timoncool-audiocpp-cpu-server-5367e6d4-windows",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-win-cpu-x64-r2.zip",
+      "bytes": 32369917,
+      "sha256": "625c90c5b681c9929156625441229cbf55f4c66fdf2beb5108e314d21d7c3a6b",
+      "marker": "modules/timoncool-audiocpp-cpu/server-5367e6d4/windows-x86_64/audiocpp-cpu/audiocpp_server.exe",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10468,
+          "sha256": "3cc2aeaa1aba58eb57d8d539e79a9527dd128f7664ffa1a680be4d63e6813791"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 344457,
+          "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622"
+        },
+        {
+          "path": "audiocpp_server.exe",
+          "role": "program",
+          "bytes": 48278016,
+          "sha256": "0c9295471885c887d4194512dc5370588ee7a88da01fc6d7533a572e3ea18f17"
+        },
+        {
+          "path": "concrt140.dll",
+          "role": "concrt140.dll",
+          "bytes": 368064,
+          "sha256": "8efda0374a4b4df975feeefbea3d86cafdd36802a0144c3d261295bd268071c7"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 732672,
+          "sha256": "82f0b786b7f4f3bec183dbb1ce65ec826234a295ee02b89a5bfdf6c045762f00"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 1035264,
+          "sha256": "09761e3c5f703a4c181fad73617017bcb85215a9202bb03c2d5ad9b64c657d02"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 1150976,
+          "sha256": "c0ecee3bf34fd4ded17b1f85e6021a92e861b0f4333aad7f3cd63454fcb736a7"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 1147392,
+          "sha256": "db3a35d0ea1af93cc69d4b9068a0163ba339fff148ffe2a8cfaf3200562002c1"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 1037312,
+          "sha256": "8e81a4496c35004156240670ea4c3b48e36eb77c521c9d8496d4fc59249cc03b"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 1147392,
+          "sha256": "ec2bc023b28ffd2df31d916d2d2ed43d2f7cb30f5621a5589d2b5af42ab81175"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 1003520,
+          "sha256": "dc11c2789a5d4aae8b922d39197d79548ed7617f29fa9d8022d53cf0f6084b0b"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 1150976,
+          "sha256": "ee1e555caead5a3ae21a4263cb9d1e204b6fa7e3a23ae648c01f5efd1d0bb07f"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 865280,
+          "sha256": "b8d50667ad5bf50bdd5aac01697fe996edad6a24850d06c48dd9c2f59ace4b07"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 870400,
+          "sha256": "2f06153dc2086c3ed986a2609bc2ae39fee64d96686be519c6a688fbc1cbd20f"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 68608,
+          "sha256": "19b5e3d592731d6357862ef075b0836c4380fdf222e895fb8469e97874f19d55"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 57,
+          "sha256": "ed3fa2d98f906512c9175cedf81185ea38129d3f8ccdbad2ddd1970465bb1ac8"
+        },
+        {
+          "path": "msvcp140.dll",
+          "role": "msvcp140.dll",
+          "bytes": 652136,
+          "sha256": "59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685"
+        },
+        {
+          "path": "msvcp140_1.dll",
+          "role": "msvcp140_1.dll",
+          "bytes": 35696,
+          "sha256": "1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9"
+        },
+        {
+          "path": "msvcp140_codecvt_ids.dll",
+          "role": "msvcp140_codecvt_ids.dll",
+          "bytes": 31080,
+          "sha256": "695dbb4921cc1536429d238488cbee73581357a2fa05bb5c87b0f6ae48efcaca"
+        },
+        {
+          "path": "onnxruntime.dll",
+          "role": "onnxruntime.dll",
+          "bytes": 17253728,
+          "sha256": "cb2fa518b18356617f6f9f460c012501da2819ec7e5c1d80bd8f5de20492db0c"
+        },
+        {
+          "path": "vcomp140.dll",
+          "role": "vcomp140.dll",
+          "bytes": 213864,
+          "sha256": "294397f642d824a97de354aa625f993a97f34d729eca1bde56d5a897ae574888"
+        },
+        {
+          "path": "vcruntime140.dll",
+          "role": "vcruntime140.dll",
+          "bytes": 176488,
+          "sha256": "eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0"
+        },
+        {
+          "path": "vcruntime140_1.dll",
+          "role": "vcruntime140_1.dll",
+          "bytes": 50544,
+          "sha256": "a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63"
+        }
+      ]
+    },
+    {
+      "file_id": "timoncool-audiocpp-cuda12-server-5367e6d4-linux",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-linux-cuda12-x64.tar.gz",
+      "bytes": 220838191,
+      "sha256": "d96f2d8dc2178ff385f1c85539856718f15b5d77cdd2d64fc1e9cfa2e5760c03",
+      "marker": "modules/timoncool-audiocpp-cuda12/server-5367e6d4/linux-x86_64/audiocpp-cuda12/audiocpp_server",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10277,
+          "sha256": "b9523d48ad1651a1ad4d14764212cf224eea3dc350061e6cf701afd586610af7"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 338088,
+          "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
+        },
+        {
+          "path": "audiocpp_server",
+          "role": "program",
+          "bytes": 81057560,
+          "sha256": "a816ba34166a56f207afe32e3a8f5a1e9a202cfd4faae0a683553157b6145ccf"
+        },
+        {
+          "path": "libggml-base.so",
+          "role": "libggml-base.so",
+          "bytes": 983536,
+          "sha256": "f499ee62f199b9e65262996e9b52619495d1ea76407a944666396cc0e5687792"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 983536,
+          "sha256": "f499ee62f199b9e65262996e9b52619495d1ea76407a944666396cc0e5687792"
+        },
+        {
+          "path": "libggml-base.so.0.12.0",
+          "role": "libggml-base.so.0.12.0",
+          "bytes": 983536,
+          "sha256": "f499ee62f199b9e65262996e9b52619495d1ea76407a944666396cc0e5687792"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1458272,
+          "sha256": "8d36335a8219a959dcca21332652bab64492a073c0f91778a5f6038b32d0bdc2"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1622112,
+          "sha256": "f5446a87ea134860e0947794d84388cc2fd6926104cef6f6fb7b360a3df04c48"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1618016,
+          "sha256": "741530b9a353e198c8f61c0a721a3057bcf8fb791bb5d06517b69a975fba90d9"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1618016,
+          "sha256": "5927305c7e952fccc98a52f652a240ff43271560260b864991be897e42353158"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1462368,
+          "sha256": "7509d0849359a13fc467484f59f62e269fc4093ba14415bc7dd03523990077c2"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1618016,
+          "sha256": "5ad87d8ba19a8c72b699659816706544a8059fed573bfbba5a0eb918fcfa32b6"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 1413224,
+          "sha256": "d2f524ae1f14a045afaba4db2883a76b2759befae9c60bdcbd786139b1e5aefa"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 1409120,
+          "sha256": "fe84dd132af8510509c5688fbf9efde1b5d2596ca06545c6ae18a139513db0a1"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 1409128,
+          "sha256": "ea392667f87c9c79845152d867991d92a5513a32ad1369be2025fa77c0463bad"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1885424,
+          "sha256": "9648e6f92b27c5765edd0b15ba30f268a72617b503db4f487144c842efe31086"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1622112,
+          "sha256": "47b8d53058f8afc7f6de5cd0a1b517c0f9e75dc94ad0c94f1cbf11f5aa88870d"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 1196136,
+          "sha256": "29940286fcf4324e8a0b3e683f2ad063ef1dd8b8f090ee8b12d0465504d83e6f"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 1187960,
+          "sha256": "45911ed802b289c5372c35f16a9cf4d116dda62a3f764b5e627b6e0d1fe0bb73"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1618016,
+          "sha256": "01cd523fb9187d5f725e0c90b94b05be93caae6c261de0e27872b8ff65120f61"
+        },
+        {
+          "path": "libggml-cuda.so",
+          "role": "libggml-cuda.so",
+          "bytes": 188607080,
+          "sha256": "29dde7bd4045cd8226f211b4d1b5734a32b7ae83edf947477c665c23cf56e213"
+        },
+        {
+          "path": "libggml.so",
+          "role": "libggml.so",
+          "bytes": 60896,
+          "sha256": "19568533ddb3e6b167a90314058443780f9528e75e3956003d5414b63b0b4624"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 60896,
+          "sha256": "19568533ddb3e6b167a90314058443780f9528e75e3956003d5414b63b0b4624"
+        },
+        {
+          "path": "libggml.so.0.12.0",
+          "role": "libggml.so.0.12.0",
+          "bytes": 60896,
+          "sha256": "19568533ddb3e6b167a90314058443780f9528e75e3956003d5414b63b0b4624"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "92da9020425dac4bac9737cc8f5f74d9df382e349a4514415e897e5f6740da9c"
+        },
+        {
+          "path": "libonnxruntime.so",
+          "role": "libonnxruntime.so",
+          "bytes": 29345384,
+          "sha256": "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 57,
+          "sha256": "a19d9304a305e99f6ac5c01ed7865e17096d755537d54d86688aa8ca26015c2c"
+        }
+      ]
+    },
+    {
+      "file_id": "timoncool-audiocpp-cuda12-server-5367e6d4-windows",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-win-cuda12-x64-r2.zip",
+      "bytes": 199706139,
+      "sha256": "c9e464ea2483db5229b14a38cec23a7a3b5bada1a2a2f4b009f0011cba1a0060",
+      "marker": "modules/timoncool-audiocpp-cuda12/server-5367e6d4/windows-x86_64/audiocpp-cuda12/audiocpp_server.exe",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10468,
+          "sha256": "3cc2aeaa1aba58eb57d8d539e79a9527dd128f7664ffa1a680be4d63e6813791"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 344457,
+          "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622"
+        },
+        {
+          "path": "audiocpp_server.exe",
+          "role": "program",
+          "bytes": 49737216,
+          "sha256": "f72df1d242cc7a0edd87bc2b16767d85794003bd6b84d3df751231a73814d10b"
+        },
+        {
+          "path": "concrt140.dll",
+          "role": "concrt140.dll",
+          "bytes": 368064,
+          "sha256": "8efda0374a4b4df975feeefbea3d86cafdd36802a0144c3d261295bd268071c7"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 697344,
+          "sha256": "92d3ea8b0fa482aba9c33a1d01e46d9ce412d55bfdc6a366b19b9fb0b1b4c5e1"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 983040,
+          "sha256": "3fb38142d52dddbda270a2f7bb5e406f0d862543930f90f0bc19a13e9cf1d541"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 1086464,
+          "sha256": "2d6ca08e95f6d01934fe99063c7243e75c109795b0c2877f51a256d4f7f19f58"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 1084928,
+          "sha256": "6c92a709786308d9b017e3975672983a7459dd59ff93cbcf0b21a8ff266de1b8"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 984576,
+          "sha256": "ddbd1708d6c6bd85a5862fbbb496875bbab60d71d68aa651e5f54dffc36d804c"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 1084928,
+          "sha256": "a26edc5a48af5b7cb1b21c3e71157ca09e02e2da9f367c1497cbb6a776511c7b"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 926208,
+          "sha256": "7cf4d3308074657de7f785cf422acbc2be0e8beedb1a63aa5fb64b14f9cd42b6"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 1086464,
+          "sha256": "7092dd6019c521479a5cff6f6360ab90f14a633d62938765402b8bb46768eb62"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 845312,
+          "sha256": "b9f74befc07261604508379294fa8ed8e6b1aa2d8c23b85a8199c1570377e6c6"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 846848,
+          "sha256": "500f28c6f63ef25b5ef0acf6bbd01674539547bc5f924368bef103ab55486b2a"
+        },
+        {
+          "path": "ggml-cuda.dll",
+          "role": "ggml-cuda.dll",
+          "bytes": 180082176,
+          "sha256": "1f35bbb0f86b73c715938c3c3d115a6a0a912209558f549f29c6a57385fb62d7"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 66560,
+          "sha256": "11ff4304304b4cc894a7e0039258826c4d886787a3e621f05217c93114fce95d"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 58,
+          "sha256": "6b45b1fa24c646be4f8198fd6ec4639c4d4423d110c9a26fd95d7e1140817950"
+        },
+        {
+          "path": "msvcp140.dll",
+          "role": "msvcp140.dll",
+          "bytes": 652136,
+          "sha256": "59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685"
+        },
+        {
+          "path": "msvcp140_1.dll",
+          "role": "msvcp140_1.dll",
+          "bytes": 35696,
+          "sha256": "1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9"
+        },
+        {
+          "path": "msvcp140_codecvt_ids.dll",
+          "role": "msvcp140_codecvt_ids.dll",
+          "bytes": 31080,
+          "sha256": "695dbb4921cc1536429d238488cbee73581357a2fa05bb5c87b0f6ae48efcaca"
+        },
+        {
+          "path": "onnxruntime.dll",
+          "role": "onnxruntime.dll",
+          "bytes": 17253728,
+          "sha256": "cb2fa518b18356617f6f9f460c012501da2819ec7e5c1d80bd8f5de20492db0c"
+        },
+        {
+          "path": "vcomp140.dll",
+          "role": "vcomp140.dll",
+          "bytes": 213864,
+          "sha256": "294397f642d824a97de354aa625f993a97f34d729eca1bde56d5a897ae574888"
+        },
+        {
+          "path": "vcruntime140.dll",
+          "role": "vcruntime140.dll",
+          "bytes": 176488,
+          "sha256": "eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0"
+        },
+        {
+          "path": "vcruntime140_1.dll",
+          "role": "vcruntime140_1.dll",
+          "bytes": 50544,
+          "sha256": "a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63"
+        }
+      ]
+    },
+    {
+      "file_id": "timoncool-audiocpp-cuda13-server-5367e6d4-linux",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-linux-cuda13-x64.tar.gz",
+      "bytes": 172608432,
+      "sha256": "1229f573d307dd9055261a7cc6da053a446b98e6abd05678824d21d83cef3402",
+      "marker": "modules/timoncool-audiocpp-cuda13/server-5367e6d4/linux-x86_64/audiocpp/audiocpp_server",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10277,
+          "sha256": "b9523d48ad1651a1ad4d14764212cf224eea3dc350061e6cf701afd586610af7"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 338088,
+          "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
+        },
+        {
+          "path": "audiocpp_server",
+          "role": "program",
+          "bytes": 80627496,
+          "sha256": "3844646a73a4eba020d2fc3ef754ab2edad161fbc204cbad52cbce39714c4686"
+        },
+        {
+          "path": "libggml-base.so",
+          "role": "libggml-base.so",
+          "bytes": 983536,
+          "sha256": "a62b2ede410b88800acdc26577ba49072e15a175e53d69618205e3250064012c"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 983536,
+          "sha256": "a62b2ede410b88800acdc26577ba49072e15a175e53d69618205e3250064012c"
+        },
+        {
+          "path": "libggml-base.so.0.12.0",
+          "role": "libggml-base.so.0.12.0",
+          "bytes": 983536,
+          "sha256": "a62b2ede410b88800acdc26577ba49072e15a175e53d69618205e3250064012c"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1458272,
+          "sha256": "84c3890cf26c894230519afd028ab387a8c1e145296ed9645fdd52a82b0da132"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1622112,
+          "sha256": "411dcf87d1330d109089f8e383ee347b502f9304d6dd37d917511a8da29a6b65"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1618016,
+          "sha256": "690c7cc0aa60df096bb9625ad54b34658f53fa79ac93172dc76f7602656d6d6e"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1618016,
+          "sha256": "af978a7c4531e65e2c33b35723d2ece84c3832189485fd6ce7d04f3c2f1cbfa6"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1462368,
+          "sha256": "eccac06dfbea32d4abd5beccf206bbf34cd8c3d5b5bca9345adbe6fee0f0d6e6"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1618016,
+          "sha256": "a92abbf1c89c989887883c39b80a2e68aaf9968ddc21f870bbe12fea4774f733"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 1413224,
+          "sha256": "893ae323a861c9df769088fdf335c76905d328d865960454a9e546b76b9afd61"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 1409120,
+          "sha256": "1355ae460fdc8a0b5e2812c210cffaaaf631dbd4ac7f11c2d276b96f0de43b1a"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 1409128,
+          "sha256": "b4d4a4c2e4ecd2d690e28a4c399d2ca74ddee403abdf0116733b4214ac67d586"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1885424,
+          "sha256": "f7e206f802c38ff66ce6f4796cb0610a26e7459552c6fe293b9210d732f4af5c"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1622112,
+          "sha256": "d108ffa1b0e307af807c7f33958e5546e9d6af986a26fd8cea11f9a13f4ef793"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 1196136,
+          "sha256": "71a6b8c3063ca924d6a67fee3a1a6d5fd1306299df8c22f3553af9f1fa577725"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 1187960,
+          "sha256": "ad9c43a5d498050be8822b402da41cd3c780905ab3860fda2f6adedd9c650653"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1618016,
+          "sha256": "95f18363699c4f3e6201f93672cacd9174e12780a82e0101776e9d5083e20d3c"
+        },
+        {
+          "path": "libggml-cuda.so",
+          "role": "libggml-cuda.so",
+          "bytes": 144215880,
+          "sha256": "98e7dc10f8964f816940c454075943652964988b664d879e0d6c83d443749e79"
+        },
+        {
+          "path": "libggml.so",
+          "role": "libggml.so",
+          "bytes": 60896,
+          "sha256": "c3cd9c3c15bca50d673db39332757f19432a699dbad31d0a20dcd29e94954b02"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 60896,
+          "sha256": "c3cd9c3c15bca50d673db39332757f19432a699dbad31d0a20dcd29e94954b02"
+        },
+        {
+          "path": "libggml.so.0.12.0",
+          "role": "libggml.so.0.12.0",
+          "bytes": 60896,
+          "sha256": "c3cd9c3c15bca50d673db39332757f19432a699dbad31d0a20dcd29e94954b02"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "d46f9225c1883039e8a6853e6d96ca1af11d034ce186a090952e4a7c8a7c2fdc"
+        },
+        {
+          "path": "libonnxruntime.so",
+          "role": "libonnxruntime.so",
+          "bytes": 29345384,
+          "sha256": "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 57,
+          "sha256": "a19d9304a305e99f6ac5c01ed7865e17096d755537d54d86688aa8ca26015c2c"
+        }
+      ]
+    },
+    {
+      "file_id": "timoncool-audiocpp-cuda13-server-5367e6d4-windows",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-win-cuda13-x64-r2.zip",
+      "bytes": 151767722,
+      "sha256": "8b81c43091d808d5af4d2bd4dcc644dab792af0793378a693b63114a67a1fb17",
+      "marker": "modules/timoncool-audiocpp-cuda13/server-5367e6d4/windows-x86_64/audiocpp/audiocpp_server.exe",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10468,
+          "sha256": "3cc2aeaa1aba58eb57d8d539e79a9527dd128f7664ffa1a680be4d63e6813791"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 344457,
+          "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622"
+        },
+        {
+          "path": "audiocpp_server.exe",
+          "role": "program",
+          "bytes": 49528320,
+          "sha256": "68d532434090cd63e0a2cf58be17ee7cbe9288884b90b2e4ec1953bd2f7e2e66"
+        },
+        {
+          "path": "concrt140.dll",
+          "role": "concrt140.dll",
+          "bytes": 368064,
+          "sha256": "8efda0374a4b4df975feeefbea3d86cafdd36802a0144c3d261295bd268071c7"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 732672,
+          "sha256": "8cfad8252f8852125651a04e6b4d21137d12c95e7ca77a473a945e60a9188558"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 1035264,
+          "sha256": "abbb05b1f38f6621520ac21540591fccd88bbbdb9bc8fceb7cb2608b6d17919c"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 1150976,
+          "sha256": "c8f1dbc95e531573ea67817f07b38e67bbf46b2b434b340de4de09493f091d74"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 1147392,
+          "sha256": "5d3a3eb2d3761ad54a1c1ca518ac51e06a521122635adbddd2b3fa6895b667b1"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 1037312,
+          "sha256": "0d3d4df7e7f030f4b789b1485cd5da255efd4c8c7aae34487562f4bb6dcf985f"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 1147392,
+          "sha256": "3ba5fc9e00c1511cb503f5fb4bfd5d294a2c8f039f64ab7d4eaf4918c62286a9"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 1003520,
+          "sha256": "cddbed2c655d7f9eace8f73af5190e7f36c5d6921bfc8c2e67a00bfd8ba6db1e"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 1150976,
+          "sha256": "bc1e5a49decf05ed0885a5ea3e73ba535c09622acde1cf64502900e12b6f0fa0"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 865280,
+          "sha256": "7b1a28221c5f9cddb354adac50d6badde2a900ed7d3ec06ce1871c763d689edf"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 870400,
+          "sha256": "821725cd5bd4ccd5a9fc3ebc850840d8585afa2b5c68dc28e198806aaffe3bbc"
+        },
+        {
+          "path": "ggml-cuda.dll",
+          "role": "ggml-cuda.dll",
+          "bytes": 131762688,
+          "sha256": "d72cc3319ad8c6a67e4153f77fdc4b11f03dd28ec34d192e2c2706fcfb786d45"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 68608,
+          "sha256": "0723f43dcfa279e97cba591e9b97e737679e85bb8f926ee57d8e549075de16c9"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 58,
+          "sha256": "6b45b1fa24c646be4f8198fd6ec4639c4d4423d110c9a26fd95d7e1140817950"
+        },
+        {
+          "path": "msvcp140.dll",
+          "role": "msvcp140.dll",
+          "bytes": 652136,
+          "sha256": "59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685"
+        },
+        {
+          "path": "msvcp140_1.dll",
+          "role": "msvcp140_1.dll",
+          "bytes": 35696,
+          "sha256": "1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9"
+        },
+        {
+          "path": "msvcp140_codecvt_ids.dll",
+          "role": "msvcp140_codecvt_ids.dll",
+          "bytes": 31080,
+          "sha256": "695dbb4921cc1536429d238488cbee73581357a2fa05bb5c87b0f6ae48efcaca"
+        },
+        {
+          "path": "onnxruntime.dll",
+          "role": "onnxruntime.dll",
+          "bytes": 17253728,
+          "sha256": "cb2fa518b18356617f6f9f460c012501da2819ec7e5c1d80bd8f5de20492db0c"
+        },
+        {
+          "path": "vcomp140.dll",
+          "role": "vcomp140.dll",
+          "bytes": 213864,
+          "sha256": "294397f642d824a97de354aa625f993a97f34d729eca1bde56d5a897ae574888"
+        },
+        {
+          "path": "vcruntime140.dll",
+          "role": "vcruntime140.dll",
+          "bytes": 176488,
+          "sha256": "eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0"
+        },
+        {
+          "path": "vcruntime140_1.dll",
+          "role": "vcruntime140_1.dll",
+          "bytes": 50544,
+          "sha256": "a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63"
+        }
+      ]
+    },
+    {
+      "file_id": "timoncool-audiocpp-vulkan-server-5367e6d4-linux",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-linux-vulkan-x64.tar.gz",
+      "bytes": 70303029,
+      "sha256": "e5af2f5814a3df668b1727f6ebeebc719333bbef5f84c4a915a41f851092c5a7",
+      "marker": "modules/timoncool-audiocpp-vulkan/server-5367e6d4/linux-x86_64/audiocpp-vulkan/audiocpp_server",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10277,
+          "sha256": "b9523d48ad1651a1ad4d14764212cf224eea3dc350061e6cf701afd586610af7"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1073,
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 338088,
+          "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
+        },
+        {
+          "path": "audiocpp_server",
+          "role": "program",
+          "bytes": 79643680,
+          "sha256": "31c7489694079cab8147aa2af56cb03c898a7e9d23821b186462e6ecf520d2e2"
+        },
+        {
+          "path": "libggml-base.so",
+          "role": "libggml-base.so",
+          "bytes": 983536,
+          "sha256": "f692bcc0cff981b5cd546128405940ea6711406e4592da32db3fc26ba22413bf"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 983536,
+          "sha256": "f692bcc0cff981b5cd546128405940ea6711406e4592da32db3fc26ba22413bf"
+        },
+        {
+          "path": "libggml-base.so.0.12.0",
+          "role": "libggml-base.so.0.12.0",
+          "bytes": 983536,
+          "sha256": "f692bcc0cff981b5cd546128405940ea6711406e4592da32db3fc26ba22413bf"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1458272,
+          "sha256": "087fc603135be9e7a1e45e6b65ad7aae57a6eff231c847acb952847064d04d06"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1622112,
+          "sha256": "e6ac7cf8478b8946aa57f34eef35a2662d52a548629d4aa5c8a42465748ff773"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1618016,
+          "sha256": "260f4365cb0e40f1bac55de3e74c44944c58e7ea65df873c58c14009ccb8df29"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1618016,
+          "sha256": "bab2e928a6634b40fd402289c1441ecb3f9ca37a3f35ef7a9544cf5c6f205bc7"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1462368,
+          "sha256": "a47fbd792db02207dd2082396a94b4f89e9c39bde83e1d93c0de3ebe16a3e1d9"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1618016,
+          "sha256": "f9060db140ed9da8ef149b001037465df79275c218df4213f479e2b9d63ab5ab"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 1413224,
+          "sha256": "fe9d163a31084b9daefbf043ed4920ee5b7241647abce9a665c8ab2b39c2c020"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 1409120,
+          "sha256": "ef75baa30c7d6725b696a0e81cd8c79a3dfa138a4d11505e818ad19f63af25d6"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 1409128,
+          "sha256": "edff5c8e9cc4a0d76e2704e0c36ebe7bf33f74d9a9f7a0ccfe662c7e197d6b82"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1885424,
+          "sha256": "97efee6ebaaf8f70601a1b85b357ceab2e003a589a9f39c88f6905df4a373f1b"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1622112,
+          "sha256": "bae8312fb5ff09e8361a54962d2aae34c78b26025cf051fa6722cd43b939cf29"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 1196136,
+          "sha256": "f525350950f402cfef8875a8245391789f23d52856e0e63e95976d3a49b648be"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 1187960,
+          "sha256": "aac8489623a8d50382d0ab657f32d0d1f639bbaeddd9a043b60177de89d0b6c1"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1618016,
+          "sha256": "06618de8c6ed02a074a7952bf51294f914e577d97d34320ccc03cf011d7c5483"
+        },
+        {
+          "path": "libggml-vulkan.so",
+          "role": "libggml-vulkan.so",
+          "bytes": 58719224,
+          "sha256": "8f249b56eab86c711450082cf3a6102688cee6c80a1f7a296ff2d72b9521b393"
+        },
+        {
+          "path": "libggml.so",
+          "role": "libggml.so",
+          "bytes": 60896,
+          "sha256": "bca242a8003926cd5fc0c79aefb4cb96b57c2debc8d35f53203ff9f498409d4b"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 60896,
+          "sha256": "bca242a8003926cd5fc0c79aefb4cb96b57c2debc8d35f53203ff9f498409d4b"
+        },
+        {
+          "path": "libggml.so.0.12.0",
+          "role": "libggml.so.0.12.0",
+          "bytes": 60896,
+          "sha256": "bca242a8003926cd5fc0c79aefb4cb96b57c2debc8d35f53203ff9f498409d4b"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "544381767564b4b770c51855c0b1cb39ad46e3ff41f8c2e92978c42e3a7b4fa6"
+        },
+        {
+          "path": "libonnxruntime.so",
+          "role": "libonnxruntime.so",
+          "bytes": 29345384,
+          "sha256": "a96f132e5eb5ca04e23a7d2fc1078fb95aa591e8d71d0f237702ece3a1e0f4ea"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 56,
+          "sha256": "0e75aadf2613f9c1bba7a12f005564493f5744644cd8be8b130fb00c201fc8c7"
+        }
+      ]
+    },
+    {
+      "file_id": "timoncool-audiocpp-vulkan-server-5367e6d4-windows",
+      "url": "https://github.com/timoncool/audio.cpp/releases/download/server-5367e6d4/audiocpp-server-win-vulkan-x64-r2.zip",
+      "bytes": 49656250,
+      "sha256": "4c0e58e802f66555c0fbbebabcf479df8b1dac38d2cf159b0c9070fd85e0845a",
+      "marker": "modules/timoncool-audiocpp-vulkan/server-5367e6d4/windows-x86_64/audiocpp-vulkan/audiocpp_server.exe",
+      "contents": [
+        {
+          "path": "LICENSE",
+          "role": "license",
+          "bytes": 10468,
+          "sha256": "3cc2aeaa1aba58eb57d8d539e79a9527dd128f7664ffa1a680be4d63e6813791"
+        },
+        {
+          "path": "LICENSE-onnxruntime",
+          "role": "license-onnxruntime",
+          "bytes": 1094,
+          "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "role": "thirdpartynotices.txt",
+          "bytes": 344457,
+          "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622"
+        },
+        {
+          "path": "audiocpp_server.exe",
+          "role": "program",
+          "bytes": 48278016,
+          "sha256": "e3ed25df6a7139cf9caa25fef73e52d36a906954c7a784110ec4dbe8eecb9527"
+        },
+        {
+          "path": "concrt140.dll",
+          "role": "concrt140.dll",
+          "bytes": 368064,
+          "sha256": "8efda0374a4b4df975feeefbea3d86cafdd36802a0144c3d261295bd268071c7"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 732672,
+          "sha256": "6a4eb3737934993d24db486911d53800209f50d4447c2588334839215e247d5b"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 1035264,
+          "sha256": "b755c705d2307cad7bdbb47a5a723c45aeef0b8796bf5d62f3ff1ece145874a7"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 1150976,
+          "sha256": "972f8e5c8dc26ba9e505c7f84be4d5d512e242fbb346524c0b74cc6bc2c132b7"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 1147392,
+          "sha256": "62f3bb495521114f492e021ff772778bebfe0b9ec239a3b5c204d83cc91983f6"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 1037312,
+          "sha256": "1223bc825b82ec5d29fd836becb7783cc93746364433be2fec8266c85369ba40"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 1147392,
+          "sha256": "3a9fd221e23a6a62a3487f8e58a6cdb9552a2c6b713559f799a90489e8ef0e2d"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 1003520,
+          "sha256": "5c91489e1b75d8ea973a2586aa65bdb55dee5e8f582736b8dc5ba5c09082330a"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 1150976,
+          "sha256": "038f364f97888fbbc647ebe0152f08d061e0f101e018ce44c2b8a24f1bf3b934"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 865280,
+          "sha256": "a7e021f51caee610e6acb9f6b86ae6c928631475e21e96698c97a21cd3ffb9fe"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 870400,
+          "sha256": "67b3b46168c9b53235093a2ad08f59a2949c11a5700e19f0587bc956c00c4387"
+        },
+        {
+          "path": "ggml-vulkan.dll",
+          "role": "ggml-vulkan.dll",
+          "bytes": 57740800,
+          "sha256": "db28cb620e8a7d5412630d0584426cbbbda6f458778ab1fbd082ce48700ceccd"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 68608,
+          "sha256": "40c3cd4a79d47bf5fc1241cf347bd3953b49a685071c0888bd2f43ead1cfbdd3"
+        },
+        {
+          "path": "mat-server.txt",
+          "role": "mat-server.txt",
+          "bytes": 57,
+          "sha256": "ed3fa2d98f906512c9175cedf81185ea38129d3f8ccdbad2ddd1970465bb1ac8"
+        },
+        {
+          "path": "msvcp140.dll",
+          "role": "msvcp140.dll",
+          "bytes": 652136,
+          "sha256": "59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685"
+        },
+        {
+          "path": "msvcp140_1.dll",
+          "role": "msvcp140_1.dll",
+          "bytes": 35696,
+          "sha256": "1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9"
+        },
+        {
+          "path": "msvcp140_codecvt_ids.dll",
+          "role": "msvcp140_codecvt_ids.dll",
+          "bytes": 31080,
+          "sha256": "695dbb4921cc1536429d238488cbee73581357a2fa05bb5c87b0f6ae48efcaca"
+        },
+        {
+          "path": "onnxruntime.dll",
+          "role": "onnxruntime.dll",
+          "bytes": 17253728,
+          "sha256": "cb2fa518b18356617f6f9f460c012501da2819ec7e5c1d80bd8f5de20492db0c"
+        },
+        {
+          "path": "vcomp140.dll",
+          "role": "vcomp140.dll",
+          "bytes": 213864,
+          "sha256": "294397f642d824a97de354aa625f993a97f34d729eca1bde56d5a897ae574888"
+        },
+        {
+          "path": "vcruntime140.dll",
+          "role": "vcruntime140.dll",
+          "bytes": 176488,
+          "sha256": "eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0"
+        },
+        {
+          "path": "vcruntime140_1.dll",
+          "role": "vcruntime140_1.dll",
+          "bytes": 50544,
+          "sha256": "a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63"
+        }
+      ]
     }
   ],
   "units": [
@@ -3993,6 +6697,47 @@
               "needs": []
             }
           ]
+        },
+        {
+          "release_id": "server-5367e6d4",
+          "version": "server-5367e6d4",
+          "order": 2,
+          "protocol": "audiocpp",
+          "abi": "v1",
+          "builds": [
+            {
+              "variant": "bundle-cpu",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "server",
+                  "file_id": "timoncool-audiocpp-cpu-server-5367e6d4-linux"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_libc": [
+                  2,
+                  35
+                ]
+              }
+            },
+            {
+              "variant": "bundle-cpu",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "server",
+                  "file_id": "timoncool-audiocpp-cpu-server-5367e6d4-windows"
+                }
+              ],
+              "needs": []
+            }
+          ]
         }
       ],
       "label": {
@@ -4047,6 +6792,55 @@
                 {
                   "role": "server",
                   "file_id": "timoncool-audiocpp-cuda12-server-9ffd5b13-windows"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  525
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "release_id": "server-5367e6d4",
+          "version": "server-5367e6d4",
+          "order": 2,
+          "protocol": "audiocpp",
+          "abi": "v1",
+          "builds": [
+            {
+              "variant": "bundle-cuda12",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cuda12",
+              "roles": [
+                {
+                  "role": "server",
+                  "file_id": "timoncool-audiocpp-cuda12-server-5367e6d4-linux"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  525
+                ],
+                "min_libc": [
+                  2,
+                  35
+                ]
+              }
+            },
+            {
+              "variant": "bundle-cuda12",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda12",
+              "roles": [
+                {
+                  "role": "server",
+                  "file_id": "timoncool-audiocpp-cuda12-server-5367e6d4-windows"
                 }
               ],
               "needs": [],
@@ -4121,6 +6915,55 @@
               }
             }
           ]
+        },
+        {
+          "release_id": "server-5367e6d4",
+          "version": "server-5367e6d4",
+          "order": 2,
+          "protocol": "audiocpp",
+          "abi": "v1",
+          "builds": [
+            {
+              "variant": "bundle-cuda13",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "server",
+                  "file_id": "timoncool-audiocpp-cuda13-server-5367e6d4-linux"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  580
+                ],
+                "min_libc": [
+                  2,
+                  35
+                ]
+              }
+            },
+            {
+              "variant": "bundle-cuda13",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "server",
+                  "file_id": "timoncool-audiocpp-cuda13-server-5367e6d4-windows"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  580
+                ]
+              }
+            }
+          ]
         }
       ],
       "label": {
@@ -4172,6 +7015,47 @@
                 {
                   "role": "server",
                   "file_id": "timoncool-audiocpp-vulkan-server-9ffd5b13-windows"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        },
+        {
+          "release_id": "server-5367e6d4",
+          "version": "server-5367e6d4",
+          "order": 2,
+          "protocol": "audiocpp",
+          "abi": "v1",
+          "builds": [
+            {
+              "variant": "bundle-vulkan",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "vulkan",
+              "roles": [
+                {
+                  "role": "server",
+                  "file_id": "timoncool-audiocpp-vulkan-server-5367e6d4-linux"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_libc": [
+                  2,
+                  35
+                ]
+              }
+            },
+            {
+              "variant": "bundle-vulkan",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "vulkan",
+              "roles": [
+                {
+                  "role": "server",
+                  "file_id": "timoncool-audiocpp-vulkan-server-5367e6d4-windows"
                 }
               ],
               "needs": []

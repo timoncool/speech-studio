@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const INDEX: &str = "frontend/dist/index.html";
 const EDITOR: &str = "frontend/dist/assets/acting-editor.js";
 pub const RUNTIME: &str = "models/higgs-engine/";
-const LIBRARIES: [&str; 6] = [
+const LIBRARIES: [&str; 7] = [
+    "CONCRT140.dll",
     "MSVCP140.dll",
     "MSVCP140_1.dll",
     "MSVCP140_ATOMIC_WAIT.dll",

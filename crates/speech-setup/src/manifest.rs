@@ -865,12 +865,14 @@ pub fn manifest() -> Vec<Component> {
             purpose: t!("setup-comp-vcruntime-purpose"),
             requirement: Requirement::Required,
             delivery: Delivery::Bundled,
-            size: 1_187_464,
+            size: 1_555_528,
             files: &[],
             // MSVCP140_1.dll импортирует onnxruntime 1.31 (ASR/диаризация/OCR на CPU) — без него на машине без
             // VC++ Redistributable рантайм не грузится (scripts/check-dll-imports.ps1).
             // onnxruntime_providers_cuda.dll напрямую импортирует MSVCP140_ATOMIC_WAIT.dll.
             markers: &[
+                // audio.cpp uses the concurrency runtime even with the CPU backend.
+                Marker { rel: "models/higgs-engine/CONCRT140.dll", expect: 0 },
                 Marker { rel: "models/higgs-engine/MSVCP140.dll", expect: 0 },
                 Marker { rel: "models/higgs-engine/MSVCP140_1.dll", expect: 0 },
                 Marker { rel: "models/higgs-engine/MSVCP140_ATOMIC_WAIT.dll", expect: 0 },
