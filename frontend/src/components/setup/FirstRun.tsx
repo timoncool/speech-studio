@@ -347,11 +347,10 @@ export default function FirstRun() {
           )}
         </div>
         {owed && !busy && <div className="mt-3 text-[13px] leading-snug text-[var(--color-text)]">{t("setup.owed", { list: owed })}</div>}
-        <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[var(--color-muted)]">
-          <HubPrivacyChoices />
-          <button type="button" onClick={() => setTelemetryPreview(true)} className="text-[13px] leading-5 text-[var(--color-muted)] underline underline-offset-2 hover:text-[var(--color-text)]">{t("hub.what")}</button>
-          {telemetryPreview && <HubTelemetryPreview onClose={() => setTelemetryPreview(false)} />}
+        <div className="mt-5 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 text-[13px] leading-5 text-[var(--color-text)]">
+          <HubPrivacyChoices onPreview={() => setTelemetryPreview(true)} />
         </div>
+        {telemetryPreview && <HubTelemetryPreview onClose={() => setTelemetryPreview(false)} />}
       </motion.div>
     </div>
   );
