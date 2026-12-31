@@ -13,6 +13,7 @@ mod gst_cache;
 mod acting_settings;
 mod layout;
 mod network_policy;
+mod ums;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod standalone;
 
@@ -500,6 +501,9 @@ pub fn run() {
             acting_settings::author_transfer,
             acting_settings::duplex::live_duplex,
             acting_settings::duplex::live_depart,
+            ums::ums_status,
+            ums::ums_pick,
+            ums::ums_open,
         ])
         .setup(move |app| {
             // axum-бэкенд поднимается В ЭТОМ ЖЕ процессе на фоновом потоке — ОДИН exe, без speech-server.exe-сайдкара.
