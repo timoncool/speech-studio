@@ -1,9 +1,18 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { speechApi, type Take } from "../../lib/speech";
 import type { Preview, StressClient } from "../../lib/stressAudition";
 
-export default function StressAuditionReview({ client, preview, choice, pid, take, close, reload }: {
+function releaseAudio(group: HTMLDivElement | null) {
+  group?.querySelectorAll("audio").forEach(player => {
+    player.pause();
+    player.removeAttribute("src");
+    player.load();
+  });
+}
+
+export default function StressAuditionReview({ client, preview, choice, pid, take, close, reload, ref }: {
+  ref?: Ref<() => void>;
   client: StressClient; preview: Preview; choice: string | number; pid: string; take: Take;
   close: () => void; reload: () => void;
 }) {
@@ -18,18 +27,27 @@ export default function StressAuditionReview({ client, preview, choice, pid, tak
     return () => {
       sequence.current = null;
       running.current = null;
-      group?.querySelectorAll("audio").forEach(player => {
-        player.pause();
-        player.removeAttribute("src");
-        player.load();
-      });
+      releaseAudio(group);
     };
   }, [client]);
   const body = { preview_token: preview.preview_token };
+  useImperativeHandle(ref, () => () => {
+    if (phase !== "failed") void run("cancel");
+  });
 
   async function run(action: "render" | "cancel" | "adopt") {
+    if (!client.current()) {
+      releaseAudio(players.current);
+      setAudio(undefined);
+      setPhase("failed");
+      return;
+    }
     if (running.current && !(running.current === "render" && action === "cancel")) return;
     running.current = action;
+    if (action !== "render") {
+      releaseAudio(players.current);
+      setAudio(undefined);
+    }
     const id = Symbol(action);
     sequence.current = id;
     setPhase(action === "render" ? "working" : "saving");
@@ -41,7 +59,7 @@ export default function StressAuditionReview({ client, preview, choice, pid, tak
         if (action !== "render" || id !== sequence.current || !client.current()) throw error;
         reply = await client.send("status", body);
       }
-      if (id !== sequence.current) return;
+      if (id !== sequence.current || !client.current()) return;
       if (action === "adopt") {
         if (reply.status !== "adopted" || !Number.isSafeInteger(reply.take) || Number(reply.take) <= 0) throw Error("adopt");
         reload();
@@ -49,9 +67,9 @@ export default function StressAuditionReview({ client, preview, choice, pid, tak
       }
       while (reply.status === "queued" || reply.status === "running" || reply.status === "cancelling") {
         await new Promise(resolve => setTimeout(resolve, 500));
-        if (id !== sequence.current) return;
+        if (id !== sequence.current || !client.current()) return;
         reply = await client.send("status", body);
-        if (id !== sequence.current) return;
+        if (id !== sequence.current || !client.current()) return;
       }
       if (action === "cancel") {
         if (reply.status !== "cancelled") throw Error("cancel");
@@ -61,7 +79,7 @@ export default function StressAuditionReview({ client, preview, choice, pid, tak
       const candidate = reply.candidate as { engine_text: string };
       if (reply.status !== "ready" || candidate.engine_text !== preview.engine_text) throw Error("candidate");
       const { audio } = await client.send("audio", body);
-      if (id !== sequence.current) return;
+      if (id !== sequence.current || !client.current()) return;
       if (typeof audio !== "string" || !audio) throw Error("audio");
       setAudio("data:audio/flac;base64," + audio);
       setPhase("ready");
@@ -81,6 +99,12 @@ export default function StressAuditionReview({ client, preview, choice, pid, tak
     {(phase === "working" || phase === "saving") && <p role="status">{t("stressTrial.wait")}</p>}
     {phase === "failed" && <p role="alert">{t("stressTrial.rejected")}</p>}
     <div ref={players} onPlayCapture={event => {
+      if (!client.current() || phase !== "ready" || running.current) {
+        releaseAudio(players.current);
+        setAudio(undefined);
+        setPhase("failed");
+        return;
+      }
       players.current?.querySelectorAll("audio").forEach(player => {
         if (event.target !== player) player.pause();
       });

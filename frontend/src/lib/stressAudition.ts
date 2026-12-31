@@ -3,6 +3,7 @@ import type { SpeechProject, Take } from "./speech";
 type Operation = "words" | "preview" | "render" | "status" | "audio" | "cancel" | "adopt" | "pinyin-receipt" | "pinyin-assess";
 export type AuthorStress = (pid: string, bid: string, revision: number, operation: Operation, body: object) => Promise<unknown>;
 export type AuditionProps = {
+  cancelRef?: import("react").Ref<() => void>;
   valid?: () => boolean;
   focus?: { from: number; to: number; expected: string } | null;
   installed: { project: SpeechProject; revision: number; current: () => boolean };

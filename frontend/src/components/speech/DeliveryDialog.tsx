@@ -99,8 +99,16 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
     || block.fx !== before.fx || block.speaker !== before.speaker
     || JSON.stringify(block.own_ref) !== JSON.stringify(before.own_ref))) setConflict(true);
 
+  const activeTrial = useRef<symbol | null>(null);
+  const cancelTrial = useRef<(() => void) | null>(null);
+  const endTrial = () => {
+    cancelTrial.current?.();
+    activeTrial.current = null;
+    setTrial(undefined);
+  };
   const dismiss = () => {
     if (saving) return;
+    endTrial();
     dialog.current!.close();
     close();
   };
@@ -192,8 +200,19 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
   if (direction !== before.direction) change.direction = direction;
   if (pause !== before.pause_ms) change.pause_ms = pause;
   if (fx !== (before.fx ?? "")) change.fx = fx;
-  const [trial, setTrial] = useState<ReturnType<typeof pronunciationLease>>();
-  const validTrial = useCallback(() => !!trial && pronunciationLease() === trial, [trial]);
+  const [trial, setTrial] = useState<{ id: symbol; lease: NonNullable<ReturnType<typeof pronunciationLease>>;
+    installed: StressEditor["installed"]; chapter: string }>();
+  const validTrial = useCallback(() => {
+    if (!trial || activeTrial.current !== trial.id || !dialog.current?.open || pronunciationLease() !== trial.lease
+      || !trial.installed.current() || trial.lease.project !== trial.installed.project
+      || trial.lease.revision !== trial.installed.revision) return false;
+    const live = trial.lease.project.chapters.flatMap(c => c.blocks.filter(b => b.id === before.id));
+    const recording = reviewableTake(block);
+    return live.length === 1 && live[0] === block && block.text === before.text && block.review === before.review
+      && !block.hidden && block.pinned == null && block.approved_take == null && recording?.source !== "own"
+      && sameRecording(recording, take) && recording?.seed === take?.seed
+      && block.seed_override === before.seed_override && JSON.stringify(block.params) === JSON.stringify(before.params);
+  }, [trial, dialog, before, block, take]);
   const lease = stressEditor && pronunciationLease();
   const installed = stressEditor?.installed;
   const chapters = lease?.project.chapters.filter(c => c.blocks.some(b => b.id === block.id));
@@ -206,7 +225,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
     && matches?.length === 1 && matches[0] === block && sameRecording(reviewableTake(block), take)
     && take?.seed === reviewableTake(block)?.seed && block.seed_override === before.seed_override
     && JSON.stringify(block.params) === JSON.stringify(before.params);
-  if (trial && (!eligible || trial !== lease)) setTrial(undefined);
+  if (trial && (!eligible || trial.lease !== lease || trial.chapter !== chapter?.id || trial.installed !== installed)) setTrial(undefined);
   const apply = () => {
     if (blocked || reading || saving) return;
     if (Object.keys(change).length) patch(change);
@@ -250,15 +269,21 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
           {selectionError && <p role="alert" className="text-[var(--color-warn)]">{t("speech.wordNoteNone")}</p>}
           <div data-person-only="" data-mcp-secret="" className="space-y-2">
             <button type="button" className={button} disabled={!eligible} aria-expanded={!!trial}
-              onClick={() => setTrial(trial ? undefined : lease)}>{t("stressPanel.open")}</button>
+              onClick={() => {
+                if (trial) return endTrial();
+                if (!eligible || !lease || !installed || !chapter || pronunciationLease() !== lease) return;
+                const id = Symbol();
+                activeTrial.current = id;
+                setTrial({ id, lease, installed, chapter: chapter.id });
+              }}>{t("stressPanel.open")}</button>
             {!eligible && <p className="text-[var(--color-muted)]">{t(blocked ? "stressPanel.locked"
               : !clean ? "stressPanel.save" : "stressPanel.requires")}</p>}
-            {eligible && trial && chapter && installed && stressEditor && trial.stress &&
+            {eligible && trial && chapter && installed && stressEditor && trial.lease.stress &&
               <StressAudition pid={pid} chapter={chapter.id} bid={block.id} installed={installed}
-                request={trial.stress} focus={focus} valid={validTrial}
+                request={trial.lease.stress} focus={focus} valid={validTrial} cancelRef={cancelTrial}
                 reload={() => {
-                  if (pronunciationLease() !== trial || !installed.current()) return;
-                  setTrial(undefined);
+                  if (!validTrial()) return;
+                  activeTrial.current = null;
                   stressEditor.reload();
                   dismiss();
                 }} />}

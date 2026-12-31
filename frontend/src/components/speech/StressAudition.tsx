@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { reviewableTake, type Take } from "../../lib/speech";
 import { stressClient, syllable, type AuditionProps, type Preview, type Word } from "../../lib/stressAudition";
@@ -38,6 +38,7 @@ function Panel({ source, take, ...props }: AuditionProps & { source: string; tak
   const [choice, setChoice] = useState<string | number>("");
   const [preview, setPreview] = useState<Preview>();
   const [busy, setBusy] = useState(false);
+  const inspecting = useRef(false);
   const [error, setError] = useState(false);
   const accepted = take.source === "stress" && take.engine === "drama3";
   useEffect(() => {
@@ -48,13 +49,16 @@ function Panel({ source, take, ...props }: AuditionProps & { source: string; tak
   }, [client, accepted]);
 
   async function inspect() {
-    if (!word || busy) return;
+    if (!word || inspecting.current || preview || !client.current()) return;
+    inspecting.current = true;
     setBusy(true);
     try {
-      setPreview(await client.preview(word, choice));
+      const result = await client.preview(word, choice);
+      if (client.current()) setPreview(result);
     } catch {
-      setError(true);
+      if (client.current()) setError(true);
     } finally {
+      inspecting.current = false;
       setBusy(false);
     }
   }
@@ -89,7 +93,7 @@ function Panel({ source, take, ...props }: AuditionProps & { source: string; tak
       {error && <><p role="alert">{t(list ? "stressTrial.rejected" : "stressTrial.unavailable")}</p>
         <p>{t("stressPanel.limits")}</p></>}
       {preview && <StressAuditionReview client={client} preview={preview} choice={choice} pid={pid} take={take}
-        close={() => setPreview(undefined)} reload={reload} />}
+        ref={props.cancelRef} close={() => setPreview(undefined)} reload={reload} />}
     </>}
   </section>;
 }

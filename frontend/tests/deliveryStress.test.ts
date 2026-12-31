@@ -106,6 +106,126 @@ it("cancels the issued token and drops a late preview after a revision change", 
   expect(reload).not.toHaveBeenCalled();
 });
 
+async function requestPreview({ root, click }: Awaited<ReturnType<typeof editor>>) {
+  await click("stressPanel.open");
+  await act(async () => root.querySelectorAll<HTMLButtonElement>("button[data-start]")[1].click());
+  await click("о (" + (start + 4) + ")");
+  await click("stressTrial.preview");
+}
+
+it.each(["panel", "dialog", "take", "draft"])("discards a pending preview after changing %s", async kind => {
+  const view = await editor();
+  const { root, click, stress, book, patch, reload, change } = view;
+  let resolve!: (reply: unknown) => void;
+  stress.mockResolvedValueOnce({ ...base, words }).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  await requestPreview(view);
+  expect(stress).toHaveBeenLastCalledWith("p", "b", 7, "preview", { take: 1, selection: { ...occurrence, vowel: 1 } });
+  if (kind === "panel") {
+    await click("stressPanel.open");
+    stress.mockResolvedValueOnce({ ...base, words }).mockResolvedValueOnce({
+      ...preview, preview_token: "new", engine_text: "new input",
+    });
+    await requestPreview(view);
+  } else if (kind === "dialog") {
+    await click("common.cancel");
+    expect(root.open).toBe(false);
+  } else if (kind === "take") {
+    const current = book.chapters[0].blocks[0];
+    current.takes.push(take(2, { text: source }));
+    current.active = 2;
+    await change(7);
+  } else {
+    const field = root.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "draft");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  const original = structuredClone(book);
+  await act(async () => resolve(preview));
+  expect(root.textContent).not.toContain(engine_text);
+  expect(root.querySelector("audio")).toBeNull();
+  if (kind === "panel") {
+    expect(root.textContent).toContain("new input");
+    stress.mockResolvedValueOnce({ status: "cancelled" });
+    await click("stressTrial.cancel");
+    expect(stress).toHaveBeenLastCalledWith("p", "b", 7, "cancel", { preview_token: "new" });
+  } else expect(root.textContent).not.toContain("stressTrial.render");
+  expect(stress.mock.calls.map(call => call[3])).toEqual(kind === "panel"
+    ? ["words", "preview", "words", "preview", "cancel"] : ["words", "preview"]);
+  expect(patch).not.toHaveBeenCalled();
+  expect(reload).not.toHaveBeenCalled();
+  expect(book).toEqual(original);
+  expect(book.chapters[0].blocks[0].text).toBe(source);
+});
+
+it("cancels once, releases both players immediately and retries with a fresh token", async () => {
+  const view = await editor();
+  const { root, click, button, stress, book, patch, reload } = view;
+  const original = structuredClone(book);
+  let finish!: (reply: unknown) => void;
+  stress.mockResolvedValueOnce({ ...base, words }).mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce({ status: "ready", candidate: { engine_text } }).mockResolvedValueOnce({ audio: "YQ==" })
+    .mockReturnValueOnce(new Promise(done => { finish = done; }))
+    .mockResolvedValueOnce({ ...preview, preview_token: "second" }).mockResolvedValueOnce({ status: "cancelled" });
+  await requestPreview(view);
+  await click("stressTrial.render");
+  const players = Array.from(root.querySelectorAll("audio"));
+  expect(players).toHaveLength(2);
+  const pauses = players.map(player => vi.spyOn(player, "pause"));
+  const adopt = button("stressTrial.adopt");
+  await act(async () => {
+    const cancel = button("stressTrial.cancel");
+    cancel.click();
+    cancel.click();
+    adopt.click();
+  });
+  expect(stress).toHaveBeenLastCalledWith("p", "b", 7, "cancel", { preview_token: "secret" });
+  for (const pause of pauses) expect(pause).toHaveBeenCalled();
+  for (const player of players) expect(player.hasAttribute("src")).toBe(false);
+  expect(root.querySelector("audio")).toBeNull();
+  await act(async () => finish({ status: "cancelled" }));
+  await click("stressTrial.preview");
+  await act(async () => adopt.click());
+  await click("common.cancel");
+  expect(stress).toHaveBeenLastCalledWith("p", "b", 7, "cancel", { preview_token: "second" });
+  expect(stress.mock.calls.map(call => call[3])).toEqual(["words", "preview", "render", "audio", "cancel", "preview", "cancel"]);
+  expect(patch).not.toHaveBeenCalled();
+  expect(reload).not.toHaveBeenCalled();
+  expect(book).toEqual(original);
+});
+
+it.each(["lease", "take"])("rejects playback and actions after losing the %s before rerender", async kind => {
+  const view = await editor();
+  const { root, button, stress, book, patch, reload, click } = view;
+  stress.mockResolvedValueOnce({ ...base, words }).mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce({ status: "ready", candidate: { engine_text } }).mockResolvedValueOnce({ audio: "YQ==" });
+  await requestPreview(view);
+  await click("stressTrial.render");
+  const next = vi.fn();
+  if (kind === "lease") vi.mocked(pronunciationLease).mockReturnValue({ ...pronunciationLease()!, stress: next });
+  else {
+    const current = book.chapters[0].blocks[0];
+    current.takes.push(take(2, { text: source }));
+    current.active = 2;
+  }
+  const original = structuredClone(book);
+  const player = root.querySelectorAll("audio")[1];
+  const pause = vi.spyOn(player, "pause");
+  await act(async () => {
+    player.dispatchEvent(new Event("play"));
+    expect(pause).toHaveBeenCalled();
+    button("stressTrial.adopt").click();
+    button("stressTrial.cancel").click();
+  });
+  expect(player.hasAttribute("src")).toBe(false);
+  expect(stress.mock.calls.map(call => call[3])).toEqual(["words", "preview", "render", "audio"]);
+  expect(next).not.toHaveBeenCalled();
+  expect(patch).not.toHaveBeenCalled();
+  expect(reload).not.toHaveBeenCalled();
+  expect(book).toEqual(original);
+});
+
 it("opens a private pinyin receipt and reloads only after explicit assessment", async () => {
   const { stress, root, click, reload } = await editor("银行 行走", true);
   const receipt = { pid: "p", bid: "b", take: 1, start: 3, end: 4, literal: "行",
