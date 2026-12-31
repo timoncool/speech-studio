@@ -171,7 +171,7 @@ function routes(row: ModelRoute): ReturnType<typeof useListeningRoutes> {
     selection_reason: row.selection_reason ?? undefined,
     requestedTargetId: row.requestedTargetId ?? undefined, plannedTargetId: row.plannedTargetId ?? undefined,
   };
-  return { rows: [engine], legacy: [""], local: true, whisper: false, invalid: false, error: undefined, refresh: vi.fn() };
+  return { rows: [engine], legacy: [""], unsupportedLanguage: false, local: true, whisper: false, invalid: false, error: undefined, refresh: vi.fn() };
 }
 
 it("selects only diar in Listening, reports unavailable controls, restores the default and retries", async () => {

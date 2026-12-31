@@ -32,7 +32,7 @@ it("keeps the current Listening choice on rejection, cancellation and retry", as
   const change = vi.fn();
   const refresh = vi.fn();
   const render = (value: Start) => <ListeningProfile value={value} onChange={change}
-    routes={{ rows: [row as EngineRoute & ModelRoute], legacy: [""], error: undefined, invalid: false,
+    routes={{ rows: [row as EngineRoute & ModelRoute], legacy: [""], unsupportedLanguage: false, error: undefined, invalid: false,
       local: true, whisper: false, refresh }} />;
   const initial: Start = { engine: "", lang: "auto" };
   const view = await mount(render(initial));

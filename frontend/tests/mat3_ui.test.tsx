@@ -200,7 +200,7 @@ it("selects installed releases and blocks unavailable package actions", async ()
     expect(host.querySelector("button")!.disabled).toBe(true);
     row[field] = false;
   }
-  status.queue = null;
+  status.queue = undefined;
   await act(async () => render());
   expect(host.querySelectorAll("button")[0].disabled).toBe(false);
   expect(host.querySelectorAll("button")[1].disabled).toBe(true);

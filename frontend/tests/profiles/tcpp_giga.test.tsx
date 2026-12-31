@@ -37,7 +37,7 @@ async function change(select: HTMLSelectElement, value: string) {
 it.each([false, true])("passes the explicit file route and language through ListeningProfile: %s", async multi => {
   const row = route(multi);
   const onChange = vi.fn<(next: Start) => void>();
-  const routes = { rows: [row], legacy: ["" as const], invalid: false, error: undefined,
+  const routes = { rows: [row], legacy: ["" as const], unsupportedLanguage: false, invalid: false, error: undefined,
     whisper: false, local: true, refresh: vi.fn() };
   const render = (value: Start) => <ListeningProfile value={value} routes={routes} onChange={onChange} />;
   const { container, rerender } = await mount(render({ engine: "", lang: "ru" }));
@@ -60,7 +60,7 @@ it.each([false, true])("passes the explicit file route and language through List
 it("keeps the selection while a stale running card is reported and then restored", async () => {
   const row = route(false, "card-a");
   const onChange = vi.fn<(next: Start) => void>();
-  const routes = { rows: [row], legacy: ["" as const], invalid: false, error: undefined,
+  const routes = { rows: [row], legacy: ["" as const], unsupportedLanguage: false, invalid: false, error: undefined,
     whisper: false, local: true, refresh: vi.fn() };
   const render = (value: Start) => <ListeningProfile value={value} routes={routes} onChange={onChange} />;
   const { container, rerender } = await mount(render({ engine: "", lang: "en" }));

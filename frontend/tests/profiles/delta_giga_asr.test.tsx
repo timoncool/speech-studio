@@ -46,7 +46,7 @@ it.each([false, true])("keeps one language picker and the selected file release 
   row.profile_params = { session: {}, request: {} };
   const onChange = vi.fn<(next: Start) => void>();
   const render = (value: Start) => <ListeningProfile value={value} onChange={onChange}
-    routes={{ rows: rows as (EngineRoute & ModelRoute)[], legacy: [""], invalid: false, error: undefined,
+    routes={{ rows: rows as (EngineRoute & ModelRoute)[], legacy: [""], unsupportedLanguage: false, invalid: false, error: undefined,
       whisper: false, local: true, refresh: vi.fn() }} />;
   const { container, rerender } = await mount(render({ engine: "", lang: "ru" }));
   const select = (name: string) => container.querySelector<HTMLSelectElement>(`select[aria-label="${name}"]`)!;
@@ -77,7 +77,7 @@ it("keeps the selected file target while the running card is stale and then rest
   row.runningTargetId = row.requestedTargetId = row.plannedTargetId = row.packages[0].targetId = "card-a";
   const onChange = vi.fn<(next: Start) => void>();
   const render = (value: Start) => <ListeningProfile value={value} onChange={onChange}
-    routes={{ rows: [row as EngineRoute & ModelRoute], legacy: [""], invalid: false, error: undefined,
+    routes={{ rows: [row as EngineRoute & ModelRoute], legacy: [""], unsupportedLanguage: false, invalid: false, error: undefined,
       whisper: false, local: true, refresh: vi.fn() }} />;
   const { container, rerender } = await mount(render({ engine: "", lang: "en" }));
   await choose(container.querySelector("select")!, row.route_id);
@@ -176,7 +176,7 @@ it("keeps the file mode through Listening, rejects a changed receipt and retries
   const row = route(false);
   let value: Start = { engine: "", lang: "ru" };
   const render = () => <ListeningProfile value={value} onChange={next => { value = next; }}
-    routes={{ rows: [row as EngineRoute & ModelRoute], legacy: [""], error: undefined, invalid: false,
+    routes={{ rows: [row as EngineRoute & ModelRoute], legacy: [""], unsupportedLanguage: false, error: undefined, invalid: false,
       local: true, whisper: false, refresh: vi.fn() }} />;
   const view = await mount(render());
   await choose(view.container.querySelector("select")!, row.route_id);

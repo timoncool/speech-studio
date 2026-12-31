@@ -44,7 +44,7 @@ it("selects Unified in ListeningProfile, retains the hint and rejects a differen
   const modelRoute = route(false);
   const row = { ...modelRoute, selection_reason: modelRoute.selection_reason ?? undefined };
   const onChange = vi.fn();
-  const routes = { rows: [row], legacy: [], whisper: false, local: true, invalid: false,
+  const routes = { rows: [row], legacy: [], unsupportedLanguage: false, whisper: false, local: true, invalid: false,
     error: undefined, refresh: vi.fn() };
   const screen = (chosen: boolean) => <ListeningProfile routes={routes} onChange={onChange}
     value={{ engine: "", lang: "fr", profiles: chosen ? { asr: { route_id: row.route_id } } : undefined }} />;

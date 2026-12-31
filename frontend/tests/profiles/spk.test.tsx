@@ -63,7 +63,7 @@ function targeted(targetId: string) {
 
 function windowFor(pid: string, route: typeof row | ReturnType<typeof targeted> = row) {
   return <ListeningProfile project={project} value={project.settings} onChange={vi.fn()}
-    routes={{ rows: [{ ...route, selection_reason: undefined }], legacy: [""], invalid: false,
+    routes={{ rows: [{ ...route, selection_reason: undefined }], legacy: [""], unsupportedLanguage: false, invalid: false,
       local: true, whisper: false, error: undefined, refresh: vi.fn() }}
     actions={{ pid, rev: 7, current: () => true, flushStrict: () => Promise.resolve(), trackJob: () => vi.fn(),
       reload: vi.fn(), play: vi.fn(), pause: vi.fn() }} />;

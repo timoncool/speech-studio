@@ -23,7 +23,7 @@ function route(nano = false) {
 const refresh = vi.fn();
 function screen(row: EngineRoute, value: Start, onChange: (next: Start) => void, ...others: EngineRoute[]) {
   return <ListeningProfile value={value} onChange={onChange}
-    routes={{ rows: [row, ...others], legacy: [""], whisper: false, local: true, invalid: false, error: undefined, refresh }} />;
+    routes={{ rows: [row, ...others], legacy: [""], unsupportedLanguage: false, whisper: false, local: true, invalid: false, error: undefined, refresh }} />;
 }
 
 async function select(container: HTMLElement, label: string, value: string) {
