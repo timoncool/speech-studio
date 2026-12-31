@@ -20,6 +20,7 @@ const KINDS: { id: Kind; icon: typeof Bug }[] = [
 ];
 
 const MIN_CHARS = 10;
+const releaseVersion = /^(?!0\.0\.0$)\d+\.\d+\.\d+$/;
 function formatGpu(gpu: Record<string, string>) {
   return Object.entries(gpu).map(([field, value]) => {
     switch (field) {
@@ -102,7 +103,8 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
     return null;
   }
 
-  const version = appVersion();
+  const currentVersion = appVersion();
+  const version = releaseVersion.test(currentVersion) ? currentVersion : "";
   const draft = { kind, what, steps, expected };
   const github = reportTemplate(draft, prefill, version, gpu);
 
@@ -181,7 +183,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
     const hasError = required && invalid;
     const target = kind + ":" + key;
     return <div className="space-y-1 text-[12px]">
-      <label htmlFor={id} className="block text-[var(--color-muted)]">{label}{required && <span aria-hidden="true"> {t("report.requiredNote")}</span>}</label>
+      <label htmlFor={id} className="block text-[var(--color-muted)]">{label}{required && <span className="font-medium text-[var(--color-text)]"> {t("report.requiredNote")}</span>}</label>
       <div className="dictation-field">
         <textarea id={id} ref={area} required={required} aria-invalid={hasError || undefined}
           aria-describedby={hasError ? id + "-error" : undefined}
@@ -193,7 +195,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
             disabled={busy || (dictating !== null && dictating !== target)} />
         </span>
       </div>
-      {hasError && <p id={id + "-error"} className="text-[var(--color-bad)]">{t("report.tooShort", { min: MIN_CHARS })}</p>}
+      {hasError && <p role="alert" id={id + "-error"} className="text-[var(--color-bad)]">{t("report.tooShort", { min: MIN_CHARS })}</p>}
     </div>;
   };
 
@@ -222,7 +224,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
           <div className="flex items-center gap-2">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
               <h2 className="font-semibold">{preview ? t("report.review") : t("report.title")}</h2>
-              <span className="mono whitespace-nowrap text-[11px] text-[var(--color-muted)]">v{version}</span>
+              {version && <span className="mono text-[11px] text-[var(--color-muted)]">v{version}</span>}
             </div>
             <button ref={closeButton} type="button" onClick={onClose} disabled={busy} className="ml-auto shrink-0 p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40" {...named(t("a11y.close"))}><X size={16} /></button>
           </div>
@@ -238,6 +240,11 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
                 {error.code === "report_forbidden" && t("report.forbidden")}
                 {error.code.startsWith("http_") && t("report.error.unknown", { code: error.code })}
               </p>
+              {error.code === "report_refused" || error.code === "hub_not_configured" || error.code === "report_forbidden" || error.code === "report_rate_limited" ? (
+                <button type="button" className="text-[12px] underline underline-offset-4" onClick={() => whatArea.current?.focus()}>{t("report.editDraft")}</button>
+              ) : (
+                <button type="submit" disabled={busy || dictating !== null} className="text-[12px] underline underline-offset-4 disabled:opacity-50">{t("uxreport.retry")}</button>
+              )}
             </div>
           )}
           {preview ? (
@@ -256,7 +263,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
                   <p className="whitespace-pre-wrap">{preview.public.expected}</p>
                 </div>}
                 <p className="border-t border-[var(--color-border)] pt-2 text-[12px] text-[var(--color-muted)]">
-                  {t("report.versionLabel")}: {preview.public.version} · {preview.public.os}
+                  {releaseVersion.test(preview.public.version) && <>{t("report.versionLabel")}: {preview.public.version} · </>}{preview.public.os}
                 </p>
                 {Object.keys(preview.public.gpu).length > 0 && <p className="text-[12px] text-[var(--color-muted)]">
                   {t("report.deviceInfo")}: {formatGpu(preview.public.gpu)}
@@ -294,7 +301,6 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
               </button>
             ))}
           </div>
-          <p className="text-[12px] leading-relaxed text-[var(--color-muted)]">{t("report.intro")}</p>
           {kind === "bug" && field("what", t("report.whatLabel"), 4, t("report.whatPlaceholder"))}
           {kind === "idea" && field("what", t("report.ideaWhatLabel"), 4, t("report.ideaWhatPlaceholder"))}
           {kind === "question" && field("what", t("report.questionLabel"), 4, t("report.questionPlaceholder"))}
@@ -302,21 +308,29 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
           {kind === "bug" && field("expected", t("report.expectedLabel"), 2, t("report.expectedPlaceholder"))}
           {kind === "idea" && field("steps", t("report.howLabel"), 2, t("report.howPlaceholder"))}
           {kind === "idea" && field("expected", t("report.examplesLabel"), 2, t("report.examplesPlaceholder"))}
+          <section className="space-y-1.5 text-[12px]">
+          <h3 className="font-semibold">{t("uxreport.contents")}</h3>
           <label className="flex items-start gap-2 text-[12px]">
             <input type="checkbox" checked={includeLog} disabled={busy} onChange={event => setIncludeLog(event.target.checked)} />
             {t("report.includeLog")}
           </label>
+          <p>{t("report.intro")}</p>
+          </section>
+          <section className="space-y-1.5 rounded-lg bg-[var(--color-surface-2)] p-2.5 text-[12px]">
+          <p id={reportId + "-external"}>{t("uxreport.external")}</p>
           <label className="flex items-start gap-2 text-[12px]">
             <input type="checkbox" checked={prefill} disabled={busy} onChange={event => setPrefill(event.target.checked)} />
             {t("report.githubPrefill")}
           </label>
           {github.omitted && <p role="status" className="text-[12px] text-[var(--color-muted)]">{t("report.cleanTemplate")}</p>}
+          <a href={busy || dictating ? undefined : github.url} aria-disabled={busy || dictating !== null} aria-describedby={reportId + "-external"} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 min-h-8 underline underline-offset-4 text-[var(--color-text)] hover:text-[var(--color-accent)] transition-colors">
+            <ExternalLink className="shrink-0" size={13} aria-hidden="true" />{t("report.githubFallback")}
+          </a>
+          </section>
           </>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            {!preview && <a href={busy || dictating ? undefined : github.url} aria-disabled={busy || dictating !== null} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 min-h-9 text-[12px] underline underline-offset-4 text-[var(--color-text)] hover:text-[var(--color-accent)] transition-colors">
-              <ExternalLink className="shrink-0" size={13} aria-hidden="true" />{t("report.githubFallback")}
-            </a>}
+            {!preview && <p className="flex-1 min-w-32 text-[12px] text-[var(--color-muted)]">{t("uxreport.check")}</p>}
             <div className="ml-auto flex flex-wrap gap-2">
               <button type="button" onClick={onClose} disabled={busy} className="px-3.5 py-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[13px] text-[var(--color-text)] hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors">{t("common.cancel")}</button>
               <button key={preview ? "confirm" : "preview"} type={preview ? "button" : "submit"} disabled={busy || dictating !== null}
