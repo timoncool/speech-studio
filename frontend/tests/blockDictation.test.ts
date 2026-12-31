@@ -6,6 +6,9 @@ import * as person from "../src/lib/person";
 import { block, project } from "./support/factories";
 import type { SpeechProject } from "../src/lib/speech";
 import { OPEN_SETTINGS_EVENT } from "../src/lib/settingsNav";
+import { ApiError } from "../src/lib/api";
+import { tinyAsrPackFailure } from "../src/lib/blockDictation";
+import packLanguages from "../src/lib/tinyAsrPackLanguages.json";
 import { mount } from "./support/mounted";
 
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
@@ -116,6 +119,21 @@ it("requires explicit language and rejects synthetic ui_click even with a select
   await ui.click("start");
   expect(ui.network).not.toHaveBeenCalled();
 });
+
+it("keeps exact TinyASR languages and only catalog package IDs", () => {
+  for (const [unit, codes] of Object.entries(packLanguages)) {
+    for (const language of codes) {
+      const packages = [unit, language, unit, "tinyasr-unknown", "https://example.org", "../" + unit, "constructor"];
+      expect(tinyAsrPackFailure(new ApiError("dictation_tinyasr_pack", "", { language, packages })))
+        .toEqual({ language, packages: [unit] });
+    }
+  }
+});
+
+it.each(["fr ", " ru", "zh-hant", "ar-Unknown", "ru/../../x", "tinyasr-zh", "https://example.org"])(
+  "rejects invalid TinyASR language %s", language => {
+    expect(tinyAsrPackFailure(new ApiError("dictation_tinyasr_pack", "", { language }))?.language).toBe("");
+  });
 
 it("shows TinyASR package choices and links to language settings without applying a draft", async () => {
   const ui = await editor();

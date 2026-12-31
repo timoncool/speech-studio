@@ -6,7 +6,8 @@ import { openSettings } from "../lib/settingsNav";
 export default function DictationPackNotice({ failure }: { failure: TinyAsrPackFailure }) {
   const { t, i18n } = useTranslation();
   const code = failure.language;
-  const name = code && new Intl.DisplayNames(i18n?.language, { type: "language" }).of(code);
+  // Pack variants such as ar-Levantine are not necessarily valid Intl language tags.
+  const name = code && new Intl.DisplayNames(i18n?.language, { type: "language" }).of(code.split("-")[0]);
   const language = name && name !== code ? name + " (" + code + ")" : code || t("dictationTinyAsr.unspecified");
   return <div role="alert" className="max-w-80 space-y-1 text-xs wrap-anywhere text-[var(--color-warn)]">
     <p>{t("dictationTinyAsr.choose", { language })}</p>

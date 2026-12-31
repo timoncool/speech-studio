@@ -29,6 +29,7 @@ import MatTts from "./MatTts";
 import { LegacyDevice } from "./DeviceTargets";
 import { modelRoutes } from "../../lib/modelRoutes";
 import { defaultAsrEngine } from "../listening/engines";
+import { tinyAsrLanguageCode } from "../../lib/blockDictation";
 import DramaRuntimeStatus from "./DramaRuntimeStatus";
 import { queueItems, queueSupported } from "../../lib/setupQueue";
 import SetupRequirements from "./SetupRequirements";
@@ -188,7 +189,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   }, []);
   const modelPanel = useRef<HTMLDivElement>(null);
   const settingsPanel = useRef<HTMLDivElement>(null);
-  const tinyLanguage = /^tinyasr\/([a-z]{2,3})$/.exec(focusId)?.[1] ?? "";
+  const tinyLanguage = focusId.startsWith("tinyasr/") ? tinyAsrLanguageCode(focusId.slice("tinyasr/".length)) : "";
   const queuePanel = useRef<HTMLDivElement>(null);
   const scrolledFor = useRef<string | null>(null);
   // Выбор варианта в дропдаунах поднят СЮДА (а не в локальный useState VariantPicker) — иначе ре-рендер
@@ -805,7 +806,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
             );
           })}
         </div>
-        {selv("or_asr_on") !== "1" && asrEngine !== "tinyasr" && backendTabs("asr_backend")}
+        {selv("or_asr_on") !== "1" && backendTabs("asr_backend")}
         {selv("or_asr_on") === "1" ? (
           <div className={`${orRowCls} space-y-2`}>
             {orModelSelect("asr", "or_asr", t("providers.pickAsrModel"))}

@@ -2,6 +2,7 @@ import { createContext, type RefObject } from "react";
 import { ApiError, apiFetch, BASE, coded, postCoded } from "./api";
 import { charOffset, spliceChars, type Block } from "./speech";
 import { textareaSourceRange, textareaText } from "./textareaSource";
+import packLanguages from "./tinyAsrPackLanguages.json";
 
 export function captureSelection(pid: string, block: Block, area: HTMLTextAreaElement) {
   const [from, to] = textareaSourceRange(block.text, area.value, area.selectionStart, area.selectionEnd);
@@ -44,15 +45,16 @@ export type DictationAnswer = { text: string; final: boolean; committed?: string
 export type DictationDraft = DictationAnswer & { final: false };
 export type TinyAsrPackFailure = { language: string; packages: string[] };
 
-const languageCode = (value: unknown) => typeof value === "string" && /^[a-z]{2,3}$/.test(value) ? value : "";
-const packageId = (value: unknown) => typeof value === "string" && value.length <= 96
-  && /^tinyasr-[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(value) ? value : null;
+const languages = new Set(Object.values(packLanguages).flat());
+export function tinyAsrLanguageCode(value: unknown) {
+  return typeof value === "string" && (/^[a-z]{2,3}$/.test(value) || languages.has(value)) ? value : "";
+}
 
 export function tinyAsrPackFailure(error: unknown): TinyAsrPackFailure | null {
   if (!(error instanceof ApiError) || error.code !== "dictation_tinyasr_pack") return null;
-  const language = languageCode(error.args.language);
+  const language = tinyAsrLanguageCode(error.args.language);
   const packages = Array.isArray(error.args.packages)
-    ? [...new Set(error.args.packages.map(packageId).filter((id): id is string => id !== null))] : [];
+    ? [...new Set(error.args.packages.filter((id): id is string => typeof id === "string" && Object.hasOwn(packLanguages, id)))] : [];
   return { language, packages };
 }
 
