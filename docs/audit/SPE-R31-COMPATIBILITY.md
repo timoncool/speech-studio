@@ -25,11 +25,11 @@ Windows CUDA 13: Supertonic, книга 874372d227, 40 глав, 2360 блоко
 
 Linux CPU / CUDA 13 / CUDA 12 / Vulkan: 23/24/24/24 ELF, по 14 CPU-модулей. Содержимое tar.gz сверено по SHA для каждого файла, readelf -dW -V: GLIBC ≤ 2.35, GLIBCXX ≤ 3.4.30. 1231-linux-elf*. Штатный acpp-linux-zmm.sh вернул 1 на всех четырёх: из 2721 ZMM ровно 327 вне Earshot. Повторный objdump -d по символам: все 327 в conv1d_direct, вне двух групп 0 в каждом бинарнике. src/framework/modules/conv1d_direct.cpp:33–36,740 проверяет AVX512F. См. 1231-linux-zmm-check.log, 1231-zmm-all.log. Штатный тест остаётся красным.
 
-Windows PE CPU, CUDA 13, CUDA 12, Vulkan: ZIP побайтно сверены с staging, по 9 CPU-модулей, NATIVE OFF, BACKEND_DL, BUILD_SHARED_LIBS, CPU_ALL_VARIANTS ON. dumpbin /disasm по 1515, 1522, 1522 и 1515 объектам вне ggml: упоминания ZMM только в earshot2.cpp и runtime.cpp Earshot. Во всех ggml-cpu-x64.dll 8 YMM, ggml.dll 51 YMM (CUDA 12: 19) — нужны проверки ветвления. 1231-pe-*.txt и 1231-obj-*.txt.
+Windows PE CPU, CUDA 13, CUDA 12, Vulkan: ZIP побайтно сверены с staging, по 9 CPU-модулей, NATIVE OFF, BACKEND_DL, BUILD_SHARED_LIBS, CPU_ALL_VARIANTS ON. dumpbin /disasm по 1515, 1522, 1522 и 1515 объектам вне ggml: упоминания ZMM только в earshot2.cpp и runtime.cpp Earshot. Во всех ggml-cpu-x64.dll 8 YMM, ggml.dll 51 YMM (CUDA 12: 19) — проверены ветвления ниже. 1231-pe-*.txt и 1231-obj-*.txt.
 
 Windows CUDA 12: cuobjdump подтвердил 52/60/61/70/75/80/86/89/90/120a. Сверены три wheel по размеру и SHA из speech-setup (3 591 604 + 553 162 896 + 200 067 309 байт), получены 4 DLL; --list-devices с PATH из этой папки и Windows без Toolkit: RTX 4090 и Ryzen. Vulkan обнаружил также Radeon iGPU. 1231-wheels.log, 1231-wheel-devices.log, 1231-devices-5367e6d4-vulkan.log.
 
-Открыты реальные задачи Linux, Windows CUDA 12 и Vulkan, macOS arm64 Metal, Mat-TTS и voxr. Для voxr отдельно нужны происхождение бинарников, архитектуры, загрузка DLL, синтез и eval-only, проверка ZIP. Ничто из этого не подтверждается запуском Supertonic.
+Открыты реальные задачи Linux, Windows Vulkan, macOS arm64 Metal, Mat-TTS и voxr. Для voxr отдельно нужны происхождение бинарников, архитектуры, загрузка DLL, синтез и eval-only, проверка ZIP. Ничто из этого не подтверждается запуском Supertonic.
 
 ## Основная таблица
 
@@ -80,7 +80,7 @@ Windows CUDA 12: cuobjdump подтвердил 52/60/61/70/75/80/86/89/90/120a.
 Строка | Проверено или что ещё требуется
 ---|---
 212 | PE: разбор ZMM по объектам, см. ниже; сверить адреса расхождений с MAP
-216 | YMM: проверить ветвление __isa_enabled перед инструкциями в DLL
+216 | YMM: проверены test/je и cmp/je перед векторными сравнениями, см. ниже
 223 | ZMM: Earshot в PE, Earshot и conv1d_direct в ELF; разбор ниже
 229 | Обновление поверх старых DLL: нужен каталог с новым пином
 232 | ldd Linux CUDA 12/13 прошёл; повторить после установки
@@ -133,3 +133,9 @@ Windows CUDA 12: cuobjdump подтвердил 52/60/61/70/75/80/86/89/90/120a.
 291 | Проверить обрыв потока и отмену без фиктивного результата
 293 | Одна NVIDIA; нет второй физической карты для UUID/PCI
 295 | Нет возобновления с контрольной точки старой версии
+
+## Дополнительные прогоны
+
+- Windows CUDA 12, 1231-child46.log и 1231-result46.jsonl. Изолированное превью → Listening → та же запись → распознать заново. PID 39420, EXE f72df1d242cc7a0edd87bc2b16767d85794003bd6b84d3df751231a73814d10b, загружены ggml-cuda и четыре DLL из models/cuda12-runtime, без Toolkit в PATH. Автоязык RU, 9/9 слов, 2 строки, 3,053 с от подготовки до завершения. asr46-46.txt → done46-46.txt. Доказана загрузка DLL; загрузку GPU по процессу в этом прогоне не замеряли.
+- Старт с отсутствующим в PATH FFmpeg → первый запуск показывает необходимый FFmpeg, 199 МБ, две галочки включены, ссылка ниже (deps1440-45.jpg). Вернули в тестовый PATH WinGet Links → новый проект на 18,169 с от старта процесса, 1231-boot46.log. Не норматив производительности. До объединения R32: 16/16 Rust, после объединения: 149/149 в 15 файлах и production build (1231-r32-startup-web.log, 1231-r32-startup-build.log).
+- 1231-ymm-*.log и 1231-disasm-*.log. ggml-cpu-x64 в четырёх вариантах: test al,20h и je. ggml.dll CPU, CUDA 13, Vulkan: переходы по смещениям 7F9E, 80D4, 821E и 85FD (обход вызова 8310). CUDA 12: cmp 78FF / je 790E → 794F, test 7B04 и 7C5C. В этих участках сравнение и маски, не безусловная арифметика AVX.
