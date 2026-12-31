@@ -224,7 +224,7 @@ describe("HelpModal", () => {
     expect(dialog.hasAttribute("inert")).toBe(false);
     expect(document.activeElement).toBe(guide);
     const clone = Array.from(body.querySelectorAll("button")).find(
-      (control) => control.textContent === i18n.t("cloneGuide.title"),
+      (control) => control.textContent === i18n.t("uxvoices.sample"),
     );
     expect(clone).toBeDefined();
     await key("Tab");

@@ -120,13 +120,18 @@ it("catalog", async () => {
   expect(document.body.textContent).toContain("Training unavailable");
   await files(wav("first"));
   await escape();
+  await escape();
   expect(document.querySelector('[role="alertdialog"]')).toBeTruthy();
   await escape();
+  expect(close).not.toHaveBeenCalled();
+  await click(trigger);
+  expect(document.activeElement).toBe(trigger);
   expect(fields()).toHaveLength(1);
   await escape();
+  await escape();
   await click(button("Discard edits"));
-  expect(document.activeElement).toBe(trigger);
-  expect(close).not.toHaveBeenCalled();
+  expect(document.activeElement?.id).toBe("tab-library");
+  expect(close).toHaveBeenCalledOnce();
   expect(posts()).toHaveLength(0);
 });
 
