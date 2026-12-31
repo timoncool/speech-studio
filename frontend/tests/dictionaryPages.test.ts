@@ -2,7 +2,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { resetProjectRevisions } from "../src/lib/api";
-import { dictionaryPage } from "../src/lib/dictionaryPages";
+import { createDictionarySearch, dictionaryPage, dictionaryReviewCounts } from "../src/lib/dictionaryPages";
 import { newEntry, type SpeechProject } from "../src/lib/speech";
 import DictionaryDialog from "../src/components/speech/DictionaryDialog";
 
@@ -122,4 +122,23 @@ it("moves across pages, filters the whole draft, clamps after removal and saves 
     await act(async () => { root.unmount(); });
     host.remove();
   }
+});
+
+
+it("preserves both-field, case and status semantics across query and immutable entry changes", () => {
+  const source = [newEntry("ALPHA", "First"), newEntry("Other", "aLpHa"), newEntry("Alpha", "last"), newEntry("z", "x")];
+  source[0].review = "approved"; source[1].review = "fix";
+  const search = createDictionarySearch();
+  for (const query of ["A", "al", "ALP", "alpha", "", " x ", "other", "AL"]) {
+    for (const status of ["all", "none", "approved", "fix"] as const) {
+      const q = query.trim().toLowerCase();
+      expect(search(source, query, status)).toEqual(source.filter(e =>
+        (!q || e.find.toLowerCase().includes(q) || e.say.toLowerCase().includes(q)) &&
+        (status === "all" || (e.review || "none") === status)));
+    }
+  }
+  search(source, "alpha", "all");
+  const edited = source.map((e, i) => i === 3 ? { ...e, say: "ALPHA added", review: "approved" as const } : e);
+  expect(search(edited, "alpha", "all")).toEqual(edited);
+  expect(dictionaryReviewCounts(edited)).toEqual({ all: 4, none: 1, approved: 2, fix: 1 });
 });

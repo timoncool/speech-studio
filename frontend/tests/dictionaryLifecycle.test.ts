@@ -20,7 +20,10 @@ vi.mock("../src/store", () => {
   const select = (selector: (state: ReturnType<typeof getState>) => unknown) => selector(getState());
   return { MODES: ["speech"], useStore: Object.assign(select, { getState }) };
 });
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }) }));
+vi.mock("react-i18next", async original => ({
+  ...await original<typeof import("react-i18next")>(),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
+}));
 
 const open = vi.fn();
 const post = vi.fn(async () => new Response(null, { status: 204 }));

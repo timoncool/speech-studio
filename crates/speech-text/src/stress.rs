@@ -137,8 +137,8 @@ impl Rules {
         }))
     }
 
-    fn yo_word(&self, word: &str) -> Option<&String> {
-        if let Some(form) = self.user.words.get(word) {
+    fn yo_word(&self, word: &str) -> Option<&str> {
+        if let Some(form) = self.user.words.get(word).map(Box::as_ref) {
             if !self.base.yo_homographs.contains_key(word)
                 && !self.base.omographs.contains_key(word)
                 && !self.base.omographs.contains_key(form)
@@ -147,7 +147,7 @@ impl Rules {
                 return Some(form);
             }
         }
-        self.base.yo_words.get(word)
+        self.base.yo_words.get(word).map(String::as_str)
     }
 
     /// Знает ли разметчик слово: словарь ударений, омографы, «ё».
@@ -646,12 +646,120 @@ mod tests {
         root
     }
 
+    fn gzip_member(bytes: &[u8]) -> Vec<u8> {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gz, bytes).unwrap();
+        gz.finish().unwrap()
+    }
+
     fn write_user_yo(root: &Path, json: &str) {
         let user = root.join("user");
         std::fs::create_dir_all(&user).unwrap();
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        std::io::Write::write_all(&mut gz, json.as_bytes()).unwrap();
-        std::fs::write(user.join("yo_words.json.gz"), gz.finish().unwrap()).unwrap();
+        std::fs::write(user.join("yo_words.json.gz"), gzip_member(json.as_bytes())).unwrap();
+    }
+
+    #[test]
+    fn user_yo_accepts_one_json_across_members_and_checks_the_entire_stream() {
+        let root = fixture();
+        let d = root.path();
+        let path = d.join("user/yo_words.json.gz");
+        std::fs::create_dir(d.join("user")).unwrap();
+        let json = r#"{"ученый":"учёный"}"#.as_bytes();
+        // Граница частей gzip даже внутри одной буквы не должна менять результат.
+        let (left, right) = json.split_at(3);
+        let valid = [gzip_member(left), gzip_member(right)].concat();
+        std::fs::write(&path, &valid).unwrap();
+        let rules = Rules::load(d).unwrap();
+        let mut bad_crc = valid.clone();
+        let crc_offset = bad_crc.len() - 8;
+        bad_crc[crc_offset] ^= 1;
+        for invalid in [
+            bad_crc,
+            [gzip_member(json), gzip_member(b"{}")].concat(),
+            [gzip_member(json), gzip_member(b" \n garbage")].concat(),
+            [gzip_member(json), b"garbage".to_vec()].concat(),
+            [gzip_member(r#"{"ученый":"учёный","#.as_bytes()), gzip_member(r#""УЧЕНЫЙ":"учёный"}"#.as_bytes())].concat(),
+        ] {
+            std::fs::write(&path, invalid).unwrap();
+            let error = rules.refreshed(d).err().unwrap();
+            assert!(error.contains("yo_words.json.gz"), "{error}");
+            assert_eq!(rules.annotate("Ученый", &NoInference).unwrap().text, "Учёный");
+        }
+        std::fs::write(&path, valid).unwrap();
+        assert!(rules.refreshed(d).unwrap().is_none());
+    }
+
+    #[test]
+    fn user_yo_replaces_only_the_overlay_and_restores_the_built_in_form() {
+        let root = fixture();
+        let d = root.path();
+        let base_file = d.join("dictionary/yo_words.json.gz");
+        let built_in = gzip_member(r#"{"ее":"её"}"#.as_bytes());
+        std::fs::write(&base_file, &built_in).unwrap();
+        let original = Rules::load(d).unwrap();
+        write_user_yo(d, r#"{"ее":"ёе"}"#);
+        let added = original.refreshed(d).unwrap().unwrap();
+        assert_eq!(added.annotate("ее е+е её", &NoInference).unwrap().text, "ёе е+е её");
+        write_user_yo(d, r#"{"ее":"ёё"}"#);
+        let replaced = added.refreshed(d).unwrap().unwrap();
+        assert_eq!(replaced.annotate("ее", &NoInference).unwrap().text, "ёё");
+        std::fs::remove_file(d.join("user/yo_words.json.gz")).unwrap();
+        let removed = replaced.refreshed(d).unwrap().unwrap();
+        assert_eq!(removed.annotate("ее", &NoInference).unwrap().text, "её");
+        assert!(Arc::ptr_eq(&removed.base, &original.base));
+        assert_eq!(std::fs::read(base_file).unwrap(), built_in);
+    }
+
+    #[test]
+    #[ignore = "full 295097-entry user dictionary through stress annotation"]
+    fn user_yo_295097_forms() {
+        use std::io::{BufWriter, Write};
+        use std::time::Instant;
+
+        const COUNT: usize = 295_097;
+        fn suffix(i: usize) -> String {
+            // Четыре цифры по основанию 32, только буквы а..я (без ё).
+            (0..4).map(|n| char::from_u32('а' as u32 + ((i >> (5 * n)) & 31) as u32).unwrap()).collect()
+        }
+
+        let root = fixture();
+        let d = root.path();
+        let base = Rules::load(d).unwrap();
+        std::fs::create_dir(d.join("user")).unwrap();
+        let file = std::fs::File::create(d.join("user/yo_words.json.gz")).unwrap();
+        let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+        let mut out = BufWriter::new(&mut encoder);
+        out.write_all(b"{").unwrap();
+        for i in 0..COUNT {
+            if i != 0 {
+                out.write_all(b",").unwrap();
+            }
+            let tail = suffix(i);
+            write!(out, r#""елка{tail}":"ёлка{tail}""#).unwrap();
+        }
+        out.write_all(b"}").unwrap();
+        out.flush().unwrap();
+        drop(out);
+        encoder.finish().unwrap();
+
+        let start = Instant::now();
+        let rules = base.refreshed(d).unwrap().unwrap();
+        eprintln!("user_yo {COUNT}: refresh {:?}", start.elapsed());
+        assert_eq!(rules.user.words.len(), COUNT);
+        let start = Instant::now();
+        assert!(rules.refreshed(d).unwrap().is_none());
+        eprintln!("user_yo {COUNT}: unchanged {:?}", start.elapsed());
+        let last = suffix(COUNT - 1);
+        assert_eq!(rules.annotate(&format!("Елка{last}"), &NoInference).unwrap().text, format!("Ёлка{last}"));
+        for first in (0..COUNT).step_by(512) {
+            let end = (first + 512).min(COUNT);
+            let input = (first..end).map(|i| format!("елка{}", suffix(i))).collect::<Vec<_>>().join(" ");
+            let result = rules.annotate(&input, &NoInference).unwrap();
+            let expected = (first..end).map(|i| format!("ёлка{}", suffix(i))).collect::<Vec<_>>().join(" ");
+            assert_eq!(result.text, expected);
+            assert_eq!(result.words.len(), end - first);
+            assert!(result.words.iter().all(|w| w.source == "yo"));
+        }
     }
 
     #[test]

@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Speed up repeated searches in large pronunciation dictionaries and load user-supplied Russian ё forms without buffering the entire decompressed file.
+
 - Preview a report before publishing it on GitHub. Default the filtered log and safe GitHub template options on, preserve opt-outs while editing and pass the current window language to Studio Hub.
 
 - Give dictation a lighter sound-responsive stop button without shrinking the hit target. Label the required report field in all seven languages, validate it at review time, and keep unfinished dictation out of previews.

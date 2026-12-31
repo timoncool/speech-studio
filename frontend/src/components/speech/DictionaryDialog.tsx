@@ -9,7 +9,7 @@ import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import { deferredSave } from "../../lib/deferredSave";
-import { dictionaryPage, PAGE_SIZE } from "../../lib/dictionaryPages";
+import { createDictionarySearch, dictionaryPage, dictionaryReviewCounts, PAGE_SIZE } from "../../lib/dictionaryPages";
 import { PROJECT_CHANGED, isMine, useChanged } from "../../lib/mcpBridge";
 import VoicePicker from "./VoicePicker";
 import { LANG_CHOICES } from "./langs";
@@ -309,12 +309,9 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
     setPage(1);
     if (scroller.current) scroller.current.scrollTop = 0;
   };
-  const shown = useMemo(() => {
-    if (!entries) return [];
-    const q = filter.trim().toLowerCase();
-    const byText = q ? entries.filter((e) => e.find.toLowerCase().includes(q) || e.say.toLowerCase().includes(q)) : entries;
-    return reviewShown === "all" ? byText : byText.filter((e) => (e.review || "none") === reviewShown);
-  }, [entries, filter, reviewShown]);
+  const [search] = useState(createDictionarySearch);
+  const shown = useMemo(() => entries ? search(entries, filter, reviewShown) : [], [entries, filter, reviewShown, search]);
+  const reviewCounts = useMemo(() => entries ? dictionaryReviewCounts(entries) : null, [entries]);
   const { page, pages, offset, rows } = dictionaryPage(shown, requested);
   if (entries && requested !== page) setPage(page);
   const filtered = !!filter.trim() || reviewShown !== "all";
@@ -371,7 +368,7 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
             {looking ? <Loader2 size={13} className="animate-spin" /> : <SearchCheck size={13} />}{t("dict.unknown")}
           </button></Tip>
           <select value={reviewShown} onChange={(e) => { setReviewShown(e.target.value as typeof reviewShown); setPage(1); }} aria-label={t("dict.reviewShow")} className={`${field} ml-auto w-40`}>
-            {entries && (["all", "none", "approved", "fix"] as const).map((r) => <option key={r} value={r}>{t(`dict.reviewShow_${r}`, { n: r === "all" ? entries.length : entries.filter((e) => (e.review || "none") === r).length })}</option>)}
+            {entries && (["all", "none", "approved", "fix"] as const).map((r) => <option key={r} value={r}>{t(`dict.reviewShow_${r}`, { n: reviewCounts![r] })}</option>)}
           </select>
           <input value={filter} onChange={(e) => { setFilter(e.target.value); setPage(1); }} placeholder={t("dict.search")} aria-label={t("dict.search")} className={`${field} w-48`} />
         </div>
