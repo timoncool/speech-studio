@@ -1,8 +1,9 @@
 #requires -Version 5.1
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Build')]
 param(
-    [Parameter(Mandatory)][string]$Checkout,
-    [Parameter(Mandatory)][string]$TargetDir
+    [Parameter(Mandatory,ParameterSetName='Build',Position=0)][string]$Checkout,
+    [Parameter(Mandatory,ParameterSetName='Build',Position=1)][string]$TargetDir,
+    [Parameter(Mandatory,ParameterSetName='Verify')][switch]$CheckNotices
 )
 $ErrorActionPreference = 'Stop'
 $revision = 'c2e03f26442ab2e4b9e14c3919a85eede2f86d84'
@@ -17,6 +18,57 @@ if ($pins.commit -cne $revision -or $pins.repository -cne 'https://github.com/dk
     $pins.api -ne 10 -or $pins.licenses.code_and_models -cne 'Apache-2.0' -or
     $pins.licenses.silero_vad -cne 'MIT' -or ($pins.exports -join ',') -cne ($exports -join ',')) {
     throw 'Incompatible TinyASR build metadata'
+}
+
+# Read bytes, not PowerShell text: the MIT notice ends without a newline.
+$noticeDir = Join-Path (Split-Path -Parent $pinsFile) 'licenses'
+$notices = @(
+    [ordered]@{
+        file = 'TinyASR-Apache-2.0.txt'; license = 'Apache-2.0'; bytes = 11358
+        sha256 = 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30'
+        source = "dkaraush/tinyasr@$revision/LICENSE"
+        blob = 'd645695673349e3947e8e5ae42332d0ac3164cd7'
+    }
+    [ordered]@{
+        file = 'Silero-VAD-MIT.txt'; license = 'MIT'; bytes = 1075
+        sha256 = '2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b'
+        source = 'snakers4/silero-vad/LICENSE'
+        blob = '0bf5e90cac691b999d4a35044f97167d7bbbf0b9'
+    }
+)
+if ($pins.licenses.license_sha256 -cne $notices[0].sha256 -or
+    $pins.licenses.silero_source -cne 'https://github.com/snakers4/silero-vad') {
+    throw 'Unexpected TinyASR notice metadata'
+}
+function Assert-TinyDirectory([string]$Path) {
+    $dir = Get-Item -Force -LiteralPath $Path
+    if (!$dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Invalid TinyASR directory: $Path"
+    }
+}
+function Read-TinyNotices([string]$Directory) {
+    Assert-TinyDirectory $Directory
+    $verified = @{}
+    foreach ($notice in $notices) {
+        $path = Join-Path $Directory $notice.file
+        $item = Get-Item -Force -LiteralPath $path -ErrorAction SilentlyContinue
+        if (!$item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $item.Length -ne $notice.bytes) {
+            throw "Missing or invalid TinyASR notice: $($notice.file)"
+        }
+        $data = [IO.File]::ReadAllBytes($path)
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $digest = [BitConverter]::ToString($sha.ComputeHash($data)).Replace('-','').ToLowerInvariant() }
+        finally { $sha.Dispose() }
+        if ($digest -cne $notice.sha256) { throw "Invalid TinyASR notice digest: $($notice.file)" }
+        $verified[$notice.file] = $data
+    }
+    return $verified
+}
+[void](Read-TinyNotices $noticeDir)
+if ($PSCmdlet.ParameterSetName -eq 'Verify') {
+    [ordered]@{ notices = $notices } | ConvertTo-Json -Depth 4
+    return
 }
 $source = (Get-Item -LiteralPath $Checkout).FullName
 $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetDir)
@@ -133,7 +185,11 @@ try {
     Pop-Location
 }
 Assert-TinySource
-$binary = Get-Item -LiteralPath (Join-Path $target "$triple/release/$library")
+$release = Join-Path $target "$triple/release"
+Assert-TinyDirectory $target
+Assert-TinyDirectory (Join-Path $target $triple)
+Assert-TinyDirectory $release
+$binary = Get-Item -LiteralPath (Join-Path $release $library)
 if ($binary.PSIsContainer -or !$binary.Length -or ($binary.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
     throw 'Invalid TinyASR cdylib'
 }
@@ -155,6 +211,24 @@ if ($LASTEXITCODE -ne 0 -or !$symbols) { throw 'Cannot inspect TinyASR exports' 
 foreach ($symbol in $exports) {
     if (!($symbols -cmatch "\s$prefix$symbol\s*$")) { throw "Missing binary export: $symbol" }
 }
+# Check both inputs and both destinations before creating either file. Never
+# overwrite an existing entry, including a link introduced after preflight.
+$verified = Read-TinyNotices $noticeDir
+Assert-TinyDirectory $target
+Assert-TinyDirectory (Join-Path $target $triple)
+Assert-TinyDirectory $release
+$entries = [IO.Directory]::GetFileSystemEntries($release)
+foreach ($notice in $notices) {
+    if ($entries -contains (Join-Path $release $notice.file)) { throw "Occupied TinyASR notice: $($notice.file)" }
+}
+foreach ($notice in $notices) {
+    $path = Join-Path $release $notice.file
+    $data = $verified[$notice.file]
+    $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.Write($data, 0, $data.Length) }
+    finally { $stream.Dispose() }
+}
+[void](Read-TinyNotices $release)
 [ordered]@{
     source = "dkaraush/tinyasr@$revision"
     compiler = $compiler
@@ -165,6 +239,7 @@ foreach ($symbol in $exports) {
     required_exports = $exports
     license = $pins.licenses.code_and_models
     license_sha256 = $licenseHash
+    notices = $notices
     header_sha256 = $headerHash
     pins_sha256 = (Get-FileHash -LiteralPath $pinsFile -Algorithm SHA256).Hash.ToLowerInvariant()
     arguments = $flags

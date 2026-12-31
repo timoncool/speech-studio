@@ -215,14 +215,20 @@ foreach ($name in 'catalogue','vcruntime','nvidia-driver','os.windows','os.linux
 [void][IO.Directory]::CreateDirectory($inputDir)
 try {
     $testTinyAsr = {
-        # Keep real hashing and the production recipe. Only the sandbox receipt
-        # inputs for the synthetic header and license need different digests.
+        # Keep real hashing, both notices and the production recipe. Only the
+        # synthetic API header needs a different digest.
         $recipe = Join-Path $sandbox 'scripts/build-tinyasr.ps1'
         $fixturePins = Join-Path $sandbox 'distribution/components-src/tinyasr/pins.json'
         foreach ($path in $recipe,$fixturePins) {
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
         }
         [IO.File]::Copy((Join-Path $PSScriptRoot 'build-tinyasr.ps1'),$recipe)
+        $fixtureNotices = Join-Path (Split-Path -Parent $fixturePins) 'licenses'
+        [void][IO.Directory]::CreateDirectory($fixtureNotices)
+        $noticeNames = 'TinyASR-Apache-2.0.txt','Silero-VAD-MIT.txt'
+        foreach ($name in $noticeNames) {
+            [IO.File]::Copy((Join-Path $publishedSources "tinyasr/licenses/$name"),(Join-Path $fixtureNotices $name))
+        }
         $metadata = Get-Fixture (Join-Path $publishedSources 'tinyasr/pins.json')
         $revisionFixture = 'c2e03f26442ab2e4b9e14c3919a85eede2f86d84'
         $symbols = @($metadata.exports)
@@ -230,7 +236,7 @@ try {
             ($symbols | Sort-Object -Unique).Count -eq 16) 'TinyASR pinned exports'
         $checkout = Join-Path $sandbox 'tiny'
         foreach ($dir in 'src','include') { [void][IO.Directory]::CreateDirectory((Join-Path $checkout $dir)) }
-        [IO.File]::WriteAllText((Join-Path $checkout 'LICENSE'), "Apache License`nVersion 2.0, January 2004")
+        [IO.File]::Copy((Join-Path $fixtureNotices 'TinyASR-Apache-2.0.txt'),(Join-Path $checkout 'LICENSE'))
         [IO.File]::WriteAllText((Join-Path $checkout 'README.md'), 'fixture')
         [IO.File]::WriteAllText((Join-Path $checkout 'src/lib.rs'), 'pub fn version() -> u32 { 10 }')
         [IO.File]::WriteAllLines((Join-Path $checkout 'Cargo.toml'), [string[]]@(
@@ -245,7 +251,6 @@ try {
             else { 'pub unsafe extern "C" fn ' + $_ + '() {}' }
         }))
         $metadata.header_sha256 = Get-FixtureDigest $headerPath
-        $metadata.licenses.license_sha256 = Get-FixtureDigest (Join-Path $checkout 'LICENSE')
         Write-Fixture $fixturePins $metadata
         $LASTEXITCODE = 0
         $tampered = $false
@@ -314,6 +319,13 @@ try {
             }
             $receipt = & $recipe $checkout $outDir | ConvertFrom-Json
             Assert-Condition ($receipt.library -ceq $expectedLibrary -and $receipt.bytes -eq 4 -and $receipt.sha256.Length -eq 64) 'TinyASR receipt'
+            Assert-Condition (($receipt.notices.file -join ',') -ceq ($noticeNames -join ',')) 'TinyASR notice set'
+            foreach ($notice in $receipt.notices) {
+                $output = Join-Path $outDir "$cpuTarget/release/$($notice.file)"
+                Assert-Condition ((Get-Item -LiteralPath $output).Length -eq $notice.bytes -and
+                    (Get-FixtureDigest $output) -ceq $notice.sha256 -and
+                    (Get-FixtureDigest (Join-Path $fixtureNotices $notice.file)) -ceq $notice.sha256) 'TinyASR delivered notice'
+            }
             Assert-Condition ($receipt.api -eq 10 -and $receipt.license -ceq 'Apache-2.0' -and
                 $receipt.source -ceq "dkaraush/tinyasr@$revisionFixture" -and
                 ($receipt.required_exports -join ',') -ceq ($symbols -join ',') -and

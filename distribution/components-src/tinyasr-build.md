@@ -8,6 +8,17 @@ and export inspector. No model or library belongs in the Speech source tree.
 
 ## Offline native build
 
+Before building, check the two bundled notices from the Speech root. This
+works in a source archive with no Git metadata, toolchain or network:
+
+```powershell
+& ./scripts/build-tinyasr.ps1 -CheckNotices
+& ./scripts/test-tinyasr-notices.ps1
+```
+
+The first command only reads inputs and prints the notice receipt. The second
+also checks missing, altered and CRLF-converted copies in an isolated fixture.
+
 From a local mirror with all objects present, use a fresh **local** checkout.
 For example, in PowerShell:
 
@@ -162,6 +173,25 @@ are shared. Install, hold and roll back a complete generation via component
 sessions, not a catalogue rollback.
 
 ## Licences and attribution
+
+The build validates both [notice files](tinyasr/licenses/) before calling Git
+or Cargo and again before delivery. Each successful build produces three
+siblings in `<new>/<host>/release/`: the platform library listed above and
+the following byte-for-byte originals:
+
+| File | Applies to | Bytes | Git blob |
+| --- | --- | ---: | --- |
+| [TinyASR-Apache-2.0.txt](tinyasr/licenses/TinyASR-Apache-2.0.txt) | TinyASR code and language packs | 11358 | `d645695673349e3947e8e5ae42332d0ac3164cd7` |
+| [Silero-VAD-MIT.txt](tinyasr/licenses/Silero-VAD-MIT.txt) | [Silero VAD](https://github.com/snakers4/silero-vad) | 1075 | `0bf5e90cac691b999d4a35044f97167d7bbbf0b9` |
+
+Keep LF bytes, no BOM and no final newline on the MIT text. Do not pipe a
+Git blob through shell text conversion. The build refuses occupied notice
+paths and verifies both copies before emitting the final JSON. If interrupted
+or unsuccessful, do not distribute the directory; use a fresh target.
+Keep both files alongside the native library in the release bundle and carry
+the applicable notice with separately distributed weights. The receipt's
+`notices` entries bind filename, licence, source, Git blob, bytes and SHA-256.
+They do not alter binaries, model bytes, model pins or installation roles.
 
 The pinned [LICENSE](https://github.com/dkaraush/tinyasr/blob/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/LICENSE)
 and Cargo manifest are Apache-2.0. The [README](https://github.com/dkaraush/tinyasr/blob/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/README.md#license)
