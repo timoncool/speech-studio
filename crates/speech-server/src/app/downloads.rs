@@ -474,7 +474,7 @@ impl Downloads {
             job.phase = phase.to_string();
         }
         // Verification emits counters local to each pin, including healthy files.
-        if job.requirement.is_none() || job.phase == "download" {
+        if job.phase == "download" || (job.requirement.is_none() && job.phase != "verify") {
             if let Some(v) = num("downloaded") {
                 job.downloaded = v;
             }
@@ -689,6 +689,20 @@ mod tests {
         d.apply_progress("x", &serde_json::json!({ "downloaded": 9 }));
         assert_eq!(d.active().unwrap().downloaded, 5, "прогресс старой закачки не попадает в новую");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn normal_install_keeps_aggregate_when_checking_last_part() {
+        let root = tempfile::tempdir().unwrap();
+        let d = Downloads::open(root.path());
+        let mut current = job(DownloadStatus::Downloading);
+        current.requirement = None;
+        lock(&d.inner.state).active = Some(current);
+        d.apply_progress("x", &serde_json::json!({"phase":"download","downloaded":873899222,"total":873899222}));
+        d.apply_progress("x", &serde_json::json!({"phase":"verify","downloaded":26530309,"total":26530309}));
+        let j = d.active().unwrap();
+        assert_eq!((j.downloaded, j.total), (873899222, 873899222));
+        assert_eq!(j.phase, "verify");
     }
 
     #[test]

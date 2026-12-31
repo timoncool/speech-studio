@@ -131,6 +131,10 @@ pub(crate) fn existing_directory(path: &Path) -> Option<PathBuf> {
     None
 }
 
+pub(crate) fn different_volumes(a: &Path, b: &Path) -> bool {
+    matches!((volume_identity(a), volume_identity(b)), (Some(x), Some(y)) if x != y)
+}
+
 #[cfg(unix)]
 fn volume_identity(path: &Path) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;

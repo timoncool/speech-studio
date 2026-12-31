@@ -47,6 +47,28 @@
     }
 
     #[test]
+    fn neighbor_link_skips_impossible_volume_but_explicit_copy_verifies() {
+        let Some(other) = std::env::var_os("SPEECH_TEST_OTHER_VOLUME") else { return };
+        let root = temp_root("neighbor-cross-volume");
+        let src = PathBuf::from(other).join(root.file_name().unwrap());
+        std::fs::create_dir(&src).unwrap();
+        let roots = Roots::new(&root, &root.join("models"));
+        let all = [import_component("neighbor-cross-volume")];
+        let file = src.join("язык/model.bin");
+        sized(&file, 3);
+        assert!(storage::different_volumes(&src, &root));
+        let import = |copy| import_from_dir_in(&roots, &all, &src, None, copy, true);
+        let skipped = import(false);
+        assert_eq!(skipped.files, 0);
+        assert!(skipped.errors.is_empty(), "{:?}", skipped.errors);
+        assert!(!import(true).errors.is_empty());
+        std::fs::write(file, b"abc").unwrap();
+        assert_eq!(import(true).files, 1);
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
     fn claims_keep_one_writer_per_component() {
         let a = try_claim(&["roformer-q4".to_string()]).unwrap();
         assert!(try_claim(&["roformer-q4".to_string(), "roformer-q5".to_string()]).is_none());

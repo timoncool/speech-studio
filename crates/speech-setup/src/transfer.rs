@@ -638,10 +638,10 @@ fn import_files(
         return Err(DlError::new("unknown_component", id));
     }
     let roots = &roots.absolute()?;
-    let mut tx = transaction::Transaction::begin(&roots.data, &roots.models)?;
     let mut map = std::collections::HashMap::new();
     let mut budget = 200_000usize;
     index_dir(src_dir, &mut map, 0, &mut budget)?;
+    let mut tx = transaction::Transaction::begin(&roots.data, &roots.models)?;
     let mut staged = Vec::new();
     let mut changed = Vec::new();
     let mut claims = Vec::new();
@@ -658,14 +658,24 @@ fn import_files(
             if staged.iter().any(|(spec, _): &(&FileSpec, PathBuf)| spec.dest_rel == f.dest_rel) {
                 continue;
             }
+            // Automatic import is link-only. Do not hash gigabytes under the writer
+            // lock for an impossible link. Unknown mounts still get a real attempt.
+            let link_only = same_folder && !copy;
+            #[cfg(windows)]
+            let link_only = link_only && !drama_windows::is_library(f);
+            let mut candidates = candidates.iter().filter(|(src, size)| {
+                *size == f.size && (!same_folder || src.parent().and_then(Path::file_name) == folder)
+                    && !(link_only && src.parent().zip(dest.parent())
+                        .is_some_and(|(a, b)| storage::different_volumes(a, b)))
+            }).peekable();
+            if candidates.peek().is_none() {
+                continue;
+            }
             if installation::regular_below(&roots.base(f.dest_rel), &dest)?.is_some_and(|m| m.len() == f.size)
                 && sha256_file(&dest, &|| false)?.as_deref() == Some(f.sha256) {
                 continue;
             }
-            for (src, size) in candidates {
-                if *size != f.size || same_folder && src.parent().and_then(Path::file_name) != folder {
-                    continue;
-                }
+            for (src, _) in candidates {
                 storage::check_below(src_dir, src)?;
                 if let Err(e) = verify_download(f, src, &|| false, &|_| {}, 0, f.size) {
                     report.errors.push(format!("{}: {e}", src.display()));
