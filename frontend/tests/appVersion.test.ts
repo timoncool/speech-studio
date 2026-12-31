@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act, createElement, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -21,8 +23,23 @@ vi.mock("../src/lib/api", () => ({ apiFetch, BASE: "" }));
 type DialogModule = { default: ComponentType<{ open: boolean; onClose: () => void }> };
 const { default: Dialog } = await vi.importActual<DialogModule>("../src/components/settings/ProblemReportDialog.tsx");
 
-const build = "0.6.0";
+const read = (path: string) => readFileSync(join(import.meta.dirname, "../..", path), "utf8").replaceAll("\r\n", "\n");
+const build: string = JSON.parse(read("desktop/src-tauri/tauri.conf.json")).version;
 const preview = "0.7.0-preview.4+LOCAL";
+
+it("keeps the installer, desktop, server and frontend at the same version", () => {
+  expect(build).toMatch(/^\d+\.\d+\.\d+(?:[-+].+)?$/);
+  expect(read("desktop/src-tauri/Cargo.toml")).toContain(`name = "speech-studio-desktop"\nversion = "${build}"`);
+  expect(read("Cargo.toml")).toContain(`[workspace.package]\nversion = "${build}"`);
+  expect(JSON.parse(read("frontend/package.json")).version).toBe(build);
+  const npm = JSON.parse(read("frontend/package-lock.json"));
+  expect(npm.version).toBe(build);
+  expect(npm.packages[""].version).toBe(build);
+  for (const path of ["Cargo.lock", "desktop/src-tauri/Cargo.lock"]) {
+    expect(read(path)).toContain(`name = "speech-server"\nversion = "${build}"`);
+  }
+  expect(read("desktop/src-tauri/Cargo.lock")).toContain(`name = "speech-studio-desktop"\nversion = "${build}"`);
+});
 
 beforeEach(() => {
   vi.stubGlobal("__APP_VERSION__", build);
@@ -37,8 +54,8 @@ it("uses the build version on the web without a shell", () => {
 });
 
 it("reads the current shell version before rendering", () => {
-  vi.stubGlobal("__SPEECH_STUDIO_VERSION__", "0.7.0");
-  expect(appVersion()).toBe("0.7.0");
+  vi.stubGlobal("__SPEECH_STUDIO_VERSION__", "0.7.1");
+  expect(appVersion()).toBe("0.7.1");
   vi.stubGlobal("__SPEECH_STUDIO_VERSION__", preview);
   expect(appVersion()).toBe(preview);
 });

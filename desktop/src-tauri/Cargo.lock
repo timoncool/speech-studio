@@ -6352,7 +6352,7 @@ dependencies = [
 
 [[package]]
 name = "speech-engines"
-version = "0.5.0"
+version = "0.7.0"
 dependencies = [
  "acpp-server",
  "dub-tcpp",
@@ -6363,7 +6363,7 @@ dependencies = [
 
 [[package]]
 name = "speech-i18n"
-version = "0.5.0"
+version = "0.7.0"
 dependencies = [
  "fluent-templates",
 ]
@@ -6379,7 +6379,7 @@ dependencies = [
 
 [[package]]
 name = "speech-server"
-version = "0.5.0"
+version = "0.7.0"
 dependencies = [
  "acpp-server",
  "anyhow",
@@ -6471,7 +6471,7 @@ dependencies = [
 
 [[package]]
 name = "speech-setup"
-version = "0.5.0"
+version = "0.7.0"
 dependencies = [
  "acpp-server",
  "dub-llm",
@@ -6494,7 +6494,7 @@ dependencies = [
 
 [[package]]
 name = "speech-studio-desktop"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "rfd",
  "serde",
@@ -6513,7 +6513,7 @@ dependencies = [
 
 [[package]]
 name = "speech-sys"
-version = "0.5.0"
+version = "0.7.0"
 dependencies = [
  "dub-core",
  "libc",
@@ -6526,7 +6526,7 @@ dependencies = [
 
 [[package]]
 name = "speech-text"
-version = "0.5.0"
+version = "0.7.0"
 dependencies = [
  "blake3",
  "dub-core",
