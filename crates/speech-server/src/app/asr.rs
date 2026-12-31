@@ -457,11 +457,57 @@ pub(super) fn choose_pack(repo: &Path, root: &Path, selection: &Value, lang: &st
     }
 }
 
-pub(super) fn tinyasr_options(lang: &str) -> (String, Vec<String>) {
-    let mut language = reference_language(lang);
-    if (lang.is_empty() || lang == "auto") && crate::i18n::reported() {
-        language = crate::i18n::language().language.to_string();
+pub(crate) fn tinyasr_language(raw: &str) -> Option<&'static str> {
+    use super::component_sessions::tinyasr::{languages_for, PACKS};
+    let tag = raw.replace('_', "-");
+    PACKS.iter().flat_map(|(unit, _, _)| languages_for(unit).iter().copied())
+        .find(|code| code.eq_ignore_ascii_case(&tag))
+}
+
+// Locale extensions start at a singleton, after any script and region.
+fn without_locale_extensions(tag: &str) -> &str {
+    let mut parts = tag.split(['-', '_']);
+    let mut end = parts.next().unwrap_or_default().len();
+    let mut extensions = false;
+    let mut private = false;
+    let mut needs_value = false;
+    for part in parts {
+        if part.is_empty() || (extensions && part.len() > 8) || !part.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return tag;
+        }
+        if !private && part.len() == 1 {
+            if needs_value { return tag; }
+            extensions = true;
+            private = part.eq_ignore_ascii_case("x");
+            needs_value = true;
+        } else if extensions {
+            needs_value = false;
+        } else {
+            end += 1 + part.len();
+        }
     }
+    if needs_value { tag } else { &tag[..end] }
+}
+
+pub(super) fn tinyasr_options(lang: &str) -> (String, Vec<String>) {
+    let tag = lang.trim();
+    let language = if tag.is_empty() || tag.eq_ignore_ascii_case("auto") {
+        if crate::i18n::reported() { crate::i18n::language().language.to_string() }
+        else { String::new() }
+    } else {
+        let locale = without_locale_extensions(tag);
+        let language = tinyasr_language(locale).or_else(|| {
+            let (base, region) = locale.rsplit_once(['-', '_'])?;
+            if (region.len() == 2 && region.bytes().all(|b| b.is_ascii_alphabetic()))
+                || (region.len() == 3 && region.bytes().all(|b| b.is_ascii_digit()))
+            {
+                tinyasr_language(base)
+            } else {
+                None
+            }
+        });
+        language.unwrap_or(tag).to_owned()
+    };
     let units = super::component_sessions::tinyasr::PACKS.iter()
         .filter(|(unit, _, _)| super::component_sessions::tinyasr::languages_for(unit).contains(&language.as_str()))
         .map(|(unit, _, _)| (*unit).to_owned())

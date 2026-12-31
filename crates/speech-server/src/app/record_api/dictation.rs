@@ -152,14 +152,23 @@ pub(in crate::app) async fn handle(
     ([(header::CACHE_CONTROL, "no-store")], response).into_response()
 }
 
+fn base_language(lang: &str) -> bool {
+    (2..=3).contains(&lang.len()) && lang.bytes().all(|b| b.is_ascii_lowercase())
+}
+
 impl Sessions {
     fn apply(&self, state: &AppState, actor: String, action: Action) -> Result<Response, Failure> {
         let mut slot = self.active.lock().map_err(|_| CAPTURE)?;
         let token = match &action {
             Action::Start { device, lang, engine, names } => {
                 let engine = engine.as_deref().unwrap_or("");
+                let valid_language = lang == "auto" || match engine {
+                    "tinyasr" => app::asr::tinyasr_language(lang).is_some(),
+                    "" => base_language(lang) || app::asr::tinyasr_language(lang).is_some(),
+                    _ => base_language(lang),
+                };
                 if !matches!(engine, "" | "parakeet" | "nemotron" | "whisper" | "tinyasr")
-                    || !(lang == "auto" || (2..=3).contains(&lang.len()) && lang.bytes().all(|b| b.is_ascii_lowercase()))
+                    || !valid_language
                     || names.len() > 64 || names.iter().any(|n| n.trim().is_empty() || n.len() > 128
                         || !n.chars().all(|c| c.is_alphabetic() || " -'’".contains(c)))
                     || device.as_ref().is_some_and(|d| d.trim().is_empty() || d.len() > 512
@@ -267,8 +276,14 @@ fn local(state: &AppState, lang: String, engine: &str, names: Vec<String>) -> Re
     let root = &state.models_root;
     let selection = models::try_load_selection(root).map_err(|_| MODEL)?;
     let choice = if app::asr::tinyasr_requested(&selection, engine) {
+        if engine.is_empty() && lang != "auto" && app::asr::tinyasr_language(&lang).is_none() {
+            return Err(INVALID);
+        }
         app::asr::choose_pack(repo, root, &selection, &lang).map_err(|_| MODEL)?.ok_or(PACK)?
     } else {
+        if lang != "auto" && !base_language(&lang) {
+            return Err(INVALID);
+        }
         app::asr::choice_of(repo, root, &lang, "", engine).map_err(|_| MODEL)?
     };
     if let models::AsrChoice::TinyAsr(choice) = choice {
@@ -366,9 +381,13 @@ mod tests {
 
     #[tokio::test]
     async fn missing_pack_returns_choices_only_to_the_requesting_window() {
+        use crate::app::component_sessions::tinyasr::{languages_for, PACKS};
+        if tinyasr_tests::run_with_private_models() { return; }
+        let _serial = record::CAPTURE_TEST.lock().await;
         let temp = tempfile::tempdir().unwrap();
+        let sessions = Sessions::default();
         let api = Router::new().route("/record/dictation", post(handle))
-            .layer(Extension(Sessions::default()))
+            .layer(Extension(sessions.clone()))
             .layer(from_fn(tools::track))
             .layer(from_fn(app::guard::origin_guard))
             .with_state(AppState::new(temp.path()));
@@ -381,10 +400,29 @@ mod tests {
         let (_, data) = post_json(&api, json!({"op":"start","lang":"en","engine":"tinyasr"})).await;
         let options = data["args"]["packages"].as_array().unwrap();
         assert!(options.len() > 1 && options.iter().all(|id| crate::app::component_sessions::tinyasr::languages_for(id.as_str().unwrap()).contains(&"en")));
+        for tag in ["ru", "zh-Hant", "uz-Cyrl"].into_iter().chain(
+            PACKS.iter().flat_map(|(unit, _, _)| languages_for(unit).iter().copied()).filter(|tag| tag.contains('-'))
+        ) {
+            let packages: Vec<_> = PACKS.iter().filter(|(unit, _, _)| languages_for(unit).contains(&tag))
+                .map(|entry| entry.0).collect();
+            let alias = tag.to_ascii_uppercase().replace('-', "_");
+            let body = json!({"op":"start","lang":alias,"engine":"tinyasr"});
+            let expected = if packages.is_empty() {
+                (INVALID.0, json!({"error":INVALID.1}))
+            } else {
+                (PACK.0, json!({"error":PACK.1,"args":{"language":tag,"packages":packages}}))
+            };
+            assert_eq!(post_json(&api, body.clone()).await, expected);
+            assert_eq!(send(&api, body, WINDOW, None, false).await.0, FORBIDDEN.0);
+            assert!(sessions.active.lock().unwrap().is_none());
+            assert!(record::in_use().is_none());
+        }
     }
 
     #[tokio::test]
     async fn window_lease_is_private_and_finish_waits_for_the_last_syllable() {
+        if tinyasr_tests::run_with_private_models() { return; }
+        let _serial = record::CAPTURE_TEST.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let mut state = AppState::new(temp.path());
         state.voices_dir = temp.path().join("voices");

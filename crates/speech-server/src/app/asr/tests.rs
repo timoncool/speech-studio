@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn tinyasr_matches_whole_catalog_tags_before_region_normalization() {
+    use super::super::component_sessions::tinyasr::{languages_for, PACKS};
+    for &(unit, _, _) in PACKS {
+        for &tag in languages_for(unit) {
+            let alias = tag.to_ascii_uppercase().replace('-', "_");
+            assert_eq!(tinyasr_language(&alias), Some(tag));
+            let (language, packages) = tinyasr_options(&alias);
+            assert_eq!(language, tag);
+            assert_eq!(tinyasr_options(&format!("{alias}_u_hc_h12")).0, tag);
+            assert!(packages.iter().any(|id| id == unit));
+            assert!(packages.iter().all(|id| languages_for(id).contains(&tag)));
+        }
+    }
+    for (locale, base) in [
+        ("ru-RU", "ru"), ("EN_us", "en"), ("es-419", "es"), ("en-001", "en"),
+        ("en-US-u-hc-h12", "en"), ("es_419_u_nu_latn", "es"), ("ru-x-a", "ru"),
+        ("en-u-ca-gregory-x-test", "en"),
+    ] {
+        assert_eq!(tinyasr_language(locale), None);
+        assert_eq!(tinyasr_options(locale), tinyasr_options(base));
+    }
+    for bad in ["zh-Latn", "uz-Hant", "ru-Cyrl-US", "uz-Latin-Russian-extra", "ru-../",
+        "es-41", "es-4A9", "en-0001", "en-001-Latn", "zh-Latn-CN-u-hc-h12",
+        "uz-Hant-u-nu-latn", "en-US-u", "en-US-u-x-test", "en-US-u-../"] {
+        assert_eq!(tinyasr_language(bad), None);
+        assert!(tinyasr_options(bad).1.is_empty());
+    }
+    let _language = crate::i18n::test_language("ru");
+    assert_eq!(tinyasr_options("auto"), tinyasr_options("ru"));
+    assert_eq!(tinyasr_language("auto"), None);
+}
+
+#[test]
 fn eng_helpers_explicit_language_skips_detection_and_auto_requires_a_result() {
     use dub_asr::acpp::whisper_language;
     use acpp_server::language::heard_language;
