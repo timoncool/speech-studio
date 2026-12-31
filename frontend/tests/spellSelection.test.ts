@@ -38,7 +38,9 @@ let model: EditorModel;
 const mount = (pid: string) => act(async () => { root.render(createElement(ProjectEditor, { pid, onBack: vi.fn() })); });
 const select = (...ids: string[]) => act(async () => { model.setSelected(ids); });
 const button = () => Array.from(host.querySelectorAll("button")).find(item => item.textContent === "Spell out numbers");
-const status = () => Array.from(host.querySelectorAll('div[role="status"]')).map(node => node.textContent).join('');
+const status = () => Array.from(host.querySelectorAll('[role="status"]'))
+  .filter(node => !node.closest('[role="toolbar"]'))
+  .map(node => node.textContent).join("");
 async function start() {
   let resolve!: (n: number | null) => void;
   spell.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
@@ -88,6 +90,7 @@ it("shows a keyboard button only for a selection and counts actual changes", asy
   const finish = await start();
   expect(spell).toHaveBeenCalledExactlyOnceWith(["b", "a"], "en-GB");
   await finish(1);
+  expect(host.querySelector('[role="toolbar"] [role="status"]')?.textContent).toBe("Selected: 2");
   expect(status()).toBe("Blocks with numbers converted to words: 1");
   expect(button()?.disabled).toBe(false);
   await (await start())(0);

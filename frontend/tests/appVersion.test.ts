@@ -85,14 +85,16 @@ it("preserves the exact preview version in an explicitly generated issue URL", (
   expect(new URL(issueReportUrl(preview)).searchParams.get("version")).toBe(preview);
 });
 
-it.each([preview, "0.7.0"])("shows %s locally and prefills only release versions and respects opting out without submitting", async version => {
+it.each([preview, "0.7.0"])("shows and prefills only releases for %s and respects opting out without submitting", async version => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("__SPEECH_STUDIO_VERSION__", version);
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
     await act(async () => { root.render(createElement(Dialog, { open: true, onClose: vi.fn() })); });
-    expect(container.querySelector("h2 + span")?.textContent).toBe(/^\d+\.\d+\.\d+$/.test(version) ? "v" + version : undefined);
+    const dialog = container.querySelector('form[role="dialog"]')!;
+    if (version === preview) expect(dialog.textContent).not.toContain(version);
+    else expect(dialog.textContent).toContain("v" + version);
     const link = new URL(container.querySelector("a")!.href);
     expect(link.hostname).toBe("github.com");
     expect(link.searchParams.get("version")).toBe(version === preview ? null : version);
