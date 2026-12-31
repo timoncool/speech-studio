@@ -1,0 +1,9 @@
+{
+  "en": { "uxdictdraft": { "incomplete": "Saving paused. Enter the text to find in each rule or remove unfinished rules." } },
+  "ru": { "uxdictdraft": { "incomplete": "Сохранение приостановлено. Укажите текст для поиска в каждом правиле или удалите незавершённые правила." } },
+  "zh": { "uxdictdraft": { "incomplete": "已暂停保存。请为每条规则填写要查找的文本，或删除未完成的规则。" } },
+  "es": { "uxdictdraft": { "incomplete": "Guardado en pausa. Introduce el texto que se debe buscar en cada regla o elimina las reglas incompletas." } },
+  "pt": { "uxdictdraft": { "incomplete": "Salvamento pausado. Informe o texto a procurar em cada regra ou remova as regras incompletas." } },
+  "fr": { "uxdictdraft": { "incomplete": "Enregistrement suspendu. Indiquez le texte à rechercher dans chaque règle ou supprimez les règles incomplètes." } },
+  "tr": { "uxdictdraft": { "incomplete": "Kaydetme duraklatıldı. Her kural için aranacak metni girin veya eksik kuralları silin." } }
+}

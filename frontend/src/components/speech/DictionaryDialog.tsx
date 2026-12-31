@@ -93,6 +93,10 @@ type DictionaryState = {
   generation: number;
 };
 
+function unfinished(entries: DictEntry[]) {
+  return entries.some(entry => !entry.find.trim());
+}
+
 function useDictionary(pid: string | null, saved: () => void) {
   const [state, publish] = useState<DictionaryState>({
     base: null, draft: null, remote: null, conflict: null, error: null,
@@ -164,7 +168,10 @@ function useDictionary(pid: string | null, saved: () => void) {
       if (!active.current) return;
       if (current.current.generation === generation) {
         const changed = problem instanceof ApiError && ["project_changed", "dictionary_changed", "invalid_revision"].includes(problem.code);
-        if (changed || current.current.conflict || !rejectedBeforeWrite(problem)) {
+        if (problem instanceof ApiError && problem.code === "dict-invalid") {
+          if (current.current.draft === draft) writer.cancel();
+          update({ base, conflict: null, remote: null });
+        } else if (changed || current.current.conflict || !rejectedBeforeWrite(problem)) {
           update({ conflict: changed || rejectedBeforeWrite(problem) ? "merge" : "unknownWrite", loading: true });
           writer.cancel();
         }
@@ -184,7 +191,9 @@ function useDictionary(pid: string | null, saved: () => void) {
     if (!active.current || !draft || (conflict && !current.current.importing)) return;
     const next = change([...draft]);
     update({ draft: next });
-    if (!conflict) writer.schedule(async () => {
+    if (conflict) return;
+    if (unfinished(next)) return writer.cancel();
+    writer.schedule(async () => {
       const { base, draft, conflict } = current.current;
       if (active.current && base && draft === next && !conflict) await write(base, next);
     });
@@ -195,11 +204,17 @@ function useDictionary(pid: string | null, saved: () => void) {
     if (!active.current || now !== state || now.loading || now.saving || now.importing || !now.conflict) return;
     if (choice === "retry") return read();
     if (!now.remote || !now.draft || isObsoleteSnapshot(now.remote)) return read();
-    if (choice === "local") return write(now.remote, now.draft);
+    if (choice === "local") {
+      if (!unfinished(now.draft)) return write(now.remote, now.draft);
+      update({ base: now.remote, remote: null, conflict: null, error: null });
+      return;
+    }
     update({ base: now.remote, draft: now.remote.entries, remote: null, conflict: null, error: null });
   }
 
-  return { ...state, read, edit, resolve, flush: writer.flush,
+  const incomplete = useMemo(() => state.draft !== null && state.draft !== state.base?.entries && unfinished(state.draft),
+    [state.draft, state.base]);
+  return { ...state, incomplete, read, edit, resolve, flush: writer.flush,
     importingNow: (importing: boolean) => update({ importing }),
     clean: () => {
       const now = current.current;
@@ -372,6 +387,12 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
           </select>
           <input value={filter} onChange={(e) => { setFilter(e.target.value); setPage(1); }} placeholder={t("dict.search")} aria-label={t("dict.search")} className={`${field} w-48`} />
         </div>
+        {(local.incomplete || studio.incomplete) && (
+          <div role="status" className="mx-5 mb-2 text-[12px] text-[var(--color-warn)] break-words">
+            {local.incomplete && <p>{t("dict.project")}: {t("uxdictdraft.incomplete")}</p>}
+            {studio.incomplete && <p>{t("dict.global")}: {t("uxdictdraft.incomplete")}</p>}
+          </div>
+        )}
         {pages > 1 && (
           <nav aria-label={t("dict.pages")} className="flex flex-wrap items-center justify-center gap-2 px-5 pb-2 text-[12px]">
             <button className={field} disabled={page === 1} onClick={() => setPage(1)}>{t("dict.firstPage")}</button>
@@ -410,7 +431,7 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
                       <select value={e.kind} onChange={(ev) => patch(e.id, { kind: ev.target.value as DictKind })} aria-label={t("dict.kind")} className={`${field} w-28`}>
                         {KINDS.map((k) => <option key={k} value={k}>{t(`dict.kind_${k}`)}</option>)}
                       </select>
-                      <input value={e.find} onChange={(ev) => patch(e.id, { find: ev.target.value })} placeholder={t("dict.find")} aria-label={t("dict.find")} className={`${field} flex-1 min-w-0 mono`} />
+                      <input value={e.find} onChange={(ev) => patch(e.id, { find: ev.target.value })} placeholder={t("dict.find")} aria-label={t("dict.find")} aria-required="true" aria-invalid={!e.find.trim()} className={`${field} flex-1 min-w-0 mono`} />
                       <span className="text-[var(--color-muted)]">→</span>
                       <input value={e.say} onChange={(ev) => patch(e.id, { say: ev.target.value })} placeholder={t(e.kind === "phonemes" ? "dict.sayPhonemes" : "dict.say")} aria-label={t("dict.say")} className={`${field} flex-1 min-w-0 mono`} />
                       <span title={t("dict.count")} className={`w-9 text-right tabnum text-[11px] ${n ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"}`}>{n?.toLocaleString(i18n?.language)}</span>
