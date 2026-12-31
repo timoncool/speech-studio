@@ -89,6 +89,12 @@ function Editor() {
 }
 
 const find = (selector: string) => document.querySelector<HTMLElement>(selector)!;
+const roleInput = () => {
+  const input = Array.from(document.querySelectorAll<HTMLInputElement>('input[aria-label]'))
+    .find(element => element.getAttribute("aria-label") === i18n.t("speech.speaker"));
+  expect(input).toBeTruthy();
+  return input!;
+};
 const click = async (element: HTMLElement) => act(async () => element.click());
 async function change(element: HTMLElement, value: string) {
   await act(async () => {
@@ -112,11 +118,16 @@ it("persists role and block overrides, resets to inheritance and clears model fi
   await first.unmount();
   await mount(<Editor />);
   expect(seed("li").value).toBe("56");
-  await change(find("li input[list]"), "B");
+  const role = roleInput();
+  expect(role.value).toBe("A");
+  await change(role, "B");
+  expect(roleInput().value).toBe("B");
+  expect(seed("li").value).toBe("56");
   expect(seed("#role").value).toBe("17");
   await click(seed("li").closest("fieldset")!.parentElement!.parentElement!.querySelector("input[type=checkbox]")!);
   expect(seed("li").value).toBe("17");
-  await change(find("li input[list]"), "A");
+  await change(roleInput(), "A");
+  expect(roleInput().value).toBe("A");
   expect(seed("li").value).toBe("34");
   await click(find('#role input[type="checkbox"]'));
   expect(seed("li").value).toBe("17");
