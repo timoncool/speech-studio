@@ -641,6 +641,36 @@ fn import_files(
     let mut map = std::collections::HashMap::new();
     let mut budget = 200_000usize;
     index_dir(src_dir, &mut map, 0, &mut budget)?;
+    let eligible = |src: &Path, size: u64, dest: &Path, f: &FileSpec| {
+        if size != f.size || same_folder && src.parent().and_then(Path::file_name) != dest.parent().and_then(Path::file_name) {
+            return false;
+        }
+        // DLLs are copied on Windows even in automatic link-only mode.
+        #[cfg(windows)]
+        if drama_windows::is_library(f) { return true; }
+        copy || !same_folder || !src.parent().zip(dest.parent()).is_some_and(|(a, b)| storage::different_volumes(a, b))
+    };
+    // A neighbour often has the exact same multi-GB weights. Check these
+    // before taking the writer lock. This pass can only exclude candidates;
+    // all writes still require verification inside the transaction.
+    let automatic = same_folder && !copy;
+    let mut pending = std::collections::HashSet::new();
+    if automatic {
+        for c in all.iter().filter(|c| c.delivery == Delivery::Download && only.is_none_or(|id| c.id == id)) {
+            for f in c.files.iter().filter(|f| f.extract == Extract::None) {
+                let Some(name) = Path::new(f.dest_rel).file_name().and_then(|n| n.to_str()) else { continue };
+                let Some(candidates) = map.get(&name.to_lowercase()) else { continue };
+                let dest = roots.checked(f.dest_rel)?;
+                if !candidates.iter().any(|(src, size)| eligible(src, *size, &dest, f)) { continue; }
+                if installation::regular_below(&roots.base(f.dest_rel), &dest)?.is_some_and(|m| m.len() == f.size)
+                    && sha256_file(&dest, &|| false)?.as_deref() == Some(f.sha256) {
+                    continue;
+                }
+                pending.insert((f.dest_rel, f.sha256));
+            }
+        }
+        if pending.is_empty() { return Ok(()); }
+    }
     let mut tx = transaction::Transaction::begin(&roots.data, &roots.models)?;
     let mut staged = Vec::new();
     let mut changed = Vec::new();
@@ -654,28 +684,15 @@ fn import_files(
             let Some(name) = Path::new(f.dest_rel).file_name().and_then(|s| s.to_str()) else { continue };
             let Some(candidates) = map.get(&name.to_lowercase()) else { continue };
             let dest = roots.checked(f.dest_rel)?;
-            let folder = dest.parent().and_then(Path::file_name);
-            if staged.iter().any(|(spec, _): &(&FileSpec, PathBuf)| spec.dest_rel == f.dest_rel) {
-                continue;
-            }
-            // Automatic import is link-only. Do not hash gigabytes under the writer
-            // lock for an impossible link. Unknown mounts still get a real attempt.
-            let link_only = same_folder && !copy;
-            #[cfg(windows)]
-            let link_only = link_only && !drama_windows::is_library(f);
-            let mut candidates = candidates.iter().filter(|(src, size)| {
-                *size == f.size && (!same_folder || src.parent().and_then(Path::file_name) == folder)
-                    && !(link_only && src.parent().zip(dest.parent())
-                        .is_some_and(|(a, b)| storage::different_volumes(a, b)))
-            }).peekable();
-            if candidates.peek().is_none() {
+
+            if (automatic && !pending.contains(&(f.dest_rel, f.sha256))) || staged.iter().any(|(spec, _): &(&FileSpec, PathBuf)| spec.dest_rel == f.dest_rel) {
                 continue;
             }
             if installation::regular_below(&roots.base(f.dest_rel), &dest)?.is_some_and(|m| m.len() == f.size)
                 && sha256_file(&dest, &|| false)?.as_deref() == Some(f.sha256) {
                 continue;
             }
-            for (src, _) in candidates {
+            for (src, _) in candidates.iter().filter(|(src, size)| eligible(src, *size, &dest, f)) {
                 storage::check_below(src_dir, src)?;
                 if let Err(e) = verify_download(f, src, &|| false, &|_| {}, 0, f.size) {
                     report.errors.push(format!("{}: {e}", src.display()));
@@ -704,7 +721,7 @@ fn import_files(
                 if is_program(f) {
                     installation::save_program(&mut tx, roots, f)?;
                 }
-                staged.push((f, dest));
+                staged.push((f, dest.clone()));
                 if !changed.iter().any(|other: &&Component| other.id == c.id) {
                     changed.push(c);
                 }

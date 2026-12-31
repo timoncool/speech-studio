@@ -69,6 +69,25 @@
     }
 
     #[test]
+    fn healthy_neighbor_does_not_contend_with_a_download_writer() {
+        let root = temp_root("neighbor-healthy");
+        let src = temp_root("neighbor-other");
+        let roots = Roots::new(&root, &root.join("models"));
+        let all = [import_component("neighbor-healthy")];
+        for path in [src.join("язык/model.bin"), roots.target(all[0].files[0].dest_rel)] {
+            sized(&path, 3);
+            std::fs::write(path, b"abc").unwrap();
+        }
+        let writer = transaction::Transaction::begin(&root, &root.join("models")).unwrap();
+        let report = import_from_dir_in(&roots, &all, &src, None, false, true);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.files, 0);
+        drop(writer);
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(src).unwrap();
+    }
+
+    #[test]
     fn claims_keep_one_writer_per_component() {
         let a = try_claim(&["roformer-q4".to_string()]).unwrap();
         assert!(try_claim(&["roformer-q4".to_string(), "roformer-q5".to_string()]).is_none());
