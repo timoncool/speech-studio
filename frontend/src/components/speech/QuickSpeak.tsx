@@ -14,6 +14,7 @@ import { askCloud, CLOUD_ENGINE_NAMES } from "../../lib/cloudConsent";
 import { MediaWarning } from "../setup/PresetsSection";
 import VoicePicker from "./VoicePicker";
 import FileActions from "./FileActions";
+import { exportAudioFiles, exportGuardMessage } from "../../lib/projectExportGuard";
 
 export function SpeechEngineSelect({ choice, className, resetVoice, quick = false }: {
   choice: ReturnType<typeof useSpeechChoice>; className: string; resetVoice: () => void; quick?: boolean;
@@ -53,6 +54,7 @@ export default function QuickSpeak({ onOpen, onClose }: { onOpen: (pid: string) 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [made, setMade] = useState<{ pid: string; file: string } | null>(null);
+  const [blockedPid, setBlockedPid] = useState<string | null>(null);
   const player = useRef<HTMLAudioElement>(null);
   useEscapeLayer(() => { if (!busy) onClose(); });
   const speak = async () => {
@@ -60,17 +62,50 @@ export default function QuickSpeak({ onOpen, onClose }: { onOpen: (pid: string) 
     setBusy(true);
     setError(null);
     setMade(null);
+    setBlockedPid(null);
+    let pid: string | undefined;
     try {
       const provider = CLOUD_ENGINE_NAMES[engine];
       if (provider && !(await askCloud("speech", provider))) return;
       const key = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify({ text, voice, engine })));
       const hex = Array.from(new Uint8Array(key)).slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("");
-      const { project_id: pid, project } = await speechApi.create({ name: text.trim().slice(0, 40), text, voice, engine, key: `quick-${hex}` });
+      const created = await speechApi.create({ name: text.trim().slice(0, 40), text, voice, engine, key: `quick-${hex}` });
+      pid = created.project_id;
+      const { project } = created;
       const ready = project.chapters.every((c) => c.blocks.every((b) => project.status?.[b.id]?.state === "ready"));
-      if (!ready) await followJob((await speechApi.synth(pid, {})).job_id, "synth");
-      const r = (await followJob((await speechApi.export(pid, "wav")).job_id, "export")) as { file: string };
-      setMade({ pid, file: r.file });
-    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+      if (!ready) {
+        const synthesis = (await followJob((await speechApi.synth(pid, {})).job_id, "synth")) as { failed?: unknown[] };
+        if (synthesis.failed?.length) {
+          setBlockedPid(pid);
+          setError(t("projectExportGuard.synthFailed", { n: synthesis.failed.length }));
+          return;
+        }
+      }
+      let check;
+      try { check = await speechApi.exportCheck(pid); }
+      catch {
+        setBlockedPid(pid);
+        setError(t("projectExportGuard.checkFailed"));
+        return;
+      }
+      if (check.problems.length) {
+        const summary = exportGuardMessage(check.problems, (state) => t(`speech.state_${state}`));
+        setBlockedPid(pid);
+        setError(t("projectExportGuard.blocked", { n: summary.count, states: summary.states }));
+        return;
+      }
+      const result = await followJob((await speechApi.export(pid, "wav")).job_id, "export");
+      const files = exportAudioFiles(result);
+      if (files.length !== 1) {
+        setBlockedPid(pid);
+        setError(t("projectExportGuard.exportFailed"));
+        return;
+      }
+      setMade({ pid, file: files[0] });
+    } catch (e) {
+      if (pid) setBlockedPid(pid);
+      setError(errorText(e));
+    } finally { setBusy(false); }
   };
   const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[13px] focus:border-[var(--color-accent)] focus:outline-none";
   return (
@@ -97,6 +132,7 @@ export default function QuickSpeak({ onOpen, onClose }: { onOpen: (pid: string) 
             {busy ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}{t("quick.speak")}
           </button>
           {made && <button onClick={() => onOpen(made.pid)} className="text-[12px] text-[var(--color-muted)] hover:text-[var(--color-text)] underline">{t("quick.openProject")}</button>}
+          {!made && blockedPid && <button onClick={() => onOpen(blockedPid)} className="text-[12px] text-[var(--color-muted)] hover:text-[var(--color-text)] underline">{t("quick.openProject")}</button>}
         </div>
         {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
         {made && (

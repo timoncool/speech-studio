@@ -16,10 +16,13 @@ export type BatchItem = {
 };
 
 /** A batch of files gone through one after another: each file's state, and its results saved together. */
-export default function BatchList({ title, items, running, options, onOpen, onSaveAll, onClose }: {
+export default function BatchList({ title, items, running, options, onOpen, onSaveAll, onClose, saveLabel, locked = false }: {
   title: string;
   items: BatchItem[];
   running: boolean;
+  /** Lock navigation and options while the owner is saving a related batch. */
+  locked?: boolean;
+  saveLabel?: string;
   /** The settings of "Save all" (formats), shown beside it. */
   options?: ReactNode;
   onOpen: (pid: string) => void;
@@ -33,8 +36,11 @@ export default function BatchList({ title, items, running, options, onOpen, onSa
   const [failed, setFailed] = useState<string | null>(null);
   const done = items.filter((i) => i.status === "done").length;
   const finished = items.filter((i) => i.status === "done" || i.status === "error").length;
+  const unavailable = running || saving || locked;
   const save = async () => {
+    if (unavailable || !done) return;
     setSaving(true);
+    setSaved(null);
     setFailed(null);
     try { setSaved(await onSaveAll()); } catch (e) { setFailed(e instanceof Error ? e.message : String(e)); } finally { setSaving(false); }
   };
@@ -49,7 +55,7 @@ export default function BatchList({ title, items, running, options, onOpen, onSa
         <FolderDown size={15} className="text-[var(--color-accent)]" />
         <h2 className="text-[13px] font-semibold">{title}</h2>
         <span className="text-[11px] tabnum text-[var(--color-muted)]">{t("batch.progress", { done: finished, total: items.length })}</span>
-        <button onClick={onClose} disabled={running} className="ml-auto p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("a11y.close"))}><X size={14} /></button>
+        <button onClick={onClose} disabled={unavailable} className="ml-auto p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("a11y.close"))}><X size={14} /></button>
       </div>
       <ul className="max-h-72 overflow-y-auto divide-y divide-[var(--color-border)]">
         {items.map((it, i) => (
@@ -68,15 +74,15 @@ export default function BatchList({ title, items, running, options, onOpen, onSa
               {it.status === "error" && <div role="alert" className="text-[11px] text-[var(--color-warn)] break-words">{it.error}</div>}
             </div>
             <span className="text-[11px] text-[var(--color-muted)] shrink-0">{t(`batch.${it.status}`)}</span>
-            {it.status === "done" && it.pid && <button onClick={() => it.pid && onOpen(it.pid)} className="shrink-0 text-[12px] text-[var(--color-accent)] hover:underline">{t("batch.open")}</button>}
+            {(it.status === "done" || it.status === "error") && it.pid && <button disabled={saving || locked} onClick={() => it.pid && onOpen(it.pid)} className="shrink-0 text-[12px] text-[var(--color-accent)] hover:underline disabled:opacity-40">{t("batch.open")}</button>}
           </li>
         ))}
       </ul>
       <div className="flex flex-wrap items-center gap-2 px-3 py-2 border-t border-[var(--color-border)]">
-        {options}
-        <button onClick={() => void save()} disabled={running || saving || done === 0}
+        <fieldset disabled={saving || locked} onChange={() => { setSaved(null); setFailed(null); }} className="contents">{options}</fieldset>
+        <button onClick={() => void save()} disabled={unavailable || done === 0}
           className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40">
-          {saving ? <Loader2 size={13} className="animate-spin" /> : <FolderDown size={13} />}{t("batch.saveAll")}
+          {saving ? <Loader2 size={13} className="animate-spin" /> : <FolderDown size={13} />}{saveLabel ?? t("batch.saveAll")}
         </button>
       </div>
       {saved && <p role="status" className="px-3 pb-2 text-[12px] text-[var(--color-accent)] break-words">{t("batch.saved", { n: saved.copied, folder: saved.folder })}</p>}

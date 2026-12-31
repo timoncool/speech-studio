@@ -1,0 +1,72 @@
+{
+  "en": {
+    "projectExportGuard": {
+      "synthFailed": "{{n}} blocks did not finish voicing. No file was exported.",
+      "blocked": "Export was not started: {{n}} blocks need attention ({{states}}).",
+      "checkFailed": "Could not verify the project for export. No file was exported.",
+      "exportFailed": "The file could not be exported. The project is still available to fix or retry.",
+      "folderCancelled": "Folder selection was cancelled. This project was not copied; retry to choose a folder.",
+      "retry": "Retry unsaved files"
+    }
+  },
+  "ru": {
+    "projectExportGuard": {
+      "synthFailed": "Не удалось озвучить блоки: {{n}}. Файл не экспортирован.",
+      "blocked": "Проверьте блоки перед экспортом ({{n}}): {{states}}.",
+      "checkFailed": "Не удалось проверить проект перед экспортом. Файл не экспортирован.",
+      "exportFailed": "Не удалось экспортировать файл. Проект можно исправить или попробовать ещё раз.",
+      "folderCancelled": "Выбор папки отменён. Проект не скопирован; повторите сохранение, чтобы выбрать папку.",
+      "retry": "Повторить для несохранённых"
+    }
+  },
+  "fr": {
+    "projectExportGuard": {
+      "synthFailed": "La synthèse de {{n}} blocs a échoué. Aucun fichier n’a été exporté.",
+      "blocked": "Export non lancé : {{n}} blocs nécessitent une vérification ({{states}}).",
+      "checkFailed": "Impossible de vérifier le projet avant l’export. Aucun fichier n’a été exporté.",
+      "exportFailed": "Impossible d’exporter le fichier. Le projet reste disponible pour correction ou nouvel essai.",
+      "folderCancelled": "Sélection du dossier annulée. Le projet n’a pas été copié ; réessayez pour choisir un dossier.",
+      "retry": "Réessayer pour les fichiers non enregistrés"
+    }
+  },
+  "es": {
+    "projectExportGuard": {
+      "synthFailed": "No se completó la síntesis de {{n}} bloques. No se exportó ningún archivo.",
+      "blocked": "No se inició la exportación: {{n}} bloques requieren atención ({{states}}).",
+      "checkFailed": "No se pudo comprobar el proyecto antes de exportar. No se exportó ningún archivo.",
+      "exportFailed": "No se pudo exportar el archivo. El proyecto sigue disponible para corregirlo o reintentarlo.",
+      "folderCancelled": "Se canceló la selección de carpeta. No se copió este proyecto; vuelve a intentarlo para elegir una carpeta.",
+      "retry": "Reintentar con los archivos sin guardar"
+    }
+  },
+  "pt": {
+    "projectExportGuard": {
+      "synthFailed": "A síntese de {{n}} blocos não foi concluída. Nenhum arquivo foi exportado.",
+      "blocked": "A exportação não começou: {{n}} blocos precisam de atenção ({{states}}).",
+      "checkFailed": "Não foi possível verificar o projeto antes da exportação. Nenhum arquivo foi exportado.",
+      "exportFailed": "Não foi possível exportar o arquivo. O projeto continua disponível para correção ou nova tentativa.",
+      "folderCancelled": "A seleção da pasta foi cancelada. Este projeto não foi copiado; tente novamente para escolher uma pasta.",
+      "retry": "Tentar salvar os arquivos restantes"
+    }
+  },
+  "zh": {
+    "projectExportGuard": {
+      "synthFailed": "{{n}} 个段落未能完成语音合成。未导出文件。",
+      "blocked": "未开始导出：{{n}} 个段落需要处理（{{states}}）。",
+      "checkFailed": "无法在导出前检查项目。未导出文件。",
+      "exportFailed": "无法导出文件。项目仍可打开以修复或重试。",
+      "folderCancelled": "已取消选择文件夹。此项目尚未复制；请重试并选择文件夹。",
+      "retry": "重试未保存的文件"
+    }
+  },
+  "tr": {
+    "projectExportGuard": {
+      "synthFailed": "{{n}} bölümün seslendirmesi tamamlanmadı. Dosya dışa aktarılmadı.",
+      "blocked": "Dışa aktarma başlatılmadı: {{n}} bölüm ilgi gerektiriyor ({{states}}).",
+      "checkFailed": "Proje dışa aktarmadan önce denetlenemedi. Dosya dışa aktarılmadı.",
+      "exportFailed": "Dosya dışa aktarılamadı. Proje düzeltme veya yeniden deneme için açık durumda.",
+      "folderCancelled": "Klasör seçimi iptal edildi. Bu proje kopyalanmadı; klasör seçmek için yeniden deneyin.",
+      "retry": "Kaydedilmeyen dosyaları yeniden dene"
+    }
+  }
+}

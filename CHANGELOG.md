@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Quick Speak and batch saving now check the latest takes before exporting. Retry unsaved files without voicing or copying successful items again; changing the format or starting a new export includes every ready project.
+
 - Move keyboard shortcuts to their own Settings page, keep the edited shortcut and conflicts in view, and match the footer to the window in both themes.
 
 - TinyASR build receipts now include verified copies of the original Apache and Silero VAD notices. Preflight rejects missing or altered license files before invoking the toolchain.

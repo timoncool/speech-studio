@@ -22,6 +22,7 @@ import type { ExportFormat } from "../../lib/speech";
 import Hint from "../Hint";
 import UndoToast from "../UndoToast";
 import DramaIpaCorpus from "./DramaIpaCorpus";
+import { exportAudioFiles, exportGuardMessage } from "../../lib/projectExportGuard";
 
 const FORMATS: ExportFormat[] = ["mp3", "wav", "flac", "ogg", "m4a"];
 const CORPUS_SETS = ["ru_hard", "ru_acting", "zh_acting", "ru_prosody", "ru_drama_ipa"] as const;
@@ -103,6 +104,12 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const batchFiles = useRef<HTMLInputElement>(null);
   const [batch, setBatch] = useState<BatchItem[] | null>(null);
   const [batchRunning, setBatchRunning] = useState(false);
+  const [batchIssues, setBatchIssues] = useState<Record<string, { name: string; message: string }>>({});
+  // Only a partial copy is resumable. "Save all" after success starts a new export.
+  const retryCopy = useRef<{ folder: string; saved: Set<string> } | null>(null);
+  const [batchNumber, setBatchNumber] = useState(0);
+  const [batchSaving, setBatchSaving] = useState(false);
+  const batchSavingRef = useRef(false);
   const [format, setFormat] = useState<ExportFormat>("mp3");
   const [voice, setVoice] = useState<string | null>(null);
   const choice = useSpeechChoice(useEngines(), isCloudEngine, "speech.start.macEngine");
@@ -115,6 +122,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const [tab, setTab] = useState<"projects" | "renders">("projects");
   const [removed, setRemoved] = useState<ProjectCard | null>(null);
   const remove = async (card: ProjectCard) => {
+    if (batchSavingRef.current) return;
     try {
       await speechApi.remove(card.pid);
       projectRemoved(card.pid);
@@ -138,6 +146,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   useLayoutEffect(() => () => { corpusRequest.current = null; }, []);
   const [way, setWay] = useState<Way>(savedWay);
   const pickWay = (next: Way) => {
+    if (batchSavingRef.current) return;
     if (way === "more" && next !== way) {
       if (corpus === "ru_drama_ipa") setCorpus("ru_hard");
       corpusRequest.current = null;
@@ -148,12 +157,13 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     try { localStorage.setItem(WAY, next); } catch { /* the pick holds for this screen only */ }
   };
   const openSubs = async (f: File) => {
+    if (batchSavingRef.current) return;
     setBusy(true);
     setError(null);
     try { onOpen((await speechApi.fromSubtitles(f, name.trim() || undefined)).project_id); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const openPack = async (f: File) => {
-    if (busy || importing.current) return;
+    if (busy || importing.current || batchSavingRef.current) return;
     importing.current = true;
     setImported(null);
     setBusy(true);
@@ -182,7 +192,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     return result.project_id;
   };
   const createFromFiles = async (list: FileList) => {
-    if (blocked || !options || importing.current || busy || !list.length) return;
+    if (blocked || !options || importing.current || busy || batchSavingRef.current || !list.length) return;
     importing.current = true;
     setBusy(true);
     setError(null);
@@ -196,7 +206,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   };
   /** Every text file becomes its own project with the settings above and is voiced, one after another. */
   const runBatch = async (list: FileList) => {
-    if (blocked || !options || importing.current || busy || !list.length) return;
+    if (blocked || !options || importing.current || busy || batchSavingRef.current || !list.length) return;
     const files = [...list];
     importing.current = true;
     setError(null);
@@ -205,6 +215,9 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
       const provider = CLOUD_ENGINE_NAMES[engine];
       if (provider && !(await askCloud("speech", provider))) return;
       setBatch(files.map((f) => ({ name: f.name, status: "queued", pct: 0, pid: null, files: [] })));
+      setBatchIssues({});
+      retryCopy.current = null;
+      setBatchNumber((n) => n + 1);
       await voiceFiles(files, options);
       void load();
     } catch (e) { setError(errorText(e)); } finally {
@@ -230,26 +243,63 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   };
   /** Exports every voiced project of the batch in one format and copies the files into one folder. */
   const saveBatch = async () => {
-    let folder: string | undefined;
+    if (batchSavingRef.current) return null;
+    batchSavingRef.current = true;
+    setBatchSaving(true);
+    const savingFormat = format;
+    let folder = retryCopy.current?.folder;
+    const saved = retryCopy.current?.saved ?? new Set<string>();
     let copied = 0;
-    for (const [i, it] of (batch ?? []).entries()) {
-      if (it.status !== "done" || !it.pid) continue;
-      setBatch((xs) => xs && xs.map((x, j) => (j === i ? { ...x, status: "working", pct: 0, detail: t("batch.exporting") } : x)));
-      try {
-        const { job_id } = await speechApi.export(it.pid, format);
-        const r = (await api.watchJob(job_id, () => undefined)) as { file: string };
-        const out = await speechApi.exportsToFolder(it.pid, [r.file], folder);
-        if (!out.folder) return null;
-        folder = out.folder;
-        copied += out.copied ?? 0;
-      } finally {
-        setBatch((xs) => xs && xs.map((x, j) => (j === i ? { ...x, status: "done", pct: 100, detail: undefined } : x)));
+    try {
+      for (const [i, it] of (batch ?? []).entries()) {
+        const pid = it.pid;
+        if (it.status !== "done" || !pid || saved.has(pid)) continue;
+        setBatch((xs) => xs && xs.map((x, j) => (j === i ? { ...x, status: "working", pct: 0, detail: t("batch.exporting") } : x)));
+        try {
+          let check;
+          try { check = await speechApi.exportCheck(pid); }
+          catch {
+            setBatchIssues((old) => ({ ...old, [pid]: { name: it.name, message: t("projectExportGuard.checkFailed") } }));
+            continue;
+          }
+          if (check.problems.length) {
+            const summary = exportGuardMessage(check.problems, (state) => t(`speech.state_${state}`));
+            setBatchIssues((old) => ({ ...old, [pid]: { name: it.name, message: t("projectExportGuard.blocked", { n: summary.count, states: summary.states }) } }));
+            continue;
+          }
+          const { job_id } = await speechApi.export(pid, savingFormat);
+          const result = await api.watchJob(job_id, () => undefined);
+          const files = exportAudioFiles(result);
+          if (!files.length) throw new Error("missing_export_result");
+          const out = await speechApi.exportsToFolder(pid, files, folder);
+          if (!out.folder) {
+            setBatchIssues((old) => ({ ...old, [pid]: { name: it.name, message: t("projectExportGuard.folderCancelled") } }));
+            break;
+          }
+          folder = out.folder;
+          if (out.copied === files.length) {
+            copied += out.copied;
+            saved.add(pid);
+            setBatchIssues((old) => { const next = { ...old }; delete next[pid]; return next; });
+          } else {
+            setBatchIssues((old) => ({ ...old, [pid]: { name: it.name, message: t("projectExportGuard.exportFailed") } }));
+          }
+        } catch {
+          setBatchIssues((old) => ({ ...old, [pid]: { name: it.name, message: t("projectExportGuard.exportFailed") } }));
+        } finally {
+          setBatch((xs) => xs && xs.map((x, j) => (j === i ? { ...x, status: "done", pct: 100, detail: undefined } : x)));
+        }
       }
+      const outstanding = batch?.some((item) => item.status === "done" && item.pid && !saved.has(item.pid));
+      retryCopy.current = outstanding && folder && saved.size ? { folder, saved } : null;
+      return folder && copied ? { folder, copied } : null;
+    } finally {
+      batchSavingRef.current = false;
+      setBatchSaving(false);
     }
-    return folder ? { folder, copied } : null;
   };
   const create = async () => {
-    if (blocked || busy || !textOptions) return;
+    if (blocked || busy || batchSavingRef.current || !textOptions) return;
     setBusy(true);
     setError(null);
     try {
@@ -258,7 +308,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const createCorpus = async () => {
-    if (corpus === "ru_drama_ipa" || blocked || busy || corpusRequest.current) return;
+    if (corpus === "ru_drama_ipa" || blocked || busy || batchSavingRef.current || corpusRequest.current) return;
     const request = Symbol();
     corpusRequest.current = request;
     setCorpusBusy(true);
@@ -285,12 +335,13 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   return (
     <main className="flex-1 min-h-0 overflow-y-auto">
       <div className="max-w-5xl mx-auto px-6 py-8 grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <fieldset disabled={batchSaving} className="contents">
         <section aria-labelledby="new-title" className="space-y-3">
           <h1 id="new-title" className="text-xl font-bold tracking-tight flex items-center gap-2"><AudioLines size={20} className="text-[var(--color-accent)]" />{t("speech.newTitle")}</h1>
           <p className="text-[13px] text-[var(--color-muted)] leading-relaxed">{t("speech.newHint")}</p>
           <div role="tablist" aria-label={t("speech.ways")} className="flex flex-wrap gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
             {WAYS.map(({ id, icon: Icon }) => (
-              <button key={id} role="tab" id={`speech-way-${id}`} aria-selected={way === id} aria-controls="speech-way-panel" onClick={() => pickWay(id)}
+              <button key={id} role="tab" id={`speech-way-${id}`} aria-selected={way === id} aria-controls="speech-way-panel" disabled={batchSaving} onClick={() => pickWay(id)}
                 className={`flex-1 min-w-[5.5rem] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors ${way === id ? "bg-[var(--color-accent)] text-[var(--color-on-accent)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"}`}>
                 <Icon size={14} />{t(`speech.way_${id}`)}
               </button>
@@ -304,11 +355,11 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
             )}
             {way === "text" && (
               <>
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("speech.namePlaceholder")} aria-label={t("speech.name")} className={field} maxLength={120} />
+              <input value={name} disabled={batchSaving} onChange={(e) => setName(e.target.value)} placeholder={t("speech.namePlaceholder")} aria-label={t("speech.name")} className={field} maxLength={120} />
               <div className="dictation-field">
-                <textarea ref={area} value={text} onChange={(e) => setText(e.target.value)} rows={8} placeholder={t("speech.textPlaceholder")} aria-label={t("speech.text")}
+                <textarea ref={area} value={text} disabled={batchSaving} onChange={(e) => setText(e.target.value)} rows={8} placeholder={t("speech.textPlaceholder")} aria-label={t("speech.text")}
                   className={`${field} resize-y leading-relaxed min-h-[160px]`} />
-                <FieldDictation inset area={area} value={text} onChange={setText} targetKey="new-project" lang={lang} disabled={busy} />
+                <FieldDictation inset area={area} value={text} onChange={setText} targetKey="new-project" lang={lang} disabled={busy || batchSaving} />
               </div>
               {!text.trim() && (
                 <button onClick={() => { setText(t("speech.sample")); setSplit("paragraphs"); }} className="-mt-1 text-[12px] text-[var(--color-accent)] hover:underline">{t("speech.sampleInsert")}</button>
@@ -341,7 +392,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
               {split === "paragraphs" && <FileBlockField source="text" limit={textLimit} onChange={setTextLimit} />}
               <div className="flex items-start gap-3">
                 <p className="flex-1 text-[11px] text-[var(--color-muted)] leading-relaxed">{t("speech.markupHint")}</p>
-                <button onClick={create} disabled={busy || blocked || !textOptions} className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+                <button onClick={create} disabled={busy || batchSaving || blocked || !textOptions} className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
                   {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}{t("speech.create")}
                 </button>
               </div>
@@ -361,8 +412,8 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                   ? <FileBlockField source="files" limit={limit} onChange={setLimit} />
                   : <p className="text-[11px] text-[var(--color-muted)]">{filesSplit === "lines" ? t("speech.blockWholeLines") : t("speech.blockWholeBlank")}</p>}
                 <div className="grid gap-2 sm:grid-cols-2">
-                  <button onClick={() => txtFiles.current?.click()} disabled={blocked || !options || busy || batchRunning} className={start}><Files size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.fromFiles")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("speech.fromFilesHint")}</span></span></button>
-                  <button onClick={() => batchFiles.current?.click()} disabled={blocked || !options || busy || batchRunning} className={start}><FolderDown size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("batch.speechOpen")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("batch.speechHint")}</span></span></button>
+                  <button onClick={() => txtFiles.current?.click()} disabled={blocked || !options || busy || batchRunning || batchSaving} className={start}><Files size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.fromFiles")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("speech.fromFilesHint")}</span></span></button>
+                  <button onClick={() => batchFiles.current?.click()} disabled={blocked || !options || busy || batchRunning || batchSaving} className={start}><FolderDown size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("batch.speechOpen")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("batch.speechHint")}</span></span></button>
                 </div>
               </div>
             )}
@@ -371,7 +422,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
             {way === "podcast" && <div className="grid gap-2"><button onClick={() => setPodcast(true)} disabled={busy} className={start}><Mic2 size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("podcast.open")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("podcast.openHint")}</span></span></button></div>}
             {way === "more" && (
               <div className="grid gap-2 sm:grid-cols-2">
-                <button onClick={() => setQuick(true)} disabled={busy || corpusBusy} className={start}><Sparkles size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("quick.title")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("quick.hint")}</span></span></button>
+                <button onClick={() => setQuick(true)} disabled={busy || corpusBusy || batchSaving} className={start}><Sparkles size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("quick.title")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("quick.hint")}</span></span></button>
                 <button onClick={() => packFile.current?.click()} disabled={busy || corpusBusy} className={start}><FolderOpen size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.openPack")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("fk017.importHint")}</span></span></button>
                 <div className="col-span-full min-w-0 space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-[12px] leading-relaxed break-words">
                   <label className="block space-y-1">
@@ -405,7 +456,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                   )}
                   {corpus === "ru_drama_ipa" ?
                     <DramaIpaCorpus busy={busy || corpusBusy} setBusy={setCorpusBusy} onOpen={onOpen} /> :
-                  <button type="button" onClick={() => void createCorpus()} disabled={blocked || busy || corpusBusy}
+                  <button type="button" onClick={() => void createCorpus()} disabled={blocked || busy || corpusBusy || batchSaving}
                     aria-describedby={holdout ? holdoutHintId : corpusHintId} className={`${start} max-w-full text-[13px] font-medium`}>
                     {corpusBusy ? <Loader2 size={15} className="mt-0.5 shrink-0 animate-spin" /> : <FlaskConical size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />}
                     {t("speech.corpus")}
@@ -418,18 +469,24 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           {imported && <div className="space-y-2 text-[12px]">
             <p role="status">{t("fk017.imported", { n: imported.voices_added.length.toLocaleString(i18n.language) })}</p>
             <p>{t("personalCopy.imported")}</p>
-            <button className={start} disabled={busy || corpusBusy} onClick={() => onOpen(imported.project_id)}>{t("fk017.open")}</button>
+            <button className={start} disabled={busy || corpusBusy || batchSaving} onClick={() => onOpen(imported.project_id)}>{t("fk017.open")}</button>
           </div>}
           {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
           {batch && (
-            <BatchList title={t("batch.speechTitle")} items={batch} running={batchRunning} onOpen={onOpen} onSaveAll={saveBatch} onClose={() => setBatch(null)}
+            <>
+            <BatchList key={batchNumber} title={t("batch.speechTitle")} saveLabel={Object.keys(batchIssues).length ? t("projectExportGuard.retry") : undefined} items={batch} running={batchRunning} locked={batchSaving} onOpen={onOpen} onSaveAll={saveBatch} onClose={() => setBatch(null)}
               options={
                 <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--color-muted)]">{t("speech.format")}
-                  <select value={format} onChange={(e) => setFormat(e.target.value as ExportFormat)} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] text-[var(--color-text)]">
+                  <select value={format} disabled={batchSaving} onChange={(e) => { setFormat(e.target.value as ExportFormat); setBatchIssues({}); retryCopy.current = null; }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] text-[var(--color-text)]">
                     {FORMATS.map((f) => <option key={f} value={f}>{f.toUpperCase()}</option>)}
                   </select>
                 </label>
               } />
+            {Object.entries(batchIssues).map(([pid, issue]) => <div key={pid} role="alert" className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--color-warn)]">
+              <span className="min-w-0 flex-1">{issue.name}: {issue.message}</span>
+              <button type="button" disabled={batchSaving} onClick={() => onOpen(pid)} className="text-[var(--color-accent)] underline disabled:opacity-40">{t("batch.open")}</button>
+            </div>)}
+            </>
           )}
           <input ref={batchFiles} type="file" accept=".txt,.md" multiple hidden onChange={(e) => { const l = e.target.files; if (l?.length) void runBatch(l); e.target.value = ""; }} />
           <input ref={txtFiles} type="file" accept=".txt" multiple hidden onChange={(e) => { const l = e.target.files; if (l?.length) void createFromFiles(l); e.target.value = ""; }} />
@@ -461,17 +518,18 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           <ul className="space-y-1.5">
             {projects?.filter((p) => !find.trim() || (p.name || "").toLowerCase().includes(find.trim().toLowerCase())).map((p) => (
               <li key={p.pid} className="group flex items-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-accent)] transition-colors">
-                <button onClick={() => onOpen(p.pid)} className="flex-1 min-w-0 text-left px-3 py-2">
+                <button disabled={batchSaving} onClick={() => onOpen(p.pid)} className="flex-1 min-w-0 text-left px-3 py-2">
                   <div className="text-[13px] font-medium truncate">{p.name || t("speech.untitled")}</div>
                   <div className="text-[11px] text-[var(--color-muted)]">{when(p.mtime)} · {t("speech.readyOf", { ready: p.ready ?? 0, total: p.blocks ?? 0 })}</div>
                   {p.dictionary_error && <div title={p.dictionary_error} className="text-[11px] text-[var(--color-warn)] break-words">{t("speech.dictionaryBroken")}</div>}
                 </button>
-                <button onClick={() => void remove(p)} {...named(t("speech.deleteProject"))} className="p-2 mr-1 rounded-md text-[var(--color-muted)] pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus:opacity-100 hover:text-[var(--color-warn)]"><Trash2 size={14} /></button>
+                <button disabled={batchSaving} onClick={() => void remove(p)} {...named(t("speech.deleteProject"))} className="p-2 mr-1 rounded-md text-[var(--color-muted)] pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus:opacity-100 hover:text-[var(--color-warn)]"><Trash2 size={14} /></button>
               </li>
             ))}
           </ul>
           </>}
         </section>
+        </fieldset>
       </div>
       {removed && <UndoToast key={removed.pid} text={t("undo.deleted", { name: removed.name || t("speech.untitled") })} onUndo={async () => { await speechApi.restore(removed.pid); void load(); }} onClose={() => setRemoved(null)} />}
       {quick && <QuickSpeak onClose={() => setQuick(false)} onOpen={(pid) => { setQuick(false); onOpen(pid); }} />}
