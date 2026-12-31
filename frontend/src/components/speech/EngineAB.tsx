@@ -40,7 +40,8 @@ const conflict = (e: unknown) => e instanceof ApiError && ["project_changed", "h
 function Comparison({ pid, project, block, onReload, onClose, profile }: Props & { profile?: Side["model_profile"] }) {
   const { t, i18n } = useTranslation();
   const number = new Intl.NumberFormat(i18n.language).format;
-  const engines = useEngines()?.filter(e => !isCloudEngine(e.id) && !e.unavailable) || [];
+  const catalog = useEngines();
+  const engines = catalog?.filter(e => e.id.trim() && !isCloudEngine(e.id) && !e.unavailable) || [];
   const current = engineOf(project, block);
   const [sides, setSides] = useState<Side[] | null>(null);
   const [pair, setPair] = useState<AbPair | null>(null);
@@ -91,26 +92,66 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
     if (/[\\/:]/.test(voice)) return t("enginePairUi.unavailableHistory");
     return voice || t("speech.baseVoice");
   };
-  const fits = (engineId: string, voice: string | null) => {
-    const e = engines.find((x) => x.id === engineId);
-    const v = voice ?? voiceOf(project, block);
-    const lang = block.lang || project.settings.lang;
-    if (!e || e.languages.length && lang !== "auto" && !e.languages.includes(lang)) return false;
-    if (voice === null && ((block.match_previous && engineId === "drama3") || (block.own_ref?.file && e.clone !== "none"))) return true;
-    const preset = !!v && e.presets.some((p) => p.id === v);
-    const library = !!v && !engines.some((x) => x.presets.some((p) => p.id === v));
-    return preset || (library && e.clone !== "none") || (!v && !e.needs_voice);
+  const lang = block.lang || project.settings.lang;
+  const inherited = voiceOf(project, block);
+  const supports = (e: typeof engines[number]) => !e.languages.length || lang === "auto" || e.languages.includes(lang);
+  const issue = ({ engine, voice, model_profile }: Side) => {
+    const e = engines.find(x => x.id === engine);
+    if (!e) return t("appleSetup.choose");
+    if (!supports(e)) return t("engineLanguage.unsupported", { engine: e.name, lang });
+    if (model_profile && engine !== "audio8") return t("modelSpeech.unsupported");
+    if (lang !== "auto" && model_profile?.request.language && model_profile.request.language !== lang)
+      return t("engineLanguage.conflict");
+    if (voice === null && block.match_previous && engine === "drama3") return null;
+    if (voice === null && block.own_ref?.file && e.clone !== "none")
+      return (model_profile || e.ref_text_required) && !block.own_ref.text.trim() ? t("speech.voiceTranscriptRequired") : null;
+    const value = voice ?? inherited;
+    if (!model_profile && (value ? e.presets.some(p => p.id === value) : !e.needs_voice)) return null;
+    if (value?.trim() && e.clone !== "none" && !catalog?.some(x => x.presets.some(p => p.id === value))) return null;
+    return e.clone === "none" ? t("speech.pickVoice") : t("ab.needsVoice", { engine: e.name });
   };
-  const initial: Side = { engine: current, voice: null, ...(profile && !project.settings.one_voice && { model_profile: profile }) };
-  const shown: Side[] = sides ?? [initial, profile ? initial : { engine: engines.find((e) => e.id !== current && fits(e.id, null))?.id ?? current, voice: null }];
-  const unfit = shown.filter((s) => !fits(s.engine, s.voice));
-  const setSide = (i: number, change: Partial<Side>) => setSides(shown.map((s, k) => {
-    if (k !== i) return s;
-    const next = { ...s, ...change };
-    if (change.engine) next.model_profile = change.engine === current ? initial.model_profile : undefined;
-    if (change.engine && !fits(next.engine, next.voice)) next.voice = engines.find((e) => e.id === next.engine)?.presets[0]?.id ?? null;
-    return next;
-  }));
+  const effectiveVoice = (side: Side) => {
+    if (side.voice !== null) return side.voice;
+    const e = engines.find(x => x.id === side.engine);
+    if ((block.match_previous && side.engine === "drama3") || (block.own_ref?.file && e?.clone !== "none")) return null;
+    return inherited || e?.presets[0]?.id;
+  };
+  const same = (a: Side, b: Side) => a.engine === b.engine && effectiveVoice(a) === effectiveVoice(b)
+    && sameSpeechProfile(a.model_profile, b.model_profile);
+  const initialSide = (engine: string): Side => ({ engine, voice: null,
+    ...(engine === current && profile && !project.settings.one_voice && { model_profile: profile }) });
+  const defaults = (): Side[] => {
+    const local = engines.filter(supports).sort((a, b) => Number(b.id === current) - Number(a.id === current));
+    const manual = local.map(e => initialSide(e.id));
+    const empty = initialSide("");
+    if (profile) return [engines.some(e => e.id === current) ? initialSide(current) : empty, empty];
+    const candidates = local.flatMap(e => [initialSide(e.id), ...e.presets.map(p => ({ engine: e.id, voice: p.id }))])
+      .filter(side => !issue(side));
+    const first = candidates[0] ?? manual[0] ?? empty;
+    const second = candidates.find(side => side.engine !== first.engine)
+      ?? candidates.find(side => !same(first, side))
+      ?? manual.find(side => side.engine !== first.engine);
+    return [first, second ?? empty];
+  };
+  const shown = sides ?? defaults();
+  const resolved = shown.map(side => engines.some(e => e.id === side.engine));
+  const blocker = profile && project.settings.one_voice ? t("modelSpeech.unsupported")
+    : !catalog ? t("engineTable.loading")
+    : !engines.length ? t("appleSetup.unavailable")
+    : !engines.some(supports) ? t("engineLanguage.unsupported", { engine: engines.map(e => e.name).join(", "), lang })
+    : issue(shown[0]) || issue(shown[1]) || (same(shown[0], shown[1]) ? t("ab.same") : null);
+  const setSide = (i: number, change: Partial<Side>) => {
+    setProblem(null);
+    setReferenceError("");
+    setSides(shown.map((s, k) => {
+      if (k !== i) return s;
+      if (!change.engine) return { ...s, ...change };
+      const next = { ...initialSide(change.engine), voice: s.voice };
+      if (issue(next)) next.voice = null;
+      if (issue(next) && !next.model_profile) next.voice = engines.find(e => e.id === next.engine)?.presets[0]?.id ?? null;
+      return next;
+    }));
+  };
   const made = pair?.sides;
   const recordings = made?.flatMap(side => block.takes.filter(take => take.n === side.take));
   const invalid = !made || vote ? null
@@ -131,7 +172,7 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
     }
   }, [invalid]);
   const run = async () => {
-    if (locked.current || unfit.length || pair || (profile && project.settings.one_voice)) return;
+    if (locked.current || blocker || pair) return;
     locked.current = true;
     const { signal } = controller.current;
     setSides(shown);
@@ -241,21 +282,19 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
               {shown.map((s, i) => (
                 <fieldset disabled={busy} key={i} className="min-w-0 wrap-anywhere space-y-1.5 rounded-lg border border-[var(--color-border)] p-2.5">
                   <legend className="px-1 text-[11px] text-[var(--color-muted)]">{t("ab.engineN", { n: number(i + 1) })}</legend>
-                  <select value={s.engine} onChange={(e) => setSide(i, { engine: e.target.value })} aria-label={t("ab.engineN", { n: number(i + 1) })} className={pick}>
-                    {engines.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+                  <select value={resolved[i] ? s.engine : ""} onChange={(e) => setSide(i, { engine: e.target.value })} aria-label={t("ab.engineN", { n: number(i + 1) })} className={pick}>
+                    {!resolved[i] && <option value="" disabled>{t("appleSetup.choose")}</option>}
+                    {engines.map((e) => <option key={e.id} value={e.id} disabled={!supports(e)}>{e.name}</option>)}
                   </select>
-                  <VoicePicker engine={s.engine} value={s.voice} onChange={(v) => setSide(i, { voice: v })} inherit={t("ab.voiceAsBlock")} label={t("ab.voiceN", { n: number(i + 1) })} className={pick} />
-                  {s.engine === "audio8" && !project.settings.one_voice && <ModelSpeechProfile value={s.model_profile}
+                  {resolved[i] && <VoicePicker engine={s.engine} value={s.voice} onChange={(v) => setSide(i, { voice: v })} inherit={t("ab.voiceAsBlock")} label={t("ab.voiceN", { n: number(i + 1) })} className={pick} />}
+                  {resolved[i] && s.engine === "audio8" && !project.settings.one_voice && <ModelSpeechProfile value={s.model_profile}
                     lang={block.lang || project.settings.lang} required={!!profile}
                     onChange={model_profile => setSide(i, { model_profile })} />}
                 </fieldset>
               ))}
             </div>
-            {shown[0].engine === shown[1].engine && shown[0].voice === shown[1].voice && sameSpeechProfile(shown[0].model_profile, shown[1].model_profile) && <p className="text-[12px] text-[var(--color-warn)]">{t("ab.same")}</p>}
-            {referenceError && <p role="alert" className="text-xs text-warn">{referenceError}</p>}
-            {unfit.map((s, i) => <p key={i} className="text-[12px] text-[var(--color-warn)]">{t("ab.needsVoice", { engine: name(s.engine) })}</p>)}
-            {profile && project.settings.one_voice && <p role="alert" className="text-xs text-warn">{t("modelSpeech.unsupported")}</p>}
-            <button onClick={() => void run()} disabled={busy || !engines.length || unfit.length > 0 || !!(profile && project.settings.one_voice)} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+            {(blocker || referenceError) && <p role="alert" className="text-xs text-warn wrap-anywhere">{blocker || referenceError}</p>}
+            <button onClick={() => void run()} disabled={busy || !!blocker} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
               {busy ? <Loader2 size={14} className="animate-spin" /> : <Scale size={14} />}
               {busy ? t("enginePairUi.waitingBoth") : error === "expiredPair" || error === "sourceChanged" ? t("enginePairUi.refreshPair") : t("ab.make")}
             </button>
@@ -299,7 +338,7 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
             <button disabled={busy} onClick={() => { setPair(null); setVote(null); setProblem(null); }} className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-accent)]">{t("ab.again")}</button>
           </div>
         )}
-        {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{t(`enginePairUi.${error}`)}</p>}
+        {error && (made || !blocker) && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{t(`enginePairUi.${error}`)}</p>}
         {(!made || vote) && (tally.wins.length > 0 || tally.ties > 0) && (
           <p className="text-[11px] text-[var(--color-muted)] border-t border-[var(--color-border)] pt-2">
             {t("ab.tally")} {[...tally.wins.map(([e, n]) => `${name(e)} — ${number(n)}`), tally.ties ? t("ab.ties", { n: number(tally.ties) }) : ""].filter(Boolean).join(" · ")}

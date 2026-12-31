@@ -81,7 +81,11 @@ const engines = [
   { id: "google", name: "Cloud", presets: [] },
 ].map(engine => ({ ...engine, languages: ["en"], clone: "audio", needs_voice: true }));
 
-async function openDialog(lang: typeof languages[number]) {
+async function openDialog(lang: typeof languages[number], setup?: {
+  catalog?: typeof engines;
+  settings?: Partial<SpeechProject["settings"]>;
+  block?: Partial<Block>;
+}) {
   const calls: unknown[] = [];
   const decisions: unknown[] = [];
   const state = { incomplete: false, stale: false, failed: false, linked: false, delay: Promise.resolve() };
@@ -90,11 +94,11 @@ async function openDialog(lang: typeof languages[number]) {
   const rootNode = document.body.appendChild(document.createElement("div"));
   const root = createRoot(rootNode);
   const project = { settings: { lang: "en", engine: "first", one_voice: true, voice: "Project",
-    params: {} },
+    params: {}, ...setup?.settings },
     cast: {}, chapters: [{ blocks: [] }] } as unknown as SpeechProject;
   let block = { id: "line", text: "Hello", active: 3, speaker: "Ann", voice: "Block",
     own_ref: { file: "hidden.wav", text: "abc", whole: true }, takes: [],
-    ab: [{ picked: 0, sides: [{ engine: "first", voice: null, take: 3 }] }] } as unknown as Block;
+    ab: [{ picked: 0, sides: [{ engine: "first", voice: null, take: 3 }] }], ...setup?.block } as unknown as Block;
   const render = () => {
     project.chapters[0].blocks = [block];
     root.render(createElement(EngineAB, { pid: "book", project, block, onPick, onReload, onClose: vi.fn() }));
@@ -104,7 +108,7 @@ async function openDialog(lang: typeof languages[number]) {
   request.mockImplementation(async (url, init) => {
     const path = new URL(String(url), location.href).pathname;
     if (path === "/settings/ui-lang") return new Response();
-    if (path === "/engines") return Response.json({ engines });
+    if (path === "/engines") return Response.json({ engines: setup?.catalog ?? engines });
     if (path === "/voices") return Response.json({ voices: [], broken: [] });
     if (path === "/projects/book/blocks/line/ab") {
       calls.push(JSON.parse(String(init?.body)));
@@ -146,16 +150,96 @@ async function openDialog(lang: typeof languages[number]) {
     render();
   });
   await update({});
-  expect(rootNode.querySelectorAll("select")[0].options).toHaveLength(2);
-  await click(rootNode.querySelector<HTMLElement>('[role="combobox"]')!);
-  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent?.includes("Guest"))!);
-  return { state, calls, decisions, onPick, onReload, button, click, update, t, rootNode,
+  if (!setup) {
+    expect(rootNode.querySelectorAll("select")[0].options).toHaveLength(2);
+    await click(rootNode.querySelector<HTMLElement>('[role="combobox"]')!);
+    await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent?.includes("Guest"))!);
+  }
+  return { state, calls, decisions, onPick, onReload, button, click, update, t, rootNode, project,
     close: async () => {
       await act(async () => root.unmount());
       rootNode.remove();
       store.setState({ terminalJobs: previous });
     } };
 }
+
+it("shows one actionable recording requirement, not two invalid copies", async () => {
+  const ui = await openDialog("en", { catalog: [engines[1]], settings: { engine: "drama3", voice: null },
+    block: { own_ref: null } });
+  try {
+    const { rootNode, t } = ui;
+    expect([...rootNode.querySelectorAll("select")].map(node => node.value)).toEqual(["drama3", ""]);
+    expect([...rootNode.querySelectorAll('[role="alert"]')].map(node => node.textContent))
+      .toEqual([t("ab.needsVoice", { engine: "Drama" })]);
+    expect(rootNode.textContent).not.toContain(t("ab.same"));
+    expect(ui.button(t("ab.make")).disabled).toBe(true);
+    expect(ui.calls).toHaveLength(0);
+  } finally { await ui.close(); }
+});
+
+it("does not count the inherited preset twice; accepts a manual alternative", async () => {
+  const ui = await openDialog("en", { catalog: [engines[0]], settings: { voice: "Guest" }, block: { own_ref: null } });
+  try {
+    const { rootNode, t } = ui;
+    const second = rootNode.querySelectorAll("select")[1];
+    expect(second.value).toBe("");
+    expect(ui.button(t("ab.make")).disabled).toBe(true);
+    await act(async () => {
+      second.value = "first";
+      second.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(rootNode.querySelector('[role="alert"]')?.textContent).toBe(t("ab.same"));
+    expect(ui.button(t("ab.make")).disabled).toBe(true);
+    await ui.update({ own_ref: { file: "sample.wav", text: "sample", whole: false } });
+    await ui.click(rootNode.querySelectorAll<HTMLElement>('[role="combobox"]')[1]);
+    await ui.click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent?.includes("Guest"))!);
+    expect(ui.button(t("ab.make")).disabled).toBe(false);
+    expect(rootNode.querySelector('[role="alert"]')).toBeNull();
+    expect(ui.project.settings.voice).toBe("Guest");
+    expect(ui.calls).toHaveLength(0);
+  } finally { await ui.close(); }
+});
+
+it("uses two different presets when the only local engine cannot inherit", async () => {
+  const ui = await openDialog("en", { catalog: [{ ...engines[0], clone: "none",
+    presets: [...engines[0].presets, { id: "Host", name: "Host", gender: "male" }] }, engines[2]],
+    settings: { engine: "missing", voice: null }, block: { own_ref: null } });
+  try {
+    expect([...ui.rootNode.querySelectorAll("select")].map(node => node.value)).toEqual(["first", "first"]);
+    expect(ui.button(ui.t("ab.make")).disabled).toBe(false);
+    expect(ui.calls).toHaveLength(0);
+    await ui.click(ui.button(ui.t("ab.make")));
+    expect(ui.calls).toEqual([{ sides: [{ engine: "first", voice: "Guest" }, { engine: "first", voice: "Host" }] }]);
+  } finally { await ui.close(); }
+});
+
+it("uses the block language and preserves a compatible current engine first", async () => {
+  const ui = await openDialog("en", { settings: { engine: "drama3", lang: "fr" }, block: { lang: "en" } });
+  try {
+    const selected = () => [...ui.rootNode.querySelectorAll("select")].map(node => node.value);
+    expect(selected()).toEqual(["drama3", "first"]);
+    expect(ui.button(ui.t("ab.make")).disabled).toBe(false);
+    await ui.update({ lang: "es" });
+    expect(selected()).toEqual(["", ""]);
+    expect(ui.rootNode.querySelector('[role="alert"]')?.textContent)
+      .toBe(ui.t("engineLanguage.unsupported", { engine: "Quartz, Drama", lang: "es" }));
+    expect(ui.button(ui.t("ab.make")).disabled).toBe(true);
+    expect(ui.calls).toHaveLength(0);
+  } finally { await ui.close(); }
+});
+
+it("does not invent an alternative or override a one-voice profile", async () => {
+  const params = { model_profile: { route_id: "test", session: {}, request: {} } } as SpeechProject["settings"]["params"];
+  const ui = await openDialog("en", { settings: { params } });
+  try {
+    expect(ui.rootNode.querySelectorAll("select")[1].value).toBe("");
+    expect([...ui.rootNode.querySelectorAll('[role="alert"]')].map(node => node.textContent))
+      .toEqual([ui.t("modelSpeech.unsupported")]);
+    expect(ui.project.settings.params.model_profile?.route_id).toBe("test");
+    expect(ui.button(ui.t("ab.make")).disabled).toBe(true);
+    expect(ui.calls).toHaveLength(0);
+  } finally { await ui.close(); }
+});
 
 it.each(languages)("blind playback, stale reference and linked retry in %s", async lang => {
   const ui = await openDialog(lang);
