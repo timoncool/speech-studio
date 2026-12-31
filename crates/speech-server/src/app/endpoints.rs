@@ -420,17 +420,16 @@ async fn device_selection(st: AppState, selection: profiles::ProfileSelection, r
     } else { None };
     #[cfg(test)]
     let fixture = _fixture.is_some();
-    let read_inventory = move |refresh: bool| {
+    let inventory = tokio::task::spawn_blocking(move || {
         #[cfg(test)]
-        if fixture { return hw::fixture_inventory(refresh); }
-        if refresh { hw::refresh_local_inventory() } else { hw::local_inventory() }
-    };
-    let inventory = tokio::task::spawn_blocking(move || read_inventory(true)).await.map_err(|_| "device_unknown")?;
+        if fixture { return hw::FIXTURE_SCOPE.sync_scope((), hw::refresh_local_inventory); }
+        hw::refresh_local_inventory()
+    }).await.map_err(|_| "device_unknown")?;
     let settings = models::try_load_selection(&st.models_root).map_err(|_| "selection_invalid")?;
     let sessions = crate::model_storage::sessions(&st.repo_root);
     let digest = sessions.catalogue().digest();
     let caps = super::capabilities_api::engine_capabilities(&st, settings.clone()).await;
-    tokio::task::spawn_blocking(move || {
+    let resolve = move || {
         let mut routes = caps["routes"].as_array().ok_or("route_missing")?.iter()
             .filter(|row| row["route_id"] == route);
         let mut row = routes.next().ok_or("route_missing")?.clone();
@@ -518,7 +517,7 @@ async fn device_selection(st: AppState, selection: profiles::ProfileSelection, r
         let _lock = models::selection_writes();
         let current = models::try_load_selection(&st.models_root).map_err(|_| "selection_invalid")?;
         if !models::same_selection_except_dictation_language(&current, &settings)
-            || sessions.catalogue().digest() != digest || !std::sync::Arc::ptr_eq(&inventory, &read_inventory(false))
+            || sessions.catalogue().digest() != digest || !std::sync::Arc::ptr_eq(&inventory, &hw::local_inventory())
         { return Err("selection_changed"); }
         let request = devices::Request { route_id: route.clone(), unit: plan.slot().into(), requested_target_id: target, automatic };
         let applying = confirmation.is_some();
@@ -548,6 +547,11 @@ async fn device_selection(st: AppState, selection: profiles::ProfileSelection, r
             super::capabilities_api::device_state(&mut result, &sessions.device_status(&route).map_err(device_error)?);
         }
         Ok(result)
+    };
+    tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        if fixture { return hw::FIXTURE_SCOPE.sync_scope((), resolve); }
+        resolve()
     }).await.map_err(|_| "verification_failed")?
 }
 

@@ -169,18 +169,24 @@ static LOCAL: InventoryCache = InventoryCache(Mutex::new(None));
 
 // Mock routes must not observe a rescan made by an unrelated test's server.
 #[cfg(test)]
-pub(crate) fn fixture_inventory(refresh: bool) -> Arc<LocalInventory> {
-    static FIXTURE: InventoryCache = InventoryCache(Mutex::new(None));
-    FIXTURE.read(refresh, LocalInventory::probe)
+tokio::task_local! { pub(crate) static FIXTURE_SCOPE: (); }
+
+fn inventory_cache() -> &'static InventoryCache {
+    #[cfg(test)]
+    if FIXTURE_SCOPE.try_with(|_| ()).is_ok() {
+        static FIXTURE: InventoryCache = InventoryCache(Mutex::new(None));
+        return &FIXTURE;
+    }
+    &LOCAL
 }
 
 pub fn local_inventory() -> Arc<LocalInventory> {
-    LOCAL.read(false, LocalInventory::probe)
+    inventory_cache().read(false, LocalInventory::probe)
 }
 
 /// Refresh on explicit rescan or before confirming a saved DeviceKey, never on a polling timer.
 pub fn refresh_local_inventory() -> Arc<LocalInventory> {
-    LOCAL.read(true, LocalInventory::probe)
+    inventory_cache().read(true, LocalInventory::probe)
 }
 
 #[derive(serde::Serialize)]
