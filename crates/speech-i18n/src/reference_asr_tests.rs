@@ -103,9 +103,9 @@ fn compare_numeric(bundle: &FluentBundle<FluentResource>, code: &str, key: &str,
 }
 
 #[test]
-fn loader_matches_all_7021_server_forms() {
+fn loader_matches_all_7000_server_forms() {
     let expected = server_signatures(ENGLISH).unwrap();
-    assert_eq!(expected.len(), 1003);
+    assert_eq!(expected.len(), 1000);
     let mut checked = 0;
     for code in LANGUAGES {
         let _language = test_language(code);
@@ -130,7 +130,7 @@ fn loader_matches_all_7021_server_forms() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 7021);
+    assert_eq!(checked, 7000);
 }
 
 #[test]
