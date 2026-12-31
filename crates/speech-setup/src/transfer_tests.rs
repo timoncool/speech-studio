@@ -54,6 +54,29 @@ fn no_neighbor(path: &Path, _: u64) -> Option<(PathBuf, String)> {
 }
 
 #[test]
+fn pause_after_preallocation_keeps_a_resume_marker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = Roots::new(tmp.path(), &tmp.path().join("models"));
+    let c = component("paused-range", vec![spec("models/resume/model.bin", b"abc", Extract::None)], &[]);
+    let f = &c.files[0];
+    let p = Planned { ci: 0, f, part: roots.part(f) };
+    TEST_TRANSPORT.with(|slot| {
+        *slot.borrow_mut() = Some(Arc::new(|_, range| {
+            assert_eq!(range, Some((0, 0)));
+            Ok(ureq::http::Response::builder().status(206).header("content-range", "bytes 0-0/3")
+                .body(ureq::Body::builder().data(b"a")).unwrap())
+        }));
+    });
+    let result = download_parts(&roots, &[&c], &[&p], &Default::default(),
+        &|| file_len(&p.part) == f.size, &|_| {});
+    TEST_TRANSPORT.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(result.unwrap_err().code, CANCELLED);
+    assert_eq!(fs::read(&p.part).unwrap(), [0; 3]);
+    assert!(done_manifest_path(&p.part).is_file());
+    assert!(completed_offsets(&p.part, f.size).unwrap().is_empty());
+}
+
+#[test]
 fn measured_range_rejects_wrong_responses_and_cancel_before_retry() {
     let temp = tempfile::tempdir().unwrap();
     let part = temp.path().join("pin.part");

@@ -1804,21 +1804,24 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
             .truncate(!resuming)
             .open(&p.part)
             .map_err(|e| DlError::new("io", t!("setup-create", path = p.part.display().to_string(), error = e.to_string())))?;
-        if !resuming {
-            file.set_len(total).map_err(|e| DlError::new("io", format!("set_len {}: {e}", p.part.display())))?;
-        }
-        let file = Arc::new(file);
-        open_files.push(file.clone());
-        if cancel() { return Err(cancelled()); }
+        // A full-sized .part without a journal denotes a whole-file transfer.
+        // Mark ranged downloads before preallocation so a pause (or process
+        // exit) cannot make an unwritten file look like a finished download.
         let mut done = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
             .open(&done_path)
             .map_err(|e| DlError::new("io", t!("setup-manifest-write", path = done_path.display().to_string(), error = e.to_string())))?;
+        if !resuming {
+            file.set_len(total).map_err(|e| DlError::new("io", format!("set_len {}: {e}", p.part.display())))?;
+        }
+        let file = Arc::new(file);
+        open_files.push(file.clone());
         for (&start, hash) in &completed {
             verified_parts::append(&mut done, p.f, start, hash)?;
         }
+        if cancel() { return Err(cancelled()); }
         let done = Arc::new(Mutex::new(done));
         let mut start = 0u64;
         while start < total {
