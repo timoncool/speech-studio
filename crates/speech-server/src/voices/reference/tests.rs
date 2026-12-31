@@ -366,6 +366,37 @@ fn concurrent_preparation_and_damaged_pairs_never_return_a_partial_hit() {
 }
 
 #[test]
+fn concurrent_full_references_keep_and_restore_the_exact_transcript() {
+    for transcript in ["Best.", "你好，世界。"] {
+        let (tmp, source) = voice(1.0, 16_000, 1);
+        let dir = tmp.path();
+        library::write_transcript(dir, NAME, transcript).unwrap();
+        let prepare = || prepare_reference(dir, NAME, 2.0, 1).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let compete = || {
+            barrier.wait();
+            prepare()
+        };
+        let first = std::thread::scope(|scope| {
+            let other = scope.spawn(compete);
+            let first = compete();
+            assert_eq!(other.join().unwrap(), first);
+            first
+        });
+        assert_eq!(first.1.as_deref(), Some(transcript));
+        assert_excerpt(&first.0, &source, 16_000, 0.0, 1.0);
+        let audio = fs::read(&first.0).unwrap();
+        let txt = first.0.with_extension("txt");
+        assert_eq!(fs::read_to_string(&txt).unwrap(), transcript);
+        fs::remove_file(&txt).unwrap();
+        assert_eq!(prepare(), first);
+        assert_eq!(fs::read(&first.0).unwrap(), audio);
+        assert_eq!(fs::read_to_string(&txt).unwrap(), transcript);
+        assert_eq!(prepare(), first);
+    }
+}
+
+#[test]
 fn failed_second_write_and_intervening_edit_do_not_publish() {
     let (tmp, _) = voice(1.0, 16_000, 1);
     let dir = tmp.path();

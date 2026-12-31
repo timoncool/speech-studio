@@ -1,11 +1,44 @@
 use super::{library::{self, VoiceCard, CHANGED}, namespace, ref_pick::Word, RenderInput, VoicePaths};
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
 pub(super) type Identity = (u64, u64, i128);
+
+const BLOCK: usize = 64 * 1024;
+
+fn read_recording(
+    mut file: &File, path: &Path, length: u64, mut output: impl Write,
+    mut check: impl FnMut() -> Result<(), String>,
+) -> Result<String, String> {
+    let failure = |e: io::Error| format!("{}: {e}", path.display());
+    check()?;
+    if file.metadata().map_err(failure)?.len() != length {
+        return Err(CHANGED.into());
+    }
+    file.rewind().map_err(failure)?;
+    let mut hash = blake3::Hasher::new();
+    let mut buffer = [0; BLOCK];
+    let mut remaining = length;
+    while remaining != 0 {
+        let count = remaining.min(BLOCK as u64) as usize;
+        let block = &mut buffer[..count];
+        if let Err(e) = file.read_exact(block) {
+            return Err(if e.kind() == io::ErrorKind::UnexpectedEof { CHANGED.into() } else { failure(e) });
+        }
+        hash.update(block);
+        output.write_all(block).map_err(failure)?;
+        remaining -= count as u64;
+        check()?;
+    }
+    if file.read(&mut buffer[..1]).map_err(failure)? != 0 || file.metadata().map_err(failure)?.len() != length {
+        return Err(CHANGED.into());
+    }
+    check()?;
+    Ok(hash.finalize().to_hex().to_string())
+}
 
 impl RenderInput {
     pub(crate) fn checked_audio(path: &Path, digest: &str) -> Result<Self, String> {
@@ -263,6 +296,7 @@ pub(super) struct Bundle {
     pub(super) transcript: Option<String>,
     pub(super) words: Option<Vec<Word>>,
     audio: Pin,
+    audio_len: u64,
     sidecars: Sidecars,
 }
 
@@ -270,6 +304,7 @@ impl Bundle {
     fn open(dir: &Path, name: &str, guards: &mut Vec<(PathBuf, RenderInput)>) -> Result<Self, String> {
         let path = library::audio_path(dir, name).ok_or(CHANGED)?;
         let audio = Pin::open(&path)?.ok_or(CHANGED)?;
+        let audio_len = audio.file.metadata().map_err(|e| e.to_string())?.len();
         let sidecars = Sidecars::open(dir, name)?;
         for pin in std::iter::once(&audio).chain(sidecars.pins()) {
             guards.push((pin.path.clone(), pin.guard()?));
@@ -284,12 +319,30 @@ impl Bundle {
         };
         let (card, transcript) = sidecars.read(name)?;
         let words = sidecars.words.as_ref().map(Pin::words).transpose()?;
-        let audio_revision = library::recording_digest(&audio.file, &audio.path)?;
-        let (revision, live_audio) = library::bundle_revisions(dir, name)?;
-        if audio_revision != live_audio {
-            return Err(CHANGED.into());
+        let audio_revision = read_recording(&audio.file, &path, audio_len, io::sink(), crate::jobs::check_cancelled)?;
+        let revision = Self::live_revision(&audio, audio_len, &audio_revision, &sidecars)?;
+        Ok(Self { name: name.into(), revision, audio_revision, card, transcript, words, audio, audio_len, sidecars })
+    }
+
+    fn live_revision(audio: &Pin, audio_len: u64, expected: &str, sidecars: &Sidecars) -> Result<String, String> {
+        // Match transaction::revisions_of framing and order without reopening audio for an unbounded hash.
+        let mut hash = blake3::Hasher::new();
+        for pin in std::iter::once(audio).chain(&sidecars.texts).chain(&sidecars.words).chain(&sidecars.card) {
+            let live = pin.guard()?;
+            let is_audio = pin.path == audio.path;
+            let len = if is_audio { audio_len } else { live.file().metadata().map_err(|e| e.to_string())?.len() };
+            let digest = read_recording(live.file(), &pin.path, len, io::sink(), crate::jobs::check_cancelled)?;
+            if is_audio && digest != expected {
+                return Err(CHANGED.into());
+            }
+            live.verify(&pin.path)?;
+            let name = pin.path.file_name().ok_or(CHANGED)?.as_encoded_bytes();
+            hash.update(&(name.len() as u64).to_le_bytes());
+            hash.update(name);
+            hash.update(digest.as_bytes());
         }
-        Ok(Self { name: name.into(), revision, audio_revision, card, transcript, words, audio, sidecars })
+        crate::jobs::check_cancelled()?;
+        Ok(hash.finalize().to_hex().to_string())
     }
 
     fn matches_entries(&self, dir: &Path) -> Result<bool, String> {
@@ -333,6 +386,18 @@ impl FrozenAudio {
     }
 }
 
+fn remove_staged_audio(path: &Path, owner: &File) -> Result<(), String> {
+    let Some(current) = Pin::open(path)? else { return Ok(()) };
+    #[cfg(unix)]
+    let owned = super::unix_identity(owner);
+    #[cfg(windows)]
+    let owned = identity(owner);
+    if owned.map_err(|e| e.to_string())? == current.id {
+        fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
 impl VoiceSnapshot {
     pub(super) fn freeze_audio(&self) -> Result<FrozenAudio, String> {
         let work = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -341,17 +406,42 @@ impl VoiceSnapshot {
     }
 
     pub(super) fn copy_audio_into(&self, dir: &Path) -> Result<(PathBuf, RenderInput), String> {
+        self.stage_audio(dir, crate::jobs::check_cancelled)
+    }
+
+    fn stage_audio(
+        &self, dir: &Path, mut check: impl FnMut() -> Result<(), String>,
+    ) -> Result<(PathBuf, RenderInput), String> {
+        check()?;
         let path = dir.join(self.audio.path.file_name().ok_or(CHANGED)?);
         let mut output = File::create_new(&path).map_err(|e| e.to_string())?;
-        let mut source = &self.audio.file;
-        source.rewind().map_err(|e| e.to_string())?;
-        io::copy(&mut source, &mut output).map_err(|e| e.to_string())?;
-        drop(output);
-        let input = RenderInput::open(&path)?;
-        if library::recording_digest(input.file(), &path)? != self.audio_revision {
-            return Err(CHANGED.into());
-        }
-        input.verify(&path)?;
+        let result = (|| {
+            let digest = read_recording(
+                &self.audio.file, &self.audio.path, self.audio_len, &mut output, &mut check,
+            )?;
+            if digest != self.audio_revision {
+                return Err(CHANGED.to_string());
+            }
+            // Keep the file ID pinned while releasing write access for RenderInput on Windows.
+            let owner = Pin::open(&path)?.ok_or(CHANGED)?;
+            if identity(&output).map_err(|e| e.to_string())? != owner.id {
+                return Err(CHANGED.into());
+            }
+            output = owner.file;
+            let input = RenderInput::open(&path)?;
+            if identity(input.file()).map_err(|e| e.to_string())? != identity(&output).map_err(|e| e.to_string())?
+                || read_recording(input.file(), &path, self.audio_len, io::sink(), &mut check)? != self.audio_revision
+            {
+                return Err(CHANGED.into());
+            }
+            input.verify(&path)?;
+            check()?;
+            Ok(input)
+        })();
+        let input = result.map_err(|error| match remove_staged_audio(&path, &output) {
+            Ok(()) => error,
+            Err(e) => format!("{error}; cleanup: {e}"),
+        })?;
         Ok((path, input))
     }
 }
@@ -429,6 +519,7 @@ pub(super) fn capture_in(dir: &Path, name: &str, source: &str) -> Result<VoiceSn
     if !verify_bundles(dir, &snapshot, guards)? {
         return Err(CHANGED.into());
     }
+    crate::jobs::check_cancelled()?;
     Ok(snapshot)
 }
 
@@ -475,8 +566,8 @@ fn verify_bundles(
             }
         }
     }
-    for &(folder, bundle) in &bundles {
-        if library::installed_revision(folder, &bundle.name)? != bundle.revision {
+    for &(_, bundle) in &bundles {
+        if Bundle::live_revision(&bundle.audio, bundle.audio_len, &bundle.audio_revision, &bundle.sidecars)? != bundle.revision {
             return Ok(false);
         }
     }
@@ -491,5 +582,90 @@ fn verify_bundles(
     for (path, guard) in guards {
         guard.verify(&path)?;
     }
+    crate::jobs::check_cancelled()?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_stops_at_the_captured_length_and_rejects_early_eof() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("A.wav");
+        let bytes = vec![7; BLOCK + 13];
+        for length in [BLOCK, bytes.len() + 1] {
+            fs::write(&path, &bytes).unwrap();
+            let source = File::open(&path).unwrap();
+            let writer = File::options().write(true).open(&path).unwrap();
+            let mut output = Vec::new();
+            let mut checks = 0;
+            let result = read_recording(&source, &path, bytes.len() as u64, &mut output, || {
+                checks += 1;
+                if checks == 2 {
+                    writer.set_len(length as u64).unwrap();
+                }
+                Ok(())
+            });
+            assert_eq!(result.unwrap_err(), CHANGED);
+            assert_eq!(output, &bytes[..length.min(bytes.len())]);
+        }
+    }
+
+    #[test]
+    fn staging_checks_contents_and_never_overwrites_an_existing_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = tempfile::tempdir().unwrap();
+        let source = root.path().join("A.wav");
+        let path = stage.path().join("A.wav");
+        let bytes = vec![3; BLOCK * 2 + 5];
+        fs::write(&source, &bytes).unwrap();
+        let snapshot = capture_in(root.path(), "A", "current").unwrap();
+        assert_eq!(snapshot.audio_revision, blake3::hash(&bytes).to_hex().to_string());
+        for length in [bytes.len() - 1, bytes.len(), bytes.len() + 1] {
+            fs::write(&source, vec![4; length]).unwrap();
+            assert_eq!(snapshot.copy_audio_into(stage.path()).err().unwrap(), CHANGED);
+            assert!(!path.try_exists().unwrap());
+        }
+        fs::write(&source, &bytes).unwrap();
+        let (copied, input) = snapshot.copy_audio_into(stage.path()).unwrap();
+        assert_eq!(copied, path);
+        input.verify(&path).unwrap();
+        drop(input);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::write(&path, b"previous").unwrap();
+        assert!(snapshot.copy_audio_into(stage.path()).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"previous");
+    }
+
+    #[test]
+    fn cancellation_after_one_block_only_removes_the_owned_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("A.wav"), vec![1; BLOCK * 3]).unwrap();
+        let snapshot = capture_in(root.path(), "A", "current").unwrap();
+        let path = stage.path().join("A.wav");
+        for replace in [false, true] {
+            let mut checks = 0;
+            let result = snapshot.stage_audio(stage.path(), || {
+                checks += 1;
+                if checks == 3 {
+                    assert_eq!(File::open(&path).unwrap().metadata().unwrap().len(), BLOCK as u64);
+                    if replace {
+                        fs::rename(&path, stage.path().join("moved.wav")).unwrap();
+                        fs::write(&path, b"replacement").unwrap();
+                    }
+                    return Err(crate::jobs::CANCELLED.to_string());
+                }
+                Ok(())
+            });
+            assert_eq!(result.err().unwrap(), crate::jobs::CANCELLED);
+            if replace {
+                assert_eq!(fs::read(&path).unwrap(), b"replacement");
+            } else {
+                assert!(!path.try_exists().unwrap());
+            }
+        }
+    }
 }
