@@ -212,7 +212,9 @@ it("Live matrix, draft and viewport", async () => {
   expect(current.getAttribute("aria-pressed")).toBe("true");
   expect(archive.getAttribute("aria-pressed")).toBe("false");
   expect(find(`aside[aria-label="${i18n.t("talkArchive.current")}"] ol`).textContent).toContain(talk.empty);
-  await key(button(a11y.close), "Escape");
+  const back = button(i18n.t("uxliveflow.back"));
+  expect(document.activeElement).toBe(back);
+  await key(back, "Escape");
   expect(document.querySelector("aside")).toBeNull();
   expect(document.activeElement).toBe(current);
   expect(current.getAttribute("aria-pressed")).toBe("false");

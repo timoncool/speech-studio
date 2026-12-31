@@ -16,7 +16,7 @@ vi.mock("../src/components/voices/VoiceLibrary", () => ({ default: () => null })
 vi.mock("../src/components/AssistantPanel", () => ({ default: () => null }));
 vi.mock("../src/components/AgentPanel", () => ({ default: () => null }));
 vi.mock("../src/components/ProxySection", () => ({ default: () => null }));
-vi.mock("../src/components/WhatsNew", () => ({ default: () => null }));
+vi.mock("../src/components/WhatsNew", () => ({ default: () => null, AboutNews: () => null }));
 vi.mock("../src/components/shell/MicIndicator", () => ({ default: () => null }));
 vi.mock("../src/components/shell/EngineTable", () => ({ default: () => null }));
 vi.mock("../src/components/voices/CloneWalkthrough", () => ({ default: () => null }));

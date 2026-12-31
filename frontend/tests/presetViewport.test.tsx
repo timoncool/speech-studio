@@ -39,10 +39,18 @@ function field(container: HTMLElement) {
 }
 
 async function choose(select: HTMLSelectElement, id: string) {
+  const calls = vi.mocked(api.applyPreset).mock.calls.length;
   await act(async () => {
     select.value = id;
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
+  expect(api.applyPreset).toHaveBeenCalledTimes(calls);
+  const preview = document.querySelector('[role="status"]')!;
+  expect(preview.textContent).toContain(presets.find(p => p.id === id)!.subtitle);
+  const apply = preview.nextElementSibling as HTMLButtonElement;
+  expect(apply.textContent).toBe(i18n.t("uxcomponents.apply"));
+  await act(async () => apply.click());
+  expect(api.applyPreset).toHaveBeenCalledTimes(calls + 1);
 }
 
 describe("hardware preset card", () => {
@@ -176,7 +184,9 @@ describe("hardware preset card", () => {
     await act(async () => { reject(new Error("refused")); });
     expect(onApplied).not.toHaveBeenCalled();
     expect(select.disabled).toBe(false);
-    expect(select.value).toBe("cpu");
+    expect(container.querySelector('[role="alert"]')!.textContent).toContain("refused");
+    expect(select.value).toBe("gpu");
+    expect(select.previousElementSibling!.textContent).toContain(presets[1].subtitle);
     await choose(select, "custom");
     expect(select.value).toBe("custom");
     expect(vi.mocked(api.applyPreset).mock.calls).toEqual([["gpu"], ["custom"]]);

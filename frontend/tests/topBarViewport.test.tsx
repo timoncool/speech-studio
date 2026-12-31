@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import TopBar from "../src/components/shell/TopBar";
 import ResourceMonitor from "../src/components/ResourceMonitor";
 import i18n from "../src/lib/i18n";
+import { binding } from "../src/lib/shortcuts";
 import { setUiScale } from "../src/lib/uiScale";
 import { useStore } from "../src/store";
 import { mount } from "./support/mounted";
@@ -50,6 +51,10 @@ function controls() {
 
 function find(name: string) {
   return controls().find((button) => button.getAttribute("aria-label") === name);
+}
+
+function settingsLabel() {
+  return `${i18n.t("prefs.title")} (${binding("settings")})`;
 }
 
 function control(name: string) {
@@ -137,14 +142,14 @@ describe("TopBar", () => {
     await settle();
     expect(control(i18n.t("monitor.popOut"))).toBeTruthy();
     const strip = container.querySelector<HTMLElement>("[data-fit]")!;
-    const gear = control(i18n.t("prefs.title"));
+    const gear = control(settingsLabel());
     gear.focus();
     for (const scale of [90, 150, 100]) {
       width = 1440 / (scale / 100);
       act(() => { setUiScale(scale); });
       expect(window.innerWidth).toBe(1440);
       expect(document.activeElement).toBe(gear);
-      expect(control(i18n.t("prefs.title"))).toBe(gear);
+      expect(control(settingsLabel())).toBe(gear);
       if (scale === 150) {
         expect(width).toBe(960);
         expect(fullWidth).toBeGreaterThan(width);
@@ -155,7 +160,7 @@ describe("TopBar", () => {
         await key("Escape");
         await click(control(i18n.t("chat.title")));
         expect(container.querySelector("aside")).not.toBeNull();
-        expect(control(i18n.t("prefs.title"))).toBe(gear);
+        expect(control(settingsLabel())).toBe(gear);
         await click(gear);
         const dialog = container.querySelector('[role="dialog"]')!;
         expect(dialog.querySelector("h3")!.textContent).toBe(i18n.t("prefs.sections.models"));
@@ -169,7 +174,7 @@ describe("TopBar", () => {
   });
 
   it("long translation", async () => {
-    const { container } = await mount(<TopBar />);
+    const { container } = await mount(<><TopBar /><main data-mcp-page="Speech: Example" /></>);
     const strip = container.querySelector<HTMLElement>("[data-fit]")!;
     const language = control(i18n.t("prefs.uiLanguage")) as HTMLSelectElement;
     const original = i18n.getResource("fr", "t", "nav.new");
@@ -192,9 +197,9 @@ describe("TopBar", () => {
       expect(document.activeElement).toBe(language);
       expect(controls().some((button) => button.textContent === long)).toBe(true);
       await key("Escape");
-      expect(find(i18n.t("prefs.title"))).toBeUndefined();
+      expect(find(settingsLabel())).toBeUndefined();
       await click(control(i18n.t("nav.more")));
-      await click(control(i18n.t("prefs.title")));
+      await click(control(settingsLabel()));
       expect(container.querySelector('[role="dialog"] h3')!.textContent).toBe(i18n.t("prefs.sections.models"));
     } finally {
       i18n.addResource("fr", "t", "nav.new", original);
@@ -204,15 +209,15 @@ describe("TopBar", () => {
   it("container and late dock", async () => {
     const { container, rerender, unmount } = await mount(<><TopBar /></>);
     const slot = container.querySelector("#dock-slot")!;
-    const gear = control(i18n.t("prefs.title"));
+    const gear = control(settingsLabel());
     resize(680);
-    expect(control(i18n.t("prefs.title"))).toBe(gear);
+    expect(control(settingsLabel())).toBe(gear);
     await rerender(<><TopBar /><ResourceMonitor /></>);
     await settle();
     expect(window.innerWidth).toBe(1440);
     expect(container.querySelectorAll("#dock-slot")).toHaveLength(1);
     expect(slot.querySelector("button")).not.toBeNull();
-    expect(find(i18n.t("prefs.title"))).toBeUndefined();
+    expect(find(settingsLabel())).toBeUndefined();
     expect(find(i18n.t("monitor.popOut"))).toBeUndefined();
     const more = control(i18n.t("nav.more"));
     await click(more);
@@ -222,14 +227,14 @@ describe("TopBar", () => {
     resize(1440);
     expect(document.activeElement).toBe(control(i18n.t("monitor.popOut")));
     expect(find(i18n.t("nav.more"))).toBeUndefined();
-    expect(control(i18n.t("prefs.title"))).toBe(gear);
+    expect(control(settingsLabel())).toBe(gear);
     resize(680);
     expect(control(i18n.t("nav.more")).getAttribute("aria-expanded")).toBe("true");
     await click(control(i18n.t("monitor.popOut")));
     await settle();
     expect(localStorage.getItem("fl:monitor:on")).toBe("1");
     expect(container.querySelector("#dock-slot")).toBe(slot);
-    expect(control(i18n.t("prefs.title"))).toBe(gear);
+    expect(control(settingsLabel())).toBe(gear);
     await unmount();
     expect(observers.size).toBe(0);
   });
@@ -246,7 +251,7 @@ describe("TopBar", () => {
     expect(useStore.getState().mode).toBe("listening");
     expect(control(i18n.t("modes.listening")).getAttribute("aria-selected")).toBe("true");
     const more = control(i18n.t("nav.more"));
-    expect(find(i18n.t("prefs.title"))).toBeUndefined();
+    expect(find(settingsLabel())).toBeUndefined();
     await click(more, "touch");
     expect(more.getAttribute("aria-expanded")).toBe("true");
     expect(document.activeElement).toBe(control(i18n.t("voices.title")));
@@ -264,14 +269,14 @@ describe("TopBar", () => {
     expect(container.contains(assistant)).toBe(true);
     await key(" ");
     for (let step = 0; step < 4; step++) await key("Tab");
-    expect(document.activeElement).toBe(control(i18n.t("prefs.title")));
+    expect(document.activeElement).toBe(control(settingsLabel()));
     await key("Enter");
     expect(container.querySelector('[role="dialog"] h3')!.textContent).toBe(i18n.t("prefs.sections.models"));
     await key("Escape");
     expect(container.contains(assistant)).toBe(true);
     expect(document.activeElement).toBe(more);
     await click(more);
-    await click(control(i18n.t("prefs.title")), "touch");
+    await click(control(settingsLabel()), "touch");
     expect(container.querySelector('[role="dialog"]')).not.toBeNull();
     await key("Escape");
     await key("Escape");
@@ -286,7 +291,7 @@ describe("TopBar", () => {
     expect(container.querySelector('[role="tablist"]')).toBeNull();
     expect(find(i18n.t("voices.title"))).toBeUndefined();
     expect(find(i18n.t("chat.title"))).toBeUndefined();
-    expect(controls().filter((button) => button.closest('[role="group"]'))).toHaveLength(3);
+    expect(controls().filter((button) => button.closest('[role="group"]'))).toHaveLength(4);
     const language = control(i18n.t("prefs.uiLanguage")) as HTMLSelectElement;
     language.focus();
     await act(async () => {
@@ -295,18 +300,19 @@ describe("TopBar", () => {
     });
     expect(i18n.language).toBe("fr");
     expect(document.activeElement).toBe(language);
-    await click(control(i18n.t("help.title")));
+    await click(control(`${i18n.t("help.title")} (${binding("help")})`));
     expect(container.querySelector("#help-title")!.textContent).toBe(i18n.t("help.title"));
     await key("Escape");
     await click(control(i18n.t("nav.more")));
-    await click(control(i18n.t("prefs.title")));
+    await click(control(settingsLabel()));
     expect(container.querySelector('[role="dialog"] h3')!.textContent).toBe(i18n.t("prefs.sections.models"));
     await key("Escape");
     act(() => { useStore.getState().setStage("offline"); });
     await click(control(i18n.t("nav.more")));
     expect(container.querySelector('[role="tablist"]')).toBeNull();
     expect(controls().filter((button) => button.closest('[role="group"]'))).toEqual([
-      control(i18n.t("help.title")), control(i18n.t("prefs.title")), language,
+      control(`${i18n.t("hotkeys.palette")} (${binding("palette")})`),
+      control(`${i18n.t("help.title")} (${binding("help")})`), control(settingsLabel()), language,
     ]);
   });
 
@@ -333,7 +339,7 @@ describe("TopBar", () => {
   });
 
   it("news and repeated resize", async () => {
-    const { container } = await mount(<TopBar />);
+    const { container } = await mount(<><TopBar /><main data-mcp-page="Speech: Example" /></>);
     const news = control(i18n.t("news.title"));
     await click(news);
     const dialog = container.querySelector('[role="dialog"]')!;

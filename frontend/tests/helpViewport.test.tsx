@@ -4,6 +4,7 @@ import ResourceMonitor from "../src/components/ResourceMonitor";
 import TopBar from "../src/components/shell/TopBar";
 import { coveringLayerOpen } from "../src/lib/escape";
 import i18n, { LANGS } from "../src/lib/i18n";
+import { binding } from "../src/lib/shortcuts";
 import { AUTHOR_LINKS, DONATE, LINKS } from "../src/lib/links";
 import type { EngineCaps } from "../src/lib/speech";
 import { pageZoom, setUiScale } from "../src/lib/uiScale";
@@ -185,7 +186,9 @@ describe("HelpModal", () => {
     const more = button(i18n.t("nav.more"));
     more.focus();
     await key("Enter");
-    expect(document.activeElement).toBe(button(i18n.t("help.title")));
+    expect(document.activeElement).toBe(button(`${i18n.t("hotkeys.palette")} (${binding("palette")})`));
+    await key("Tab");
+    expect(document.activeElement).toBe(button(`${i18n.t("help.title")} (${binding("help")})`));
     await key(" ");
     const { dialog, scrim, body, scroll, table } = help();
     await key("Tab");
@@ -255,6 +258,9 @@ describe("HelpModal", () => {
     expect(dialog.isConnected).toBe(true);
     expect(document.activeElement).toBe(download);
     await key("Tab");
+    const releases = dialog.querySelector(`a[href="${LINKS.releases}"]`);
+    expect(document.activeElement).toBe(releases);
+    await key("Tab");
     const launch = document.activeElement as HTMLButtonElement;
     expect(launch.textContent).toBe(i18n.t("prefs.reportProblem"));
     await key("Enter");
@@ -272,6 +278,8 @@ describe("HelpModal", () => {
     expect(dialog.isConnected).toBe(true);
     expect(document.activeElement).toBe(launch);
     await key("Tab", true);
+    expect(document.activeElement).toBe(releases);
+    await key("Tab", true);
     expect(document.activeElement).toBe(download);
     await key("Escape");
     expect(dialog.isConnected).toBe(false);
@@ -283,7 +291,7 @@ describe("HelpModal", () => {
     const more = button(i18n.t("nav.more"));
     for (const exit of ["close", "backdrop"]) {
       await click(more, "touch");
-      await click(button(i18n.t("help.title")), "touch");
+      await click(button(`${i18n.t("help.title")} (${binding("help")})`), "touch");
       const { body, dialog, scrim, close } = help();
       await click(body.querySelector("p")!, "touch");
       expect(dialog.isConnected).toBe(true);
@@ -298,7 +306,7 @@ describe("HelpModal", () => {
     vi.stubGlobal("innerHeight", 900);
     setUiScale(100);
     await shell();
-    const trigger = button(i18n.t("help.title"));
+    const trigger = button(`${i18n.t("help.title")} (${binding("help")})`);
     await click(trigger, "mouse");
     const { dialog, close, body, last, table } = help();
     const original = i18n.getResource("fr", "t", "help.title");
