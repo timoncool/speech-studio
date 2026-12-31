@@ -93,64 +93,20 @@ then a plain code matches the first corresponding variant. Never sort codes.
 
 ### Recheck the release inputs without building or loading anything
 
-Run the following Python 3 snippet from the Speech root, with the local checkout
-path as the first argument (`python -I -B -X utf8 - /path/to/tinyasr` with
-the snippet on stdin, assertions enabled). It reads the pinned blobs, not
-potentially converted worktree bytes. The gzip decoder verifies the trailer
-and rejects any second member or trailing bytes.
+From the Speech root, run the pinned checkout check in read-only mode:
 
-```python
-import hashlib, json, pathlib, re, subprocess, sys, zlib
-
-pins = json.loads(pathlib.Path("distribution/components-src/tinyasr/pins.json").read_text(encoding="utf-8"))
-def git(*args):
-    return subprocess.check_output(["git", "-C", sys.argv[1], "--no-replace-objects", *args])
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-rev = pins["commit"]
-assert git("rev-parse", "HEAD").decode().strip() == rev == "c2e03f26442ab2e4b9e14c3919a85eede2f86d84"
-assert sha(git("show", rev+":LICENSE")) == pins["licenses"]["license_sha256"]
-assert sha(git("show", rev+":include/tinyasr.h")) == pins["header_sha256"]
-tree = git("ls-tree", "-r", rev, "--", "models").decode()
-blobs = {path: oid for oid, path in re.findall(r"100644 blob (\w+)\t(models/(?:[a-z-]+\.tzf|silero_vad\.onnx)\.gz)\n", tree)}
-assert len(blobs) == len(pins["files"]) == 39
-codes = set()
-for f in pins["files"]:
-    path = f["path"]
-    assert blobs.pop(path) == f["blob"]
-    assert f["url"] == f"https://raw.githubusercontent.com/dkaraush/tinyasr/{rev}/{path}"
-    raw = git("cat-file", "blob", f["blob"])
-    assert (len(raw), sha(raw)) == (f["bytes"], f["sha256"]), path
-    d = zlib.decompressobj(31)
-    data = d.decompress(raw) + d.flush()
-    assert d.eof and not d.unused_data and not d.unconsumed_tail, path
-    assert (len(data), sha(data)) == (f["decoded_bytes"], f["decoded_sha256"]), path
-    if path == "models/silero_vad.onnx.gz":
-        assert (f["unit"], f["type"], f["languages"], f["license"]) == ("tinyasr-silero", "vad", [], "MIT")
-        continue
-    group = path[7:-7]
-    assert (f["unit"], f["type"], f["license"]) == ("tinyasr-"+group, "int4", "Apache-2.0")
-    assert data[:4].decode() == f["format"] and re.fullmatch("TZF[3-7]", f["format"])
-    pos = 4
-    def take(n):
-        global pos
-        pos += n
-        return data[pos-n:pos]
-    def number(n=4):
-        return int.from_bytes(take(n), "little")
-    def string():
-        return take(number(2)).decode()
-    cfg = {string(): number() for _ in range(number())}
-    text = {string(): string() for _ in range(number())}
-    langs = [text[f"lang.{i}"] for i in range(cfg["n_langs"])]
-    assert langs == f["languages"], path
-    primary = {re.split("[-_]", c)[0] for c in langs}
-    assert primary == set(group.split("-")) | ({"en"} if group == "uz" else set()), path
-    codes.update(langs)
-assert not blobs and len(codes) == 94
-print("Verified 38 language packs and Silero VAD")
+```sh
+python -I -B -X utf8 scripts/generate-tinyasr-catalog.py --check --upstream /path/to/tinyasr
+python -I -B -X utf8 scripts/test-tinyasr-catalog.py
 ```
+
+This checks the Git tree rather than converted worktree bytes, the header and
+license, and the full set of model blobs. Each gzip must contain exactly one
+member, with matching sizes and both SHA-256 digests. The TZF version and
+ordered language tags come from the decoded header. The pinned revision has
+38 packs, 94 language tags and one Silero VAD. Neither command loads a model
+or executes upstream code. Without `--upstream`, `--check` only validates the
+pins and compares both generated tables, not the underlying Git objects.
 
 ### Installation contract
 

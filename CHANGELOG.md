@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Validate TinyASR catalogue inputs against the pinned upstream Git tree and both generated tables. Verify compressed and decoded data, language tags in tokenizer order, the header and licenses without loading the recognizer.
+
 - Pinned Microsoft ONNX Runtime 1.31.1 for Apple Silicon in the component source catalogue, including the macOS 14 minimum, license files and verified library aliases.
 
 - Added offline generation of independent audio.cpp packages from verified GitHub release archives, with per-file hashes and checks for CPU, CUDA, Vulkan and Metal compatibility.
