@@ -281,57 +281,61 @@ fn binding_rejects_same_length_replacements_after_preparation() {
 #[test]
 #[cfg(not(target_os = "macos"))]
 fn changing_backend_between_takes_and_before_retry_stops_binding() {
-    let root = tempfile::tempdir().unwrap();
-    let p = SpeechPaths {
-        repo_root: root.path().into(), workspace: root.path().join("workspace"),
-        models_root: root.path().join("models"), voices_dir: root.path().join("voices"),
-    };
-    crate::engines::ready_binding_fixture(root.path(), "qwen-base:Q4_K_M", "vulkan");
-    let plan = crate::engines::ready_binding_fixture(root.path(), "qwen-base:Q4_K_M", "cpu");
-    let keys = [plan.key.clone()];
-    let prepared = [plan];
-    let calls = std::cell::Cell::new(0);
-    let take = || -> Result<(), String> {
-        let snapshot = tts_host::RenderSnapshot::capture(&p.models_root, crate::engines::qwen_tts::ENGINE, None)?;
-        assert!(snapshot.is_some());
-        calls.set(calls.get() + 1);
-        Ok(())
-    };
-    render_prepared(&p, &keys, &prepared, || {
-        take()?;
-        crate::engines::models::set_selection(&p.models_root, "tts_backend", "vulkan").unwrap();
-        assert!(take().is_err());
-        Ok(())
-    }).unwrap();
-    assert!(render_prepared(&p, &keys, &prepared, take).is_err());
-    assert_eq!(calls.get(), 1);
-    // The fixture supplies sparse stand-ins, not valid hashes for an unbound preview.
-    let next = crate::engines::ready_binding_fixture(root.path(), "qwen-base:Q4_K_M", "vulkan");
-    crate::engines::with_prepared(root.path(), &p.models_root, &next, take).unwrap();
-    assert_eq!(calls.get(), 2);
+    crate::engines::hw::with_binding_hardware(|| {
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths {
+            repo_root: root.path().into(), workspace: root.path().join("workspace"),
+            models_root: root.path().join("models"), voices_dir: root.path().join("voices"),
+        };
+        crate::engines::ready_binding_fixture(root.path(), "qwen-base:Q4_K_M", "vulkan");
+        let plan = crate::engines::ready_binding_fixture(root.path(), "qwen-base:Q4_K_M", "cpu");
+        let keys = [plan.key.clone()];
+        let prepared = [plan];
+        let calls = std::cell::Cell::new(0);
+        let take = || -> Result<(), String> {
+            let snapshot = tts_host::RenderSnapshot::capture(&p.models_root, crate::engines::qwen_tts::ENGINE, None)?;
+            assert!(snapshot.is_some());
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        render_prepared(&p, &keys, &prepared, || {
+            take()?;
+            crate::engines::models::set_selection(&p.models_root, "tts_backend", "vulkan").unwrap();
+            assert!(take().is_err());
+            Ok(())
+        }).unwrap();
+        assert!(render_prepared(&p, &keys, &prepared, take).is_err());
+        assert_eq!(calls.get(), 1);
+        // The fixture supplies sparse stand-ins, not valid hashes for an unbound preview.
+        let next = crate::engines::ready_binding_fixture(root.path(), "qwen-base:Q4_K_M", "vulkan");
+        crate::engines::with_prepared(root.path(), &p.models_root, &next, take).unwrap();
+        assert_eq!(calls.get(), 2);
+    });
 }
 
 #[test]
 #[cfg(not(target_os = "macos"))]
 fn supertonic_allows_settings_writes_during_cold_load_and_rejects_a_changed_device() {
-    use crate::engines::{models, ready_binding_fixture, supertonic::checked_load, with_prepared};
-    let root = tempfile::tempdir().unwrap();
-    let directory = root.path().join("models");
-    let vulkan = ready_binding_fixture(root.path(), "supertonic", "vulkan");
-    let cpu = ready_binding_fixture(root.path(), "supertonic", "cpu");
-    let backend = cpu.build.unwrap().backend();
-    with_prepared(root.path(), &directory, &cpu, || {
-        checked_load(&directory, || {
-            models::set_selection(&directory, "local_backend", "vulkan").unwrap();
-            Ok((backend, ()))
-        })?;
-        assert!(checked_load(&directory, || Ok((vulkan.build.unwrap().backend(), ()))).is_err());
-        assert!(checked_load(&directory, || {
-            models::set_selection(&directory, "tts_backend", "vulkan").unwrap();
-            Ok((backend, ()))
-        }).is_err());
-        Ok(())
-    }).unwrap();
+    crate::engines::hw::with_binding_hardware(|| {
+        use crate::engines::{models, ready_binding_fixture, supertonic::checked_load, with_prepared};
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("models");
+        let vulkan = ready_binding_fixture(root.path(), "supertonic", "vulkan");
+        let cpu = ready_binding_fixture(root.path(), "supertonic", "cpu");
+        let backend = cpu.build.unwrap().backend();
+        with_prepared(root.path(), &directory, &cpu, || {
+            checked_load(&directory, || {
+                models::set_selection(&directory, "local_backend", "vulkan").unwrap();
+                Ok((backend, ()))
+            })?;
+            assert!(checked_load(&directory, || Ok((vulkan.build.unwrap().backend(), ()))).is_err());
+            assert!(checked_load(&directory, || {
+                models::set_selection(&directory, "tts_backend", "vulkan").unwrap();
+                Ok((backend, ()))
+            }).is_err());
+            Ok(())
+        }).unwrap();
+    });
 }
 
 #[test]

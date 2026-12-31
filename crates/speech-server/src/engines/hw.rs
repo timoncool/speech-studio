@@ -180,12 +180,28 @@ fn inventory_cache() -> &'static InventoryCache {
     &LOCAL
 }
 
+#[cfg(test)]
+tokio::task_local! { static BINDING_HARDWARE: Arc<LocalInventory>; }
+
+#[cfg(test)]
+pub(crate) fn with_binding_hardware(test: impl FnOnce()) {
+    let inventory = LocalInventory {
+        host: HostPackage::Cpu, cuda: Availability::NoDevices,
+        vulkan: Availability::Available(vulkan::tests::cards(&[1]).unwrap()),
+    };
+    BINDING_HARDWARE.sync_scope(Arc::new(inventory), test)
+}
+
 pub fn local_inventory() -> Arc<LocalInventory> {
+    #[cfg(test)]
+    if let Ok(value) = BINDING_HARDWARE.try_with(Arc::clone) { return value; }
     inventory_cache().read(false, LocalInventory::probe)
 }
 
 /// Refresh on explicit rescan or before confirming a saved DeviceKey, never on a polling timer.
 pub fn refresh_local_inventory() -> Arc<LocalInventory> {
+    #[cfg(test)]
+    if let Ok(value) = BINDING_HARDWARE.try_with(Arc::clone) { return value; }
     inventory_cache().read(true, LocalInventory::probe)
 }
 
