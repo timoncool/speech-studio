@@ -15,6 +15,7 @@ use std::time::Duration;
 
 pub use speech_engines::acpp::*;
 mod placement;
+pub(crate) mod tiny;
 pub(crate) mod mat3;
 pub(super) use placement::{VoicePlacement, voice_stage_target};
 #[cfg(test)]
@@ -663,6 +664,16 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
         }
     }
     leases.extend(program);
+    if config.models.iter().any(|entry| entry.id == model && entry.family == "tinyasr") {
+        use crate::app::component_sessions::tinyasr as packs;
+        let lease = snapshot.acquire(model).map_err(|e| e.to_string())?;
+        let path = packs::model_path(&lease, packs::release(&lease), lease.generation())
+            .map_err(|e| e.to_string())?;
+        if config.models.iter().find(|m| m.id == model) != Some(&ModelEntry::tinyasr(model, &path)) {
+            return Err("generation_changed".into());
+        }
+        leases.push(lease);
+    }
     if let Some(source) = super::profiles::analysis::asset(model) {
         let (mut registered, lease) = source.leased(snapshot)?;
         let entry = config.models.iter().find(|entry| entry.id == model).ok_or("model_missing")?;

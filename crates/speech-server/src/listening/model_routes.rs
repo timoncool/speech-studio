@@ -81,12 +81,14 @@ fn probe(p: &ListenPaths, profile: &mut ProfileSelection, task: &str,
     let (_, unit) = slots::listening(row).ok_or("unsupported_stage")?;
     #[cfg(speech_profile = "tinyasr")]
     if unit == slots::Unit::TinyAsrPack {
-        use crate::app::component_sessions::tinyasr::FILE_MODEL;
+        let unit = row["model"].as_str().ok_or("model_missing")?;
         let current = crate::model_storage::sessions(&p.repo_root).pin().map_err(|e| e.to_string())?;
-        let now = current.acquire(FILE_MODEL).map_err(|e| e.to_string())?;
-        let lease = snapshot.acquire(FILE_MODEL).map_err(|e| e.to_string())?;
+        let now = current.acquire(unit).map_err(|e| e.to_string())?;
+        let lease = snapshot.acquire(unit).map_err(|e| e.to_string())?;
         if now.generation() != lease.generation() { return Err("generation_changed".into()); }
-        let mut routes = crate::components::capabilities::tinyasr_routes(Some(snapshot), true);
+        let mode = models::server_choice(&p.models_root, "asr_backend");
+        let build = crate::engines::acpp::build_for(mode).map_err(|_| "backend_conflict")?;
+        let mut routes = crate::components::capabilities::tinyasr_pack_routes(Some(snapshot),unit,true,mode,Ok(build));
         profiles::describe(&mut routes);
         profiles::resolve(&routes, profile, None)?;
         return Ok(Vec::from(routes));
@@ -282,7 +284,7 @@ pub(super) fn range_binding(p: &ListenPaths, settings: &super::project::Settings
         let current = crate::model_storage::sessions(&p.repo_root).pin().map_err(|e| e.to_string())?;
         let active = current.acquire(native.unit()).map_err(|e| e.to_string())?;
         if active.generation() != native.generation() { return Err("generation_changed".into()); }
-        return Ok(json!(["tinyasr", native.unit(), native.language(), native.generation()]));
+        return Ok(json!(["tinyasr", native.unit(), native.language(), native.generation(), native.backend()]));
     }
     let choice = models::resolve_asr_choice(&p.repo_root, &p.models_root, &selection);
     let (unit, model_id) = match choice {
@@ -305,7 +307,7 @@ pub(super) fn verify_packages(p: &ListenPaths, project: &ListenProject, extra: O
     for selection in [selections.asr.as_ref(), selections.align.as_ref(), extra].into_iter().flatten() {
         let row = selection.checked(None)?;
         let unit = if matches!(slots::listening(row), Some((_, slots::Unit::TinyAsrPack))) {
-            crate::app::component_sessions::tinyasr::FILE_MODEL
+            row["model"].as_str().ok_or("model_missing")?
         } else { member(row)?.0 };
         let snapshot = crate::jobs::current_components().ok_or("missing job snapshot")?;
         let pinned = snapshot.acquire(unit).map_err(|e| e.to_string())?;

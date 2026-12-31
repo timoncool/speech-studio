@@ -181,7 +181,7 @@ impl Request {
 pub(super) fn route(choice: &AsrChoice) -> (&'static str, &'static str, Option<(&'static str, &'static str)>) {
     match choice {
         AsrChoice::Server { langid_choice, choice, model, .. } => (*choice, *langid_choice, Some((model.id, model.file))),
-        AsrChoice::TinyAsr(_) => ("cpu", "cpu", Some(("tinyasr", "10"))),
+        AsrChoice::TinyAsr(choice) => (choice.backend(), choice.backend(), Some(("tinyasr", "gguf"))),
         AsrChoice::CrisperWhisper { langid_choice, choice, .. } => (*choice, *langid_choice, None),
     }
 }

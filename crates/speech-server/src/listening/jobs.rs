@@ -552,7 +552,7 @@ fn recognise_planned(
 ) -> Result<Vec<Line>, String> {
     let lang = if s.lang.is_empty() { "auto" } else { s.lang.as_str() };
     // Project corrections are applied after timing, not passed as a Whisper
-    // decoder prompt to the native CPU recognizer.
+    // decoder prompt to the TinyASR model in audio.cpp.
     let prompt = if matches!(choice, crate::engines::models::AsrChoice::TinyAsr(_)) { None } else { prompt };
     let segments = match choice {
         crate::engines::models::AsrChoice::Server { model, .. }

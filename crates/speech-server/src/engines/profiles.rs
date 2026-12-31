@@ -717,13 +717,14 @@ pub(crate) fn resolve<'a>(
     resolve_with(routes, selection, previous, registered)
 }
 
-// An in-process recognizer has no resident server to poll. The slot verifier
-// below still acquires the pinned receipt and compares every file and ABI.
-fn native_on_demand(row: &Value) -> bool {
-    row["nativeOnDemand"] == true && row["running"] == false && row["backend"] == "cpu"
+// Pack availability is verified independently from a resident server. A first
+// request still acquires the configured audio.cpp program and device.
+fn acpp_on_demand(row: &Value) -> bool {
+    row["acppOnDemand"] == true && row["running"] == false
         && row["engine"] == "tinyasr" && row["family"] == "tinyasr"
-        && row["task"] == "asr" && row["model"] == crate::app::component_sessions::tinyasr::FILE_MODEL
-        && row["protocol"] == "tinyasr" && row["abi"] == "10"
+        && row["task"] == "asr" && crate::app::component_sessions::tinyasr::PACKS.iter().any(|p| row["model"] == p.0)
+        && row["protocol"] == "tinyasr" && row["abi"] == "gguf" && row["variant"] == "q4_0"
+        && matches!(row["planned_backend"].as_str(), Some("cpu" | "cuda" | "metal" | "vulkan"))
 }
 
 fn resolve_with<'a>(
@@ -762,7 +763,7 @@ fn resolve_with<'a>(
         return Err("backend_conflict");
     }
     if row["planned_backend"].as_str().is_none_or(|s| s.trim().is_empty())
-        || (!cold && ((row["running"] != true && !native_on_demand(row)) || row["usable"] != true))
+        || (!cold && ((row["running"] != true && !acpp_on_demand(row)) || row["usable"] != true))
     {
         return Err("probe_required");
     }
@@ -808,6 +809,9 @@ fn resolve_with<'a>(
     };
     let mut binding = json!([row["release_id"], row["protocol"], row["abi"], row["generation"],
         row["files"], row["requested_backend"], row["requested_device"], target]);
+    if row["family"] == "tinyasr" {
+        binding.as_array_mut().unwrap().push(json!({"model":row["model"], "backend":row["planned_backend"]}));
+    }
     if row["family"] == "gigaam_asr" {
         if selection.request.contains_key("batch") { return Err("missing_contract"); }
         let needs_vad = matches!(selection.request.get("audio_chunk_mode"), Some(Parameter::Choice(Choice::Vad)))

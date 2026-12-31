@@ -41,6 +41,7 @@ mod url_import;
 mod voice_rename;
 
 mod asr;
+pub(crate) use asr::tinyasr_options;
 pub(crate) mod component_sessions;
 mod downloads;
 mod duplex_api;

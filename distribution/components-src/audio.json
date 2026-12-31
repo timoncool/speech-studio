@@ -1650,6 +1650,162 @@
       "root": "models",
       "path": "fish-audio/fish-audio-s2-pro-q8_0.gguf",
       "extract": "none"
+    },
+    {
+      "file_id": "tinyasr-ar-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-ar-q4_0.gguf",
+      "bytes": 52739904,
+      "sha256": "f3b8db32a5f046f25a0fd754f1e303b42ca83bff40f8661c6e823fdb74c17b49",
+      "marker": "TinyASR-GGUF/tinyasr-ar-q4_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "TinyASR-GGUF/tinyasr-ar-q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "tinyasr-en-es-it-pt-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-es-it-pt-q4_0.gguf",
+      "bytes": 41330560,
+      "sha256": "8542dcf93d0c1624d62c5489fe24d39032d8e7bc4675177db93003bd9cf607f8",
+      "marker": "TinyASR-GGUF/tinyasr-en-es-it-pt-q4_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "TinyASR-GGUF/tinyasr-en-es-it-pt-q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "tinyasr-en-fa-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-fa-q4_0.gguf",
+      "bytes": 38902272,
+      "sha256": "b34547b93fa0729f698903958c410b41998d947e6802d1789e52036c8b2072a0",
+      "marker": "TinyASR-GGUF/tinyasr-en-fa-q4_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "TinyASR-GGUF/tinyasr-en-fa-q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "tinyasr-en-km-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-km-q4_0.gguf",
+      "bytes": 38901408,
+      "sha256": "55c39f65a9bcc55ebf64559169bb92c9b383f755a841052d84c2ace4dd301ff8",
+      "marker": "TinyASR-GGUF/tinyasr-en-km-q4_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "TinyASR-GGUF/tinyasr-en-km-q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "tinyasr-en-ru-uk-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-ru-uk-q4_0.gguf",
+      "bytes": 42735040,
+      "sha256": "fa6d7c140a25c94cab5e18c03753485dd247c9e77c0331978b0a4a6e646ae3ae",
+      "marker": "TinyASR-GGUF/tinyasr-en-ru-uk-q4_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "TinyASR-GGUF/tinyasr-en-ru-uk-q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "tinyasr-fr-de-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-fr-de-q4_0.gguf",
+      "bytes": 41426176,
+      "sha256": "531bbff59b48f747bf30f3771423a16185d7aa09894966d718e95b6b51aa4efc",
+      "marker": "TinyASR-GGUF/tinyasr-fr-de-q4_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "TinyASR-GGUF/tinyasr-fr-de-q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "tinyasr-hi-mr-ur-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-hi-mr-ur-q4_0.gguf",
+      "bytes": 47654208,
+      "sha256": "eaef8e1b6789168ac1a7a1386e279f655171438afe8d6eef29d13e1f0b882702",
+      "marker": "TinyASR-GGUF/tinyasr-hi-mr-ur-q4_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "TinyASR-GGUF/tinyasr-hi-mr-ur-q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "tinyasr-id-ms-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-id-ms-q4_0.gguf",
+      "bytes": 41434144,
+      "sha256": "92f10269287fd6865509cabdaedeb6cbe336b3406f8a9a8a9c1d881c4bc42c30",
+      "marker": "TinyASR-GGUF/tinyasr-id-ms-q4_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "TinyASR-GGUF/tinyasr-id-ms-q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "tinyasr-pl-cs-sk-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-pl-cs-sk-q4_0.gguf",
+      "bytes": 44258432,
+      "sha256": "dfd66eded3eb4d62a2a9ea92a26bad637c7dddc5e76f7b69ea75756ba0d9425f",
+      "marker": "TinyASR-GGUF/tinyasr-pl-cs-sk-q4_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "TinyASR-GGUF/tinyasr-pl-cs-sk-q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "tinyasr-tr-az-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-tr-az-q4_0.gguf",
+      "bytes": 41433760,
+      "sha256": "d08f2d4c7c0fca0d816406f7fb4496f8bee32df1119bf405334b7c1e4b2d2079",
+      "marker": "TinyASR-GGUF/tinyasr-tr-az-q4_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "TinyASR-GGUF/tinyasr-tr-az-q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "tinyasr-uz-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-uz-q4_0.gguf",
+      "bytes": 43682912,
+      "sha256": "db1e2ab23bf50f22837b8acb0e3c2ea97d41a10f71ec868f00b2465deff0ccd0",
+      "marker": "TinyASR-GGUF/tinyasr-uz-q4_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "TinyASR-GGUF/tinyasr-uz-q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "tinyasr-zh-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-zh-q4_0.gguf",
+      "bytes": 54968032,
+      "sha256": "454eea47ce2dbbc803755cb979039c7aabccea8b41b76838354320cc6c434f7d",
+      "marker": "TinyASR-GGUF/tinyasr-zh-q4_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "TinyASR-GGUF/tinyasr-zh-q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
     }
   ],
   "proofs": [
@@ -3059,6 +3215,102 @@
       "bytes": 6317915552,
       "sha256": "4f051347079cfb61f9ef2996f67057229e486fefce31374721b5690940dfc34a",
       "marker": "fish-audio/fish-audio-s2-pro-q8_0.gguf"
+    },
+    {
+      "file_id": "tinyasr-ar-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-ar-q4_0.gguf",
+      "bytes": 52739904,
+      "sha256": "f3b8db32a5f046f25a0fd754f1e303b42ca83bff40f8661c6e823fdb74c17b49",
+      "marker": "TinyASR-GGUF/tinyasr-ar-q4_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "tinyasr-en-es-it-pt-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-es-it-pt-q4_0.gguf",
+      "bytes": 41330560,
+      "sha256": "8542dcf93d0c1624d62c5489fe24d39032d8e7bc4675177db93003bd9cf607f8",
+      "marker": "TinyASR-GGUF/tinyasr-en-es-it-pt-q4_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "tinyasr-en-fa-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-fa-q4_0.gguf",
+      "bytes": 38902272,
+      "sha256": "b34547b93fa0729f698903958c410b41998d947e6802d1789e52036c8b2072a0",
+      "marker": "TinyASR-GGUF/tinyasr-en-fa-q4_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "tinyasr-en-km-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-km-q4_0.gguf",
+      "bytes": 38901408,
+      "sha256": "55c39f65a9bcc55ebf64559169bb92c9b383f755a841052d84c2ace4dd301ff8",
+      "marker": "TinyASR-GGUF/tinyasr-en-km-q4_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "tinyasr-en-ru-uk-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-ru-uk-q4_0.gguf",
+      "bytes": 42735040,
+      "sha256": "fa6d7c140a25c94cab5e18c03753485dd247c9e77c0331978b0a4a6e646ae3ae",
+      "marker": "TinyASR-GGUF/tinyasr-en-ru-uk-q4_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "tinyasr-fr-de-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-fr-de-q4_0.gguf",
+      "bytes": 41426176,
+      "sha256": "531bbff59b48f747bf30f3771423a16185d7aa09894966d718e95b6b51aa4efc",
+      "marker": "TinyASR-GGUF/tinyasr-fr-de-q4_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "tinyasr-hi-mr-ur-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-hi-mr-ur-q4_0.gguf",
+      "bytes": 47654208,
+      "sha256": "eaef8e1b6789168ac1a7a1386e279f655171438afe8d6eef29d13e1f0b882702",
+      "marker": "TinyASR-GGUF/tinyasr-hi-mr-ur-q4_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "tinyasr-id-ms-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-id-ms-q4_0.gguf",
+      "bytes": 41434144,
+      "sha256": "92f10269287fd6865509cabdaedeb6cbe336b3406f8a9a8a9c1d881c4bc42c30",
+      "marker": "TinyASR-GGUF/tinyasr-id-ms-q4_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "tinyasr-pl-cs-sk-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-pl-cs-sk-q4_0.gguf",
+      "bytes": 44258432,
+      "sha256": "dfd66eded3eb4d62a2a9ea92a26bad637c7dddc5e76f7b69ea75756ba0d9425f",
+      "marker": "TinyASR-GGUF/tinyasr-pl-cs-sk-q4_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "tinyasr-tr-az-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-tr-az-q4_0.gguf",
+      "bytes": 41433760,
+      "sha256": "d08f2d4c7c0fca0d816406f7fb4496f8bee32df1119bf405334b7c1e4b2d2079",
+      "marker": "TinyASR-GGUF/tinyasr-tr-az-q4_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "tinyasr-uz-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-uz-q4_0.gguf",
+      "bytes": 43682912,
+      "sha256": "db1e2ab23bf50f22837b8acb0e3c2ea97d41a10f71ec868f00b2465deff0ccd0",
+      "marker": "TinyASR-GGUF/tinyasr-uz-q4_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "tinyasr-zh-q4_0",
+      "url": "https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-zh-q4_0.gguf",
+      "bytes": 54968032,
+      "sha256": "454eea47ce2dbbc803755cb979039c7aabccea8b41b76838354320cc6c434f7d",
+      "marker": "TinyASR-GGUF/tinyasr-zh-q4_0.gguf",
+      "contents": []
     }
   ],
   "units": [
@@ -3977,6 +4229,450 @@
         "pt": "audio.cpp · METAL",
         "es": "audio.cpp · METAL"
       }
+    },
+    {
+      "unit_id": "tinyasr-ar",
+      "family": "audio",
+      "kind": "model",
+      "releases": [
+        {
+          "release_id": "56a6230b4e486b5cd00caff028644a8051bc3992",
+          "version": "56a6230b4e48",
+          "order": 1,
+          "protocol": "tinyasr",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "tinyasr-ar-q4_0"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ],
+      "label": {
+        "en": "TinyASR · AR",
+        "ru": "TinyASR · AR",
+        "zh": "TinyASR · AR",
+        "fr": "TinyASR · AR",
+        "pt": "TinyASR · AR",
+        "es": "TinyASR · AR"
+      }
+    },
+    {
+      "unit_id": "tinyasr-en-es-it-pt",
+      "family": "audio",
+      "kind": "model",
+      "releases": [
+        {
+          "release_id": "56a6230b4e486b5cd00caff028644a8051bc3992",
+          "version": "56a6230b4e48",
+          "order": 1,
+          "protocol": "tinyasr",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "tinyasr-en-es-it-pt-q4_0"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ],
+      "label": {
+        "en": "TinyASR · EN-ES-IT-PT",
+        "ru": "TinyASR · EN-ES-IT-PT",
+        "zh": "TinyASR · EN-ES-IT-PT",
+        "fr": "TinyASR · EN-ES-IT-PT",
+        "pt": "TinyASR · EN-ES-IT-PT",
+        "es": "TinyASR · EN-ES-IT-PT"
+      }
+    },
+    {
+      "unit_id": "tinyasr-en-fa",
+      "family": "audio",
+      "kind": "model",
+      "releases": [
+        {
+          "release_id": "56a6230b4e486b5cd00caff028644a8051bc3992",
+          "version": "56a6230b4e48",
+          "order": 1,
+          "protocol": "tinyasr",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "tinyasr-en-fa-q4_0"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ],
+      "label": {
+        "en": "TinyASR · EN-FA",
+        "ru": "TinyASR · EN-FA",
+        "zh": "TinyASR · EN-FA",
+        "fr": "TinyASR · EN-FA",
+        "pt": "TinyASR · EN-FA",
+        "es": "TinyASR · EN-FA"
+      }
+    },
+    {
+      "unit_id": "tinyasr-en-km",
+      "family": "audio",
+      "kind": "model",
+      "releases": [
+        {
+          "release_id": "56a6230b4e486b5cd00caff028644a8051bc3992",
+          "version": "56a6230b4e48",
+          "order": 1,
+          "protocol": "tinyasr",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "tinyasr-en-km-q4_0"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ],
+      "label": {
+        "en": "TinyASR · EN-KM",
+        "ru": "TinyASR · EN-KM",
+        "zh": "TinyASR · EN-KM",
+        "fr": "TinyASR · EN-KM",
+        "pt": "TinyASR · EN-KM",
+        "es": "TinyASR · EN-KM"
+      }
+    },
+    {
+      "unit_id": "tinyasr-en-ru-uk",
+      "family": "audio",
+      "kind": "model",
+      "releases": [
+        {
+          "release_id": "56a6230b4e486b5cd00caff028644a8051bc3992",
+          "version": "56a6230b4e48",
+          "order": 1,
+          "protocol": "tinyasr",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "tinyasr-en-ru-uk-q4_0"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ],
+      "label": {
+        "en": "TinyASR · EN-RU-UK",
+        "ru": "TinyASR · EN-RU-UK",
+        "zh": "TinyASR · EN-RU-UK",
+        "fr": "TinyASR · EN-RU-UK",
+        "pt": "TinyASR · EN-RU-UK",
+        "es": "TinyASR · EN-RU-UK"
+      }
+    },
+    {
+      "unit_id": "tinyasr-fr-de",
+      "family": "audio",
+      "kind": "model",
+      "releases": [
+        {
+          "release_id": "56a6230b4e486b5cd00caff028644a8051bc3992",
+          "version": "56a6230b4e48",
+          "order": 1,
+          "protocol": "tinyasr",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "tinyasr-fr-de-q4_0"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ],
+      "label": {
+        "en": "TinyASR · FR-DE",
+        "ru": "TinyASR · FR-DE",
+        "zh": "TinyASR · FR-DE",
+        "fr": "TinyASR · FR-DE",
+        "pt": "TinyASR · FR-DE",
+        "es": "TinyASR · FR-DE"
+      }
+    },
+    {
+      "unit_id": "tinyasr-hi-mr-ur",
+      "family": "audio",
+      "kind": "model",
+      "releases": [
+        {
+          "release_id": "56a6230b4e486b5cd00caff028644a8051bc3992",
+          "version": "56a6230b4e48",
+          "order": 1,
+          "protocol": "tinyasr",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "tinyasr-hi-mr-ur-q4_0"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ],
+      "label": {
+        "en": "TinyASR · HI-MR-UR",
+        "ru": "TinyASR · HI-MR-UR",
+        "zh": "TinyASR · HI-MR-UR",
+        "fr": "TinyASR · HI-MR-UR",
+        "pt": "TinyASR · HI-MR-UR",
+        "es": "TinyASR · HI-MR-UR"
+      }
+    },
+    {
+      "unit_id": "tinyasr-id-ms",
+      "family": "audio",
+      "kind": "model",
+      "releases": [
+        {
+          "release_id": "56a6230b4e486b5cd00caff028644a8051bc3992",
+          "version": "56a6230b4e48",
+          "order": 1,
+          "protocol": "tinyasr",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "tinyasr-id-ms-q4_0"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ],
+      "label": {
+        "en": "TinyASR · ID-MS",
+        "ru": "TinyASR · ID-MS",
+        "zh": "TinyASR · ID-MS",
+        "fr": "TinyASR · ID-MS",
+        "pt": "TinyASR · ID-MS",
+        "es": "TinyASR · ID-MS"
+      }
+    },
+    {
+      "unit_id": "tinyasr-pl-cs-sk",
+      "family": "audio",
+      "kind": "model",
+      "releases": [
+        {
+          "release_id": "56a6230b4e486b5cd00caff028644a8051bc3992",
+          "version": "56a6230b4e48",
+          "order": 1,
+          "protocol": "tinyasr",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "tinyasr-pl-cs-sk-q4_0"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ],
+      "label": {
+        "en": "TinyASR · PL-CS-SK",
+        "ru": "TinyASR · PL-CS-SK",
+        "zh": "TinyASR · PL-CS-SK",
+        "fr": "TinyASR · PL-CS-SK",
+        "pt": "TinyASR · PL-CS-SK",
+        "es": "TinyASR · PL-CS-SK"
+      }
+    },
+    {
+      "unit_id": "tinyasr-tr-az",
+      "family": "audio",
+      "kind": "model",
+      "releases": [
+        {
+          "release_id": "56a6230b4e486b5cd00caff028644a8051bc3992",
+          "version": "56a6230b4e48",
+          "order": 1,
+          "protocol": "tinyasr",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "tinyasr-tr-az-q4_0"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ],
+      "label": {
+        "en": "TinyASR · TR-AZ",
+        "ru": "TinyASR · TR-AZ",
+        "zh": "TinyASR · TR-AZ",
+        "fr": "TinyASR · TR-AZ",
+        "pt": "TinyASR · TR-AZ",
+        "es": "TinyASR · TR-AZ"
+      }
+    },
+    {
+      "unit_id": "tinyasr-uz",
+      "family": "audio",
+      "kind": "model",
+      "releases": [
+        {
+          "release_id": "56a6230b4e486b5cd00caff028644a8051bc3992",
+          "version": "56a6230b4e48",
+          "order": 1,
+          "protocol": "tinyasr",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "tinyasr-uz-q4_0"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ],
+      "label": {
+        "en": "TinyASR · UZ",
+        "ru": "TinyASR · UZ",
+        "zh": "TinyASR · UZ",
+        "fr": "TinyASR · UZ",
+        "pt": "TinyASR · UZ",
+        "es": "TinyASR · UZ"
+      }
+    },
+    {
+      "unit_id": "tinyasr-zh",
+      "family": "audio",
+      "kind": "model",
+      "releases": [
+        {
+          "release_id": "56a6230b4e486b5cd00caff028644a8051bc3992",
+          "version": "56a6230b4e48",
+          "order": 1,
+          "protocol": "tinyasr",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "tinyasr-zh-q4_0"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ],
+      "label": {
+        "en": "TinyASR · ZH",
+        "ru": "TinyASR · ZH",
+        "zh": "TinyASR · ZH",
+        "fr": "TinyASR · ZH",
+        "pt": "TinyASR · ZH",
+        "es": "TinyASR · ZH"
+      }
     }
   ],
   "bindings": [
@@ -4406,6 +5102,18 @@
     "timoncool-audiocpp-vulkan",
     "timoncool-audiocpp-metal",
     "voxcpm2",
-    "fish-audio"
+    "fish-audio",
+    "tinyasr-ar",
+    "tinyasr-en-es-it-pt",
+    "tinyasr-en-fa",
+    "tinyasr-en-km",
+    "tinyasr-en-ru-uk",
+    "tinyasr-fr-de",
+    "tinyasr-hi-mr-ur",
+    "tinyasr-id-ms",
+    "tinyasr-pl-cs-sk",
+    "tinyasr-tr-az",
+    "tinyasr-uz",
+    "tinyasr-zh"
   ]
 }

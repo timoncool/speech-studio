@@ -9,7 +9,7 @@ use std::sync::Arc;
 pub(super) fn accepts(language: &str, requested: &str) -> bool {
     let requested = requested.trim();
     requested.is_empty() || requested.eq_ignore_ascii_case("auto")
-        || requested.split(['-', '_']).next().is_some_and(|code| code.eq_ignore_ascii_case(language))
+        || crate::app::tinyasr_options(requested).0 == language
 }
 
 fn cancelled(stop: Option<&LiveStop>) -> bool {
@@ -21,7 +21,7 @@ fn check(choice: &Choice, stop: Option<&LiveStop>) -> Result<(), String> {
     choice.confirm()
 }
 
-// Keep the generation pinned until after the native runtime is dropped.
+// Keep the generation pinned until after the server client is dropped.
 struct Engine {
     runtime: Runtime,
     choice: Choice,
@@ -50,16 +50,13 @@ impl AsrEngine for Engine {
         if !accepts(language, lang) {
             return Err(AsrError::Parakeet("unsupported_language".into()));
         }
-        let result = self.runtime.file(language)
-            .and_then(|mut file| file.transcribe(wav, &|| cancelled(stop)));
+        let result = self.runtime.transcribe(wav, &|| cancelled(stop));
         check(&self.choice, stop).map_err(AsrError::Parakeet)?;
-        let segments = result.map_err(|reason| match reason {
+        result.map_err(|reason| match reason.as_str() {
             "cancelled" => AsrError::Parakeet(crate::jobs::CANCELLED.into()),
-            "invalid_audio" => AsrError::WavRead(wav.display().to_string(), reason.into()),
+            "invalid_audio" => AsrError::WavRead(wav.display().to_string(), reason),
             _ => AsrError::Parakeet(format!("TinyASR: {reason}")),
-        })?;
-        crate::app::hub::device::recognized("tinyasr", Some("cpu"));
-        Ok(segments)
+        })
     }
 
     fn transcribe_turns(&mut self, wav: &Path, turns: &[Turn], lang: &str) -> Result<Vec<SpeakerSegment>, AsrError> {
@@ -85,6 +82,9 @@ mod tests {
         for lang in ["", "auto", "ru", "ru-RU", "RU_ru"] {
             assert!(accepts("ru", lang));
         }
+        assert!(accepts("zh-Hant", "ZH_hant"));
+        assert!(accepts("uz-Latin-Russian", "uz-Latin-Russian"));
+        assert!(!accepts("zh", "zh-Hant"));
         assert!(!accepts("ru", "uk"));
         assert!(!accepts("ru", "ru,uk"));
         let stop = LiveStop::default();

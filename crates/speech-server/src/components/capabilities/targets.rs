@@ -290,7 +290,7 @@ impl Devices {
                     }
                     continue;
                 }
-                let refusal = if card.slot != 0 && (row["engine"] != "audio.cpp"
+                let refusal = if card.slot != 0 && ((row["engine"] != "audio.cpp" && row["engine"] != "tinyasr")
                     || !matches!(build, Build::Cuda12 | Build::Cuda13))
                 {
                     Some("device_selection_unsupported")

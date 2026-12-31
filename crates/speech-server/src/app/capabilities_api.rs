@@ -110,7 +110,7 @@ pub(super) async fn capabilities(State(st): State<AppState>) -> Json<Value> {
         "tts_quant": o.tts_quant,
         "asr_model": o.asr_model,
         "asr_label": if super::asr::tinyasr_requested(&sel, "") {
-            "TinyASR (CPU)".to_string()
+            format!("TinyASR (audio.cpp, {})", models::backend(&sel, "asr_backend"))
         } else {
             models::resolve_asr_choice(&st.repo_root, &st.models_root, &models::load_selection(&st.models_root)).label()
         },

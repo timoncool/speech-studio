@@ -75,7 +75,7 @@ impl DeviceSession {
         snapshot: &JobSnapshot, target: &Option<String>, stop: &AtomicBool,
         _held: &MutexGuard<'_, ()>) -> Result<Arc<Server>, String>
     {
-        let call = Call { target: target.clone(), stop, addressed: true };
+        let call = Call { target: target.clone(), stop, addressed: true, profile_mode: None };
         launch_bound(repo, config(repo, models(library), build), build, model, snapshot, None, Some(&call))
     }
 }
@@ -84,6 +84,7 @@ pub(super) struct Call<'a> {
     target: Option<String>,
     stop: &'a AtomicBool,
     addressed: bool,
+    profile_mode: Option<acpp_server::Mode>,
 }
 
 impl<'a> Call<'a> {
@@ -92,7 +93,7 @@ impl<'a> Call<'a> {
     pub(super) fn targeted(&self) -> bool { self.target.is_some() }
 
     pub(super) fn backend(stop: &'a AtomicBool) -> Self {
-        Self { target: None, stop, addressed: false }
+        Self { target: None, stop, addressed: false, profile_mode: None }
     }
 }
 
@@ -110,7 +111,14 @@ pub(crate) fn open_device(repo: &Path, library: &Path, build: Build, model: &str
 pub(super) fn acquire<'a>(config: &ServerConfig, model: &str, snapshot: &JobSnapshot, stop: &'a AtomicBool)
     -> Result<(MutexGuard<'static, ()>, Call<'a>), String>
 {
-    let placement = resolve(config, model, snapshot, None)?;
+    acquire_mode(config, model, snapshot, stop, None)
+}
+
+pub(super) fn acquire_mode<'a>(config: &ServerConfig, model: &str, snapshot: &JobSnapshot, stop: &'a AtomicBool,
+    profile_mode: Option<acpp_server::Mode>) -> Result<(MutexGuard<'static, ()>, Call<'a>), String>
+{
+    let preliminary = Call { target:None, stop, addressed:false, profile_mode };
+    let placement = resolve(config, model, snapshot, Some(&preliminary))?;
     let target = if let Some(placement) = placement {
         let slot = slot(&placement.target, &placement.group)?;
         slot.pending.wait(|| checked(stop))?;
@@ -120,10 +128,16 @@ pub(super) fn acquire<'a>(config: &ServerConfig, model: &str, snapshot: &JobSnap
     };
     let key = target.as_deref().unwrap_or(backend_key(config.backend));
     let held = one_at_a_time_or_cancel(key, stop)?;
-    Ok((held, Call { target, stop, addressed: true }))
+    Ok((held, Call { target, stop, addressed: true, profile_mode }))
 }
 
 fn destination(config: &ServerConfig, model: &str, snapshot: &JobSnapshot)
+    -> Result<(String, Option<String>), String>
+{
+    destination_for(config, model, snapshot, None)
+}
+
+fn destination_for(config: &ServerConfig, model: &str, snapshot: &JobSnapshot, profile_mode: Option<acpp_server::Mode>)
     -> Result<(String, Option<String>), String>
 {
     let model = if model.starts_with("higgs-custom-") { HIGGS } else { model };
@@ -137,7 +151,12 @@ fn destination(config: &ServerConfig, model: &str, snapshot: &JobSnapshot)
             "planned_backend":backend_key(config.backend)})
     } else {
         let entry = config.models.iter().find(|m| m.id == model).ok_or("model_missing")?;
-        json!({"engine":"audio.cpp", "family":entry.family, "task":entry.task, "mode":entry.mode,
+        // The UI distinguishes file/Live profiles, even though both issue
+        // offline transcription requests against the exact same GGUF entry.
+        let tiny = entry.family == "tinyasr";
+        let engine = if tiny { "tinyasr" } else { "audio.cpp" };
+        let mode = if tiny { profile_mode.unwrap_or(entry.mode) } else { entry.mode };
+        json!({"engine":engine, "family":entry.family, "task":entry.task, "mode":mode,
             "model":entry.id, "planned_backend":backend_key(config.backend)})
     };
     let route = profiles::route_id(&row);
@@ -263,7 +282,7 @@ pub(super) fn check_external(external: bool, targeted: bool) -> Result<(), Strin
 pub(super) fn resolve(config: &ServerConfig, model: &str, snapshot: &JobSnapshot, call: Option<&Call<'_>>)
     -> Result<Option<Placement>, String>
 {
-    let (route, target) = destination(config, model, snapshot)?;
+    let (route, target) = destination_for(config, model, snapshot, call.and_then(|c| c.profile_mode))?;
     if call.is_some_and(|c| c.addressed && c.target != target) { return Err("selection_changed".into()); }
     let external = std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some();
     check_external(external, target.is_some())?;

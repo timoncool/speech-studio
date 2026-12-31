@@ -114,7 +114,7 @@ impl AsrChoice {
     /// Model, quantization and backend. No absolute paths in the cache key.
     pub fn label(&self) -> String {
         match self {
-            AsrChoice::TinyAsr(choice) => format!("TinyASR {} {} (CPU)", choice.unit(), choice.language()),
+            AsrChoice::TinyAsr(choice) => format!("TinyASR {} {} ({})", choice.unit(), choice.language(), server_device(choice.backend())),
             AsrChoice::CrisperWhisper { choice, .. } => format!("CrisperWhisper 2.0 turbo ({})", server_device(choice)),
             AsrChoice::Server { model, choice, .. } => {
                 let quant = model.file.trim_end_matches(".gguf").rsplit('-').next().unwrap_or(model.file);
@@ -125,7 +125,7 @@ impl AsrChoice {
 
     pub fn describe(&self) -> String {
         match self {
-            AsrChoice::TinyAsr(_) => "TinyASR API 10 (CPU)".into(),
+            AsrChoice::TinyAsr(choice) => format!("TinyASR {} (audio.cpp, {})", choice.unit(), server_device(choice.backend())),
             AsrChoice::CrisperWhisper { choice, .. } => format!("CrisperWhisper 2.0 turbo (intended, {choice})"),
             AsrChoice::Server { model, .. } => format!("audiocpp_server ({})", model.file),
         }

@@ -1,6 +1,6 @@
 use crate::components::amphion;
 use crate::components::packages::compatible;
-use crate::{components::packages::{Selection, Snapshot}, model_storage, setup::DlError};
+use crate::{components::packages::{Selection, Snapshot as PackageSnapshot}, model_storage, setup::DlError};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use speech_setup::package_catalogue::{Extract, Kind};
@@ -8,6 +8,8 @@ use std::collections::{BTreeMap as Map, BTreeSet as Set};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::OwnedRwLockReadGuard;
+#[cfg(test)]
+pub(crate) use super::downloads::packages::rows as package_rows;
 
 #[cfg(test)]
 mod tests;
@@ -83,7 +85,10 @@ impl Receipt {
         self.binding.as_ref().map_or(&self.unit, |b| &b.slot)
     }
 
-    fn resolve(snapshot: &Snapshot, unit: &str, release: &str, variant: &str) -> Result<(Self, Selection)> {
+    fn resolve(snapshot: &PackageSnapshot, unit: &str, release: &str, variant: &str) -> Result<(Self, Selection)> {
+        if tinyasr::is_pack(unit) {
+            tinyasr::validate_declaration(Self::declaration(snapshot, unit, release).context("missing_release")?)?;
+        }
         let backend = if cfg!(test) && unit == amphion::UNIT {
             acpp_server::asset::Build::Cuda13
         } else if unit == speech_setup::voxcpm_runner::RUNNER {
@@ -100,13 +105,39 @@ impl Receipt {
             // The shared codec is a CPU inventory slot (Metal on macOS),
             // independent of the accelerator that will execute inference.
             if cfg!(target_os = "macos") { acpp_server::asset::Build::Metal } else { acpp_server::asset::Build::Cpu }
-        } else if matches!(variant, "cpu" | "q8_0" | "portable-q8_0") {
+        } else if tinyasr::is_pack(unit) || matches!(variant, "cpu" | "q8_0" | "portable-q8_0") {
             acpp_server::asset::Build::Cpu
         } else {
             speech_setup::build::build()
         };
         let selection = snapshot.resolve(backend, &[unit.into()],
             &Map::from([(unit.into(), release.into())]), Map::from([(unit.into(), variant.into())]))?;
+        Self::from_selection(unit, release, variant, backend, selection)
+    }
+
+    fn declaration<'a>(snapshot: &'a PackageSnapshot, unit: &str, release: &str)
+        -> Option<&'a speech_setup::package_catalogue::Release>
+    {
+        snapshot.units()?.iter().find(|u| u.unit_id == unit)?
+            .releases.iter().find(|r| r.release_id == release)
+    }
+
+    fn archived(&self, snapshot: &PackageSnapshot, root: &Path)
+        -> Result<(Selection, speech_setup::package_catalogue::Unit)>
+    {
+        ensure!(tinyasr::is_pack(&self.unit) && self.key.len() == 64
+            && self.key.bytes().all(|b| b.is_ascii_hexdigit()), "invalid_receipt");
+        let path = checked(root, &format!("{BASE}/{}/catalogue.snapshot", self.key))?;
+        let (selection, unit) = snapshot.tinyasr_archived(&path, &self.unit, &self.release)?;
+        let (expected, selection) = Self::from_selection(&self.unit, &self.release, &self.variant,
+            acpp_server::asset::Build::Cpu, selection)?;
+        ensure!(*self == expected, "generation_changed");
+        Ok((selection, unit))
+    }
+
+    fn from_selection(unit: &str, release: &str, variant: &str, backend: acpp_server::asset::Build,
+        selection: Selection) -> Result<(Self, Selection)>
+    {
         let mut units = Map::new();
         let mut restart = false;
         for (choice, build) in selection.choices().iter().zip(selection.builds()) {
@@ -167,18 +198,7 @@ impl Receipt {
                 ensure!(projected.insert(receipt.destination(member).to_ascii_lowercase()), "destination_conflict");
             }
         }
-        if let Some(approved) = tinyasr::approval(&receipt)? {
-            for (choice, build) in selection.choices().iter().zip(selection.builds()) {
-                ensure!(build.os == approved.os && build.arch == approved.arch &&
-                    build.backend == "cpu" && build.variant == "cpu" && build.roles.len() == 1 &&
-                    (choice.unit_id != tinyasr::ENGINE || choice.release_id == approved.engine_release) &&
-                    if choice.unit_id == unit {
-                        build.needs.len() == 2 && build.needs.iter().all(|need| !need.optional && need.abi == "10")
-                    } else {
-                        build.needs.is_empty()
-                    }, "invalid TinyASR dependencies");
-            }
-        }
+        tinyasr::validate(&receipt, &selection)?;
         Ok((receipt, selection))
     }
 
@@ -190,11 +210,15 @@ impl Receipt {
     fn repairable_module(&self) -> bool {
         use speech_setup::voxcpm_runner::{MODEL_ID, RUNNER};
         self.binding.is_some() || self.isolated_voice() || matches!(self.unit.as_str(), RUNNER | MODEL_ID)
-            || self.units.contains_key("qwen3-tts-engine")
+            || self.units.contains_key("qwen3-tts-engine") || tinyasr::is_pack(&self.unit)
     }
 
     fn shares_members(&self) -> bool {
-        self.unit == amphion::UNIT || tinyasr::is_pack(&self.unit)
+        self.unit == amphion::UNIT
+    }
+
+    fn binds_digest(&self) -> bool {
+        self.shares_members() || tinyasr::is_pack(&self.unit)
     }
 
     fn model_path<'a>(&self, member: &'a Member) -> std::borrow::Cow<'a, str> {
@@ -226,9 +250,7 @@ impl Receipt {
         if let Some(path) = crate::components::qwen_flat_module(&self.unit, &member.path) {
             return format!("{}/{}", self.key, path);
         }
-        if tinyasr::is_pack(&self.unit) {
-            format!("tinyasr/{}/{}", member.sha256, member.path)
-        } else if self.unit == amphion::UNIT {
+        if self.unit == amphion::UNIT {
             // Keep the descriptor's relative layout; an existing member must match before reuse.
             format!("{}/{}", amphion::UNIT, member.path)
         } else {
@@ -241,9 +263,19 @@ impl Receipt {
     }
 
     fn validate(&self, snapshot: &Snapshot) -> Result<()> {
-        let (now, _) = Self::resolve(snapshot, &self.unit, &self.release, &self.variant)?;
+        self.validated_selection(snapshot).map(drop)
+    }
+
+    fn validated_selection(&self, snapshot: &Snapshot) -> Result<(Selection, bool)> {
+        if tinyasr::is_pack(&self.unit) && Self::declaration(snapshot, &self.unit, &self.release).is_none() {
+            return Ok((self.archived(snapshot, &snapshot.root)?.0, true));
+        }
+        let (now, selection) = Self::resolve(snapshot, &self.unit, &self.release, &self.variant)?;
+        if tinyasr::is_pack(&self.unit) && self.key != now.key && self.files == now.files {
+            return Ok((self.archived(snapshot, &snapshot.root)?.0, true));
+        }
         ensure!(*self == now, "generation_changed");
-        Ok(())
+        Ok((selection, false))
     }
 
     fn conflicts(&self, other: &Self) -> bool {
@@ -266,6 +298,24 @@ struct Index {
     tinyasr_pending: Map<String, [u8; 32]>,
     held: Set<String>,
     revisions: Map<String, u64>,
+}
+
+impl Index {
+    // A transport file_id change can create another receipt for the same revision.
+    // Rows and requests must agree on which generation represents that revision.
+    fn tinyasr_generations(&self) -> Map<(&str, &str, &str), &Receipt> {
+        let mut generations = Map::new();
+        for key in self.selected.values().chain(self.previous.values())
+            .chain(self.pending.values()).chain(self.installed.keys())
+        {
+            let Some(receipt) = self.installed.get(key) else { continue };
+            if receipt.key == *key && tinyasr::is_pack(&receipt.unit) {
+                generations.entry((receipt.unit.as_str(), receipt.release.as_str(), receipt.variant.as_str()))
+                    .or_insert(receipt);
+            }
+        }
+        generations
+    }
 }
 
 #[derive(Serialize)]
@@ -322,9 +372,84 @@ impl Live {
 pub(crate) struct Sessions {
     root: PathBuf,
     models: PathBuf,
-    live: Mutex<Result<Live, String>>,
+    live: Arc<Mutex<Result<Live, String>>>,
     #[cfg(test)]
     fixture: Mutex<Option<Snapshot>>,
+}
+
+// A single catalogue cannot contain two pins for the same destination. Only
+// the listing joins releases; resolution still uses one signed document.
+#[derive(Clone)]
+pub(crate) struct Snapshot {
+    current: PackageSnapshot,
+    root: PathBuf,
+    live: Option<Arc<Mutex<Result<Live, String>>>>,
+    listing: Arc<std::sync::OnceLock<Option<Vec<speech_setup::package_catalogue::Unit>>>>,
+}
+
+impl std::ops::Deref for Snapshot {
+    type Target = PackageSnapshot;
+    fn deref(&self) -> &PackageSnapshot { &self.current }
+}
+
+#[cfg(test)]
+impl From<PackageSnapshot> for Snapshot {
+    fn from(current: PackageSnapshot) -> Self {
+        Self { current, root: PathBuf::new(), live: None, listing: Default::default() }
+    }
+}
+
+impl Snapshot {
+    #[cfg(test)]
+    fn fixture(doc: speech_setup::package_catalogue::Catalogue) -> Self {
+        PackageSnapshot::fixture(doc).into()
+    }
+
+    pub(crate) fn units(&self) -> Option<&[speech_setup::package_catalogue::Unit]> {
+        let units = self.current.units();
+        self.listing.get_or_init(|| {
+            let result = self.with_installed(units);
+            match result {
+                Ok(listing) => listing,
+                Err(error) => {
+                    tracing::error!("TinyASR installed releases: {error}");
+                    None
+                }
+            }
+        }).as_deref().or(units)
+    }
+
+    fn with_installed(&self, units: Option<&[speech_setup::package_catalogue::Unit]>)
+        -> Result<Option<Vec<speech_setup::package_catalogue::Unit>>>
+    {
+        let installed = {
+            let Some(state) = &self.live else { return Ok(None) };
+            let guard = state.lock().map_err(|_| anyhow::anyhow!("session_poisoned"))?;
+            let live = guard.as_ref().map_err(|_| anyhow::anyhow!("generation_index_invalid"))?;
+            live.index.tinyasr_generations().into_values()
+                .filter(|r| Receipt::declaration(&self.current, &r.unit, &r.release).is_none())
+                .cloned().collect::<Vec<_>>()
+        };
+        if installed.is_empty() { return Ok(None); }
+        let mut listing: Vec<speech_setup::package_catalogue::Unit> = match units {
+            Some(units) => serde_json::from_value(serde_json::to_value(units)?)?,
+            None => Vec::new(),
+        };
+        for receipt in installed {
+            match receipt.archived(&self.current, &self.root) {
+                Ok((_, archived)) => {
+                    if let Some(unit) = listing.iter_mut().find(|u| u.unit_id == receipt.unit) {
+                        ensure!(unit.family == archived.family && unit.kind == archived.kind, "invalid_unit");
+                        unit.releases.extend(archived.releases);
+                    } else {
+                        listing.push(archived);
+                    }
+                }
+                Err(error) => tracing::error!("TinyASR release verification: {error}"),
+            }
+        }
+        Ok(Some(listing))
+    }
 }
 
 fn checked(root: &Path, relative: &str) -> Result<PathBuf> {
@@ -400,19 +525,24 @@ impl Sessions {
                 Err(e) => Err(e.into()),
             }
         };
-        Arc::new(Self { root: root.into(), models, live: Mutex::new(read().map_err(|e| e.to_string())),
+        Arc::new(Self { root: root.into(), models, live: Arc::new(Mutex::new(read().map_err(|e| e.to_string()))),
             #[cfg(test)] fixture: Mutex::new(None) })
     }
 
     #[cfg(test)]
-    pub(crate) fn set_fixture(&self, snapshot: Snapshot) {
-        *self.fixture.lock().unwrap() = Some(snapshot);
+    pub(crate) fn set_fixture(&self, snapshot: impl Into<Snapshot>) {
+        *self.fixture.lock().unwrap() = Some(snapshot.into());
     }
 
     pub(crate) fn catalogue(&self) -> Snapshot {
+        Snapshot { current: self.snapshot(), root: self.root.clone(), live: Some(self.live.clone()),
+            listing: Default::default() }
+    }
+
+    fn snapshot(&self) -> PackageSnapshot {
         #[cfg(test)]
-        if let Some(doc) = self.fixture.lock().unwrap().clone() { return doc; }
-        Snapshot::current()
+        if let Some(doc) = self.fixture.lock().unwrap().as_ref() { return doc.current.clone(); }
+        PackageSnapshot::current()
     }
 
     fn access<T>(&self, work: impl FnOnce(&mut Live) -> Result<T>) -> Result<T> {
@@ -461,7 +591,6 @@ impl Sessions {
             ensure!(self.catalogue().digest() == expected, "digest_changed");
         }
         self.verify(receipt)?;
-        tinyasr::verify(receipt, &self.root)?;
         if let Some(expected) = digest {
             ensure!(self.catalogue().digest() == expected, "digest_changed");
         }
@@ -472,7 +601,40 @@ impl Sessions {
         let snapshot = self.catalogue();
         ensure!(snapshot.digest() == request.digest, "digest_changed");
         let id = &request.unit_id;
-        let (receipt, selection) = Receipt::resolve(&snapshot, id, &request.release_id, &request.variant)?;
+        let historical = tinyasr::is_pack(id)
+            && Receipt::declaration(&snapshot, id, &request.release_id).is_none();
+        let exact = matches!(request.action, Action::Rollback | Action::Hold | Action::Unhold);
+        // Package rows use Install to inspect a coordinate. A renamed file_id
+        // does not change the selected coordinate; Update targets the new pin.
+        let installed = if tinyasr::is_pack(id) && (historical || request.action != Action::Update) {
+            self.access(|live| {
+                let index = &live.index;
+                if exact {
+                    let key = if request.action == Action::Rollback {
+                        index.previous.get(id).context("rollback_unavailable")?
+                    } else {
+                        index.selected.get(id).context("not_selected")?
+                    };
+                    let receipt = index.installed.get(key).context("missing_receipt")?;
+                    ensure!(receipt.key == *key && receipt.unit == *id && receipt.release == request.release_id
+                        && receipt.variant == request.variant, "selection_changed");
+                    return Ok(Some(receipt.clone()));
+                }
+                let generations = index.tinyasr_generations();
+                let receipt = generations
+                    .get(&(id.as_str(), request.release_id.as_str(), request.variant.as_str()))
+                    .copied();
+                ensure!(!historical || receipt.is_some(), "missing_release");
+                Ok(receipt.filter(|r| historical || index.selected.get(id) == Some(&r.key)
+                    || index.previous.get(id) == Some(&r.key)).cloned())
+            })?
+        } else { None };
+        let (receipt, selection) = if let Some(receipt) = installed {
+            let (selection, _) = receipt.validated_selection(&snapshot)?;
+            (receipt, selection)
+        } else {
+            Receipt::resolve(&snapshot, id, &request.release_id, &request.variant)?
+        };
         if receipt.units.contains_key("drama-engine") {
             let gpu = speech_sys::hw::gpu_report();
             ensure!(matches!(gpu.compute.as_deref(),
@@ -519,7 +681,7 @@ impl Sessions {
     fn apply_bound(&self, receipt: &Receipt, intent: Option<&Intent>, startup: bool,
         profile: Option<&crate::engines::profiles::packages::Binding>) -> Result<()> {
         let _permit = self.permit()?;
-        let digest = if receipt.shares_members() {
+        let digest = if receipt.binds_digest() {
             Some(match intent {
                 Some(intent) => intent.request.digest,
                 None => self.access(|live| live.index.tinyasr_pending.get(&receipt.unit).copied().context("digest_changed"))?,
@@ -843,7 +1005,11 @@ impl Plan {
         let sessions = &self.owner;
         let _permit = sessions.permit()?;
         let receipt = &self.receipt;
-        receipt.validate(&sessions.catalogue())?;
+        let snapshot = sessions.catalogue();
+        let (_, archived) = receipt.validated_selection(&snapshot)?;
+        if archived {
+            ensure!(self.intent.request.action == Action::Repair, "missing_release");
+        }
         let key = &receipt.key;
         let repairing_module = receipt.repairable_module() && self.intent.request.action == Action::Repair;
         let (mut index, expected) = sessions.access(|live| {
@@ -868,9 +1034,12 @@ impl Plan {
             Ok((live.index.clone(), live.bytes.clone()))
         })?;
         let _repair = repairing_module.then(|| RepairGuard(sessions, key));
-        let digest = (receipt.shares_members() || receipt.isolated_voice() || repairing_module)
+        let digest = (receipt.binds_digest() || receipt.isolated_voice() || repairing_module)
             .then_some(self.intent.request.digest);
         let mut receipts = vec![(Path::new(key).join("receipt.json"), serde_json::to_vec(receipt)?)];
+        if tinyasr::is_pack(&receipt.unit) && !archived {
+            receipts.push((Path::new(key).join("catalogue.snapshot"), snapshot.tinyasr_archive()?));
+        }
         let mut copies = Vec::new();
         for file in &receipt.files {
             if let Some(expected) = digest.filter(|_| receipt.shares_members()) {
@@ -885,10 +1054,6 @@ impl Plan {
                     }
                     let path = checked(folder, &file.path)?;
                     ensure!(!model_storage::linked(&folder.join("models").symlink_metadata()?), "unsafe_import");
-                    if tinyasr::is_pack(&receipt.unit) {
-                        receipts.push((PathBuf::from(receipt.destination(file)), tinyasr::read_member(&path, file)?));
-                        continue;
-                    }
                     let meta = path.symlink_metadata()?;
                     ensure!(meta.is_file() && meta.len() == file.bytes, "pin_mismatch");
                 }
@@ -1013,6 +1178,8 @@ impl JobSnapshot {
     }
 
     pub(crate) fn studio_root(&self) -> &Path { &self.0.owner.root }
+
+    pub(crate) fn models_root(&self) -> &Path { &self.0.owner.models }
 
     pub(crate) fn belongs_to(&self, root: &Path, models: &Path) -> bool {
         self.0.owner.root == root && self.0.owner.models == models

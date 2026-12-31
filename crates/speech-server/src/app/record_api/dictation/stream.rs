@@ -1,6 +1,7 @@
 use super::{json, spell, wavio, Failure, Value, CAPTURE, MODEL};
 use crate::engines::tinyasr::{dictation::Parts, Choice};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc::{self, Receiver, Sender}, Arc};
 
 type Reply = Result<Value, Failure>;
 
@@ -10,11 +11,19 @@ struct Request {
     reply: Sender<Reply>,
 }
 
-pub(super) struct Stream(Sender<Request>);
+pub(super) struct Stream(Sender<Request>, Arc<AtomicBool>);
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // Cancellation or expiry can arrive while audio.cpp is still handling a draft.
+        self.1.store(true, Ordering::Release);
+    }
+}
 
 struct Worker {
     ready: Sender<()>,
     requests: Receiver<Request>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Stream {
@@ -28,19 +37,14 @@ impl Stream {
                 if !selected() { return Err(MODEL); }
                 choice.confirm().map_err(|_| MODEL)
             };
-            let mut runtime = choice.open().map_err(|_| MODEL)?;
-            let mut session = Some(runtime.session(choice.language()).map_err(|_| MODEL)?);
+            let mut session = choice.open().and_then(|runtime| runtime.into_session(choice.language()))
+                .map_err(|_| MODEL)?;
+            let cancelled = worker.cancelled.clone();
             check()?;
             worker.serve(names, |pcm, finish| {
                 check()?;
-                let mut events = if pcm.is_empty() {
-                    Vec::new()
-                } else {
-                    session.as_mut().ok_or(MODEL)?.push_mono_16khz(pcm).map_err(|_| MODEL)?
-                };
-                if finish {
-                    events.extend(session.take().ok_or(MODEL)?.finish().map_err(|_| MODEL)?);
-                }
+                let events = session.dictate(pcm, finish, &|| cancelled.load(Ordering::Acquire))
+                    .map_err(|_| MODEL)?;
                 check()?;
                 Ok(events)
             });
@@ -48,17 +52,18 @@ impl Stream {
         })
     }
 
-    // Runtime and the session borrowing it never cross a thread boundary.
     // Dropping the only sender on cancel, failed mic open or expiry ends the worker.
     fn spawn(run: impl FnOnce(Worker) -> Result<(), Failure> + Send + 'static) -> Result<Self, Failure> {
         let (ready, started) = mpsc::channel();
         let (sender, requests) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = stop.clone();
         std::thread::Builder::new().name("speech-dictation".into()).spawn(move || {
             // A failed open disconnects started before the microphone can be acquired.
-            let _ = run(Worker { ready, requests });
+            let _ = run(Worker { ready, requests, cancelled });
         }).map_err(|_| MODEL)?;
         started.recv().map_err(|_| MODEL)?;
-        Ok(Self(sender))
+        Ok(Self(sender, stop))
     }
 
     pub(super) fn submit(&self, snapshot: (Vec<f32>, u32), finish: bool) -> Result<Receiver<Reply>, Failure> {
@@ -195,6 +200,29 @@ mod tests {
             drop(stream);
             stopped.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
         }
+    }
+
+    #[test]
+    fn dropping_a_session_interrupts_an_inflight_draft() {
+        use std::time::Duration;
+        let (entered, started) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let stream = Stream::spawn(move |worker| {
+            let cancelled = worker.cancelled.clone();
+            worker.serve(Vec::new(), |_, _| {
+                assert!(!cancelled.load(Ordering::Acquire));
+                entered.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(3)).unwrap();
+                if cancelled.load(Ordering::Acquire) { return Err(MODEL); }
+                Ok(Vec::new())
+            });
+            Ok(())
+        }).unwrap();
+        let answer = stream.submit((vec![0.1; 3200], 16000), false).unwrap();
+        started.recv_timeout(Duration::from_secs(3)).unwrap();
+        drop(stream);
+        release.send(()).unwrap();
+        assert_eq!(answer.recv_timeout(Duration::from_secs(3)).unwrap(), Err(MODEL));
     }
 
     #[test]

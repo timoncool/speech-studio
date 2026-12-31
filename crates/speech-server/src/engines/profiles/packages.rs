@@ -335,10 +335,9 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
     let Some(routes) = caps["routes"].as_array_mut() else { return };
     let silero = std::cell::OnceCell::new();
     for row in routes.iter_mut() {
-        // Native packs are selected as complete signed CPU closures, not
-        // through the audio.cpp provider picker or a running device lease.
+        // Language weights are delivered independently of the shared audio.cpp runtime.
         if row["engine"] == "tinyasr" {
-            if row["nativeOnDemand"] != true {
+            if row["acppOnDemand"] != true {
                 row["packages"] = json!([]);
                 row["packageReason"] = row["reason"].clone();
             }

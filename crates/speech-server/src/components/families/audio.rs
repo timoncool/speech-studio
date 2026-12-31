@@ -12,18 +12,79 @@ mod voice_extras;
 #[cfg(test)]
 mod tests;
 
-pub(super) fn register(registry: &mut Registry, build: Build) {
-    if build == Build::Cpu {
-        if let Ok(lib) = packs::library(&registry.host.os, &registry.host.arch) {
-            for &(unit, model, _) in packs::PACKS {
-                registry.register(Some(unit), Kind::Model, "audio", "tinyasr", "10", "cpu",
-                    file("int4", Root::Models, &format!("tinyasr/{model}"), Extract::None, &[]));
-            }
-            registry.register(Some(packs::ENGINE), Kind::Engine, "audio", "tinyasr", "10", "cpu",
-                file("library", Root::Models, &format!("tinyasr/{{release_id}}/{lib}"), Extract::None, &[]));
-            registry.register(Some(packs::SILERO), Kind::Data, "audio", "tinyasr", "10", "cpu",
-                file("vad", Root::Models, "tinyasr/silero_vad.onnx.gz", Extract::None, &[]));
+#[cfg(test)]
+static ARCHIVED_FIXTURES: std::sync::LazyLock<std::sync::Mutex<
+    std::collections::BTreeMap<[u8; 32], crate::components::packages::Snapshot>
+>> = std::sync::LazyLock::new(Default::default);
+
+impl crate::components::packages::Snapshot {
+    pub(crate) fn tinyasr_server_supported() -> bool {
+        if let Some(path) = std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER") {
+            return std::path::Path::new(&path).is_file();
         }
+        let build = Build::for_this_mac().unwrap_or(Build::Cpu);
+        release_acpp::descriptor(&Registry::new(build, &[]).host, build).is_some()
+    }
+
+    pub(crate) fn tinyasr_archive(&self) -> anyhow::Result<Vec<u8>> {
+        use sha2::{Digest, Sha256};
+        let current = crate::components::current();
+        #[cfg(test)]
+        if self.digest() != Self::current().digest() {
+            // Fixture snapshots have no signed serialization. Preserve the whole
+            // immutable document, including pins unreachable from this request.
+            ARCHIVED_FIXTURES.lock().unwrap().insert(self.digest(), self.clone());
+            return Ok([b"fixture\n".as_slice(), &self.digest()].concat());
+        }
+        anyhow::ensure!(<[u8; 32]>::from(Sha256::digest(&current.json)) == self.digest(), "digest_changed");
+        Ok([current.signature.trim_ascii(), b"\n", &current.json].concat())
+    }
+
+    pub(crate) fn tinyasr_archived(&self, path: &std::path::Path, unit: &str, release: &str)
+        -> anyhow::Result<(crate::components::packages::Selection, Unit)>
+    {
+        use crate::components::{snapshot_parts, verify, LIMIT};
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?.take((2 * LIMIT + 2) as u64).read_to_end(&mut bytes)?;
+        anyhow::ensure!(bytes.len() <= 2 * LIMIT + 1, "invalid_catalogue_size");
+        let (json, signature) = snapshot_parts(&bytes)?;
+        let metadata = |units: &[Unit]| -> anyhow::Result<Unit> {
+            let source = units.iter().find(|u| u.unit_id == unit)
+                .ok_or_else(|| anyhow::anyhow!("missing_unit"))?;
+            let mut installed: Unit = serde_json::from_value(serde_json::to_value(source)?)?;
+            installed.releases.retain(|r| r.release_id == release);
+            let [declared] = installed.releases.as_slice() else { anyhow::bail!("missing_release") };
+            packs::validate_declaration(declared)?;
+            Ok(installed)
+        };
+        #[cfg(test)]
+        if signature == b"fixture" {
+            let digest: [u8; 32] = json.try_into()?;
+            let archived = ARCHIVED_FIXTURES.lock().unwrap().get(&digest).cloned()
+                .ok_or_else(|| anyhow::anyhow!("missing_fixture"))?;
+            let installed = metadata(archived.units().ok_or_else(|| anyhow::anyhow!("packages_absent"))?)?;
+            let selection = archived.resolve(Build::Cpu, &[unit.into()],
+                &std::collections::BTreeMap::from([(unit.into(), release.into())]),
+                std::collections::BTreeMap::from([(unit.into(), "q4_0".into())]))?;
+            return Ok((selection, installed));
+        }
+        let doc = verify(json, signature)?.packages.ok_or_else(|| anyhow::anyhow!("packages_absent"))?;
+        let installed = metadata(doc.units())?;
+        let mut registry = Registry::new(Build::Cpu, doc.units());
+        registry.host.variants.insert(unit.into(), "q4_0".into());
+        let plan = doc.resolve_scoped(&registry.host, &[unit.into()],
+            &std::collections::BTreeMap::from([(unit.into(), release.into())]),
+            |i, u| registry.accepts(i, u))?;
+        let selection = crate::components::packages::Selection::from_plan(plan, self.digest());
+        Ok((selection, installed))
+    }
+}
+
+pub(super) fn register(registry: &mut Registry, build: Build) {
+    for &(unit, path, _) in packs::PACKS {
+        registry.register(Some(unit), Kind::Model, "audio", "tinyasr", "gguf", "q4_0",
+            file("weights", Root::Models, path, Extract::None, &[]));
     }
     let Some(asset) = release_acpp::descriptor(&registry.host, build) else { return };
     if matches!(build, Build::Cuda12 | Build::Cuda13) {
@@ -75,129 +136,244 @@ fn register_models(registry: &mut Registry) {
 #[cfg(test)]
 mod tinyasr {
     use super::*;
-    use packs::{Pin, unpack};
+    use crate::app::component_sessions::{Action, Request, Sessions};
+    use crate::components::packages::Snapshot;
+    use serde_json::json;
+    fn pack_sha(bytes:&[u8]) -> String {
+        Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    }
     use sha2::{Digest, Sha256};
-    use std::io::Write;
+    use std::fs;
 
-    fn pin(bytes: &[u8]) -> Pin {
-        let hash: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
-        Pin(bytes.len(), hash.leak())
-    }
-
-    fn gzip(name: &str) -> Vec<u8> {
-        encode(name, b"data")
-    }
-
-    fn encode(name: &str, data: &[u8]) -> Vec<u8> {
-        let mut encoder = flate2::GzBuilder::new().filename(name)
-            .write(Vec::new(), flate2::Compression::fast());
-        encoder.write_all(data).unwrap();
-        encoder.finish().unwrap()
-    }
+    const NEXT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const LATEST: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     #[test]
-    fn reviewed_inventory_is_not_a_release() {
-        let registry = Registry::new(Build::Cpu, &[]);
-        let supported = packs::library(&registry.host.os, &registry.host.arch).is_ok();
-        assert_eq!(registry.host.adapters.iter().filter(|a| a.protocol == "tinyasr").count(),
-            if supported { packs::PACKS.len() + 2 } else { 0 });
-        assert_eq!(packs::languages().len(), 73);
-        assert_eq!(packs::languages_for("tinyasr-uz"), ["en", "uz"]);
-        let mut names = std::collections::BTreeSet::new();
-        for &(unit, file, pin) in packs::PACKS {
-            assert!(names.insert(file));
-            assert_eq!(unit, format!("tinyasr-{}", file.strip_suffix(".tzf.gz").unwrap()));
-            assert!(pin.0 > 0 && pin.1.len() == 64 && pin.1.bytes().all(|b| b.is_ascii_hexdigit()));
+    fn one_portable_weights_adapter_per_pack() {
+        assert_eq!(packs::PACKS.len(), 12);
+        assert_eq!(packs::languages_for(packs::FILE_MODEL), ["en", "ru", "uk"]);
+        assert!(packs::languages().contains(&"uz-Cyrl"));
+        for backend in [Build::Cpu, Build::Cuda13, Build::Metal] {
+            let registry = Registry::new(backend, &[]);
+            let adapters = registry.host.adapters.iter().zip(&registry.owners)
+                .filter(|(a, _)| a.protocol == "tinyasr").collect::<Vec<_>>();
+            assert_eq!(adapters.len(), packs::PACKS.len());
+            let mut names = std::collections::BTreeSet::new();
+            for &(unit, path, pin) in packs::PACKS {
+                assert!(names.insert(unit));
+                assert_eq!(path, format!("TinyASR-GGUF/{unit}-q4_0.gguf"));
+                assert!(pin.0 > 0 && pin.1.len() == 64 && pin.1.bytes().all(|b| b.is_ascii_hexdigit()));
+                let &(adapter, _) = adapters.iter().find(|(_, owner)| **owner == Some(unit)).unwrap();
+                assert_eq!(adapter.kind, Kind::Model);
+                assert_eq!(adapter.family, "audio");
+                assert_eq!(adapter.abi, "gguf");
+                assert_eq!(adapter.variant, "q4_0");
+                let [weights] = adapter.files.as_slice() else { panic!("expected one GGUF") };
+                assert_eq!(weights.role, "weights");
+                assert_eq!(weights.root, Root::Models);
+                assert_eq!(weights.path, path);
+                assert_eq!(weights.extract, Extract::None);
+            }
         }
-        assert_eq!(names.len(), 38);
-        let initial = packs::PACKS.iter().find(|p| p.0 == "tinyasr-en-ru-uk").unwrap();
-        assert_eq!(initial.2.0 + packs::VAD.0, 35_337_796);
-        assert!(packs::library("linux", "aarch64").is_err());
+    }
+
+    fn catalogue(revision: &str, bytes: u64, hash: &str) -> serde_json::Value {
+        let unit = packs::FILE_MODEL;
+        let name = format!("{unit}-q4_0.gguf");
+        let path = format!("TinyASR-GGUF/{name}");
+        json!({"format":1,"files":[{
+            "file_id":"test-weights","role":"weights","root":"models","path":path,"marker":path,
+            "url":format!("https://huggingface.co/amx-community/TinyASR-GGUF/resolve/{revision}/{name}"),
+            "bytes":bytes,"sha256":hash,"extract":"none"
+        }],"units":[{
+            "unit_id":unit,"kind":"model","family":"audio",
+            "label":{"en":"Test","ru":"Тест","zh":"测试","es":"Prueba","fr":"Test","pt":"Teste"},
+            "releases":[{"release_id":revision,"version":"1","order":1,"protocol":"tinyasr","abi":"gguf",
+                "builds":[{"os":"any","arch":"any","backend":"any","variant":"q4_0","needs":[],
+                    "roles":[{"role":"weights","file_id":"test-weights"}]}]}]
+        }]})
+    }
+
+    fn prepare(sessions: &std::sync::Arc<Sessions>, doc: serde_json::Value, action: Action)
+        -> anyhow::Result<crate::app::component_sessions::Plan>
+    {
+        let release_id = doc["units"][0]["releases"][0]["release_id"].as_str().unwrap().to_owned();
+        sessions.set_fixture(Snapshot::fixture(serde_json::from_value(doc).unwrap()));
+        sessions.prepare(Request {
+            unit_id: packs::FILE_MODEL.into(), release_id, variant: "q4_0".into(),
+            digest: sessions.catalogue().digest(), action, offline: true,
+        })
     }
 
     #[test]
-    fn offline_retry_after_cancel_or_rejected_pair() {
-        use crate::app::component_sessions::{Action, Request, Sessions};
-        use crate::components::packages::Snapshot;
-        use serde_json::json;
-        use std::{env::consts::{ARCH, OS}, fs};
+    fn rejects_substituted_initial_pin_revision_and_source() {
+        let profile = tempfile::tempdir().unwrap();
+        let sessions = Sessions::open(profile.path());
+        let pin = packs::PACKS.iter().find(|p| p.0 == packs::FILE_MODEL).unwrap().2;
+        let initial = catalogue(packs::FIRST_REVISION, pin.0 as u64, pin.1);
+        prepare(&sessions, initial.clone(), Action::Install).unwrap();
+        for id in ["tinyasr-engine", "tinyasr-silero"] {
+            let mut optional = initial.clone();
+            optional["units"][0]["releases"][0]["builds"][0]["needs"] = json!([
+                {"unit_id":id,"release_id":"unused","abi":"gguf","optional":true}
+            ]);
+            assert_eq!(prepare(&sessions, optional, Action::Install).err().unwrap().to_string(),
+                "invalid TinyASR declaration");
+        }
+        let mut changed = initial;
+        changed["files"][0]["sha256"] = json!(pack_sha(b"foreign"));
+        assert!(prepare(&sessions, changed, Action::Install).is_err());
+        for rev in ["short", NEXT] {
+            let mut doc = catalogue(rev, pin.0 as u64, pin.1);
+            if rev == NEXT {
+                doc["units"][0]["releases"][0]["release_id"] = json!(LATEST);
+            }
+            assert!(prepare(&sessions, doc, Action::Install).is_err());
+        }
+        for field in ["url", "marker", "mirrors"] {
+            let mut doc = catalogue(NEXT, pin.0 as u64, pin.1);
+            doc["files"][0][field] = match field {
+                "marker" => json!(null),
+                "mirrors" => json!(["https://example.org/model.gguf"]),
+                _ => json!("https://example.org/model.gguf"),
+            };
+            assert!(prepare(&sessions, doc, Action::Install).is_err());
+        }
+    }
 
+    #[test]
+    fn retired_ids_cannot_bind_a_wildcard_model() {
+        let profile = tempfile::tempdir().unwrap();
+        let sessions = Sessions::open(profile.path());
+        for unit in ["other-model", "tinyasr-engine", "tinyasr-silero"] {
+            let mut doc = catalogue(NEXT, 5, &pack_sha(b"GGUF1"));
+            let path = format!("modules/{unit}/{NEXT}/audio8/{}", speech_engines::audio8::GGUF);
+            doc["files"][0]["path"] = json!(path);
+            doc["files"][0]["marker"] = json!(path);
+            doc["units"][0]["unit_id"] = json!(unit);
+            doc["units"][0]["releases"][0]["protocol"] = json!("audio8");
+            doc["units"][0]["releases"][0]["builds"][0]["variant"] = json!("portable-q8_0");
+            sessions.set_fixture(Snapshot::fixture(serde_json::from_value(doc).unwrap()));
+            let result = sessions.prepare(Request {
+                unit_id: unit.into(), release_id: NEXT.into(), variant: "portable-q8_0".into(),
+                digest: sessions.catalogue().digest(), action: Action::Install, offline: true,
+            });
+            if unit == "other-model" {
+                result.unwrap();
+            } else {
+                assert!(result.is_err(), "{unit}");
+            }
+        }
+    }
+
+    #[test]
+    fn independent_packs_reuse_archived_bytes_and_rollback_to_the_previous_key() {
         let profile = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
-        let root = folder.path().join("models/tinyasr");
-        fs::create_dir_all(&root).unwrap();
-        let library = packs::library(OS, ARCH).unwrap();
-        let mut files = Vec::new();
-        let mut units = Vec::new();
-        let mut approvals = Vec::new();
-        let label = json!({"en":"Test","ru":"Тест","zh":"测试","es":"Prueba","fr":"Test","pt":"Teste"});
-        let mut release = |version: &str, order: usize, role: &str, name: &str, bytes: &[u8], needs: Vec<serde_json::Value>| {
-            let id = format!("file-{}", files.len());
-            files.push(json!({"file_id":id,"role":role,"root":"models","path":format!("tinyasr/{name}"),
-                "url":"https://example.org/test","bytes":bytes.len(),"sha256":pin(bytes).1,"extract":"none"}));
-            json!({"release_id":version,"version":version,"order":order,"protocol":"tinyasr","abi":"10",
-                "builds":[{"os":OS,"arch":ARCH,"backend":"cpu","variant":"cpu","needs":needs,
-                    "roles":[{"role":role,"file_id":id}]}]})
-        };
-        let versions = ["first", "wrong", "second", "missing", "bad-int4", "bad-vad"];
-        let mut engines = Vec::new();
-        for (i, version) in versions.into_iter().enumerate() {
-            let path = format!("{version}/{library}");
-            fs::create_dir(root.join(version)).unwrap();
-            fs::write(root.join(&path), version).unwrap();
-            engines.push(release(version, i + 1, "library", &path, version.as_bytes(), vec![]));
-        }
-        units.push(json!({"unit_id":packs::ENGINE,"kind":"engine","family":"audio","label":label,"releases":engines}));
-        let vad = encode("silero_vad.onnx", b"vad");
-        fs::write(root.join("silero_vad.onnx.gz"), &vad).unwrap();
-        let silero = release("vad", 1, "vad", "silero_vad.onnx.gz", &vad, vec![]);
-        units.push(json!({"unit_id":packs::SILERO,"kind":"data","family":"audio","label":label,"releases":[silero]}));
-        let primary = "tinyasr-en-ru-uk";
-        for (unit, file) in [(primary, "en-ru-uk.tzf"), ("tinyasr-ja", "ja.tzf")] {
-            let model = encode(file, b"asr");
-            fs::write(root.join(format!("{file}.gz")), &model).unwrap();
-            let mut model_release = release("first", 1, "int4", &format!("{file}.gz"), &model, vec![]);
-            let mut releases = Vec::new();
-            for (i, version) in versions.into_iter().enumerate() {
-                model_release["release_id"] = json!(version);
-                model_release["version"] = json!(version);
-                model_release["order"] = json!(i + 1);
-                model_release["builds"][0]["needs"] = json!([
-                    {"unit_id":packs::ENGINE,"release_id":version,"abi":"10"},
-                    {"unit_id":packs::SILERO,"release_id":"vad","abi":"10"}]);
-                releases.push(model_release.clone());
-                approvals.push(packs::Approval {
-                    unit, os: OS, arch: ARCH, engine_release: version, library: pin(version.as_bytes()),
-                    int4: if version == "bad-int4" { pin(b"ASR") } else { pin(b"asr") },
-                    silero: if version == "bad-vad" { pin(b"VAD") } else { pin(b"vad") },
-                    fixture: Some((pin(&model), pin(&vad), match version {
-                        "wrong" => 9,
-                        "missing" => 0,
-                        _ => 10,
-                    })),
-                });
-            }
-            units.push(json!({"unit_id":unit,"kind":"model","family":"audio","label":label,"releases":releases}));
-        }
-        packs::TEST_APPROVALS.with(|pins| pins.set(approvals.leak()));
-        let sessions = Sessions::open(profile.path());
-        let mut doc = json!({"format":1,"files":files,"units":units});
-        let snapshot = |value| Snapshot::fixture(serde_json::from_value(value).unwrap());
-        sessions.set_fixture(snapshot(doc.clone()));
-        let plan = |unit: &str, version: &str, action| sessions.prepare(Request {
-            unit_id: unit.into(), release_id: version.into(), variant: "cpu".into(),
+        let sessions = crate::model_storage::sessions(profile.path());
+        let downloads = crate::app::Downloads::open(profile.path());
+        let unit = packs::FILE_MODEL;
+        let other = "tinyasr-en-fa";
+        let source = folder.path().join("models/TinyASR-GGUF");
+        fs::create_dir_all(&source).unwrap();
+        let hash = pack_sha(b"GGUF1");
+        let mut doc = catalogue(NEXT, 5, &hash);
+        let sibling: serde_json::Value = serde_json::from_str(&doc.to_string()
+            .replace(unit, other).replace("test-weights", "other-weights")).unwrap();
+        doc["units"].as_array_mut().unwrap().push(sibling["units"][0].clone());
+        doc["files"].as_array_mut().unwrap().push(sibling["files"][0].clone());
+        let mut extra = doc["files"][0].clone();
+        extra["file_id"] = json!("unused-pin");
+        extra["path"] = json!("unused.gguf");
+        extra["marker"] = json!("unused.gguf");
+        doc["files"].as_array_mut().unwrap().push(extra);
+        let request = |id: &str, release: &str, action| sessions.prepare(Request {
+            unit_id: id.into(), release_id: release.into(), variant: "q4_0".into(),
             digest: sessions.catalogue().digest(), action, offline: true,
         }).unwrap();
-        let first = plan(primary, "first", Action::Update);
-        assert_eq!(first.transfer().unwrap().pins().len(), 3);
+        let first = prepare(&sessions, doc.clone(), Action::Update).unwrap();
+        let path = source.join(format!("{unit}-q4_0.gguf"));
+        fs::write(&path, b"GGUF1").unwrap();
         first.import_from_dir(folder.path()).unwrap();
-        packs::drain_fixture(&sessions).unwrap();
-        let selected = || sessions.pin().unwrap().acquire(primary).unwrap().generation().to_owned();
-        assert_eq!(selected(), first.generation());
+        fs::remove_file(path).unwrap();
+        assert!(!packs::active(&sessions.pin().unwrap(), other));
+        let sibling = request(other, NEXT, Action::Update);
+        assert_eq!(sibling.transfer().unwrap().pins().len(), 1);
+        fs::write(source.join(format!("{other}-q4_0.gguf")), b"GGUF1").unwrap();
+        sibling.import_from_dir(folder.path()).unwrap();
+
+        let manage = |id: &str, generation: &str| {
+            for action in ["hold", "unhold"] {
+                let rows = crate::app::component_sessions::package_rows(profile.path()).unwrap();
+                let mut matches = rows.iter().filter(|r| r["unitId"] == id && r["releaseId"] == NEXT);
+                let row = matches.next().unwrap();
+                assert!(matches.next().is_none());
+                assert_eq!(row["selectedReleaseId"], NEXT);
+                assert_eq!(row["installedReleaseId"], NEXT);
+                assert_eq!(row["label"]["ru"], "Тест");
+                assert_eq!(row["downloadBytes"], 0);
+                assert!(row["actions"].as_array().unwrap().contains(&json!(action)));
+                let target = serde_json::from_value(json!({
+                    "unitId": id, "releaseId": NEXT, "variant": "q4_0",
+                    "digest": row["digest"], "action": action, "offline": true
+                })).unwrap();
+                assert!(downloads.package_for(target, None, None).unwrap().is_none());
+                assert_eq!(sessions.pin().unwrap().acquire(id).unwrap().generation(), generation);
+            }
+        };
+        doc["files"][0]["file_id"] = json!("renamed");
+        doc["units"][0]["releases"][0]["builds"][0]["roles"][0]["file_id"] = json!("renamed");
+        sessions.set_fixture(Snapshot::fixture(serde_json::from_value(doc).unwrap()));
+        manage(unit, first.generation());
+        let renamed = request(unit, NEXT, Action::Update);
+        assert_ne!(renamed.generation(), first.generation());
+        assert_eq!(renamed.local_bytes().unwrap(), 5);
+        renamed.execute(&downloads).unwrap();
+        let mut next = catalogue(LATEST, 5, &hash);
+        next["units"][0]["releases"][0]["order"] = json!(2);
+        let update = prepare(&sessions, next, Action::Update).unwrap();
+        manage(other, sibling.generation());
+        let rows = crate::app::component_sessions::package_rows(profile.path()).unwrap();
+        assert_eq!(rows.iter().filter(|r| r["releaseId"] == NEXT && r["unitId"] == unit).count(), 1);
+        assert!(rows.iter().any(|r| r["releaseId"] == LATEST && r["downloadBytes"] == 0
+            && r["selectedReleaseId"] == NEXT));
+        assert_eq!(update.local_bytes().unwrap(), 5);
+        update.execute(&downloads).unwrap();
+        assert_eq!(sessions.pin().unwrap().acquire(unit).unwrap().generation(), update.generation());
+        let rollback = request(unit, NEXT, Action::Rollback);
+        assert_eq!(rollback.generation(), renamed.generation());
+        rollback.execute(&downloads).unwrap();
+        assert_eq!(sessions.pin().unwrap().acquire(unit).unwrap().generation(), renamed.generation());
+        assert_eq!(sessions.pin().unwrap().acquire(other).unwrap().generation(), sibling.generation());
+    }
+
+    #[test]
+    fn offline_update_waits_for_last_lease_and_rejects_tampering() {
+        let profile = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let sessions = crate::model_storage::sessions(profile.path());
+        let unit = packs::FILE_MODEL;
+        let source = folder.path().join(format!("models/TinyASR-GGUF/{unit}-q4_0.gguf"));
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        let fixture = |rev: &str, data: &[u8]| catalogue(rev, data.len() as u64, &pack_sha(data));
+        let first_doc = fixture(NEXT, b"GGUF1");
+        let first = prepare(&sessions, first_doc, Action::Update).unwrap();
+        assert_eq!(first.transfer().unwrap().pins().len(), 1);
+        fs::write(&source, b"GGUF1").unwrap();
+        first.import_from_dir(folder.path()).unwrap();
+        let job = sessions.pin().unwrap();
+        let lease = job.acquire(unit).unwrap();
+        assert_eq!(lease.generation(), first.generation());
+        let path = packs::model_path(&lease, NEXT, first.generation()).unwrap();
+        assert!(packs::model_path(&lease, LATEST, first.generation()).is_err());
+        assert!(packs::model_path(&lease, NEXT, "wrong").is_err());
+        let files = packs::profile_files(&lease).unwrap();
+        assert_eq!(files.as_array().unwrap().len(), 1);
+        assert_eq!(files[0]["role"], "weights");
+        assert_eq!(files[0]["bytes"], 5);
         #[cfg(speech_profile = "tinyasr")]
         {
             use crate::engines::{profiles, tinyasr};
-            let job = sessions.pin().unwrap();
             let mut routes = crate::components::capabilities::tinyasr_routes(Some(&job), true);
             tinyasr::with_components(&job, || {
                 profiles::describe(&mut routes);
@@ -207,7 +383,7 @@ mod tinyasr {
                     assert_eq!(route["running"], false);
                     assert_eq!(route["packages"][0]["selected"], true);
                     assert_eq!(route["packages"][0]["generation"], first.generation());
-                    assert_eq!(route["files"].as_array().unwrap().len(), 3);
+                    assert_eq!(route["files"].as_array().unwrap().len(), 1);
                     assert_eq!(route["packages"][0]["route_id"], route["route_id"]);
                 }
                 assert_eq!(routes[1]["live_stage"], "asr");
@@ -219,95 +395,69 @@ mod tinyasr {
             profiles::describe(&mut routes);
             assert_eq!(routes[1]["selectable"], false);
         }
-        for index in [2, versions.len(), versions.len() + 1] {
-            let mut changed = doc.clone();
-            changed["files"][index]["sha256"] = json!(pin(b"foreign").1);
-            sessions.set_fixture(snapshot(changed));
-            assert!(sessions.prepare(Request {
-                unit_id: primary.into(), release_id: "second".into(), variant: "cpu".into(),
-                digest: sessions.catalogue().digest(), action: Action::Update, offline: true,
-            }).is_err());
-            sessions.set_fixture(snapshot(doc.clone()));
-            assert_eq!(selected(), first.generation());
-        }
-        for version in ["wrong", "missing", "bad-int4", "bad-vad"] {
-            let failed = plan(primary, version, Action::Update);
-            assert!(failed.import_from_dir(folder.path()).is_err(), "{version}");
-            assert_eq!(failed.local_bytes().unwrap(), vad.len() as u64 + fs::metadata(root.join("en-ru-uk.tzf.gz")).unwrap().len());
-            assert_eq!(selected(), first.generation());
-        }
-        let second = plan(primary, "second", Action::Update);
+        let mut next_doc = fixture(LATEST, b"GGUF2");
+        next_doc["units"][0]["releases"][0]["order"] = json!(2);
+        let second = prepare(&sessions, next_doc.clone(), Action::Update).unwrap();
+        let selected = || sessions.pin().unwrap().acquire(unit).unwrap().generation().to_owned();
+        let has_action = |release: &str, action: &str| {
+            crate::app::component_sessions::package_rows(profile.path()).unwrap().iter().any(|row|
+                row["unitId"] == unit && row["releaseId"] == release
+                    && row["actions"].as_array().unwrap().contains(&json!(action)))
+        };
+        assert!(has_action(LATEST, "update"));
         let transfer = second.transfer().unwrap();
         assert_eq!(transfer.pins().len(), 1);
         let cancelled = speech_setup::fetch_plan(&transfer, &|| true, &|_| (), || Ok((None, ())),
             || panic!("cancelled before publication"), |_| ()).unwrap_err();
         assert_eq!(cancelled.code, speech_setup::CANCELLED);
         assert_eq!(selected(), first.generation());
-        fs::write(root.join("second").join(library), b"oversize").unwrap();
-        assert!(second.import_from_dir(folder.path()).is_err());
-        fs::write(root.join("second").join(library), b"seconD").unwrap();
-        assert!(second.import_from_dir(folder.path()).is_err());
-        assert_eq!(selected(), first.generation());
-        fs::write(root.join("second").join(library), b"second").unwrap();
-        doc["files"][2]["url"] = json!("https://example.org/changed");
-        sessions.set_fixture(snapshot(doc.clone()));
-        assert!(second.import_from_dir(folder.path()).is_err());
-        assert_eq!(selected(), first.generation());
-        plan(primary, "second", Action::Update).import_from_dir(folder.path()).unwrap();
-        if cfg!(windows) {
-            sessions.set_fixture(snapshot({
-                let mut changed = doc.clone();
-                changed["files"][2]["url"] = json!("https://example.org/moved");
-                changed
-            }));
-            assert_eq!(packs::drain_fixture(&sessions).unwrap_err().to_string(), "digest_changed");
+        for bad in [b"GGUF?".as_slice(), b"oversize"] {
+            fs::write(&source, bad).unwrap();
+            assert!(second.import_from_dir(folder.path()).is_err());
             assert_eq!(selected(), first.generation());
-            sessions.set_fixture(snapshot(doc));
+            assert_eq!(second.status().unwrap().selected.as_deref(), Some(first.generation()));
         }
+        fs::write(&source, b"GGUF2").unwrap();
+        let mut changed = next_doc.clone();
+        changed["units"][0]["releases"][0]["version"] = json!("2");
+        prepare(&sessions, changed.clone(), Action::Update).unwrap();
+        assert!(second.import_from_dir(folder.path()).is_err());
+        let second = prepare(&sessions, next_doc.clone(), Action::Update).unwrap();
+        second.import_from_dir(folder.path()).unwrap();
+        assert!(packs::profile_busy(&lease));
+        prepare(&sessions, changed, Action::Update).unwrap();
+        assert_eq!(packs::drain_fixture(&sessions).unwrap_err().to_string(), "digest_changed");
+        assert_eq!(second.status().unwrap().selected.as_deref(), Some(first.generation()));
+        sessions.set_fixture(Snapshot::fixture(serde_json::from_value(next_doc.clone()).unwrap()));
         packs::drain_fixture(&sessions).unwrap();
-        assert_eq!(selected(), second.generation());
+        drop(job);
+        assert_eq!(second.status().unwrap().selected.as_deref(), Some(first.generation()));
+        assert_eq!(fs::read(packs::model_path(&lease, NEXT, first.generation()).unwrap()).unwrap(), b"GGUF1");
+        drop(lease);
+        assert_eq!(second.status().unwrap().selected.as_deref(), Some(second.generation()));
         let downloads = crate::app::Downloads::open(profile.path());
-        plan(primary, "first", Action::Rollback).execute(&downloads).unwrap();
-        packs::drain_fixture(&sessions).unwrap();
+        let execute = |release: &str, action| sessions.prepare(Request {
+            unit_id: unit.into(), release_id: release.into(), variant: "q4_0".into(),
+            digest: sessions.catalogue().digest(), action, offline: true,
+        }).unwrap().execute(&downloads);
+        assert!(has_action(NEXT, "rollback"));
+        execute(NEXT, Action::Rollback).unwrap();
+        execute(NEXT, Action::Hold).unwrap();
+        assert!(execute(LATEST, Action::Update).is_err());
+        execute(NEXT, Action::Unhold).unwrap();
         assert_eq!(selected(), first.generation());
-        plan(primary, "first", Action::Hold).execute(&downloads).unwrap();
-        assert!(plan(primary, "second", Action::Update).execute(&downloads).is_err());
+        let reopened = Sessions::open(profile.path());
+        reopened.set_fixture(Snapshot::fixture(serde_json::from_value(next_doc).unwrap()));
+        assert_eq!(reopened.pin().unwrap().acquire(unit).unwrap().generation(), first.generation());
+        let proof = profile.path().join("models/.speech-generations")
+            .join(first.generation()).join("catalogue.snapshot");
+        let saved = fs::read(&proof).unwrap();
+        fs::write(&proof, b"invalid\n{}").unwrap();
+        assert!(sessions.pin().unwrap().acquire(unit).is_err());
+        fs::write(proof, saved).unwrap();
         assert_eq!(selected(), first.generation());
-        plan(primary, "first", Action::Unhold).execute(&downloads).unwrap();
-        fs::remove_file(root.join("first").join(library)).unwrap();
-        fs::remove_file(root.join("silero_vad.onnx.gz")).unwrap();
-        let other = plan("tinyasr-ja", "first", Action::Install);
-        assert_eq!(other.transfer().unwrap().pins().len(), 1);
-        other.import_from_dir(folder.path()).unwrap();
-        packs::TEST_APPROVALS.with(|pins| pins.set(&[]));
-    }
-
-    #[test]
-    fn rejects_wrong_gzip_crc_and_expansion_beyond_approval() {
-        let name = "silero_vad.onnx";
-        let mut bytes = gzip(name);
-        let crc = bytes.len() - 8;
-        bytes[crc] ^= 1;
-        assert!(unpack(name, &bytes, pin(&bytes), pin(b"data")).is_err());
-        let large = encode(name, &[0; 65536]);
-        assert!(unpack(name, &large, pin(&large), pin(&[0; 16])).is_err());
-    }
-
-    #[test]
-    fn exact_single_member_only() {
-        let name = "model.tzf";
-        let bytes = gzip(name);
-        let raw = pin(b"data");
-        assert_eq!(unpack(name, &bytes, pin(&bytes), raw).unwrap(), b"data");
-        for bad in [gzip("../model.tzf"), gzip("vad.onnx"), bytes.repeat(2), bytes[..bytes.len()-1].to_vec()] {
-            assert!(unpack(name, &bad, pin(&bad), raw).is_err());
-        }
-        for bad in [pin(b"Data"), pin(b"dat"), pin(b"data!")] {
-            assert!(unpack(name, &bytes, pin(&bytes), bad).is_err());
-        }
-        let mut changed = bytes.clone();
-        changed[4] ^= 1;
-        assert!(unpack(name, &changed, pin(&bytes), raw).is_err());
+        fs::write(path, b"GGUF?").unwrap();
+        assert!(sessions.pin().unwrap().acquire(unit).is_err());
     }
 }
 

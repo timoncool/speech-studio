@@ -1,10 +1,10 @@
-//! One immutable CPU pack per job, independent of audio.cpp device settings.
 use super::Runtime;
 use crate::app::component_sessions::{tinyasr as packs, JobSnapshot, Lease};
 use std::{path::Path, sync::Arc};
 
 #[derive(Clone)]
 pub(crate) struct Choice {
+    job: JobSnapshot,
     lease: Arc<Lease>,
     unit: String,
     language: String,
@@ -51,26 +51,46 @@ impl Choice {
         let result = Self {
             release: packs::release(&lease).to_owned(),
             generation: lease.generation().to_owned(),
-            language, unit: unit.to_owned(), lease,
+            language, unit: unit.to_owned(), job: job.clone(), lease,
         };
         result.confirm()?;
         Ok(Some(result))
     }
 
+    pub(crate) fn pinned(job: &JobSnapshot, unit: &str, release: &str, generation: &str, language: &str)
+        -> Result<Self, String>
+    {
+        if !packs::active(job, unit) { return Err("not_selected".into()); }
+        let lease = job.acquire(unit).map_err(|e| e.to_string())?;
+        let result = Self {
+            job: job.clone(), lease, unit: unit.into(), language: language.into(),
+            release: release.into(), generation: generation.into(),
+        };
+        result.confirm()?;
+        Ok(result)
+    }
+
     pub(crate) fn language(&self) -> &str { &self.language }
+    pub(crate) fn backend(&self) -> &'static str {
+        crate::engines::models::server_choice(self.job.models_root(), "asr_backend")
+    }
     pub(crate) fn unit(&self) -> &str { &self.unit }
     pub(crate) fn generation(&self) -> &str { &self.generation }
     pub(crate) fn confirm(&self) -> Result<(), String> {
-        // The immutable lease pins validated files through the last event.
-        // Opening a new runtime, not each partial update, verifies the bytes.
-        packs::file_approval(&self.lease, &self.release, &self.generation)
-            .map(|_| ()).map_err(|e| e.to_string())
+        if !packs::languages_for(&self.unit).contains(&self.language.as_str()) {
+            return Err("unsupported_language".into());
+        }
+        if self.lease.generation() != self.generation || packs::release(&self.lease) != self.release {
+            return Err("generation_changed".into());
+        }
+        Ok(())
     }
+
     pub(crate) fn open(&self) -> Result<Runtime, String> {
         self.confirm()?;
-        let runtime = packs::open_file_model(&self.lease, &self.release).map_err(|e| e.to_string())?;
-        if !runtime.has_language(&self.language) { return Err("unsupported_language".into()); }
-        Ok(runtime)
+        let path = packs::model_path(&self.lease, &self.release, &self.generation).map_err(|e| e.to_string())?;
+        let client = super::Client::open(&self.job, &self.unit, &path, &self.language)?;
+        Ok(Runtime { client, choice: self.clone() })
     }
 }
 

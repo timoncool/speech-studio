@@ -378,8 +378,8 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                     && matches!((&route.mode, stage), (Mode::Offline, "vc") | (Mode::Streaming, "live")) => {}
                 Unit::TinyAsrPack if family == "-" && slug == "tinyasr" && route.engine == slug
                     && route.family == slug && route.task == "asr"
-                    && route.model == crate::app::component_sessions::tinyasr::FILE_MODEL
-                    && registration.protocol == slug && registration.abi == "10" => {}
+                    && crate::app::component_sessions::tinyasr::PACKS.iter().any(|p| route.model == p.0)
+                    && registration.protocol == slug && registration.abi == "gguf" => {}
                 Unit::Unpackaged if family == "-" => {}
                 Unit::Unavailable if slug == "reuse" && stage == "live" && route.task == "live"
                     && route.engine == "audio.cpp" && route.mode == Mode::Streaming => {}
@@ -430,6 +430,7 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 let small_variants = slug == "zonos_small" && prior.route.model != route.model
                     && route.family == "zonos3_small" && prior.route.family == route.family;
                 if prior.route == *route || (old.slug == slug && prior.handler.stage() == stage
+                    && !(slug == "tinyasr" && prior.route.model != route.model)
                     && !cohere_variants && !beat_variants && !mean_variants && !giga_variants && !fluid_variants && !confucius_variants
                     && !sidon_variants && !instrument_variants && !small_variants && !(slug == "gradium" && prior.route.model != route.model)
                     && !(slug == "neutts" && route.mode != prior.route.mode))
@@ -615,11 +616,11 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
     }
     let profile = super::resolve_with(routes, selection, previous, |row| matches(r, row))?;
     let row = routes.iter().find(|row| row["route_id"] == selection.route_id).unwrap();
-    let on_demand = r.unit == Unit::TinyAsrPack && super::native_on_demand(row);
+    let on_demand = r.unit == Unit::TinyAsrPack && super::acpp_on_demand(row);
     if (row["running"] != true && !on_demand) || row["usable"] != true { return Err("probe_required"); }
     if row["protocol"] != r.protocol { return Err("unsupported_protocol"); }
     if row["abi"] != r.abi { return Err("unsupported_abi"); }
-    if r.unit == Unit::TinyAsrPack && row["files"].as_array().is_none_or(|files| files.len() != 3) {
+    if r.unit == Unit::TinyAsrPack && row["files"].as_array().is_none_or(|files| files.len() != 1) {
         return Err("packages_absent");
     }
     if r.handler.window() == "asr" {
@@ -759,8 +760,16 @@ fn bind<'s, 'a, T: Task>(slots: &'s [Slot], slug: &str, routes: &'a [Value], sel
 {
     let Some((slot, plan)) = slots.iter().find_map(|s| {
         T::plan(&s.registration.handler).filter(|_| s.slug == slug && (!matches!(slug,
-            "sidon" | "beat" | "meanvc2" | "tcpp_cohere" | "delta_giga_asr" | "fluid" | "confucius" | "gradium" | "deformer" | "zonos_small" | "neutts")
-            || routes.iter().any(|row| row["route_id"] == selection.route_id && matches(&s.registration, row))))
+            "sidon" | "beat" | "meanvc2" | "tcpp_cohere" | "delta_giga_asr" | "fluid" | "confucius" | "gradium" | "deformer" | "zonos_small" | "neutts" | "tinyasr")
+            || routes.iter().any(|row| row["route_id"] == selection.route_id && {
+                // Pick the GGUF by model. check() reports missing weights before a mode
+                // mismatch; falling through here would silently select a different engine.
+                if s.registration.unit == Unit::TinyAsrPack {
+                    row["model"] == s.registration.route.model
+                } else {
+                    matches(&s.registration, row)
+                }
+            })))
             .map(|p| (s, p))
     }) else { return Ok(None) };
     let profile = check(slot, routes, selection, previous)?;

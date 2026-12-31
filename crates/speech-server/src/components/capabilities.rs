@@ -761,9 +761,13 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
     #[cfg(speech_profile = "tinyasr")]
     let native = engines::tinyasr::snapshot(root, library).ok();
     #[cfg(speech_profile = "tinyasr")]
-    routes.extend(tinyasr_routes(native.as_ref(), local_asr && selected == "tinyasr"
-        && selection["tinyasr_pack"].as_str().is_none_or(|id| matches!(id, "auto" | "tinyasr-en-ru-uk"))));
-    for row in routes.iter_mut().filter(|row| row["engine"] == "audio.cpp") {
+    for &(unit, _, _) in crate::app::component_sessions::tinyasr::PACKS {
+        let preferred = selection["tinyasr_pack"].as_str().filter(|id| *id != "auto")
+            .unwrap_or(crate::app::component_sessions::tinyasr::FILE_MODEL);
+        routes.extend(tinyasr_pack_routes(native.as_ref(), unit, local_asr && selected=="tinyasr" && preferred==unit,
+            asr.0,asr.1));
+    }
+    for row in routes.iter_mut().filter(|row| row["engine"] == "audio.cpp" || row["engine"] == "tinyasr") {
         // Device revisions include the address; selection also needs the published targets.
         row["route_id"] = engines::profiles::route_id(row).into();
         let (_, build, package) = stage(row["task"].as_str().expect("audio task"));
@@ -806,54 +810,69 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
     response(routes)
 }
 
-/// This CPU profile has no background server: activation probes ABI and model
-/// bytes, a job holds the exact receipt, and the native session opens on demand.
+// audio.cpp supplies the runtime; each pack contributes one signed GGUF. No
+// language pack should make any of its siblings look present or selected.
 #[cfg(speech_profile = "tinyasr")]
-pub(crate) fn tinyasr_routes(snapshot: Option<&crate::app::component_sessions::JobSnapshot>, selected: bool) -> [Value; 2] {
+pub(crate) fn tinyasr_pack_routes(job: Option<&crate::app::component_sessions::JobSnapshot>,
+    unit: &str, selected: bool, choice: &str, build: Check<Build>) -> [Value; 2]
+{
     use crate::app::component_sessions::tinyasr as packs;
-    let mut routes = [tinyasr_candidate(), engines::tinyasr::live_candidate()];
-    let Some(job) = snapshot.filter(|job| packs::active(job, packs::FILE_MODEL)) else { return routes };
-    let Ok(lease) = job.acquire(packs::FILE_MODEL) else {
-        for r in &mut routes { r["reason"] = "verification_failed".into(); }
+    let mut routes = [Mode::Offline,Mode::Streaming].map(|mode| {
+        let mut row = route("tinyasr","tinyasr",unit,"asr",mode,selected);
+        row["languages"] = json!(packs::languages_for(unit));
+        row["reason"] = packs::reason(unit).into();
+        row["requested_backend"] = choice.into();
+        match build {
+            Ok(build) => row["planned_backend"] = engines::acpp::backend_key(build.backend()).into(),
+            Err(reason) => row["reason"] = reason.into(),
+        }
+        if mode == Mode::Streaming {
+            row["live_reason"] = row["reason"].clone();
+            row["live_stage"] = Value::Null;
+        }
+        row
+    });
+    let Some(job) = job.filter(|job| packs::active(job,unit)) else { return routes; };
+    let Ok(lease) = job.acquire(unit) else {
+        for r in &mut routes { r["reason"]="verification_failed".into(); }
         return routes;
     };
-    let Ok(files) = packs::profile_files(&lease) else { return routes };
+    let Ok(files)=packs::profile_files(&lease) else {return routes};
     for row in &mut routes {
-        let release = packs::release(&lease);
-        row["installed"] = true.into();
-        row["available"] = true.into();
-        row["selected"] = selected.into();
-        row["usable"] = true.into();
-        row["nativeOnDemand"] = true.into();
-        row["reason"] = Value::Null;
-        row["backend"] = "cpu".into();
-        row["variant"] = "cpu".into();
-        row["abi"] = "10".into();
-        row["protocol"] = "tinyasr".into();
-        row["release_id"] = release.into();
-        row["generation"] = lease.generation().into();
-        row["files"] = files.clone();
-        row["restartRequired"] = false.into();
-        row["packages"] = json!([{
-            "unitId":packs::FILE_MODEL, "generation":lease.generation(),
-            "release_id":release, "protocol":"tinyasr", "abi":"10", "variant":"cpu",
-            "route_id":engines::profiles::route_id(row), "installed":true, "selected":true,
-            "busy":packs::profile_busy(&lease), "restartRequired":false, "downloadBytes":0, "package":null,
-            "files":files, "session":{}, "request":{}
+        row["installed"]=true.into();
+        if build.is_err() {continue;}
+        let release=packs::release(&lease);
+        row["available"]=true.into();
+        row["usable"]=true.into();
+        row["acppOnDemand"]=true.into();
+        row["backend"]=row["planned_backend"].clone();
+        row["reason"]=Value::Null;
+        row["live_reason"]=Value::Null;
+        row["variant"]="q4_0".into();
+        row["abi"]="gguf".into();
+        row["protocol"]="tinyasr".into();
+        row["release_id"]=release.into();
+        row["generation"]=lease.generation().into();
+        row["files"]=files.clone();
+        row["restartRequired"]=false.into();
+        row["packages"]=json!([{
+            "unitId":unit, "generation":lease.generation(),
+            "release_id":release, "protocol":"tinyasr", "abi":"gguf", "variant":"q4_0",
+            "route_id":engines::profiles::route_id(row), "installed":true,"selected":true,
+            "busy":packs::profile_busy(&lease), "restartRequired":false, "downloadBytes":0,
+            "package":null, "files":files,"session":{},"request":{}
         }]);
     }
     routes
 }
 
-#[cfg(speech_profile = "tinyasr")]
-pub(crate) fn tinyasr_candidate() -> Value {
-    use crate::app::component_sessions::tinyasr;
-    let mut row = route("tinyasr", "tinyasr", tinyasr::FILE_MODEL, "asr", Mode::Offline, false);
-    row["languages"] = json!(engines::tinyasr::FILE_LANGUAGES);
-    row["planned_backend"] = "cpu".into();
-    row["reason"] = tinyasr::file_reason().into();
-    row
+#[cfg(all(test,speech_profile = "tinyasr"))]
+pub(crate) fn tinyasr_routes(snapshot:Option<&crate::app::component_sessions::JobSnapshot>,selected:bool)->[Value;2] {
+    tinyasr_pack_routes(snapshot,crate::app::component_sessions::tinyasr::FILE_MODEL,selected,"cpu",Ok(Build::Cpu))
 }
+
+#[cfg(all(test,speech_profile = "tinyasr"))]
+pub(crate) fn tinyasr_candidate() -> Value { tinyasr_routes(None,false)[0].clone() }
 
 pub(crate) async fn snapshot(state: &crate::AppState, selection: Value) -> Value {
     let root = state.repo_root.clone();

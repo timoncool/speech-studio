@@ -489,7 +489,7 @@ fn without_locale_extensions(tag: &str) -> &str {
     if needs_value { tag } else { &tag[..end] }
 }
 
-pub(super) fn tinyasr_options(lang: &str) -> (String, Vec<String>) {
+pub(crate) fn tinyasr_options(lang: &str) -> (String, Vec<String>) {
     let tag = lang.trim();
     let language = if tag.is_empty() || tag.eq_ignore_ascii_case("auto") {
         if crate::i18n::reported() { crate::i18n::language().language.to_string() }

@@ -151,7 +151,7 @@ impl Binding {
         self.label = choice.label();
         self.model = model.into();
         self.engine = engine;
-        self.backend = if engine == "tinyasr" { "cpu" } else { backend }.into();
+        self.backend = backend.into();
         self.asr_route = None;
         self.recognizer = None;
     }
@@ -500,8 +500,10 @@ pub(crate) fn validate_profile(root: &Path, models: &Path, lang: &str, profile: 
         }
     }
     let Some(id) = profile.asr.as_deref() else { return Ok(None) };
-    if crate::engines::profiles::route_id(&crate::engines::tinyasr::live_candidate()) == id {
-        crate::engines::tinyasr::live_language(lang)?;
+    if let Some(row) = routes.iter().find(|row| row["route_id"] == id && row["engine"] == "tinyasr") {
+        if !row["languages"].as_array().is_some_and(|languages| languages.iter().any(|l| l == lang)) {
+            return Err("unsupported_language".into());
+        }
     }
     let (row, snapshot, _) = if routes.iter().any(|r| r["route_id"] == id && r["engine"] == "tinyasr"
         && r["available"] == true) {
@@ -677,7 +679,7 @@ pub(crate) fn configure(root: &Path, models: &Path, pid: Option<&str>, expected:
             binding.label = binding.model.clone();
             if row["engine"] == "tinyasr" {
                 binding.engine = "tinyasr";
-                binding.backend = "cpu".into();
+                binding.backend = row["planned_backend"].as_str().ok_or("backend_conflict")?.into();
             } else {
                 binding.backend = backend.into();
             }
@@ -943,7 +945,7 @@ impl Binding {
             return Err("busy".into());
         }
         if let Some(choice) = &choice {
-            self.backend = if matches!(choice, AsrChoice::TinyAsr(_)) { "cpu" } else { backend }.into();
+            self.backend = backend.into();
             self.label = choice.label();
         }
         self.devices = Some(Arc::new(LiveDevices { snapshot, key, choice, vad, file, stream, tiny, turn, mode, _physical: physical }));
@@ -1881,8 +1883,9 @@ fn listen(
             Some(s) => {
                 s.feed(&audio[streamed.max(from_a).min(to_z)..to_z], stop)?;
                 let sent = streamed.max(to_z);
-                // TinyASR keeps the samples past a retroactive cut in its native context.
-                streamed = if tiny { streamed.saturating_sub(to_z) } else { 0 };
+                // Sealing clears the model window. Only the samples up to the VAD
+                // boundary are drained below; feed the entire retained tail next time.
+                streamed = 0;
                 if tiny {
                     let PhraseStream::TinyAsr(session, lang, _) = s else { return Err("missing_contract".into()) };
                     let start = server_start.take().ok_or("missing_contract")?;
