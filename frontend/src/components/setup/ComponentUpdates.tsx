@@ -80,9 +80,10 @@ export default function ComponentUpdates({ setup, status, selection, disabled, l
     locked.current = true;
     setPending(true);
     setFailureKey(null);
-    if (review) cancel();
+    if (review && operation !== "retry") cancel();
     try {
-      if (operation === "retry") await reload();
+      if (operation === "retry" && review) await refresh();
+      else if (operation === "retry") await reload();
       else if (operation === "check") await runCatalogue("check", { offline });
       else if (operation === "accept" && candidate) {
         const { revision, digest } = candidate;
@@ -96,6 +97,7 @@ export default function ComponentUpdates({ setup, status, selection, disabled, l
       }
     } catch (e) {
       const code = updateCode(e);
+      if (code === "disk_space" && typeof operation === "object" && latest.current === snapshot) setReview(review);
       setFailureKey(failure(code));
       if (code === "digest_changed" || code === "selection_changed") {
         await reload().catch(() => setFailureKey("failed"));
@@ -109,6 +111,12 @@ export default function ComponentUpdates({ setup, status, selection, disabled, l
   const number = (value: number) => value.toLocaleString(i18n.language, { useGrouping: false });
   const actionLabel = (action: Action, local: boolean) => local
     ? t("up08.folder", { action: t(`up08.${action}`) }) : t(`up08.${action}`);
+  const free = status.freeBytes;
+  const known = free !== null && Number.isSafeInteger(free) && free >= 0;
+  const transfer = review && typeof review.operation === "object" && transfers(review.operation.action)
+    ? review.operation.row : null;
+  const deficit = transfer && known ? Math.max(0, transfer.downloadBytes - free) : 0;
+  const disk = deficit > 0 || (transfer && error === "disk");
   const ask = (operation: Review["operation"], label: string, target = "", details = "") => {
     const key = typeof operation === "string" ? operation : JSON.stringify([operation.row.unitId,
       operation.row.releaseId, operation.row.variant, operation.action, operation.local]);
@@ -116,24 +124,45 @@ export default function ComponentUpdates({ setup, status, selection, disabled, l
       <button type="button" className={button} aria-disabled={busy || disabled} disabled={disabled}
         aria-label={target ? label + ": " + target : label}
         onClick={event => {
-          if (!busy && !disabled) setReview({ operation, snapshot, key, button: event.currentTarget });
+          if (!busy && !disabled) {
+            setFailureKey(null);
+            setReview({ operation, snapshot, key, button: event.currentTarget });
+          }
         }}>{label}</button>
       {review?.key === key && <div role="alertdialog" aria-label={label} className="basis-full min-w-0 space-y-2 p-2 rounded-md bg-[var(--color-surface)]">
         <p>{label} · {target || t("up08.hint")}</p>
         {details && <p>{details}</p>}
+        {disk ? <p role="alert" className="text-warn">
+          {deficit ? t("uxcomponents.space", { size: fmtBytes(deficit) }) : t("up08.disk")}{" "}
+          <button type="button" className={button} disabled={busy} onClick={() => void run("retry")}>{t("up08.retry")}</button>
+        </p> : transfer && !known && <p>{t("downloads.freeUnknown")}</p>}
         {typeof operation !== "string" && <>
           {operation.local && <p>{t("up08.importInfo")}</p>}
           {["select", "update", "rollback"].includes(operation.action) && <p>{t("up08.defer")}</p>}
         </>}
         <div className={controls}>
           <button type="button" className={button} onClick={cancel}>{t("up08.cancel")}</button>
-          <button type="button" ref={confirm} className={button} onClick={() => void run(review.operation)}>{t("up08.confirm")}</button>
+          <button type="button" ref={confirm} className={button} aria-disabled={!!disk || busy}
+            onClick={() => { if (!disk) void run(review.operation); }}>{t("up08.confirm")}</button>
         </div>
       </div>}
     </>;
   };
   const invalid = !!catalog && (!Number.isSafeInteger(catalog.revision) || (!legacy && !modern) ||
     (!!catalog.candidate && !candidate));
+  const check = catalog?.check_status;
+  const checkFailed = check === "unavailable" || check === "rejected" || check === "conflict" || check === "stale";
+  const changed = catalogueErr?.message === "catalogue_changed";
+  const problem = error ? t(`up08.${error}`)
+    : changed ? t("up08.changed")
+    : invalid || catalogueErr?.op === "load" ? t("up08.unavailable")
+    : catalogueErr?.op === "check" || check === "unavailable" ? t("uxcomponents.network")
+    : checkFailed ? t(`up08.${check}`)
+    : catalogueErr ? t(`up08.${failure(catalogueErr.message)}`)
+    : catalog?.refresh_error || catalog?.status === "error" ? t("up08.unavailable")
+    : setup.error || (catalog && !groups) ? t("up08.failed") : null;
+  const retryCheck = modern && !invalid && !changed && !error && !setup.error && !!groups &&
+    (catalogueErr ? catalogueErr.op === "check" : checkFailed || !!catalog.refresh_error || catalog.status === "error");
   return (
     <section ref={section} aria-label={t("up08.title")} aria-busy={busy}
       onFocus={event => { focused.current = event.target; }}
@@ -142,22 +171,30 @@ export default function ComponentUpdates({ setup, status, selection, disabled, l
         <div className="min-w-0 flex-[1_1_15rem] space-y-1" aria-live="polite">
           <h3 className="font-semibold">{t("up08.title")}</h3>
           {catalog && !invalid ? <>
-            <p>{t("up08.active", { revision: number(catalog.revision) })} · {catalog.status === "error"
-              ? t("up08.unavailable") : catalog.status === "updated" ? t("up08.applied")
-                : catalog.status === "built-in" ? t("up08.builtin") : t("up08.current")}</p>
-            {modern && catalog.check_status && <p>{t(`up08.${catalog.check_status}`)}</p>}
-            {candidate && <p className="text-[var(--color-accent-2)]">{t("up08.candidate", {
-              revision: number(candidate.revision), date: new Date(candidate.updated_at).toLocaleDateString(i18n.language, { timeZone: "UTC" }),
-              countText: candidate.overrides_count.toLocaleString(i18n.language),
-            })} · {t("up08.fingerprint")}: {candidate.digest.slice(0, 12)}</p>}
+            {!problem && <p>{modern && check ? t(`up08.${check}`) : catalog.status === "updated" ? t("up08.applied")
+              : catalog.status === "built-in" ? t("up08.builtin") : t("up08.current")}</p>}
             <p>{t("up08.hint")} {legacy && t("up08.legacy")}</p>
-          </> : <p>{t("up08.unavailable")}</p>}
+            <details>
+              <summary className="cursor-pointer text-accent-2 focus-visible:outline-2 focus-visible:outline-accent">{t("uxcomponents.details")}</summary>
+              <p>{t("up08.active", { revision: number(catalog.revision) })}</p>
+              {modern && <p>{t("up08.fingerprint")}: {catalog.digest?.slice(0, 12)}</p>}
+              {candidate && <p className="text-[var(--color-accent-2)]">{t("up08.candidate", {
+                revision: number(candidate.revision), date: new Date(candidate.updated_at).toLocaleDateString(i18n.language, { timeZone: "UTC" }),
+                countText: candidate.overrides_count.toLocaleString(i18n.language),
+              })} · {t("up08.fingerprint")}: {candidate.digest.slice(0, 12)}</p>}
+              {changed && reviewed && <p>{t("up08.previous")}: {number(reviewed.revision)} · {reviewed.digest.slice(0, 12)}</p>}
+            </details>
+          </> : !problem && <p>{t("up08.wait")}</p>}
         </div>
         <div className={controls}>
           {modern && !invalid && <>
             <label className="min-w-0"><input type="checkbox" checked={offline} disabled={busy}
               onChange={event => setOffline(event.target.checked)} /> {t("up08.local")}</label>
-            <button type="button" className={button} disabled={disabled} aria-disabled={disabled || busy} onClick={() => void run("check")}>{t("up08.check")}</button>
+            <button type="button" className={button} disabled={disabled} aria-disabled={disabled || busy}
+              aria-label={t("up08.check") + ": " + t(retryCheck ? "uxcomponents.again" : "uxcomponents.check")}
+              onClick={() => void run("check")}>
+              {t(retryCheck ? "uxcomponents.again" : "uxcomponents.check")}
+            </button>
             {candidate && <button type="button" className={button} disabled={disabled} aria-disabled={disabled || busy}
               onClick={() => void run("accept")}>{t("up08.accept")}</button>}
           </>}
@@ -166,12 +203,10 @@ export default function ComponentUpdates({ setup, status, selection, disabled, l
           {busy && <span role="status" className={controls}><LoaderCircle size={14} className="animate-spin" />{t("up08.wait")}</span>}
         </div>
       </div>
-      {(invalid || !groups || catalogueErr || error || catalog?.refresh_error || setup.error) &&
+      {problem && !disk &&
         <div role="alert" className="mt-2 text-[var(--color-warn)]">
-          {catalogueErr?.message === "catalogue_changed"
-            ? <>{t("up08.changed")} {reviewed && t("up08.previous") + ": " + number(reviewed.revision) + " · " + reviewed.digest.slice(0, 12)}</>
-            : t(`up08.${error ?? (catalog?.refresh_error ? "unavailable" : "failed")}`)}{" "}
-          <button type="button" className={button} disabled={busy} onClick={() => void run("retry")}>{t("up08.retry")}</button>
+          {problem}{" "}
+          {!retryCheck && <button type="button" className={button} disabled={busy} onClick={() => void run("retry")}>{t("up08.retry")}</button>}
         </div>}
       {!invalid && modern && groups && groups.size > 0 && <>
         <h3 className="mt-3 font-semibold">{t("up08.versions")}</h3>
