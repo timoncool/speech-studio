@@ -64,24 +64,36 @@ export default function CloudProviders() {
   const { t, i18n } = useTranslation();
   const [spend, setSpend] = useState<Spend | null>(null);
   const [limit, setLimit] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState(true);
   const [error, setError] = useState(false);
   const money = (usd: number) => usd.toLocaleString(i18n.language, { style: "currency", currency: "USD", maximumFractionDigits: 4 });
-  const load = async (value?: string) => {
+  const showSpend = (current: Spend) => {
+    setSpend(current);
+    setLimit(current.daily_limit_usd ? String(current.daily_limit_usd) : "");
+    setSaving(false);
+  };
+  const showError = () => {
+    setError(true);
+    setSaving(false);
+  };
+  const refresh = async (value?: string) => {
     setSaving(true);
     setError(false);
     try {
       if (value !== undefined) await api.setSelection("cloud_daily_limit_usd", value.trim() || "0");
-      const current = await cloudApi.spend();
-      setSpend(current);
-      setLimit(current.daily_limit_usd ? String(current.daily_limit_usd) : "");
+      showSpend(await cloudApi.spend());
     } catch {
-      setError(true);
-    } finally {
-      setSaving(false);
+      showError();
     }
   };
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    let live = true;
+    void cloudApi.spend().then(
+      current => { if (live) showSpend(current); },
+      () => { if (live) showError(); },
+    );
+    return () => { live = false; };
+  }, []);
   return (
     <section className="space-y-2 rounded-lg border border-[var(--color-border)] p-3">
       <h3 className="text-[13px] font-semibold">{t("cloud2.spendTitle")}</h3>
@@ -94,7 +106,7 @@ export default function CloudProviders() {
           <label className="flex items-center gap-2">
             {t("cloud2.limit")}
             <input type="number" min={0} max={10000} step="0.5" disabled={saving} value={limit}
-              onChange={event => setLimit(event.target.value)} onBlur={() => void load(limit)}
+              onChange={event => setLimit(event.target.value)} onBlur={() => refresh(limit)}
               className={`w-24 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2 py-1 ${focus}`} />
           </label>
           <Hint text={t("cloud2.limitHint")} />
@@ -102,7 +114,7 @@ export default function CloudProviders() {
       </>}
       {saving && <Loader2 size={14} className="animate-spin" />}
       {error && <p role="alert" className="text-xs text-[var(--color-bad)]">{t("cloudTabs.spendError")}{" "}
-        <button className={secondary} onClick={() => void load(spend ? limit : undefined)}>{t("url.retry")}</button>
+        <button className={secondary} onClick={() => refresh(spend ? limit : undefined)}>{t("url.retry")}</button>
       </p>}
     </section>
   );

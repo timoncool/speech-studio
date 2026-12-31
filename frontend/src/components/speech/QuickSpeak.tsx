@@ -65,10 +65,12 @@ function QuickActions({ draft, blocked, busy, setBusy, onOpen, children }: Quick
   const running = useRef(false);
   const signature = JSON.stringify(draft);
   const revision = useRef(0);
-  useLayoutEffect(() => {
+  const [previousSignature, setPreviousSignature] = useState(signature);
+  if (previousSignature !== signature) {
+    setPreviousSignature(signature);
     setResult({});
-    return () => { revision.current++; };
-  }, [signature]);
+  }
+  useLayoutEffect(() => () => { revision.current++; }, [signature]);
   const speak = async () => {
     if (running.current || busy || blocked || !draft.text.trim() || result.file) return;
     running.current = true;

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { SELECTION_CHANGED, type SetupStatus } from "../../lib/api";
 import { packagesFor, submitPackage, type Release } from "../../lib/componentUpdates";
@@ -18,7 +18,7 @@ export default function MatTts({ status, setup, disabled, queuePanel }: Props) {
   const { t, i18n } = useTranslation();
   const engine = useEngines()?.find(e => e.id === MAT3);
   const [pending, setPending] = useState(false);
-  const [focusPending, setFocusPending] = useState(false);
+  const focusPending = useRef(false);
   const [error, setError] = useState("");
   const catalog = setup.catalogue;
   const groups = catalog && catalog.status !== "error" && !setup.catalogueErr
@@ -30,13 +30,13 @@ export default function MatTts({ status, setup, disabled, queuePanel }: Props) {
   const button = "rounded-md border border-border px-2 py-1 text-accent disabled:text-muted focus-visible:outline-accent";
   const focusQueue = () => queuePanel.current?.querySelector("section")?.focus();
   useLayoutEffect(() => {
-    if (!focusPending) return;
+    if (!focusPending.current) return;
     const section = queuePanel.current?.querySelector("section");
     if (section) {
       section.focus();
-      setFocusPending(false);
+      focusPending.current = false;
     }
-  }, [focusPending, queuePanel, status]);
+  }, [pending, queuePanel, status]);
   async function apply(row: Release) {
     setPending(true);
     setError("");
@@ -45,7 +45,7 @@ export default function MatTts({ status, setup, disabled, queuePanel }: Props) {
       const result = await submitPackage({ row, action, local: false }, !row.downloadBytes, () => true);
       if (!result) throw new Error(t("up08.failed"));
       if (!await setup.settlePackage(status, result)) {
-        setFocusPending(true);
+        focusPending.current = true;
         return;
       }
       refreshEngines();

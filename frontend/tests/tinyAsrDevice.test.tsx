@@ -68,7 +68,7 @@ it("keeps OpenRouter active without local ASR device buttons", async () => {
 it.each([["zh-Hant", "tinyasr-zh"], ["ar-Levantine", "tinyasr-ar"], ["ja", ""]])(
   "opens exact language %s from a field without sending its contents or retrying", async (language, unit) => {
     vi.spyOn(person, "byPerson").mockReturnValue(true);
-    const network = vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify({
+    const network = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => new Response(JSON.stringify({
       error: "dictation_tinyasr_pack", args: { language, packages: unit ? [unit] : [] },
     }), { status: 409 }));
     vi.stubGlobal("fetch", network);

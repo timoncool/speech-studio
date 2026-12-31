@@ -99,6 +99,8 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
     || block.fx !== before.fx || block.speaker !== before.speaker
     || JSON.stringify(block.own_ref) !== JSON.stringify(before.own_ref))) setConflict(true);
 
+  const [trial, setTrial] = useState<{ id: symbol; lease: NonNullable<ReturnType<typeof pronunciationLease>>;
+    installed: StressEditor["installed"]; chapter: string }>();
   const activeTrial = useRef<symbol | null>(null);
   const cancelTrial = useRef<(() => void) | null>(null);
   const endTrial = () => {
@@ -200,8 +202,6 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
   if (direction !== before.direction) change.direction = direction;
   if (pause !== before.pause_ms) change.pause_ms = pause;
   if (fx !== (before.fx ?? "")) change.fx = fx;
-  const [trial, setTrial] = useState<{ id: symbol; lease: NonNullable<ReturnType<typeof pronunciationLease>>;
-    installed: StressEditor["installed"]; chapter: string }>();
   const validTrial = useCallback(() => {
     if (!trial || activeTrial.current !== trial.id || !dialog.current?.open || pronunciationLease() !== trial.lease
       || !trial.installed.current() || trial.lease.project !== trial.installed.project

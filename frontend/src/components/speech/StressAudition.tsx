@@ -29,7 +29,7 @@ function auditionClient(options: Parameters<typeof stressClient>[0], take: Take,
 
 function Panel({ source, take, ...props }: AuditionProps & { source: string; take: Take }) {
   const { t, i18n } = useTranslation();
-  const { installed, request, pid, bid, reload, valid, focus } = props;
+  const { installed, request, pid, bid, reload, valid, focus, cancelRef } = props;
   const { client, activate } = useMemo(() => auditionClient({ installed, request, pid, bid, valid }, take, source),
     [installed, request, pid, bid, take, source, valid]);
   useLayoutEffect(activate, [activate]);
@@ -93,7 +93,7 @@ function Panel({ source, take, ...props }: AuditionProps & { source: string; tak
       {error && <><p role="alert">{t(list ? "stressTrial.rejected" : "stressTrial.unavailable")}</p>
         <p>{t("stressPanel.limits")}</p></>}
       {preview && <StressAuditionReview client={client} preview={preview} choice={choice} pid={pid} take={take}
-        ref={props.cancelRef} close={() => setPreview(undefined)} reload={reload} />}
+        ref={cancelRef} close={() => setPreview(undefined)} reload={reload} />}
     </>}
   </section>;
 }
