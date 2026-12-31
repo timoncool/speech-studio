@@ -56,6 +56,7 @@ export const STRINGS = {
       ['Talk with an agent by voice', 'In Live an AI agent connected over MCP says each phrase as soon as it writes it and hears you through the microphone: you can talk over it, change its voice or the recogniser in the middle of a conversation, and keep the conversation in a small widget over other windows. With roles it becomes a trainer for any conversation: the agent plays an interviewer, an investor, a sceptic or a language partner, you make up your own roles and scenes by talking, and afterwards get a review of your pace, pauses and filler words against last time.'],
     ],
     shotsTitle: 'Screenshots',
+    heroCaption: 'English interface',
     shotsSub: 'The studio itself, in your language.',
     shots: [
       ['01-speech', 'A voiced dialog: blocks with speakers, takes and the player.'],
@@ -159,6 +160,7 @@ export const STRINGS = {
       ['Разговор с агентом голосом', 'В Live ИИ-агент, подключённый по MCP, говорит каждую фразу, как только её написал, и слышит вас через микрофон: его можно перебить, сменить ему голос или распознавание посреди разговора, а сам разговор держать в маленьком виджете поверх других окон. С ролями это тренажёр любого разговора: агент играет интервьюера, инвестора, скептика или языкового партнёра, свои роли и сцены вы придумываете прямо в разговоре, а после получаете разбор темпа, пауз и слов-паразитов в сравнении с прошлым разом.'],
     ],
     shotsTitle: 'Скриншоты',
+    heroCaption: 'Интерфейс на английском',
     shotsSub: 'Сама студия — на вашем языке.',
     shots: [
       ['01-speech', 'Озвученный диалог: блоки с говорящими, дубли и плеер.'],
@@ -262,6 +264,7 @@ export const STRINGS = {
       ['Hablar con un agente por voz', 'En Live, un agente de IA conectado por MCP dice cada frase en cuanto la escribe y te oye por el micrófono: puedes interrumpirlo, cambiarle la voz o el reconocimiento en mitad de la conversación y tener la conversación en un pequeño widget sobre las demás ventanas. Con los roles es un entrenador para cualquier conversación: el agente interpreta a un entrevistador, un inversor, un escéptico o un compañero de idioma, usted inventa sus propios roles y escenas hablando, y después recibe un análisis de su ritmo, pausas y muletillas frente a la última vez.'],
     ],
     shotsTitle: 'Capturas',
+    heroCaption: 'Interfaz en inglés',
     shotsSub: 'El propio estudio, en tu idioma.',
     shots: [
       ['01-speech', 'Un diálogo con voz: bloques con hablantes, tomas y el reproductor.'],
@@ -365,6 +368,7 @@ export const STRINGS = {
       ['Parler à un agent à voix haute', 'Dans Live, un agent IA connecté par MCP dit chaque phrase dès qu’il l’écrit et vous entend au micro : vous pouvez lui couper la parole, changer sa voix ou la reconnaissance en pleine conversation, et garder la conversation dans un petit widget au-dessus des autres fenêtres. Avec les rôles, c’est un entraîneur pour toute conversation : l’agent joue un recruteur, un investisseur, un sceptique ou un partenaire linguistique, vous inventez vos propres rôles et scènes en parlant, puis recevez un bilan de votre débit, de vos pauses et de vos mots parasites par rapport à la dernière fois.'],
     ],
     shotsTitle: 'Captures d’écran',
+    heroCaption: 'Interface en anglais',
     shotsSub: 'Le studio lui-même, dans votre langue.',
     shots: [
       ['01-speech', 'Un dialogue doublé : blocs avec locuteurs, prises et lecteur.'],
@@ -468,6 +472,7 @@ export const STRINGS = {
       ['Conversar com um agente por voz', 'No Live, um agente de IA conectado por MCP diz cada frase assim que a escreve e ouve você pelo microfone: dá para interrompê-lo, trocar a voz dele ou o reconhecimento no meio da conversa e manter a conversa num pequeno widget sobre as outras janelas. Com os papéis vira um treinador para qualquer conversa: o agente interpreta um entrevistador, um investidor, um cético ou um parceiro de idioma, você inventa os seus próprios papéis e cenas conversando e depois recebe uma análise do seu ritmo, pausas e vícios de linguagem em comparação com a última vez.'],
     ],
     shotsTitle: 'Capturas de tela',
+    heroCaption: 'Interface em inglês',
     shotsSub: 'O próprio estúdio, no seu idioma.',
     shots: [
       ['01-speech', 'Um diálogo com voz: blocos com falantes, takes e o player.'],
@@ -571,6 +576,7 @@ export const STRINGS = {
       ['用语音和智能体对话', '在 Live 中，通过 MCP 连接的 AI 智能体写出一句就立刻说出一句，并通过麦克风听你说话：可以打断它，在对话中途更换它的声音或识别模型，还能把对话放在其他窗口之上的小部件里。有了角色，它就是任何对话的陪练：智能体扮演面试官、投资人、怀疑者或语伴，你可以边聊边想出自己的角色和场景，结束后得到语速、停顿和口头禅的复盘，并与上次比较。'],
     ],
     shotsTitle: '截图',
+    heroCaption: '英文界面',
     shotsSub: '工作室本身，使用你的语言。',
     shots: [
       ['01-speech', '已配音的对话：带说话人的段落、录音版本和播放器。'],

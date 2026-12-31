@@ -22,6 +22,29 @@
     }
   },
   {
+    "id": "speech-studio-0-7-0",
+    "date": "2026-12-31",
+    "release": "https://github.com/timoncool/speech-studio/releases/tag/v0.7.0",
+    "title": {
+      "en": "Speech Studio 0.7.0",
+      "tr": "Speech Studio 0.7.0 sürümü",
+      "ru": "Speech Studio 0.7.0",
+      "zh": "Speech Studio 0.7.0",
+      "es": "Speech Studio 0.7.0",
+      "fr": "Speech Studio 0.7.0",
+      "pt": "Speech Studio 0.7.0"
+    },
+    "body": {
+      "en": "- **Dictation in the editor.** Click the microphone in a text field and speak. The last words update as you talk. You can type and dictate in the same field.\n- **Who said that word?** In Listening, move a word to the adjacent line if it was assigned to the wrong speaker. If both spoke at once, mark both.\n- **Roles in Live.** Choose Interviewer to practise for a job interview. Open the role details to see the first question and what makes a good answer.\n- **Keyboard shortcuts.** In Settings → Keyboard shortcuts, select an action and press a new shortcut. Esc keeps the old one.\n- **Cloud services.** OpenRouter, Google Gemini, fal.ai and Runware each have a tab in Settings → Cloud. Select a service to verify and save its key.",
+      "tr": "- **Düzenleyicide dikte.** Metin alanındaki mikrofona tıklayıp konuşun. Siz konuştukça son sözcükler güncellenir. Aynı alanda hem yazabilir hem de dikte edebilirsiniz.\n- **Bu sözcüğü kim söyledi?** Listening bölümünde yanlış kişiye atanan sözcüğü bitişik satıra taşıyın. İki kişi aynı anda konuştuysa ikisini de işaretleyin.\n- **Live rolleri.** İş görüşmesine hazırlanmak için mülakatçı rolünü seçin. Rol ayrıntılarında ilk soruyu ve iyi bir yanıtın ölçütlerini görebilirsiniz.\n- **Klavye kısayolları.** Ayarlar → Klavye kısayolları bölümünde bir eylem seçip yeni tuşlara basın. Esc önceki kısayolu korur.\n- **Bulut hizmetleri.** Ayarlar → Bulut bölümünde OpenRouter, Google Gemini, fal.ai ve Runware için ayrı sekmeler var. Anahtarı doğrulayıp kaydetmek için hizmeti seçin.",
+      "ru": "- **Диктовка в редакторе.** Нажмите микрофон в поле текста и продиктуйте реплику. Пока вы говорите, последние слова уточняются. Печатать и диктовать можно в одном поле.\n- **Кто сказал это слово?** Если при расшифровке конец фразы попал к другому человеку, в Listening можно перенести слово в соседнюю реплику. Если говорили одновременно, отметьте обоих.\n- **Роли в Live.** Например, выберите «Интервьюер», чтобы потренироваться перед собеседованием. В разделе «О роли» можно заранее посмотреть первый вопрос и критерии хорошего ответа.\n- **Горячие клавиши.** Откройте «Настройки → Горячие клавиши», выберите действие и нажмите новое сочетание. Esc оставит прежнее.\n- **Облачные сервисы.** В «Настройки → Облако» у OpenRouter, Google Gemini, fal.ai и Runware теперь свои вкладки. Выберите сервис, чтобы проверить и сохранить ключ.",
+      "zh": "- **在编辑器中听写。** 点击文本框里的麦克风即可说话。系统会随语音更新最后几个词。同一文本框支持打字和听写。\n- **这个词是谁说的？** 在 Listening 中，如果某个词被分给了错误的说话人，可以将它移到相邻的一行。两人同时说话时，可同时标记两人。\n- **Live 角色。** 选择面试官角色来练习求职面试。在角色详情中可以提前查看第一个问题和回答的评价标准。\n- **键盘快捷键。** 在「设置 → 键盘快捷键」中选择操作并按下新的组合键。按 Esc 保留原来的快捷键。\n- **云服务。** 「设置 → 云」中为 OpenRouter、Google Gemini、fal.ai 和 Runware 分别设置了标签页。选择服务即可验证并保存密钥。",
+      "es": "- **Dictado en el editor.** Pulsa el micrófono del campo de texto y habla. Las últimas palabras se ajustan mientras hablas. Puedes escribir y dictar en el mismo campo.\n- **¿Quién dijo esa palabra?** En Listening, mueve la palabra a la línea contigua si se atribuyó a otra persona. Si ambas hablaron a la vez, marca a las dos.\n- **Roles en Live.** Elige el rol de entrevistador para practicar una entrevista de trabajo. En los detalles del rol puedes consultar la primera pregunta y los criterios de evaluación.\n- **Atajos de teclado.** En Ajustes → Atajos de teclado, elige una acción y pulsa la nueva combinación. Esc conserva la anterior.\n- **Servicios en la nube.** OpenRouter, Google Gemini, fal.ai y Runware tienen su propia pestaña en Ajustes → Nube. Elige el servicio para verificar y guardar su clave.",
+      "fr": "- **Dictée dans l’éditeur.** Cliquez sur le micro du champ de texte et parlez. Les derniers mots s’ajustent au fil de la dictée. Vous pouvez écrire et dicter dans le même champ.\n- **Qui a dit ce mot ?** Dans Listening, déplacez un mot vers la ligne voisine s’il a été attribué à la mauvaise personne. Si les deux personnes parlaient en même temps, indiquez les deux.\n- **Rôles dans Live.** Choisissez le rôle de recruteur pour préparer un entretien. La fiche du rôle présente la première question et les critères d’une bonne réponse.\n- **Raccourcis clavier.** Dans Paramètres → Raccourcis clavier, choisissez une action et appuyez sur la nouvelle combinaison. Échap conserve l’ancienne.\n- **Services cloud.** OpenRouter, Google Gemini, fal.ai et Runware ont chacun un onglet dans Paramètres → Cloud. Sélectionnez le service pour vérifier et enregistrer sa clé.",
+      "pt": "- **Ditado no editor.** Clique no microfone do campo de texto e fale. As últimas palavras são ajustadas enquanto você fala. Dá para digitar e ditar no mesmo campo.\n- **Quem disse essa palavra?** Em Listening, mova a palavra para a linha vizinha se ela foi atribuída à pessoa errada. Se as duas falaram ao mesmo tempo, marque ambas.\n- **Papéis no Live.** Escolha o papel de entrevistador para treinar para uma entrevista de emprego. Veja a primeira pergunta e os critérios de uma boa resposta nos detalhes do papel.\n- **Atalhos de teclado.** Em Configurações → Atalhos de teclado, escolha uma ação e pressione a nova combinação. Esc mantém a anterior.\n- **Serviços de nuvem.** OpenRouter, Google Gemini, fal.ai e Runware têm abas próprias em Configurações → Nuvem. Selecione o serviço para verificar e salvar a chave."
+    }
+  },
+  {
     "id": "speech-studio-0-6-0",
     "date": "2026-12-10",
     "release": "https://github.com/timoncool/speech-studio/releases/tag/v0.6.0",
