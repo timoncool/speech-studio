@@ -8,7 +8,7 @@ import { tabInDialog } from "../../lib/dialogFocus";
 
 export default function DownloadQueuePanel({ status, refresh, onResume, onResumeRequirement }: {
   status: SetupStatus;
-  refresh: () => Promise<SetupStatus>;
+  refresh: (queueOnly?: boolean) => Promise<SetupStatus>;
   onResume: (ids: string[]) => void;
   onResumeRequirement?: (key: string) => void;
 }) {
@@ -56,7 +56,7 @@ export default function DownloadQueuePanel({ status, refresh, onResume, onResume
       errors.push(e instanceof Error ? e.message : String(e));
     }
     try {
-      await refresh();
+      await refresh(true);
     } catch (e) {
       errors.push(e instanceof Error ? e.message : String(e));
     }

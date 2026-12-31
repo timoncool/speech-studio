@@ -1207,18 +1207,24 @@ export const api = {
   capabilities: () => getJson<Capabilities>("/engine/capabilities"),
   setupStatus: async (poll?: SetupStatus) => {
     const active = poll?.active;
-    if (poll?.queue && active?.status === "downloading") {
+    if (poll?.queue && active && (active.status === "downloading" || active.status === "paused")) {
       const delta = await fetch(`${BASE}/setup/status?progress=1`,
         { headers: POLLED, signal: AbortSignal.timeout(10_000) }).then(j<Pick<SetupStatus, "active" | "queue">>);
-      // A new attempt or terminal transition needs fresh installed files and capabilities.
-      const current = poll.queue.items.find(item => item.id === active.id);
-      if (current && delta.active?.id === current.id && delta.active.status === "downloading" &&
-          delta.queue?.items.some(item => item.id === current.id && item.attempt === current.attempt)) {
+      // Pausing doesn't publish files. A full inventory here can time out
+      // while we are checking partial downloads and leave Pause stuck on screen.
+      const current = poll.queue.items.findLast(item => item.id === active.id && item.status === active.status);
+      if (current && delta.active?.id === current.id &&
+          (delta.active.status === "downloading" || delta.active.status === "paused") &&
+          delta.queue?.items.some(item => item.id === current.id &&
+            (item.attempt === current.attempt || (current.status === "paused" && item.attempt === current.attempt + 1)) &&
+            item.status === delta.active?.status)) {
         return { ...poll, active: delta.active, queue: delta.queue };
       }
     }
+    // Unlike the in-memory queue, an inventory validates on-disk chunks
+    // before crediting them as resumable. Allow the same time as a transfer scan.
     return fetch(`${BASE}${detailedReaders ? "/setup/status" : "/setup/status?summary=1"}`,
-      { headers: POLLED, signal: AbortSignal.timeout(10_000) }).then(j<SetupStatus>);
+      { headers: POLLED, signal: AbortSignal.timeout(100_000) }).then(j<SetupStatus>);
   },
   setupDownload: (ids: string[]) => setupPost<{ download: DownloadJob }>("/setup/download", { ids }),
   setupRequirement: (requirement: string, target?: string) => setupPost<{ download: DownloadJob }>("/setup/download", { requirement }, target),

@@ -31,6 +31,22 @@ it("polls progress without a disk inventory but reloads installed files at compl
   ]);
 });
 
+it("keeps pause and resume responsive when the full inventory cannot be loaded", async () => {
+  const seed = snapshot as unknown as SetupStatus;
+  const paused = { ...job, status: "paused" };
+  const resumed = { ...job, attempt: 4 };
+  const call = vi.fn()
+    .mockResolvedValueOnce(Response.json({ active: paused, queue: { revision: 8, items: [paused] } }))
+    .mockResolvedValueOnce(Response.json({ active: resumed, queue: { revision: 9, items: [paused, resumed] } }));
+  vi.stubGlobal("fetch", call);
+  const stopped = await api.setupStatus(seed);
+  expect(stopped.active?.status).toBe("paused");
+  const running = await api.setupStatus(stopped);
+  expect(running.active?.status).toBe("downloading");
+  expect(running.queue?.items.at(-1)?.attempt).toBe(4);
+  expect(call.mock.calls.map(([url]) => url)).toEqual(Array(2).fill(BASE + "/setup/status?progress=1"));
+});
+
 it("checks window participation as a pair and requires active to agree", () => {
   validateQueue(snapshot as unknown as SetupStatus);
   for (const fields of [

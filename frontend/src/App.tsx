@@ -98,7 +98,8 @@ export default function App() {
   useEffect(() => {
     api.setupStatus()
       .then((s) => setStage(s.ready ? "ready" : "setup"))
-      .catch((e: unknown) => setStage(e instanceof TypeError ? "offline" : "ready"));
+      .catch((e: unknown) => setStage(e instanceof TypeError ? "offline" :
+        e instanceof Error && e.name === "TimeoutError" ? "setup" : "ready"));
   }, [setStage]);
   // the hub's sections: Speech is where a work is made, Listening and Live are tools, the open window names its own
   const overlay = useStore((s) => s.overlay);

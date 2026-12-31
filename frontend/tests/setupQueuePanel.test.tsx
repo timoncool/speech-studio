@@ -204,6 +204,7 @@ it("refreshes window participation without replacing the physical attempt or its
   expect(container.querySelector("button")).toBeNull();
   expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
   expect(refresh).toHaveBeenCalledTimes(3);
+  expect(refresh).toHaveBeenCalledWith(true);
   expect(vi.mocked(api.setupQueueAction).mock.calls).toEqual([[joined, "pause"], [paused, "resume"], [joined, "cancel"]]);
 });
 
