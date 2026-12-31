@@ -226,6 +226,31 @@ fn chinese_reference_prefers_the_current_compatible_model_or_the_first_available
 }
 
 #[test]
+fn reference_auto_uses_an_installed_model_but_honours_explicit_tinyasr() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path();
+    let root = selection(repo, json!({"asr_backend":"cpu","tinyasr_pack":"auto"}));
+    let catalog = ReferenceCatalog {
+        installed: &|_, _, spec| reference_id(spec) == "gigaam-v4",
+        ..reference_catalog(repo, &root)
+    };
+    let (_, receipt) = reference_with(&catalog, "auto", "A", None,
+        || Ok(vec![("ru".into(), 0.9), ("en".into(), 0.1)]),
+        |choice, lang| {
+            assert_eq!((reference_id(choice), lang), ("gigaam-v4", "ru"));
+            Ok(Heard { text: "текст".into(), words: vec![] })
+        }).unwrap();
+    assert_eq!(receipt["id"], "gigaam-v4");
+    selection(repo, json!({"tinyasr_pack":"tinyasr-en-ru-uk"}));
+    assert!(reference_with(&catalog, "ru", "A", None, || unreachable!(), |_, _| unreachable!()).is_err());
+    selection(repo, json!({"asr_engine":"tinyasr","tinyasr_pack":"tinyasr-zh"}));
+    let result = reference_with(&catalog, "zh_Hant", "A", None, || unreachable!(), |_, _| unreachable!());
+    assert!(matches!(result, Err(e) if e == t!("voice-reference-asr-override",
+        engine = "tinyasr".to_string(), lang = "zh_Hant".to_string())));
+    assert!(reference_with(&catalog, "ru", "A", None, || unreachable!(), |_, _| unreachable!()).is_err());
+}
+
+#[test]
 fn reference_detection_requires_a_clear_first_language_even_if_only_second_is_supported() {
     let scores = |a, b| vec![("zh".to_string(), a), ("ru".to_string(), b)];
     assert_eq!(confident_language(&scores(0.65, 0.4)).unwrap(), "zh");

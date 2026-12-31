@@ -122,7 +122,8 @@ async fn http_routes_dispatch_local_profiles_and_reject_wrong_credentials_and_ta
     let api = crate::build_router(state.clone());
     let tts = route(acpp::AUDIO8, "tts");
     let asr = route(acpp::CRISPERWHISPER, "asr");
-    let other = route(acpp::PARAKEET, "asr");
+    // Parakeet v3 requires a live hotwords probe when tcpp_vocab is registered.
+    let other = route(acpp::ULTRA, "asr");
     let mut missing = route(acpp::NEMOTRON, "asr");
     missing["packages"][0]["installed"] = json!(false);
     let caps = json!({"routes":[tts, asr, other, missing]});
@@ -141,12 +142,22 @@ async fn http_routes_dispatch_local_profiles_and_reject_wrong_credentials_and_ta
         .with_state(state)
         .fallback_service(api.clone());
     TOKEN.scope("test", CATALOGUE.scope(caps, crate::listening::TEST_LISTEN_API.scope(inner, async {
+        CATALOGUE.with(|catalogue| {
+            let routes = catalogue["routes"].as_array().unwrap();
+            for (id, task) in [(speech, "tts"), (first, "asr"), (second, "asr")] {
+                local_model(routes, id, task).unwrap_or_else(|reason| panic!("{task} {id}: {reason}"));
+            }
+            let unavailable = local_model(routes, missing["route_id"].as_str().unwrap(), "asr");
+            assert_eq!(unavailable.err().as_deref(), Some("package_unavailable"));
+        });
         let list = Request::get("/v1/models").header(header::HOST, "127.0.0.1")
             .header(header::AUTHORIZATION, "Bearer test").body(Body::empty()).unwrap();
         let data = send(&api, list, StatusCode::OK).await;
         let models = std::str::from_utf8(&data).unwrap();
+        let listed: Value = serde_json::from_slice(&data).unwrap();
+        let entries = listed["data"].as_array().unwrap();
         for id in ["tts-1","whisper-1",speech,first,second] {
-            assert!(models.contains(id), "{models}");
+            assert!(entries.iter().any(|entry| entry["id"] == id), "missing {id}: {models}");
         }
         assert!(!models.contains("PRIVATE") && !models.contains(missing["route_id"].as_str().unwrap()));
         send(&api, speech_request(speech, "wrong"), StatusCode::UNAUTHORIZED).await;

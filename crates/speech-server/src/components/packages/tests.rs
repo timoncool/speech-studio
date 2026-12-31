@@ -2,6 +2,13 @@ use super::*;
 use super::super::{apply_to_manifest, built_in, channel, parse, tests::TEST_KEYS, variants::BUILDS};
 use serde_json::{json, Value};
 
+impl Snapshot {
+    pub(crate) fn without_packages() -> Self {
+        let envelope: Value = serde_json::from_str(super::super::tests::TEST_JSON).unwrap();
+        snapshot(&envelope)
+    }
+}
+
 fn document() -> Value {
     let mut envelope: Value = serde_json::from_str(super::super::tests::TEST_JSON).unwrap();
     envelope["packages"] = json!({
@@ -180,6 +187,96 @@ async fn invalid_packages_never_publish_or_replace_a_signed_snapshot() {
         assert_eq!(state.digest, initial.digest);
         assert_eq!(state.revision, initial.revision);
         assert_eq!(Snapshot::from_loaded(store.current()).digest(), active.digest());
+    }
+}
+
+#[test]
+fn signed_r2_keeps_the_host_download_inventory_in_order() {
+    let original = speech_setup::manifest();
+    let builds = super::super::Builds {
+        audio: speech_setup::build::build(),
+        llama: speech_setup::llama_build(),
+        qwen: speech_setup::build::build_for("gpu").ok(),
+    };
+    let projected = apply_to_manifest(&built_in(), builds, original.clone());
+    let ids = |components: &[Component]| components.iter().map(|c| c.id).collect::<Vec<_>>();
+    assert_eq!(ids(&projected), ids(&original));
+    // Other tests can already have registered the process-wide manifest transform.
+    let mut required = vec![
+        "higgs", "higgs-q6_k", "higgs-q4_k_m", "mat-tts-v3", "mat-tts-v3-campplus", "audio8",
+        "supertonic3", "parakeet", "asr-gguf-nemotron", "asr-gguf-gigaam-v4",
+        "asr-gguf-gigaam-multilingual", "crisperwhisper-turbo", "roformer", "roformer-q5",
+        "roformer-q4", "voice-gate", "wake-word", "ruaccent2-dictionary", "smart-turn",
+        "silero-vad", "langid", "dpdfnet", "fish-audio", "voxcpm2", "ytdlp",
+    ];
+    if !cfg!(target_os = "macos") {
+        required.extend(["bsroformer-engine", "bsroformer-engine-cpu", "bsroformer-engine-vulkan",
+            "onnxruntime", "qwen3-tts-vulkan"]);
+    }
+    let missing: Vec<_> = required.into_iter().filter(|&id| !projected.iter().any(|c| c.id == id)).collect();
+    assert!(missing.is_empty(), "missing signed slots: {missing:?}");
+    let media = projected.iter().find(|c| c.id == "ytdlp").unwrap();
+    assert_eq!(media.files.len(), 2);
+    assert_eq!(media.files[1].dest_rel, "tools/yt-dlp/_deno.zip");
+    assert_eq!(media.files[1].extract, Extract::Flat);
+    assert!(choose(&Snapshot::from_loaded(built_in()), "fish-audio").is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn signed_r2_keeps_card_specific_inventory_without_a_live_device() {
+    let downloads = speech_setup::windows_downloads();
+    for (id, backend) in [
+        ("bsroformer-engine-cuda12", Build::Cuda12), ("cuda12-runtime", Build::Cuda12),
+        ("qwen3-tts-cuda12", Build::Cuda12), ("qwen3-tts-cuda13", Build::Cuda13),
+    ] {
+        let download = downloads.iter().find(|d| d.id == id).unwrap();
+        let mut slot = langid();
+        slot.id = if id.starts_with("qwen3-tts-cuda") { "qwen3-tts-cuda" } else { download.id };
+        slot.files = download.files;
+        slot.markers = &[];
+        slot.size = slot.files.iter().map(|f| f.size).sum();
+        let builds = super::super::Builds { qwen: Some(backend), ..BUILDS };
+        let projected = apply_to_manifest(&built_in(), builds, vec![slot]);
+        assert_eq!(projected.len(), 1, "{id}");
+        assert_eq!(projected[0].files[0].sha256, download.files[0].sha256);
+    }
+}
+
+#[test]
+fn signed_r2_inventory_rejects_withdrawal_missing_deno_edge_and_changed_archive() {
+    let signed = built_in();
+    let original = speech_setup::manifest();
+    for id in ["fish-audio", "voxcpm2", "ytdlp", "deno"] {
+        let mut doc: Value = serde_json::from_slice(&signed.json).unwrap();
+        let packages = &mut doc["packages"];
+        let unit = packages["units"].as_array_mut().unwrap().iter_mut().find(|u| u["unit_id"] == id).unwrap();
+        match id {
+            "ytdlp" => {
+                for build in unit["releases"][0]["builds"].as_array_mut().unwrap() {
+                    build["needs"] = json!([]);
+                }
+            }
+            "deno" => {
+                let mut conflicting = doc.clone();
+                for file in conflicting["packages"]["files"].as_array_mut().unwrap().iter_mut()
+                    .filter(|f| f["path"] == "yt-dlp/_deno.zip") {
+                    file["sha256"] = json!("a".repeat(64));
+                }
+                assert_eq!(pkg::parse(&serde_json::to_vec(&conflicting["packages"]).unwrap())
+                    .unwrap_err().code, "pin_conflict");
+                assert!(parse(&serde_json::to_vec(&conflicting).unwrap()).is_err());
+
+                let archive = format!("deno-{}-archive", std::env::consts::OS);
+                let file = doc["packages"]["files"].as_array_mut().unwrap().iter_mut()
+                    .find(|f| f["file_id"] == archive).unwrap();
+                file["sha256"] = json!("a".repeat(64));
+            }
+            _ => unit["releases"][1]["withdrawn"] = json!(true),
+        }
+        let owner = if id == "deno" { "ytdlp" } else { id };
+        let slot = original.iter().find(|c| c.id == owner).unwrap_or_else(|| panic!("missing {owner}"));
+        assert!(snapshot(&doc).manifest(BUILDS, vec![slot.clone()]).is_empty(), "{id}");
     }
 }
 

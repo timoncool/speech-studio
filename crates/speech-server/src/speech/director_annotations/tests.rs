@@ -112,7 +112,8 @@ async fn invalid_spans_references_and_orphan_do_not_expand() {
 }
 
 fn signal<'a>(report: &'a Value, id: &str, kind: &str) -> &'a Value {
-    report["signals"].as_array().unwrap().iter().find(|s| s["id"] == id && s["kind"] == kind).unwrap()
+    report["signals"].as_array().unwrap().iter().find(|s| s["id"] == id && s["kind"] == kind)
+        .unwrap_or_else(|| panic!("missing {kind} signal for {id}: {}", report["blocks"]))
 }
 
 #[tokio::test]
@@ -399,6 +400,7 @@ async fn sample_exact_pause_keeps_the_twenty_percent_signal() {
     let (app, p) = router(root.path());
     let pid = &project::new_id();
     let mut book = review_montage::fixture(&p, pid, 2);
+    book.settings.lang = "en".into();
     book.settings.tidy_pauses = false;
     let blocks = &mut book.chapters[0].blocks;
     let sr = jobs::SR as usize;
@@ -477,6 +479,7 @@ async fn decisions_follow_deducted_pauses_not_the_absolute_montage_offset() {
     ] {
         let pid = &project::new_id();
         let mut book = review_montage::fixture(&p,pid,3);
+        book.settings.lang = "en".into();
         book.settings.timeline = true;
         book.settings.tidy_pauses = false;
         let blocks = &mut book.chapters[0].blocks;
@@ -545,6 +548,7 @@ async fn retained_word_count_binds_both_sides_and_approved_references() {
     let (app,p) = router(root.path());
     let pid = &project::new_id();
     let mut book = review_montage::fixture(&p,pid,3);
+    book.settings.lang = "en".into();
     book.settings.tidy_pauses = false;
     let blocks = &mut book.chapters[0].blocks;
     blocks[0].hidden = true;
@@ -606,6 +610,7 @@ async fn decisions_survive_an_earlier_offset_but_not_a_local_pause_change() {
     let (app, p) = router(root.path());
     let pid = &project::new_id();
     let mut book = review_montage::fixture(&p, pid, 3);
+    book.settings.lang = "en".into();
     book.settings.tidy_pauses = false;
     book.settings.timeline = true;
     let blocks = &mut book.chapters[0].blocks;
@@ -713,6 +718,7 @@ async fn join_tracks_render_settings_and_only_intersecting_voices() {
     let (app, p) = router(root.path());
     let pid = &project::new_id();
     let mut book = review_montage::fixture(&p, pid, 4);
+    book.settings.lang = "en".into();
     book.settings.timeline = true;
     for (block, start) in book.chapters[0].blocks.iter_mut().zip([0.0, 1.0, 0.5, 5.0]) {
         block.start = Some(start);

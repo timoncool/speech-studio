@@ -293,6 +293,7 @@ pub(crate) fn select(root: &Path, key: &str, value: &str, busy: impl Fn() -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engines::profiles::packages::AUDIO_FIXTURE_LOCK;
     use std::io::Write;
 
     fn fixture() -> tempfile::TempDir {
@@ -312,6 +313,7 @@ mod tests {
 
     #[test]
     fn content_not_metadata_or_location_identifies_every_file() {
+        let _fixture = AUDIO_FIXTURE_LOCK.blocking_lock();
         let root = tempfile::tempdir().unwrap();
         let dir = fixture();
         let other = fixture();
@@ -355,6 +357,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_candidates_before_persisting() {
+        let _fixture = AUDIO_FIXTURE_LOCK.blocking_lock();
         let root = tempfile::tempdir().unwrap();
         let dir = fixture();
         let attempt = || select(root.path(), "higgs_model", dir.path().to_str().unwrap(), || false);
@@ -384,6 +387,7 @@ mod tests {
 
     #[test]
     fn disappearance_and_explicit_reset_preserve_quant() {
+        let _fixture = AUDIO_FIXTURE_LOCK.blocking_lock();
         let root = tempfile::tempdir().unwrap();
         let dir = fixture();
         let value = dir.path().to_str().unwrap();
@@ -405,6 +409,7 @@ mod tests {
 
     #[test]
     fn busy_changed_snapshot_and_write_failure_leave_selection_intact() {
+        let _fixture = AUDIO_FIXTURE_LOCK.blocking_lock();
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let dir = fixture();

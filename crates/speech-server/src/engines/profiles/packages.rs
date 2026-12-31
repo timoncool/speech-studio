@@ -777,6 +777,9 @@ mod tests {
         fs::create_dir(&models).unwrap();
         let previous = br#"{"tts":"q6_k"}"#;
         fs::write(models.join("active.json"), previous).unwrap();
+        let sessions = crate::model_storage::sessions(root.path());
+        sessions.set_fixture(Snapshot::without_packages());
+        assert!(sessions.catalogue().units().is_none());
         let mut caps = json!({"routes":[route()]});
         publish(root.path(), &models, &mut caps);
         assert_eq!(caps["routes"][0]["packageReason"], "packages_absent");

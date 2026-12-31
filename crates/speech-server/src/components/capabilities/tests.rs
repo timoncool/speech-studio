@@ -47,7 +47,24 @@ fn inventory_matches_the_source_snapshot_not_the_host() {
     for row in routes {
         assert!(!row["usable"].as_bool().unwrap());
         let reason = row["reason"].as_str().unwrap();
-        assert!(["artifact_missing", "missing_release", "missing_contract", "package_not_selected", "abi_unknown", "unsupported_mode"].contains(&reason), "{reason}");
+        if reason == "not_installed" {
+            use crate::app::component_sessions::tinyasr;
+            assert_eq!(row["engine"], "tinyasr");
+            assert_eq!(row["family"], "tinyasr");
+            assert_eq!(row["task"], "asr");
+            let model = row["model"].as_str().unwrap();
+            assert!(tinyasr::PACKS.iter().any(|pack| pack.0 == model), "{model}");
+            let signed = crate::components::built_in();
+            let units = signed.catalogue.packages.as_ref().unwrap().units();
+            assert!(units.iter().any(|unit| unit.unit_id == model && unit.releases.iter().any(|release|
+                !release.withdrawn && release.protocol == "tinyasr" && release.abi == "gguf"
+                    && release.builds.iter().any(|build| build.variant == "q4_0"))), "{model}");
+            assert_eq!(row["installed"], false);
+            assert_eq!(row["running"], false);
+            assert!(row["generation"].is_null());
+        } else {
+            assert!(["artifact_missing", "missing_release", "missing_contract", "package_not_selected", "abi_unknown", "unsupported_mode"].contains(&reason), "{reason}");
+        }
         match row["engine"].as_str().unwrap() {
             "llama.cpp" => assert_eq!(row["family"], "gemma4-12b"),
             "audio.cpp" if reason == "artifact_missing" => assert!(AUDIO.contains(&row["family"].as_str().unwrap())),
@@ -61,6 +78,24 @@ fn inventory_matches_the_source_snapshot_not_the_host() {
         }
     }
     assert!(routes.iter().any(|r| r["model"] == "audio8" && r["needs_voice"] == true));
+}
+
+#[cfg(speech_profile = "tinyasr")]
+#[test]
+fn signed_catalogue_offers_tinyasr_without_a_local_installation() {
+    use crate::app::component_sessions::tinyasr::{FILE_MODEL, FIRST_REVISION};
+    let signed = crate::components::built_in();
+    let units = signed.catalogue.packages.as_ref().unwrap().units();
+    let unit = units.iter().find(|unit| unit.unit_id == FILE_MODEL).unwrap();
+    assert!(unit.releases.iter().any(|release| !release.withdrawn
+        && release.release_id == FIRST_REVISION && release.protocol == "tinyasr"));
+    for row in tinyasr_routes(None, false) {
+        assert_eq!(row["model"], FILE_MODEL);
+        assert_eq!(row["reason"], "not_installed");
+        assert_eq!(row["installed"], false);
+        assert_eq!(row["running"], false);
+        assert_eq!(row["usable"], false);
+    }
 }
 
 fn observed(entry: &ModelEntry, params: Value) -> Observation {

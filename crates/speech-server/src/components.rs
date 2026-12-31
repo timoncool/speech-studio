@@ -777,11 +777,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_newer_signed_revision_is_published_and_the_previous_snapshot_is_kept() {
-        let _history = historical_channel();
         let catalogue = verify_with_keys(TEST_JSON.as_bytes(), TEST_SIGNATURE.as_bytes(), &[TEST_PUBLIC_KEY]).unwrap();
         assert_eq!(catalogue.revision, 2);
         let root = tempfile::tempdir().unwrap();
         let store = channel::CatalogueStore::new(TEST_KEYS);
+        // Only seed the channel with r1; manifest projection needs the shipped package baseline.
+        {
+            let _history = historical_channel();
+            store.load_cached(root.path());
+        }
+        let initial = store.current();
+        assert_eq!(initial.catalogue.revision, 1);
+        assert!(initial.catalogue.packages.is_none());
         store.check(root.path(), false, true, |_| async {
             Ok((TEST_JSON.as_bytes().to_vec(), TEST_SIGNATURE.as_bytes().to_vec()))
         }).await.unwrap();
@@ -791,14 +798,16 @@ mod tests {
         assert!(dir.join(PREVIOUS_SNAPSHOT).is_file());
         let previous = std::fs::read(dir.join(PREVIOUS_SNAPSHOT)).unwrap();
         let (json, signature) = snapshot_parts(&previous).unwrap();
-        assert_eq!(verify(json, signature).unwrap().revision, built_in().catalogue.revision);
+        assert_eq!(verify(json, signature).unwrap().revision, 1);
+        assert_eq!(json, initial.json.as_slice());
         let changed = apply_to_manifest(&store.current(), BUILDS, speech_setup::manifest());
         let langid = changed.iter().find(|component| component.id == "langid").unwrap();
         assert_eq!(langid.files[0].url, "https://example.org/langid.onnx");
         assert_eq!(langid.files[0].size, 123);
         assert_eq!(langid.files[0].sha256, "a".repeat(64));
         store.rollback(root.path()).unwrap();
-        assert_eq!(store.current().catalogue.revision, built_in().catalogue.revision);
+        assert_eq!(store.current().catalogue.revision, 1);
+        assert_eq!(store.current().json, initial.json);
     }
 
     #[test]

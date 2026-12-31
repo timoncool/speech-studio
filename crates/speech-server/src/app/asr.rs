@@ -98,6 +98,7 @@ impl<'a> ReferenceCatalog<'a> {
     }
 
     fn choices(&self, lang: &str, requested: Option<&str>) -> Vec<AsrChoice> {
+        let base = reference_language(lang);
         let mut selection = models::load_selection(self.root);
         let preferred = if tinyasr_requested(&selection, "") { "tinyasr" }
             else { reference_id(&(self.resolve)(self.repo, self.root, &selection)) };
@@ -116,7 +117,7 @@ impl<'a> ReferenceCatalog<'a> {
             selection["asr"] = json!(variant);
             let spec = (self.resolve)(self.repo, self.root, &selection);
             // The general resolver can substitute Parakeet for a missing Whisper.
-            if reference_id(&spec) == id && spec.knows(lang) && self.available(&spec) {
+            if reference_id(&spec) == id && spec.knows(&base) && self.available(&spec) {
                 choices.push(spec);
             }
         }
@@ -125,11 +126,15 @@ impl<'a> ReferenceCatalog<'a> {
     }
 
     fn options(&self, lang: &str) -> Value {
-        let lang = reference_language(lang);
-        if lang.is_empty() {
+        let base = reference_language(lang);
+        if base.is_empty() {
             return json!({"language":null,"models":[],"preferred":null});
         }
-        let choices = self.choices(&lang, None);
+        let choices = self.choices(lang, None);
+        let lang = match choices.first() {
+            Some(AsrChoice::TinyAsr(tiny)) => tiny.language(),
+            _ => &base,
+        };
         let models: Vec<_> = choices.iter().map(|c| json!({"id":reference_id(c),"label":(self.label)(c)})).collect();
         json!({"language":lang,"models":models,"preferred":choices.first().map(reference_id)})
     }
@@ -184,7 +189,7 @@ pub(crate) fn transcribe_reference(
 }
 
 fn reference_with(
-    catalog: &ReferenceCatalog<'_>, lang: &str, name: &str, requested: Option<&str>,
+    catalog: &ReferenceCatalog<'_>, raw_lang: &str, name: &str, requested: Option<&str>,
     detect: impl FnOnce() -> Result<Vec<(String, f32)>, String>,
     recognize: impl FnOnce(&AsrChoice, &str) -> Result<Heard, String>,
 ) -> Result<(Heard, Value), String> {
@@ -192,13 +197,15 @@ fn reference_with(
     if requested.is_some_and(|id| !REFERENCE_MODELS.iter().any(|m| m.0 == id)) {
         return Err(t!("voice-reference-asr-invalid"));
     }
-    let mut lang = reference_language(lang);
-    if lang.is_empty() {
-        lang = confident_language(&detect()?)?;
-    }
+    let base = reference_language(raw_lang);
+    let lang = if base.is_empty() { confident_language(&detect()?)? } else { raw_lang.trim().to_owned() };
     let requested = requested.or_else(|| {
         let selection = models::load_selection(catalog.root);
-        tinyasr_requested(&selection, "").then_some("tinyasr")
+        // An offered default ranks installed candidates; only a saved choice pins TinyASR.
+        let pack_selected = selection["tinyasr_pack"].as_str().is_some_and(|pack| {
+            tinyasr_options(&lang).1.iter().any(|unit| unit == pack)
+        });
+        tinyasr_default(&selection, pack_selected).then_some("tinyasr")
     });
     let spec = catalog.choices(&lang, requested).into_iter().next()
         .filter(|c| catalog.available(c)).ok_or_else(|| match requested {
@@ -206,6 +213,10 @@ fn reference_with(
             None => t!("voice-reference-asr-missing", name = name.to_string(), lang = lang.clone()),
         })?;
     crate::jobs::check_cancelled()?;
+    let lang = match &spec {
+        AsrChoice::TinyAsr(tiny) => tiny.language().to_owned(),
+        _ => reference_language(&lang),
+    };
     let heard = recognize(&spec, &lang)?;
     crate::jobs::check_cancelled()?;
     Ok((heard, json!({"id":reference_id(&spec),"label":(catalog.label)(&spec),"language":lang})))

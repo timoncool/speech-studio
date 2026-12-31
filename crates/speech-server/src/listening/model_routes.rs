@@ -626,6 +626,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let state = crate::AppState::new(root.path());
         let mut project = ListenProject::new("Test", "source.wav", "local");
+        project.settings.engine = "parakeet".into();
         project.speakers.insert("0".into(), "Lee".into());
         project.duration = 1.0;
         storage::save(&state.workspace, PID, &project).unwrap();

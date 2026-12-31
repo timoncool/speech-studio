@@ -364,26 +364,41 @@ pub(super) fn project_default(doc: &pkg::Catalogue, backend: Build, unit_id: &st
     let built_in = super::built_in();
     let baseline = built_in.catalogue.packages.as_ref().ok_or_else(|| anyhow::anyhow!("packages_absent"))?;
     let mut pins = BTreeMap::new();
-    if matches!(unit_id, "drama3" | "cuda-runtime" | "cuda12-runtime" | "onnxruntime-gpu" | "cudnn") {
-        // Inventory must identify shipped images even before the CUDA runtime
-        // is qualified. This does not produce an executable Selection.
+    let native_cuda = matches!(unit_id, "qwen3-tts-cuda12" | "qwen3-tts-cuda13")
+        && doc.units().iter().any(|unit| unit.unit_id == unit_id && unit.releases.iter()
+            .flat_map(|release| &release.builds).any(|build| build.variant.starts_with("bundle-")));
+    if native_cuda || matches!(unit_id, "drama3" | "cuda-runtime" | "cuda12-runtime" | "onnxruntime-gpu"
+        | "cudnn" | "fish-audio" | "voxcpm2" | "bsroformer-engine" | "bsroformer-engine-cpu"
+        | "bsroformer-engine-cuda12" | "bsroformer-engine-vulkan") {
+        // Inventory binds only the shipped declarations and bytes. It cannot
+        // authorize a device, qualify a runtime or produce a Selection.
         if unit_id == "drama3" { ids.push("drama-engine".into()); }
+        if native_cuda {
+            ensure!(matches!((unit_id, backend), ("qwen3-tts-cuda12", Build::Cuda12)
+                | ("qwen3-tts-cuda13", Build::Cuda13)), "backend_conflict");
+            ids.push("qwen3-tts-engine".into());
+        }
         for id in ids {
             let unit = doc.units().iter().find(|u| u.unit_id == id)
                 .ok_or_else(|| anyhow::anyhow!("missing_dependency"))?;
             ensure!(baseline.units().contains(unit), "pin_mismatch");
-            let [release] = unit.releases.as_slice() else { anyhow::bail!("ambiguous_package") };
-            ensure!(!release.withdrawn, "withdrawn");
-            let mut builds = release.builds.iter().filter(|b| b.os == std::env::consts::OS
-                && b.arch == std::env::consts::ARCH);
+            let mut builds = unit.releases.iter().filter(|release| !release.withdrawn)
+                .flat_map(|release| &release.builds)
+                .filter(|b| (b.os == "any" || b.os == std::env::consts::OS)
+                    && (b.arch == "any" || b.arch == std::env::consts::ARCH)
+                    && (!native_cuda || unit_id.strip_prefix("qwen3-tts-") == Some(b.backend.as_str())));
             let build = builds.next().ok_or_else(|| anyhow::anyhow!("platform_required"))?;
             ensure!(builds.next().is_none(), "ambiguous_package");
             for role in &build.roles {
                 let file = doc.files().iter().find(|f| f.file_id == role.file_id)
                     .ok_or_else(|| anyhow::anyhow!("missing_pin"))?;
                 ensure!(baseline.files().contains(file), "pin_mismatch");
+                if id == "qwen3-tts-engine" { continue; }
                 let path = if file.path == "drama3/gitattributes" {
                     "models/drama3/.gitattributes".to_owned()
+                } else if native_cuda {
+                    super::qwen_flat_module(unit_id, &file.root.destination(&file.path))
+                        .ok_or_else(|| anyhow::anyhow!("layout_denied"))?.to_owned()
                 } else {
                     file.root.destination(&file.path)
                 };
@@ -398,8 +413,8 @@ pub(super) fn project_default(doc: &pkg::Catalogue, backend: Build, unit_id: &st
         return project(component, &plan.component(0, owners)?);
     }
     ensure!(plan.choices.iter().any(|choice| choice.unit_id == unit_id && (choice.kind == pkg::Kind::Model
-        || matches!(unit_id, "ffmpeg" | "qwen3-tts-engine" | "qwen3-tts-vulkan"
-            | "qwen3-tts-cuda12" | "qwen3-tts-cuda13"))), "missing_consumer");
+        || matches!(unit_id, "ffmpeg" | "ytdlp" | "onnxruntime" | "qwen3-tts-engine"
+            | "qwen3-tts-vulkan"))), "missing_consumer");
     // A grouped slot has no ABI for changing its dependency graph or archive
     // members. A new source may move the same verified payload.
     if !std::ptr::eq(doc, baseline) {
@@ -419,7 +434,6 @@ pub(super) fn project_default(doc: &pkg::Catalogue, backend: Build, unit_id: &st
             let file = plan.files.iter().find(|f| f.file_id == role.file_id)
                 .ok_or_else(|| anyhow::anyhow!("missing_pin"))?;
             let path = file.root.destination(&file.path);
-            let path = super::qwen_flat_module(unit_id, &path).map(str::to_owned).unwrap_or(path);
             ensure!(pins.insert(path, file).is_none(), "ambiguous_package");
         }
     }
