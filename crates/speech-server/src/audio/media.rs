@@ -876,6 +876,13 @@ mod lossless_tests {
         ]).unwrap();
         let total = duration(&src).unwrap();
         assert_eq!(total, 10.0);
+        let original = dir.path().join("original.wav");
+        to_16k_mono(&src, &original).unwrap();
+        let pcm = |path: &Path| hound::WavReader::open(path).unwrap()
+            .into_samples::<i16>().collect::<Result<Vec<_>, _>>().unwrap();
+        let source = pcm(&original);
+        assert_eq!(source.len(), 152_000);
+        assert!(source.iter().any(|&sample| sample != 0));
         for (keep, frames) in [
             (vec![(2.0, total)], 120_000),
             (vec![(0.0, 1.0), (2.0, total)], 136_000),
@@ -884,8 +891,12 @@ mod lossless_tests {
             to_16k_mono(&dst, &decoded).unwrap();
             assert_eq!(hound::WavReader::open(&decoded).unwrap().duration(), frames);
         }
+        keep_audio_ranges(&src, &dst, &[(0.0, 8.0), (9.5, total)]).unwrap();
+        to_16k_mono(&dst, &decoded).unwrap();
+        assert!(pcm(&decoded) == source[..128_000]);
         let previous = std::fs::read(&dst).unwrap();
         for keep in [
+            vec![(0.0, 8.0), (9.5 + 1.0 / 16_000.0, total)],
             vec![(0.0, 1.0), (2.0, 9.75)],
             vec![(0.0, 1.0), (9.75, total)],
             vec![(0.0, 9.75), (2.0, total)],
@@ -914,9 +925,54 @@ mod lossless_tests {
         let (cut, rate) = crate::audio::wavio::read_mono_f32(&decoded).unwrap();
         assert_eq!((rate, cut.len()), (48_000, 263_999));
         assert!((cut.last().unwrap() - 0.5).abs() < 0.0001);
+        let word_end = 5.99999;
+        let margin_end = word_end + (end - word_end) / 2.0;
+        keep_audio_ranges(&src, &dst, &[(0.5, margin_end)]).unwrap();
+        extract_audio(&dst, &decoded, 48_000, 1).unwrap();
+        let (margin, rate) = crate::audio::wavio::read_mono_f32(&decoded).unwrap();
+        assert_eq!(rate, 48_000);
+        assert!(margin == cut);
         let previous = std::fs::read(&dst).unwrap();
         for overrun in [end + 1.0 / 48_000.0, end + 1.0 / 16_000.0] {
             assert!(keep_audio_ranges(&src, &dst, &[(0.5, overrun)]).is_err());
+            assert_eq!(std::fs::read(&dst).unwrap(), previous);
+        }
+    }
+
+    #[test]
+    fn truncated_flac_with_original_stream_duration_cannot_replace_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("source.wav");
+        let src = dir.path().join("source.flac");
+        let dst = dir.path().join("cut.flac");
+        let decoded = dir.path().join("decoded.wav");
+        sine_wav(&wav, 48_000, 1, 0.5, 6.0);
+        keep_audio_ranges(&wav, &src, &[(0.0, 6.0)]).unwrap();
+        keep_audio_ranges(&src, &dst, &[(0.0, 6.0)]).unwrap();
+        let previous = std::fs::read(&dst).unwrap();
+        let pair = media_pair().unwrap();
+        let packets = dub_core::proc::output(dub_core::proc::host_command(pair.dir.join(FFPROBE))
+            .args(["-v", "error", "-select_streams", "a:0", "-show_packets",
+                "-show_entries", "packet=pos", "-of", "csv=p=0"])
+            .arg(&src)).unwrap();
+        assert!(packets.status.success());
+        let positions: Vec<u64> = std::str::from_utf8(&packets.stdout).unwrap().lines()
+            .map(|line| line.trim().parse().unwrap()).collect();
+        std::fs::OpenOptions::new().write(true).open(&src).unwrap()
+            .set_len(positions[positions.len() / 2]).unwrap();
+        assert_eq!(duration(&src).unwrap(), 6.0);
+        let pcm = |path: &Path| {
+            extract_audio(path, &decoded, 48_000, 1).unwrap();
+            hound::WavReader::open(&decoded).unwrap().into_samples::<i16>()
+                .collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        let complete = pcm(&dst);
+        let partial = pcm(&src);
+        assert_eq!(complete.len(), 288_000);
+        assert!(partial.len() < complete.len() && partial.iter().any(|&v| v != 0));
+        assert!(partial == complete[..partial.len()]);
+        for ranges in [vec![(0.0, 6.0)], vec![(0.0, 0.5), (1.0, 6.0)]] {
+            assert!(keep_audio_ranges(&src, &dst, &ranges).is_err());
             assert_eq!(std::fs::read(&dst).unwrap(), previous);
         }
     }
@@ -1047,6 +1103,79 @@ impl Quality {
     }
 }
 
+fn verified_audio_end(
+    pair: &MediaPair, src: &Path, rate: f64, native_end: i64, final_end: f64, single: bool,
+) -> Result<(), String> {
+    let probe = dub_core::proc::output(&mut probe_command(&pair.dir.join(FFPROBE), src))
+        .map_err(|e| t!("media-ffprobe-start", error = e.to_string()))?;
+    if !probe.status.success() || !probe.stderr.is_empty() {
+        return Err(t!("media-ffprobe-exit", code = format!("{:?}", probe.status.code()),
+            stderr = String::from_utf8_lossy(&probe.stderr).into_owned()));
+    }
+    let info: Value = serde_json::from_slice(&probe.stdout).map_err(|e| format!("ffprobe json: {e}"))?;
+    let streams = info["streams"].as_array().ok_or_else(|| t!("media-ffprobe-no-streams"))?;
+    let audio = streams.iter().find(|s| s["codec_type"] == "audio")
+        .ok_or_else(|| t!("media-no-streams"))?;
+    let seconds = |value: &Value| value.as_str()?.parse::<f64>().ok();
+    let origin = seconds(&info["format"]["start_time"]).unwrap_or(0.0);
+    // Matroska's DURATION tag is an end timestamp, unlike stream.duration.
+    let advertised = if let Some(duration) = seconds(&audio["duration"]) {
+        seconds(&audio["start_time"]).unwrap_or(origin) + duration - origin
+    } else if let Some(timestamp) = audio["tags"]["DURATION"].as_str() {
+        let fields = timestamp.split(':').map(str::parse::<f64>)
+            .collect::<Result<Vec<_>, _>>().map_err(|e| format!("audio DURATION: {e}"))?;
+        let [hours, minutes, seconds] = fields.as_slice() else {
+            return Err(format!("invalid audio DURATION: {timestamp}"));
+        };
+        hours * 3600.0 + minutes * 60.0 + seconds - origin
+    } else {
+        return Err("cannot verify audio stream duration".into());
+    };
+    if (advertised * rate).round() != native_end as f64 {
+        return Err(format!("audio stream advertises {advertised}s, decoded {native_end} frames at {rate} Hz"));
+    }
+
+    let decode = |args: &[&str]| -> Result<Vec<u8>, String> {
+        let out = dub_core::proc::output(dub_core::proc::host_command(pair.dir.join(FFMPEG))
+            .args(["-v", "error", "-xerror", "-err_detect", "explode", "-i"]).arg(src)
+            .args(args).arg("pipe:1"))
+            .map_err(|e| t!("common-ffmpeg-start", error = e.to_string()))?;
+        if !out.status.success() || !out.stderr.is_empty() {
+            return Err(t!("common-ffmpeg-exit", code = format!("{:?}", out.status.code()),
+                tail = String::from_utf8_lossy(&out.stderr).into_owned()));
+        }
+        Ok(out.stdout)
+    };
+    // A two-frame window contains exactly one mono sample only at the actual EOF.
+    let check_boundary = |chain: &str, boundary: i64| -> Result<(), String> {
+        let filter = format!("{chain},atrim=start_sample={}:end_sample={}", boundary - 1, boundary + 1);
+        let pcm = decode(&["-map", "0:a:0", "-af", &filter, "-ac", "1", "-f", "s16le"])?;
+        if pcm.len() != 2 {
+            return Err(format!("unconfirmed audio endpoint at frame {boundary}"));
+        }
+        Ok(())
+    };
+    check_boundary(SYNC_AF, native_end)?;
+    if single && rate > 16_000.0 {
+        let prepared = (native_end as f64 * 16_000.0 / rate).ceil() as i64;
+        if final_end > (prepared - 1) as f64 / 16_000.0 && final_end <= prepared as f64 / 16_000.0 {
+            let chain = format!("{SYNC_AF},aformat=sample_rates=16000:channel_layouts=mono:sample_fmts=s16");
+            return check_boundary(&chain, prepared);
+        }
+    }
+    if seconds(&info["format"]["duration"]) == Some(final_end)
+        && streams.iter().any(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] == 0)
+    {
+        let start = (native_end as f64 / rate).to_string();
+        let frame = decode(&["-map", "0:V:0", "-ss", &start, "-frames:v", "1",
+            "-s", "2x2", "-pix_fmt", "gray", "-threads:v", "1", "-f", "rawvideo"])?;
+        if frame.len() == 4 {
+            return Ok(());
+        }
+    }
+    Err(format!("requested end {final_end}s exceeds verified audio endpoint {advertised}s"))
+}
+
 /// Звук `src` из кусков `keep` (секунды) встык — FLAC. Граф фильтров идёт файлом: кусков бывают сотни, а командная
 /// строка Windows короче.
 pub fn keep_audio_ranges(src: &Path, dst: &Path, keep: &[(f64, f64)]) -> Result<(), String> {
@@ -1092,44 +1221,19 @@ pub fn keep_audio_ranges(src: &Path, dst: &Path, keep: &[(f64, f64)]) -> Result<
         if frames == expected_frames {
             return Ok(());
         }
-        // For ordered cuts a nonempty last piece proves every earlier endpoint was reached.
+        // With an empty last piece, its start is only a candidate EOF until independently decoded.
         let prefix = expected_frames - (last_span.end - last_span.start);
-        if ordered && frames > prefix && frames < expected_frames {
+        if ordered && frames > 0 && frames >= prefix && frames < expected_frames {
             let native_end = last_span.start + (frames - prefix);
-            if final_end == duration(src)? {
-                return Ok(());
-            }
-            // A single voice selection may end on the last 16 kHz boundary, just past native EOF.
-            let prepared_end = (final_end * 16_000.0).round();
-            if keep.len() == 1 && rate > 16_000.0 && final_end == prepared_end / 16_000.0
-                && prepared_end - native_end as f64 * 16_000.0 / rate < 1.0
-            {
-                // Decode only the two samples straddling that boundary to stdout. Exactly one
-                // must exist: this distinguishes the actual resampler tail from an explicit overrun.
-                let boundary = prepared_end as i64;
-                let filter = format!(
-                    "{SYNC_AF},aformat=sample_rates=16000:channel_layouts=mono:sample_fmts=s16,atrim=start_sample={}:end_sample={}",
-                    boundary - 1, boundary + 1
-                );
-                let out = dub_core::proc::output(dub_core::proc::host_command(pair.dir.join(FFMPEG))
-                    .args(["-v", "error", "-i"]).arg(src)
-                    .args(["-map", "0:a:0", "-af", &filter, "-f", "s16le", "pipe:1"]))
-                    .map_err(|e| t!("common-ffmpeg-start", error = e.to_string()))?;
-                if !out.status.success() {
-                    return Err(t!("common-ffmpeg-exit", code = format!("{:?}", out.status.code()),
-                        tail = String::from_utf8_lossy(&out.stderr).into_owned()));
-                }
-                if out.stdout.len() == 2 {
-                    return Ok(());
-                }
-            }
+            return verified_audio_end(&pair, src, rate, native_end, final_end, keep.len() == 1);
         }
         Err(format!("expected {expected_frames} FLAC frames, got {frames}"))
     };
     if let [filter] = filters.as_slice() {
         return dub_core::atomic::write_with(dst, |tmp| {
             run_ff(&[
-                OsStr::new("-y"), OsStr::new("-i"), src.as_os_str(),
+                OsStr::new("-y"), OsStr::new("-xerror"), OsStr::new("-err_detect"), OsStr::new("explode"),
+                OsStr::new("-i"), src.as_os_str(),
                 OsStr::new("-map"), OsStr::new("0:a:0"), OsStr::new("-af"), OsStr::new(filter),
                 OsStr::new("-c:a"), OsStr::new("flac"), OsStr::new("-f"), OsStr::new("flac"), tmp.as_os_str(),
             ])?;
@@ -1148,7 +1252,8 @@ pub fn keep_audio_ranges(src: &Path, dst: &Path, keep: &[(f64, f64)]) -> Result<
     std::fs::write(script.path(), graph).map_err(|e| format!("{}: {e}", script.path().display()))?;
     dub_core::atomic::write_with(dst, |tmp| {
         run_ff_args(&os_args(&[
-            OsStr::new("-y"), OsStr::new("-i"), src.as_os_str(),
+            OsStr::new("-y"), OsStr::new("-xerror"), OsStr::new("-err_detect"), OsStr::new("explode"),
+            OsStr::new("-i"), src.as_os_str(),
             OsStr::new("-/filter_complex"), script.path().as_os_str(),
             OsStr::new("-map"), OsStr::new("[out]"), OsStr::new("-c:a"), OsStr::new("flac"), OsStr::new("-f"), OsStr::new("flac"), tmp.as_os_str(),
         ]))?;
