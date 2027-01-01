@@ -90,6 +90,7 @@ async function openDialog(lang: typeof languages[number], setup?: {
   const decisions: unknown[] = [];
   const state = { incomplete: false, stale: false, failed: false, linked: false, delay: Promise.resolve() };
   const onPick = vi.fn();
+  const onClose = vi.fn();
   const onReload = vi.fn();
   const rootNode = document.body.appendChild(document.createElement("div"));
   const root = createRoot(rootNode);
@@ -101,7 +102,7 @@ async function openDialog(lang: typeof languages[number], setup?: {
     ab: [{ picked: 0, sides: [{ engine: "first", voice: null, take: 3 }] }], ...setup?.block } as unknown as Block;
   const render = () => {
     project.chapters[0].blocks = [block];
-    root.render(createElement(EngineAB, { pid: "book", project, block, onPick, onReload, onClose: vi.fn() }));
+    root.render(createElement(EngineAB, { pid: "book", project, block, onPick, onReload, onClose }));
   };
   const input = [{ engine: "first", voice: "Guest" }, { engine: "drama3", voice: null }];
   const previous = store.getState().terminalJobs;
@@ -155,13 +156,52 @@ async function openDialog(lang: typeof languages[number], setup?: {
     await click(rootNode.querySelector<HTMLElement>('[role="combobox"]')!);
     await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent?.includes("Guest"))!);
   }
-  return { state, calls, decisions, onPick, onReload, button, click, update, t, rootNode, project,
+  return { state, calls, decisions, onPick, onReload, onClose, button, click, update, t, rootNode, project,
     close: async () => {
       await act(async () => root.unmount());
       rootNode.remove();
       store.setState({ terminalJobs: previous });
     } };
 }
+
+it("disables both empty selectors without offering a field action", async () => {
+  const ui = await openDialog("en", { catalog: [] });
+  try {
+    const { rootNode, t } = ui;
+    const selects = [...rootNode.querySelectorAll("select")];
+    expect(selects).toHaveLength(2);
+    selects.forEach((select, index) => {
+      expect(select.disabled).toBe(true);
+      expect(select.options[select.selectedIndex].textContent).toBe(t("r34blind.noChoice"));
+      expect(select.getAttribute("aria-label")).toBe(t("ab.engineN", { n: index + 1 }));
+    });
+    expect(rootNode.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(rootNode.querySelector('[role="alert"]')?.textContent).toBe(t("appleSetup.unavailable"));
+    expect(rootNode.querySelector('[role="combobox"]')).toBeNull();
+    expect(ui.button(t("ab.make")).disabled).toBe(true);
+    expect(ui.calls).toHaveLength(0);
+  } finally { await ui.close(); }
+});
+
+it.each([null, "Guest"])("links the first unmet voice requirement with inherited voice %s", async voice => {
+  const first = voice ? engines[0] : { ...engines[0], presets: [] };
+  const ui = await openDialog("ru", { catalog: [first, engines[1]], settings: { voice }, block: { own_ref: null } });
+  try {
+    const { rootNode, t } = ui;
+    const n = voice ? 2 : 1;
+    const controls = rootNode.querySelectorAll<HTMLElement>('[role="combobox"]');
+    const alerts = rootNode.querySelectorAll('[role="alert"]');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].textContent).toBe(t("ab.needsVoice", { engine: voice ? "Drama" : "Quartz" }));
+    expect(controls[n - 1].getAttribute("aria-label")).toBe(t("ab.voiceN", { n }));
+    expect(controls[n - 1].getAttribute("aria-describedby")).toBe(alerts[0].id);
+    expect(controls[2 - n].getAttribute("aria-describedby")).not.toBe(alerts[0].id);
+    await ui.click(ui.button(t("r34blind.voice", { n })));
+    expect(document.activeElement).toBe(controls[n - 1]);
+    expect(ui.button(t("ab.make")).disabled).toBe(true);
+    expect(ui.calls).toHaveLength(0);
+  } finally { await ui.close(); }
+});
 
 it("shows one actionable recording requirement, not two invalid copies", async () => {
   const ui = await openDialog("en", { catalog: [engines[1]], settings: { engine: "drama3", voice: null },
@@ -183,12 +223,19 @@ it("does not count the inherited preset twice; accepts a manual alternative", as
     const { rootNode, t } = ui;
     const second = rootNode.querySelectorAll("select")[1];
     expect(second.value).toBe("");
+    expect(second.options[second.selectedIndex].textContent).toBe(t("appleSetup.choose"));
+    expect(second.getAttribute("aria-describedby")).toBe(rootNode.querySelector('[role="alert"]')?.id);
+    await ui.click(ui.button(t("r34blind.engine", { n: 2 })));
+    expect(document.activeElement).toBe(second);
     expect(ui.button(t("ab.make")).disabled).toBe(true);
     await act(async () => {
       second.value = "first";
       second.dispatchEvent(new Event("change", { bubbles: true }));
     });
     expect(rootNode.querySelector('[role="alert"]')?.textContent).toBe(t("ab.same"));
+    expect(second.hasAttribute("aria-describedby")).toBe(false);
+    expect(rootNode.querySelectorAll('[role="combobox"]')[1].getAttribute("aria-describedby"))
+      .toBe(rootNode.querySelector('[role="alert"]')?.id);
     expect(ui.button(t("ab.make")).disabled).toBe(true);
     await ui.update({ own_ref: { file: "sample.wav", text: "sample", whole: false } });
     await ui.click(rootNode.querySelectorAll<HTMLElement>('[role="combobox"]')[1]);
@@ -283,6 +330,24 @@ it.each(languages)("blind playback, stale reference and linked retry in %s", asy
     expect(rootNode.textContent).not.toContain("private-source");
     expect(ui.onReload).toHaveBeenCalledTimes(5);
     expect(ui.onPick).not.toHaveBeenCalled();
+  } finally { await ui.close(); }
+});
+
+it("closes a blind pair without a vote or a take edit", async () => {
+  const ui = await openDialog("en");
+  try {
+    expect(ui.calls).toHaveLength(0);
+    await ui.click(ui.button(ui.t("ab.make")));
+    expect(ui.calls).toHaveLength(1);
+    expect(ui.rootNode.textContent).toContain(ui.t("ab.tie"));
+    expect(ui.rootNode.textContent).not.toMatch(/Quartz|Drama|Guest/);
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(ui.onClose).toHaveBeenCalledOnce();
+    expect(ui.decisions).toHaveLength(0);
+    expect(ui.onPick).not.toHaveBeenCalled();
+    expect(ui.project.chapters[0].blocks[0].active).toBe(3);
   } finally { await ui.close(); }
 });
 

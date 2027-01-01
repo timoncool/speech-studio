@@ -1,0 +1,58 @@
+{
+  "en": {
+    "r34blind": {
+      "noChoice": "No available options",
+      "engine": "Choose engine {{n}}",
+      "voice": "Choose voice {{n}}",
+      "profile": "Check profile {{n}}"
+    }
+  },
+  "ru": {
+    "r34blind": {
+      "noChoice": "Нет доступных вариантов",
+      "engine": "Выбрать движок {{n}}",
+      "voice": "Выбрать голос {{n}}",
+      "profile": "Проверить профиль {{n}}"
+    }
+  },
+  "zh": {
+    "r34blind": {
+      "noChoice": "暂无可用选项",
+      "engine": "选择引擎 {{n}}",
+      "voice": "选择声音 {{n}}",
+      "profile": "检查配置 {{n}}"
+    }
+  },
+  "es": {
+    "r34blind": {
+      "noChoice": "Sin opciones disponibles",
+      "engine": "Elegir el motor {{n}}",
+      "voice": "Elegir la voz {{n}}",
+      "profile": "Revisar el perfil {{n}}"
+    }
+  },
+  "pt": {
+    "r34blind": {
+      "noChoice": "Sem opções disponíveis",
+      "engine": "Escolher o mecanismo {{n}}",
+      "voice": "Escolher a voz {{n}}",
+      "profile": "Verificar o perfil {{n}}"
+    }
+  },
+  "fr": {
+    "r34blind": {
+      "noChoice": "Aucun choix disponible",
+      "engine": "Choisir le moteur {{n}}",
+      "voice": "Choisir la voix {{n}}",
+      "profile": "Vérifier le profil {{n}}"
+    }
+  },
+  "tr": {
+    "r34blind": {
+      "noChoice": "Kullanılabilir seçenek yok",
+      "engine": "{{n}}. motoru seç",
+      "voice": "{{n}}. sesi seç",
+      "profile": "{{n}}. profili kontrol et"
+    }
+  }
+}

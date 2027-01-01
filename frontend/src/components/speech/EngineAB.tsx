@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, Pause, Play, Scale, X } from "lucide-react";
 import { confirmedPair, engineOf, speechApi, voiceOf, type AbPair, type Block, type SpeechProject, type Take } from "../../lib/speech";
@@ -13,6 +13,7 @@ import { useEscapeLayer } from "../../lib/escape";
 import VoicePicker from "./VoicePicker";
 
 type Side = Omit<AbSide, "take">;
+type Field = "engine" | "voice" | "profile";
 
 /** Which take sounds first in the blind comparison: either, by chance. */
 function blindOrder(): number[] {
@@ -49,7 +50,8 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
   const [vote, setVote] = useState<{ picked: number | null; recordings: Take[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setProblem] = useState<Problem | null>(null);
-  const [referenceError, setReferenceError] = useState("");
+  const [referenceError, setReferenceError] = useState<{ index: number; key: NonNullable<ReturnType<typeof referenceProblem>> } | null>(null);
+  const reasonId = useId();
   const locked = useRef(false);
   const controller = useRef(new AbortController());
   const dialog = useRef<HTMLDivElement>(null);
@@ -77,6 +79,7 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
       setVote(null);
       setBusy(false);
       locked.current = false;
+      setReferenceError(null);
       setProblem("sourceChanged");
     }
     window.addEventListener(SELECTION_CHANGED, changed);
@@ -95,20 +98,21 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
   const lang = block.lang || project.settings.lang;
   const inherited = voiceOf(project, block);
   const supports = (e: typeof engines[number]) => !e.languages.length || lang === "auto" || e.languages.includes(lang);
-  const issue = ({ engine, voice, model_profile }: Side) => {
+  const issue = ({ engine, voice, model_profile }: Side): { field: Field; message: string } | null => {
     const e = engines.find(x => x.id === engine);
-    if (!e) return t("appleSetup.choose");
-    if (!supports(e)) return t("engineLanguage.unsupported", { engine: e.name, lang });
-    if (model_profile && engine !== "audio8") return t("modelSpeech.unsupported");
+    if (!e) return { field: "engine", message: t("appleSetup.choose") };
+    if (!supports(e)) return { field: "engine", message: t("engineLanguage.unsupported", { engine: e.name, lang }) };
+    if (model_profile && engine !== "audio8") return { field: "engine", message: t("modelSpeech.unsupported") };
     if (lang !== "auto" && model_profile?.request.language && model_profile.request.language !== lang)
-      return t("engineLanguage.conflict");
+      return { field: "profile", message: t("engineLanguage.conflict") };
     if (voice === null && block.match_previous && engine === "drama3") return null;
     if (voice === null && block.own_ref?.file && e.clone !== "none")
-      return (model_profile || e.ref_text_required) && !block.own_ref.text.trim() ? t("speech.voiceTranscriptRequired") : null;
+      return (model_profile || e.ref_text_required) && !block.own_ref.text.trim()
+        ? { field: "voice", message: t("speech.voiceTranscriptRequired") } : null;
     const value = voice ?? inherited;
     if (!model_profile && (value ? e.presets.some(p => p.id === value) : !e.needs_voice)) return null;
     if (value?.trim() && e.clone !== "none" && !catalog?.some(x => x.presets.some(p => p.id === value))) return null;
-    return e.clone === "none" ? t("speech.pickVoice") : t("ab.needsVoice", { engine: e.name });
+    return { field: "voice", message: e.clone === "none" ? t("speech.pickVoice") : t("ab.needsVoice", { engine: e.name }) };
   };
   const effectiveVoice = (side: Side) => {
     if (side.voice !== null) return side.voice;
@@ -135,14 +139,35 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
   };
   const shown = sides ?? defaults();
   const resolved = shown.map(side => engines.some(e => e.id === side.engine));
-  const blocker = profile && project.settings.one_voice ? t("modelSpeech.unsupported")
+  const available = engines.some(supports);
+  const general = profile && project.settings.one_voice ? t("modelSpeech.unsupported")
     : !catalog ? t("engineTable.loading")
     : !engines.length ? t("appleSetup.unavailable")
-    : !engines.some(supports) ? t("engineLanguage.unsupported", { engine: engines.map(e => e.name).join(", "), lang })
-    : issue(shown[0]) || issue(shown[1]) || (same(shown[0], shown[1]) ? t("ab.same") : null);
+    : !available ? t("engineLanguage.unsupported", { engine: engines.map(e => e.name).join(", "), lang })
+    : null;
+  const issues = shown.map(issue);
+  const blockedSide = issues.findIndex(Boolean);
+  const blocker = general || issues[blockedSide]?.message || (same(shown[0], shown[1]) ? t("ab.same") : null);
+  const target = general ? null : blockedSide >= 0 ? blockedSide : blocker ? 1 : referenceError?.index;
+  const field = target == null ? null : issues[target]?.field ?? "voice";
+  const reason = blocker || (referenceError && t(referenceError.key));
+  const selector = field === "engine" ? "> select" : field === "profile" ? "fieldset select" : '[role="combobox"]';
+  const targetControl = () => target == null ? null
+    : dialog.current?.querySelector<HTMLElement>(`[data-side="${target}"] ${selector}`);
+  useLayoutEffect(() => {
+    // VoicePicker and ModelSpeechProfile don't forward ARIA attributes to their inputs.
+    const control = targetControl();
+    if (!control) return;
+    const previous = control.getAttribute("aria-describedby");
+    control.setAttribute("aria-describedby", previous ? `${previous} ${reasonId}` : reasonId);
+    return () => {
+      if (previous) control.setAttribute("aria-describedby", previous);
+      else control.removeAttribute("aria-describedby");
+    };
+  });
   const setSide = (i: number, change: Partial<Side>) => {
     setProblem(null);
-    setReferenceError("");
+    setReferenceError(null);
     setSides(shown.map((s, k) => {
       if (k !== i) return s;
       if (!change.engine) return { ...s, ...change };
@@ -179,18 +204,18 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
     stop();
     setBusy(true);
     setProblem(null);
-    setReferenceError("");
+    setReferenceError(null);
     setVote(null);
     try {
       if (profiled) {
         const listing = await api.voices();
         if (signal.aborted) return;
-        for (const side of shown) {
+        for (const [index, side] of shown.entries()) {
           if (!side.model_profile) continue;
           const issue = !side.voice && block.own_ref?.file
             ? block.own_ref.text.trim() ? null : "speech.voiceTranscriptRequired"
             : referenceProblem(listing, side.voice ?? voiceOf(project, block));
-          if (issue) { setReferenceError(t(issue)); return; }
+          if (issue) { setReferenceError({ index, key: issue }); return; }
         }
       }
       const job = await speechApi.ab(pid, block.id, shown);
@@ -280,21 +305,31 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
           <>
             <div className="grid gap-3 sm:grid-cols-2">
               {shown.map((s, i) => (
-                <fieldset disabled={busy} key={i} className="min-w-0 wrap-anywhere space-y-1.5 rounded-lg border border-[var(--color-border)] p-2.5">
+                <fieldset disabled={busy || !available} key={i} data-side={i} className="min-w-0 wrap-anywhere space-y-1.5 rounded-lg border border-[var(--color-border)] p-2.5">
                   <legend className="px-1 text-[11px] text-[var(--color-muted)]">{t("ab.engineN", { n: number(i + 1) })}</legend>
-                  <select value={resolved[i] ? s.engine : ""} onChange={(e) => setSide(i, { engine: e.target.value })} aria-label={t("ab.engineN", { n: number(i + 1) })} className={pick}>
-                    {!resolved[i] && <option value="" disabled>{t("appleSetup.choose")}</option>}
+                  <select disabled={!available} value={resolved[i] ? s.engine : ""} onChange={(e) => setSide(i, { engine: e.target.value })} aria-label={t("ab.engineN", { n: number(i + 1) })} className={pick}>
+                    {!resolved[i] && <option value="" disabled>{available ? t("appleSetup.choose") : t("r34blind.noChoice")}</option>}
                     {engines.map((e) => <option key={e.id} value={e.id} disabled={!supports(e)}>{e.name}</option>)}
                   </select>
-                  {resolved[i] && <VoicePicker engine={s.engine} value={s.voice} onChange={(v) => setSide(i, { voice: v })} inherit={t("ab.voiceAsBlock")} label={t("ab.voiceN", { n: number(i + 1) })} className={pick} />}
+                  {resolved[i] && <>
+                    <span className="block text-[11px] text-muted">{t("ab.voiceN", { n: number(i + 1) })}</span>
+                    <VoicePicker engine={s.engine} value={s.voice} onChange={(v) => setSide(i, { voice: v })} inherit={t("ab.voiceAsBlock")} label={t("ab.voiceN", { n: number(i + 1) })} className={pick} />
+                  </>}
                   {resolved[i] && s.engine === "audio8" && !project.settings.one_voice && <ModelSpeechProfile value={s.model_profile}
                     lang={block.lang || project.settings.lang} required={!!profile}
                     onChange={model_profile => setSide(i, { model_profile })} />}
                 </fieldset>
               ))}
             </div>
-            {(blocker || referenceError) && <p role="alert" className="text-xs text-warn wrap-anywhere">{blocker || referenceError}</p>}
-            <button onClick={() => void run()} disabled={busy || !!blocker} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+            {reason && <div className="flex flex-wrap items-center gap-2 text-xs wrap-anywhere">
+              <p id={reasonId} role="alert" className="text-warn">{reason}</p>
+              {target != null && <button type="button" disabled={busy} onClick={() => targetControl()?.focus()}
+                className="text-accent underline focus-visible:outline-accent">
+                {t(field === "engine" ? "r34blind.engine" : field === "profile" ? "r34blind.profile" : "r34blind.voice",
+                  { n: number(target + 1) })}
+              </button>}
+            </div>}
+            <button onClick={() => void run()} disabled={busy || !!blocker} aria-describedby={reason ? reasonId : undefined} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
               {busy ? <Loader2 size={14} className="animate-spin" /> : <Scale size={14} />}
               {busy ? t("enginePairUi.waitingBoth") : error === "expiredPair" || error === "sourceChanged" ? t("enginePairUi.refreshPair") : t("ab.make")}
             </button>
