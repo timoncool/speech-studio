@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 
 const MODEL: &str = "fish_drama3";
 pub(super) const PACKAGE: &str = "fish_drama3_q4_experts_q8_backbone";
+#[cfg(test)]
 pub(super) const REVISION: &str = "060acc8e5d9e5d16baf647c775dfe1a1438f5f35";
 const DURATION: &str = "duration_sec";
 const POSTPROCESS: &str = "postprocess_output";
@@ -50,7 +51,7 @@ fn verify(row: &Value) -> Check<()> {
         .filter(|p| p["selected"] == true);
     let package = selected.next().ok_or("missing_release")?;
     if selected.next().is_some() || package["unitId"] != PACKAGE || package["variant"] != "q4_k"
-        || package["protocol"] != MODEL || package["abi"] != "gguf" || package["release_id"] != REVISION
+        || package["protocol"] != MODEL || package["abi"] != "gguf" || package["release_id"] != row["release_id"]
         || package["installed"] != true || package["busy"] == true || package["restartRequired"] == true
         || package["files"].as_array().is_none_or(|files| files.len() != 1
             || files[0]["role"] != "weights" || files[0]["missing"] != false
@@ -59,7 +60,7 @@ fn verify(row: &Value) -> Check<()> {
         return Err("package_incompatible");
     }
     if ["route_id", "release_id", "generation", "files", "revision"].iter().any(|&key| package[key] != row[key])
-        || row["runningReleaseId"] != REVISION || row["restartRequired"] == true
+        || row["runningReleaseId"] != row["release_id"] || row["restartRequired"] == true
         || package["targetId"] != row["plannedTargetId"] || row["runningTargetId"] != row["plannedTargetId"]
     {
         return Err("generation_changed");

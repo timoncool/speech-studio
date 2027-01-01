@@ -10,7 +10,7 @@ import * as chat from "../src/lib/chat";
 import { BASE } from "../src/lib/api";
 import FieldDictation from "../src/components/FieldDictation";
 import { OPEN_SETTINGS_EVENT } from "../src/lib/settingsNav";
-import { HARU } from "../src/lib/talkPrefs";
+const TEST_PROFILE = "fixture-voice";
 import * as person from "../src/lib/person";
 import { mount } from "./support/mounted";
 
@@ -31,7 +31,7 @@ const dictation = vi.fn(async (op: string) => {
 
 function expectAgent() {
   reads.set("/setup/status", reply({ engine_capabilities: { schema: 1, routes: [
-    { route_id: "haru", model: HARU, task: "duplex", engine: "audio.cpp", mode: "duplex", packages: [] },
+    { route_id: "haru", model: TEST_PROFILE, task: "duplex", engine: "audio.cpp", mode: "duplex", packages: [] },
   ] } }));
   reads.set("/chat/models", reply({ assistant: "agent", agent_connected: true, agent_polling: true,
     models: [], has_key: false, default: null }));

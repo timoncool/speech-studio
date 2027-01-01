@@ -1,0 +1,58 @@
+{
+  "tr": {
+    "liveChoice": {
+      "profile": "Sonraki arama için Live profili",
+      "classic": "Klasik Live",
+      "catalog": "Katalogdan",
+      "computer": "Bilgisayardan"
+    }
+  },
+  "en": {
+    "liveChoice": {
+      "profile": "Live profile for the next call",
+      "classic": "Classic Live",
+      "catalog": "From catalogue",
+      "computer": "From computer"
+    }
+  },
+  "ru": {
+    "liveChoice": {
+      "profile": "Профиль Live для следующего разговора",
+      "classic": "Обычный Live",
+      "catalog": "Из каталога",
+      "computer": "С компьютера"
+    }
+  },
+  "zh": {
+    "liveChoice": {
+      "profile": "下次通话的 Live 模式",
+      "classic": "经典 Live",
+      "catalog": "从目录选择",
+      "computer": "从本机选择"
+    }
+  },
+  "es": {
+    "liveChoice": {
+      "profile": "Perfil de Live para la próxima llamada",
+      "classic": "Live clásico",
+      "catalog": "Del catálogo",
+      "computer": "Del equipo"
+    }
+  },
+  "pt": {
+    "liveChoice": {
+      "profile": "Perfil do Live para a próxima chamada",
+      "classic": "Live clássico",
+      "catalog": "Do catálogo",
+      "computer": "Do computador"
+    }
+  },
+  "fr": {
+    "liveChoice": {
+      "profile": "Profil Live pour le prochain appel",
+      "classic": "Live classique",
+      "catalog": "Catalogue",
+      "computer": "Sur cet ordinateur"
+    }
+  }
+}

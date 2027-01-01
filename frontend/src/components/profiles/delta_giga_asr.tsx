@@ -8,13 +8,14 @@ const future = "gigaam_asr.future_context_ms";
 
 export const { identity, Renderer }: ProfileModule = {
   identity: { slug: "delta_giga_asr", stages: ["asr", "live"] },
-  Renderer: function Renderer({ stage, release_id, allowed, session, request, rules, onChange }: ProfileProps) {
+  Renderer: function Renderer({ stage, model, selectedReleaseId, release_id, allowed, session, request, rules, onChange }: ProfileProps) {
     const { t, i18n } = useTranslation();
     const [partialNumber, setPartialNumber] = useState<string>();
-    const v4 = release_id === "442d9ac7b0e71f6db48ad8021600a51bf48509c8";
-    const multilingual = release_id === "900498822f139362454a97a487a9e9778ca57b01";
+    const base = model?.replace(/-live$/, "");
+    const v4 = base === "gigaam-v4";
+    const multilingual = base === "gigaam-multilingual";
     const live = stage === "live";
-    if (!allowed || (!live && stage !== "asr") || (!v4 && !multilingual)
+    if (!release_id || release_id !== selectedReleaseId || !allowed || (!live && stage !== "asr") || (!v4 && !multilingual)
       || !rules?.session || !rules.request || !session || !request) {
       return <p role="status" className="text-warn">{t("speech.engineUnavailable")}</p>;
     }

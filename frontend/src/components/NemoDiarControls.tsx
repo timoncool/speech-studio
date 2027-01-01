@@ -138,7 +138,7 @@ function Controls({ profile }: { profile: DiarProps }) {
 
 export default function NemoDiarControls(props: ProfileProps) {
   const { t } = useTranslation();
-  if (props.stage !== "asr" || props.release_id !== "647d39feaa0e91dca5ce355a95403837b76dff56"
+  if (props.stage !== "asr" || !props.release_id?.trim() || props.release_id !== props.selectedReleaseId
     || !props.route_id?.trim() || props.unavailableModel) {
     return <p role="alert" className="text-warn">{t("speech.engineUnavailable")}</p>;
   }

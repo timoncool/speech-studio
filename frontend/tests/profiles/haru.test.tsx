@@ -4,7 +4,8 @@ import AssistantPanel from "../../src/components/AssistantPanel";
 import TalkControls from "../../src/components/talk/TalkControls";
 import { useTalk } from "../../src/components/talk/useTalk";
 import { useAloudPlayback } from "../../src/lib/livePlayback";
-import { AMPHION, AmphionSupport, HARU, proposeProfile, setTalkPrefs, talkPrefs } from "../../src/lib/talkPrefs";
+import { proposeProfile, setTalkPrefs, talkPrefs } from "../../src/lib/talkPrefs";
+const HARU = "haru_4b_q8_0";
 import { mount } from "../support/mounted";
 import { bindDuplex, type DuplexInvoke } from "../../src/lib/nativeDuplex";
 
@@ -26,7 +27,7 @@ afterEach(() => {
 
 let epoch = 0;
 async function fixture(sampleRate: number, failure = "") {
-  const release_id = "579922bb7e8135b6343edf9c66fc33747d59e7da";
+  const release_id = "version-" + (epoch + 1);
   const route_id = "r1-" + "a".repeat(64);
   const targetId = "cpu";
   const route = {
@@ -36,7 +37,7 @@ async function fixture(sampleRate: number, failure = "") {
     selectable: true, release_id, generation: "g", revision: "r",
     requestedTargetId: targetId, plannedTargetId: targetId, runningTargetId: targetId,
     targets: [{ targetId, kind: "cpu", backend: "cpu", state: "ready", requiredBytes: 1, availableBytes: 2 }],
-    packages: [{ route_id, unitId: "haru", variant: "q8_0", release_id, generation: "g", revision: "r",
+    packages: [{ route_id, unitId: "haru", variant: "q8_0", release_id: failure === "mismatch" ? "other" : release_id, generation: "g", revision: "r",
       installed: true, selected: true, busy: false, targetId, files: [{ missing: false }] }],
     duplex: failure === "module" ? undefined : { protocol: "studio.duplex.v1", input_rate: 24000, output_rate: 24000,
       actions: ["played_frames", "interrupt_output", "resume_output"] },
@@ -104,10 +105,10 @@ async function fixture(sampleRate: number, failure = "") {
     }),
   };
   vi.stubGlobal("AudioContext", class { constructor() { return clock; } });
-  setTalkPrefs({ profile: AMPHION, asr: "whisper", device: "original" });
-  const view = <AmphionSupport.Provider value={{ installed: true, compatible: true, memory: true, language: true }}>
+  setTalkPrefs({ profile: undefined, asr: "whisper", device: "original" });
+  const view = <>
     <AssistantPanel onClose={vi.fn()} /><Live />
-  </AmphionSupport.Provider>;
+  </>;
   const ui = await mount(view);
   const select = ui.container.querySelector<HTMLSelectElement>("select[name=liveProfile]")!;
   async function choose(value: string) {
@@ -234,7 +235,7 @@ it.each([48000, 44100])("two corrections at %i Hz", async rate => {
   expect(f.ui.container.querySelector("fieldset [role=status]")).toBeTruthy();
   expect(f.calls).toEqual([]);
   expect(f.mic).not.toHaveBeenCalled();
-  expect(talkPrefs().profile).toBe(AMPHION);
+  expect(talkPrefs().profile).toBeUndefined();
   await f.click();
   expect(f.starts).toEqual([{ profile: HARU }]);
   expect(talkPrefs().profile).toBe(HARU);
@@ -267,7 +268,7 @@ it.each([48000, 44100])("two corrections at %i Hz", async rate => {
   expect(f.receipts).toHaveLength(2);
 });
 
-it.each(["backend", "module"])("reject missing %s", async failure => {
+it.each(["backend", "module", "mismatch"])("reject missing %s", async failure => {
   const f = await fixture(48000, failure);
   expect([...f.select.options].some(option => option.value === HARU)).toBe(false);
   expect(f.calls).toEqual([]);
@@ -278,11 +279,12 @@ it.each(["denied", "stale"])("keep confirmed choice on %s", async failure => {
   const f = await fixture(48000, failure);
   await f.choose(HARU);
   await f.click();
-  expect(f.select.value).toBe(AMPHION);
-  expect(talkPrefs()).toMatchObject({ profile: AMPHION, device: "original" });
+  expect(f.select.value).toBe("");
+  expect(talkPrefs().profile).toBeUndefined();
+  expect(talkPrefs().device).toBe("original");
   await f.ui.unmount();
   const restored = await mount(f.view);
-  expect(restored.container.querySelector<HTMLSelectElement>("select[name=liveProfile]")!.value).toBe(AMPHION);
+  expect(restored.container.querySelector<HTMLSelectElement>("select[name=liveProfile]")!.value).toBe("");
   expect(f.calls).toEqual(["start"]);
   await restored.unmount();
 });

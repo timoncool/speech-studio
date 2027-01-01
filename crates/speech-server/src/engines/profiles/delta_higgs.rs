@@ -4,6 +4,7 @@ use crate::engines::acpp::HIGGS;
 use acpp_server::{Mode, SpeechRequest, VoiceRef};
 use serde_json::{json, Value};
 
+#[cfg(test)]
 const RELEASE: &str = "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc";
 const PREFILL: &str = "reference_prefill_mode";
 const RETRY: &str = "retry_on_token_limit";
@@ -64,7 +65,7 @@ pub(super) fn package<'a>(row: &'a Value, generation: &str) -> Check<&'a Value> 
         Some("q4_k_m") => "higgs-q4_k_m",
         _ => return Err("package_incompatible"),
     };
-    if package["unitId"] != unit || package["family"] != "audio" || package["release_id"] != RELEASE
+    if package["unitId"] != unit || package["family"] != "audio" || package["release_id"] != row["release_id"]
         || package["protocol"] != "higgs" || package["abi"] != "gguf"
         || package["route_id"] != row["route_id"] || !row["packageReason"].is_null()
     {
@@ -85,8 +86,8 @@ pub(super) fn package<'a>(row: &'a Value, generation: &str) -> Check<&'a Value> 
 
 fn verify(row: &Value) -> Check<()> {
     let selected = package(row, row["generation"].as_str().ok_or("identity_unknown")?)?;
-    if row["release_id"] != RELEASE || row["files"] != selected["files"]
-        || row["runningReleaseId"] != RELEASE
+    if row["release_id"].as_str().is_none_or(str::is_empty) || row["files"] != selected["files"]
+        || row["runningReleaseId"] != row["release_id"]
     {
         return Err("generation_changed");
     }

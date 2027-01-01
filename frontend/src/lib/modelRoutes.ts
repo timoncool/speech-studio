@@ -31,7 +31,7 @@ export type ModelRoute = {
   requested_backend: string | null; planned_backend: string | null; backend: string | null;
   requested_device: string | null; actual_device: string | null; running: boolean;
   release_id: string | null; generation: string | null; identity_reason: string | null;
-  runningReleaseId?: string | null; runningReason?: string | null;
+  selectedReleaseId?: string | null; runningReleaseId?: string | null; runningReason?: string | null;
   requestedTargetId?: string | null; plannedTargetId?: string | null; runningTargetId?: string | null;
   pendingTargetId?: string | null; previousTargetId?: string | null; confirmedTargetId?: string | null;
   restartRequired?: boolean;
@@ -67,7 +67,7 @@ type Parameter = keyof typeof parameters;
 export type ProfileProps = Readonly<{
   model?: string;
   unavailableModel?: string;
-  route_id: string; release_id: string; stage: ProfileStage; allowed: boolean;
+  route_id: string; selectedReleaseId?: string; release_id: string; stage: ProfileStage; allowed: boolean;
   session: Readonly<Partial<Record<Parameter, Fields[string]>>>;
   request: Readonly<Partial<Record<Parameter, Fields[string]>>>;
   rules: Readonly<Record<Scope, Readonly<Partial<Record<Parameter, Rule>>>>>;
@@ -313,8 +313,6 @@ export function unavailableProfile(route: ModelRoute, registry = profileRegistry
     ? { Renderer: mod.Renderer, stage, model: route.model } : null;
 }
 
-export const cohereRelease = "0dc9c9307387635eb7731ae879671026c6994824";
-export const smartTurnRelease = "73ce4162f6cce370dd533c6782b772135c1b2a8e";
 
 export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Package, stage: ProfileStage | undefined,
   registry = profileRegistry): ProfileBinding | null {
@@ -334,9 +332,9 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     if (cohere) {
       if (task !== "asr" || route.family !== "cohere_asr2"
         || !["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"].includes(route.model)
-        || pkg.variant !== "q8_0" || pkg.release_id !== cohereRelease) return null;
+        || pkg.variant !== "q8_0" || pkg.release_id !== route.release_id) return null;
     } else if (task !== "turn" || route.family !== "smart_turn" || route.model !== "smart-turn"
-      || route.live_reason || pkg.variant !== "f32" || pkg.release_id !== smartTurnRelease) return null;
+      || route.live_reason || pkg.variant !== "f32" || pkg.release_id !== route.release_id) return null;
   }
   if (isVoxtream(route)) return null;
   if (slug === "neutts" || route.family === "neutts_mini" || pkg.unitId === "neutts_mini_q8_0") return null;
@@ -364,7 +362,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
   if (slug === "delta_drama" && (task !== "tts" || mode !== "offline" || route.engine !== "audio.cpp"
     || route.family !== "fish_drama3" || route.model !== "fish_drama3" || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
     || pkg.unitId !== "fish_drama3_q4_experts_q8_backbone" || pkg.variant !== "q4_k"
-    || pkg.release_id !== "060acc8e5d9e5d16baf647c775dfe1a1438f5f35" || route.runningReleaseId !== pkg.release_id
+    || pkg.release_id !== route.release_id || route.runningReleaseId !== pkg.release_id
     || !pkg.selected || pkg.busy || pkg.restartRequired || route.restartRequired
     || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
     || (route.runningTargetId ?? null) !== (route.plannedTargetId ?? null)
@@ -388,7 +386,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
       || pkg.unitId !== route.model || pkg.busy || pkg.restartRequired || route.restartRequired
       || !Array.isArray(pkg.files) || pkg.files.length !== 1 || pkg.files[0]?.missing !== false
       || pkg.files[0].bytes !== (pkg.variant === "f16" ? 799487328 : 625021280)
-      || pkg.release_id !== "b0cc520b36ebcf0434a97184224a670677379895" || route.runningReleaseId !== pkg.release_id
+      || pkg.release_id !== route.release_id || route.runningReleaseId !== pkg.release_id
       || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
       || (pkg.revision ?? null) !== (route.revision ?? null)
       || route.targets?.some(t => t.targetId === route.plannedTargetId && t.state !== "ready")
@@ -422,7 +420,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
       || route.family !== "realtime_reuse" || route.model !== "realtime_reuse_f32"
       || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
       || pkg.unitId !== route.model || pkg.variant !== "f32" || !pkg.selected || pkg.busy
-      || pkg.release_id !== "2619b5cc7dcbc0235915104a293d7b94b3b8a1fc"
+      || pkg.release_id !== route.release_id
       || !Array.isArray(pkg.files) || pkg.files.length !== 1 || pkg.files[0]?.bytes !== 54809024
       || !id(pkg.files[0].fileId) || pkg.files[0].missing !== false || pkg.restartRequired || route.restartRequired
       || pkg.downloadBytes !== 0 || pkg.package !== null
@@ -447,8 +445,8 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
       || (!multi && base !== "gigaam-v4") || (mode === "streaming" && base === route.model)
       || pkg.unitId !== `asr-gguf-${base}` || pkg.variant !== (multi ? "q4_k_m" : "q6_k")
       || !Array.isArray(pkg.files) || pkg.files.length !== 1 || pkg.files[0]?.fileId !== `${pkg.unitId}-weights`
-      || pkg.files[0].missing !== false || pkg.files[0].bytes !== (multi ? 465101952 : 198385536)
-      || pkg.release_id !== (multi ? "900498822f139362454a97a487a9e9778ca57b01" : "442d9ac7b0e71f6db48ad8021600a51bf48509c8")
+      || pkg.files[0].missing !== false || !(Number(pkg.files[0].bytes) > 0)
+      || pkg.release_id !== route.release_id
       || !pkg.selected || pkg.restartRequired || route.restartRequired
       || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
       || (pkg.revision ?? null) !== (route.revision ?? null)) return null;
@@ -457,7 +455,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || route.family !== "beat_this" || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
     || !["final0", "small0"].includes(pkg.variant)
     || route.model !== `beat_this_${pkg.variant}` || pkg.unitId !== route.model
-    || pkg.release_id !== "554dc10a5ddb4a3ae335687d659fb0b79fe6eca3"
+    || pkg.release_id !== route.release_id
     || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
     || (pkg.revision ?? null) !== (route.revision ?? null))) return null;
   const listening = mode === "offline" && ["asr", "vad", "align", "diar", "paired"].includes(task);
@@ -507,6 +505,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || route.reason || route.packageReason || route.identity_reason || targetProblem(route)
     || !pkg.installed || !id(pkg.release_id) || pkg.release_id !== route.release_id
     || !id(pkg.generation) || pkg.generation !== route.generation
+    || (route.selectedReleaseId != null && route.selectedReleaseId !== pkg.release_id)
     || (route.runningReleaseId != null && route.runningReleaseId !== pkg.release_id)) return null;
   const mod = registry(slug);
   if (!mod || mod.identity.slug !== slug || !mod.identity.stages.includes(stage)) return null;

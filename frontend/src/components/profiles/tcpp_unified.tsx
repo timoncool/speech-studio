@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import type { ProfileModule, ProfileProps } from "../../lib/modelRoutes";
 import Hint from "../Hint";
 
-const revision = "b4e9896606dea32ab54d35ad8751e54864fb1af2";
 const standard = 2080;
 const presets = [160, 240, 320, 560, 1120, standard] as const;
 
@@ -14,7 +13,7 @@ export const { identity, Renderer }: ProfileModule = {
     const id = useId();
     const [rejected, setRejected] = useState(false);
     const unavailable = <p role="alert" className="text-warn">{t("speech.engineUnavailable")}</p>;
-    if (release_id !== revision || [session, request, rules?.session, rules?.request].some(fields =>
+    if (!release_id || [session, request, rules?.session, rules?.request].some(fields =>
       !fields || typeof fields !== "object" || Array.isArray(fields))
       || Object.keys(request).length || Object.keys(rules.request).length) return unavailable;
     const language = <p className="text-xs text-muted">{t("unified.language")}</p>;

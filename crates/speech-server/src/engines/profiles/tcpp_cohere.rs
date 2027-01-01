@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 pub(super) const LANGUAGES: [&str; 14] = [
     "en", "fr", "de", "it", "es", "pt", "el", "nl", "pl", "zh", "ja", "ko", "vi", "ar",
 ];
+#[cfg(test)]
 const RELEASE: &str = "0dc9c9307387635eb7731ae879671026c6994824";
 
 struct Model {
@@ -52,7 +53,7 @@ fn verify(row: &Value) -> Check<()> {
     {
         return Err("unsupported_mode");
     }
-    if row["release_id"] != RELEASE || row["protocol"] != model.id || row["abi"] != "gguf" {
+    if row["release_id"].as_str().is_none_or(str::is_empty) || row["protocol"] != model.id || row["abi"] != "gguf" {
         return Err("missing_release");
     }
     if row["backend"] != row["planned_backend"]
@@ -79,10 +80,11 @@ fn verify(row: &Value) -> Check<()> {
     let mut selected = row["packages"].as_array().ok_or("packages_absent")?.iter()
         .filter(|p| p["selected"] == true);
     let package = selected.next().ok_or("package_not_selected")?;
+    if package["release_id"] != row["release_id"] { return Err("missing_release"); }
     if selected.next().is_some() || package["installed"] != true || package["restartRequired"] == true
         || row["restartRequired"] == true || !row["packageReason"].is_null()
         || package["unitId"] != model.id || package["variant"] != "q8_0"
-        || package["targetId"] != row["plannedTargetId"] || row["runningReleaseId"] != RELEASE
+        || package["targetId"] != row["plannedTargetId"] || row["runningReleaseId"] != row["release_id"]
         || ["generation", "files", "release_id", "protocol", "abi", "route_id", "revision"].iter()
             .any(|key| package[*key] != row[*key])
     {
@@ -174,7 +176,7 @@ pub(super) fn batch(
     if cancelled() { return Err("cancelled"); }
     let model = MODELS.iter().find(|m| profile.binding[1] == m.id).ok_or("unsupported_model")?;
     let row = profile.selection.checked(Some(model.id))?;
-    if profile.binding[0] != RELEASE || profile.binding[2] != "gguf"
+    if profile.binding[0].as_str().is_none_or(str::is_empty) || profile.binding[2] != "gguf"
         || row["engine"] != "audio.cpp" || row["family"] != "cohere_asr2"
         || row["task"] != "asr" || row["mode"] != "offline"
     {

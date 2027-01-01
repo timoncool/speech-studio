@@ -17,7 +17,7 @@ async fn real_stream_and_tail() {
     fn send_sync<T: Send + Sync>() {}
     fn send<T: Send>(_: T) {}
     send_sync::<NativeDuplex>();
-    for profile in [UNIT, HARU] {
+    for profile in [HARU] {
         let root = tempfile::tempdir().unwrap();
         let (bridge, session, key) = fixture(root.path(), profile);
         send(bridge.call("next", key.clone()));
@@ -40,7 +40,7 @@ async fn real_stream_and_tail() {
             assert_eq!(event["seq"], index + 1);
             if *kind == "pcm" {
                 assert_eq!(event["samples"].as_array().unwrap().len(), 3200);
-                assert_eq!(event["sample_rate"], if profile == HARU { 24000 } else { 48000 });
+                assert_eq!(event["sample_rate"], 24000);
             }
         }
         let mut receipt = key.clone();
@@ -93,9 +93,10 @@ async fn stale_document_cannot_stop_replacement() {
     let root = tempfile::tempdir().unwrap();
     let bridge = NativeDuplex::new();
     let first = Arc::new(Session::new(bridge.owner.clone(), "first".into()));
+    first.output.lock().unwrap().haru = true;
     let sessions = Sessions(Arc::new(Mutex::new(Some(first.clone()))));
     bridge.owner.0.lock().unwrap().router = Some(super::super::tests::api(root.path(), sessions.clone()));
-    bridge.call("start", json!({"profile":UNIT})).await.unwrap();
+    bridge.call("start", json!({"profile":HARU})).await.unwrap();
     first.cancel();
     let replacement = Arc::new(Session::new(AppState::live_player(), "second".into()));
     *sessions.0.lock().unwrap() = Some(replacement.clone());
@@ -107,7 +108,7 @@ async fn stale_document_cannot_stop_replacement() {
 #[tokio::test]
 async fn close_after_registration_before_start_returns() {
     let root = tempfile::tempdir().unwrap();
-    let (bridge, session, _) = fixture(root.path(), UNIT);
+    let (bridge, session, _) = fixture(root.path(), HARU);
     let router = bridge.owner.0.lock().unwrap().router.take().unwrap();
     let delayed = router.layer(axum::middleware::from_fn(
         |request: axum::extract::Request, next: axum::middleware::Next| async move {
@@ -118,7 +119,7 @@ async fn close_after_registration_before_start_returns() {
         },
     ));
     bridge.owner.0.lock().unwrap().router = Some(delayed);
-    let mut start = Box::pin(bridge.call("start", json!({"profile":UNIT})));
+    let mut start = Box::pin(bridge.call("start", json!({"profile":HARU})));
     assert!(futures_util::poll!(&mut start).is_pending());
     assert!(bridge.session().is_some());
     let (result, ()) = tokio::time::timeout(Duration::from_secs(1), async {

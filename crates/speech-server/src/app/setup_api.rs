@@ -202,6 +202,11 @@ pub(super) async fn setup_status(State(st): State<AppState>, uri: axum::http::Ur
             st.downloads.decorate_subscriptions(&mut v, participant);
             let selection = crate::engines::models::public_selection(&st.models_root);
             v["engine_capabilities"] = super::capabilities_api::engine_capabilities(&st, selection).await;
+            if uri.query() != Some("summary=1") && v["engine_capabilities"]["routes"].as_array()
+                .is_some_and(|routes| !routes.iter().any(|row| row["task"] == "duplex"))
+            {
+                v["duplex_candidate"] = super::duplex_api::candidate(st.clone()).await;
+            }
             Json(v).into_response()
         }
         Err(e) => internal_error(e),

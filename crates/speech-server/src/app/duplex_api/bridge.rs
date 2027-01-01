@@ -106,7 +106,7 @@ impl NativeDuplex {
                 let response = self.owner.dispatch(Method::POST, "/speech/listen", Some(body.clone())).await?;
                 let info = object(checked(response).await?).await?;
                 let session = self.session().ok_or("live_response")?;
-                let profile = if session.output.lock().map_err(|_| "live_unavailable")?.haru { HARU } else { UNIT };
+                let profile = HARU;
                 if info["profile"] != profile || body["profile"] != profile || info["session_id"] != session.id
                     || info["epoch"].as_u64() != Some(session.epoch) || session.epoch == 0 {
                     return Err("live_response".to_owned());

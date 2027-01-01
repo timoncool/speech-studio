@@ -6,7 +6,7 @@ import { stopChat, useChatStore, type ChatModels } from "../src/lib/chat";
 import i18n from "../src/lib/i18n";
 import { OPEN_SETTINGS_EVENT } from "../src/lib/settingsNav";
 import { setUiScale } from "../src/lib/uiScale";
-import { AMPHION, AmphionSupport, pendingProfile, proposeProfile } from "../src/lib/talkPrefs";
+import { pendingProfile, proposeProfile } from "../src/lib/talkPrefs";
 import { useStore } from "../src/store";
 import { mount } from "./support/mounted";
 
@@ -19,8 +19,8 @@ const { transport, models, chat, unexpected } = vi.hoisted(() => {
     if (path === "/settings/ui-lang") return Response.json({});
     if (path === "/setup/status" && !new URL(String(url), location.href).search) {
       return Response.json({ engine_capabilities: { schema: 1, routes: [{
-        route_id: "r1-" + "a".repeat(64), model: "haru_4b_q8_0", task: "duplex", mode: "streaming",
-        engine: "audio.cpp", packages: [{ unitId: "haru", release_id: "579922bb7e8135b6343edf9c66fc33747d59e7da",
+        route_id: "r1-" + "a".repeat(64), model: "fixture-voice", task: "duplex", mode: "streaming",
+        engine: "audio.cpp", packages: [{ unitId: "haru", release_id: "revision-one",
           variant: "q8_0", selected: true, installed: false }],
       }] } });
     }
@@ -170,9 +170,9 @@ describe("Assistant viewport", () => {
     const previous = pendingProfile();
     onTestFinished(() => proposeProfile(previous));
     const { container } = await mount(
-      <AmphionSupport.Provider value={{ compatible: true, installed: true, memory: true, language: true }}>
+      <>
         <AssistantPanel onClose={close} />
-      </AmphionSupport.Provider>
+      </>
     );
     const select = container.querySelector<HTMLSelectElement>(`select[aria-label="${i18n.t("chat.model")}"]`)!;
     const live = container.querySelector<HTMLSelectElement>('select[name="liveProfile"]')!;
@@ -180,14 +180,14 @@ describe("Assistant viewport", () => {
     expect(details.open).toBe(false);
     await act(async () => details.querySelector("summary")!.click());
     expect(details.open).toBe(true);
-    expect(live.labels![0]!.firstChild!.textContent).toBe(i18n.t("amphion.profile"));
+    expect(live.labels![0]!.firstChild!.textContent).toBe(i18n.t("liveChoice.profile"));
     expect(container.querySelector("aside")!.style.width).toBe("250px");
     expect(container.textContent).toContain(i18n.t("haru.install"));
     await act(async () => {
-      live.value = AMPHION;
+      live.value = "";
       live.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    expect(pendingProfile()).toEqual({ profile: AMPHION });
+    expect(pendingProfile()).toEqual({});
     expect(select.value).toBe("one");
     expect(select.disabled).toBe(false);
     select.focus();
@@ -197,7 +197,7 @@ describe("Assistant viewport", () => {
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
     expect(useChatStore.getState().model).toBe("two");
-    expect(live.value).toBe(AMPHION);
+    expect(live.value).toBe("");
     await act(async () => {
       live.value = "";
       live.dispatchEvent(new Event("change", { bubbles: true }));

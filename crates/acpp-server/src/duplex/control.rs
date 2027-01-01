@@ -174,7 +174,7 @@ impl Worker {
     fn negotiate(&self, response: &mut reqwest::Response) -> Result<HeaderValue, AcppError> {
         let headers = response.headers();
         let mut expected = vec!["played_frames", "interrupt_output", "resume_output"];
-        if self.profile == DuplexProfile::AmphionLive9bFp8 {
+        if self.profile.supports_tools() {
             expected.extend(["tool_result", "yield", "tool_call"]);
         }
         let mut capabilities: Vec<_> = one(headers, "x-studio-duplex-capabilities")?.split(',').map(str::trim).collect();
@@ -303,7 +303,7 @@ impl Session {
         state.event_seq = seq;
         state.input_frame = input_frame;
         let reply = DuplexReply { session, reply_id: id.to_owned() };
-        let tools = self.profile == DuplexProfile::AmphionLive9bFp8;
+        let tools = self.profile.supports_tools();
         let event = if kind == "reply.started" {
             if state.reply.is_some() && (state.done != Some(ReplyReason::Interrupted) ||
                 (!state.resuming && state.expected_reply.as_deref() != Some(id))) {
@@ -420,7 +420,7 @@ impl Session {
                 body["played_frames"] = json!(count);
             }
             DuplexCommand::ToolResult { call_id, result } if state.cut.is_none() => {
-                if self.profile != DuplexProfile::AmphionLive9bFp8 || state.call.as_ref() != Some(call_id) {
+                if !self.profile.supports_tools() || state.call.as_ref() != Some(call_id) {
                     return Err(rejected(409));
                 }
                 if result.len() > 4096 {

@@ -1,14 +1,7 @@
-import { createContext, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import i18n from "i18next";
 
-export const AMPHION = "amphionlive_9b_fp8";
-export const HARU = "haru_4b_q8_0";
-export type NativeProfile = typeof AMPHION | typeof HARU;
-export type LiveSupport = Record<"compatible" | "installed" | "memory" | "language", boolean | null>;
-export const AmphionSupport = createContext<LiveSupport | null>(null);
-export const readyForDuplex = (support: LiveSupport | null) =>
-  support?.compatible === true && support.installed === true && support.memory === true && support.language === true;
-
+export type NativeProfile = string;
 /** The talk screen's choices, shared by the window and the widget: a change in one shows in the other. */
 export type TalkPrefs = {
   profile?: NativeProfile;
@@ -43,7 +36,9 @@ function defaults(): TalkPrefs {
 
 function chosen(): Partial<TalkPrefs> {
   try {
-    return JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<TalkPrefs>;
+    const prefs = JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<TalkPrefs>;
+    if (typeof prefs.profile !== "string" || !prefs.profile.trim()) delete prefs.profile;
+    return prefs;
   } catch {
     return {};
   }

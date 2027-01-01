@@ -33,20 +33,20 @@ async fn classic_and_native_consent() {
     let _slot = crate::listening::recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
     let root = tempfile::tempdir().unwrap();
     let api = api(root.path(), Sessions::default());
-    for body in [json!({}), json!({"engine":"parakeet"}), json!({"profile":UNIT})] {
+    for body in [json!({}), json!({"engine":"parakeet"}), json!({"profile":HARU})] {
         let answer = send(&api, external("/speech/listen",body,true), StatusCode::CONFLICT).await;
         assert_eq!(answer["error"], "mic_off");
     }
-    for body in [json!({"profile":UNIT,"engine":"parakeet"}), json!({"profile":"unknown"}),
-        json!({"profile":UNIT,"live_profile":{}}), json!({"profile":UNIT,"tool_result":"no"})] {
+    for body in [json!({"profile":HARU,"engine":"parakeet"}), json!({"profile":"unknown"}),
+        json!({"profile":HARU,"live_profile":{}}), json!({"profile":HARU,"tool_result":"no"})] {
         let answer = send(&api, external("/speech/listen",body,false), StatusCode::BAD_REQUEST).await;
         assert_eq!(answer["error"], "bad_live_profile");
     }
-    let answer = send(&api, external("/speech/listen",json!({"profile":UNIT}),false), StatusCode::CONFLICT).await;
+    let answer = send(&api, external("/speech/listen",json!({"profile":HARU}),false), StatusCode::CONFLICT).await;
     assert_eq!(answer["error"], "mic_off");
     assert!(crate::listening::recording().is_none());
     let owner = AppState::live_player();
-    let request = owner.request(8797, Method::POST, "/speech/listen", Some(json!({"profile":UNIT}))).unwrap();
+    let request = owner.request(8797, Method::POST, "/speech/listen", Some(json!({"profile":HARU}))).unwrap();
     let answer = send(&api, request, StatusCode::CONFLICT).await;
     assert_ne!(answer["error"], "mic_off", "the trusted action must preflight the actual package");
     assert_ne!(answer["error"], "record_failed");
@@ -67,8 +67,6 @@ async fn missing_native_package() {
     assert!(matches!(package(&state), Err("owner_gate_unavailable")));
     std::fs::write(&settings, br#"{"live_echo_guard":"duplex"}"#).unwrap();
     assert!(matches!(package(&state), Err("missing_release")));
-    assert!(matches!(backend("cpu"), Err("backend_conflict")));
-    assert!(matches!(backend("cuda12"), Ok(Build::Cuda12)));
 }
 
 #[tokio::test]
@@ -76,11 +74,12 @@ async fn backend_error_ends_the_stream() {
     let root = tempfile::tempdir().unwrap();
     let owner = AppState::live_player();
     let session = Arc::new(Session::new(owner.clone(), "test-input".into()));
+    session.output.lock().unwrap().haru = true;
     let api = api(root.path(), Sessions(Arc::new(Mutex::new(Some(session.clone())))));
     session.output.lock().unwrap().error = Some("missing_contract");
-    let answer = send(&api, external("/speech/listen",json!({"profile":UNIT}),true),StatusCode::CONFLICT).await;
+    let answer = send(&api, external("/speech/listen",json!({"profile":HARU}),true),StatusCode::CONFLICT).await;
     assert_eq!(answer["reason_code"], "missing_contract");
-    let uri = format!("/speech/live?profile={UNIT}&session_id={}&epoch={}",session.id,session.epoch);
+    let uri = format!("/speech/live?profile={HARU}&session_id={}&epoch={}",session.id,session.epoch);
     let request = owner.request(8797,Method::GET,&uri,None).unwrap();
     let response = api.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -104,13 +103,14 @@ async fn owner_receipts_and_boundaries() {
     let root = tempfile::tempdir().unwrap();
     let owner = AppState::live_player();
     let session = Arc::new(Session::new(owner.clone(), "test-input".into()));
+    session.output.lock().unwrap().haru = true;
     let api = api(root.path(), Sessions(Arc::new(Mutex::new(Some(session.clone())))));
-    let info = send(&api, external("/speech/listen",json!({"profile":UNIT}),true), StatusCode::OK).await;
-    assert_eq!(info["input_rate"],16000);
-    assert_eq!(info["output_rate"],48000);
+    let info = send(&api, external("/speech/listen",json!({"profile":HARU}),true), StatusCode::OK).await;
+    assert_eq!(info["input_rate"],24000);
+    assert_eq!(info["output_rate"],24000);
     assert_eq!(info["session_id"],session.id);
     assert_eq!(info["epoch"],session.epoch);
-    let uri = format!("/speech/live?profile={UNIT}&session_id={}&epoch={}",session.id,session.epoch);
+    let uri = format!("/speech/live?profile={HARU}&session_id={}&epoch={}",session.id,session.epoch);
     let open = |player: &LivePlayer| player.request(8797,Method::GET,&uri,None).unwrap();
     send(&api, open(&AppState::live_player()), StatusCode::FORBIDDEN).await;
     let stream = api.clone().oneshot(open(&owner)).await.unwrap();
@@ -128,7 +128,7 @@ async fn owner_receipts_and_boundaries() {
         assert_eq!(start["kind"],"reply_start");
         assert!(!start.to_string().contains("internal"));
         let pcm = output.publish(block.clone(),NativeOutput::Pcm48 { from:0,samples:vec![0;480] }).unwrap();
-        assert_eq!(pcm["sample_rate"],48000);
+        assert_eq!(pcm["sample_rate"],24000);
     }
     let path = "/speech/listen/playback";
     let receipt = |frames: u64| crate::app::tools::Tool::playback_body(&json!({
@@ -153,9 +153,10 @@ async fn owner_receipts_and_boundaries() {
         send(&api,request(&owner,invalid),StatusCode::CONFLICT).await;
     }
     assert_eq!(played(),0);
-    for count in [240,240,480] {
+    for count in [240,480] {
         send(&api,request(&owner,receipt(count)),StatusCode::OK).await;
         assert_eq!(played(),count);
+        send(&api,request(&owner,receipt(count)),StatusCode::CONFLICT).await;
     }
     send(&api,request(&owner,receipt(479)),StatusCode::CONFLICT).await;
     assert_eq!(played(),480);
@@ -174,7 +175,8 @@ async fn owner_can_confirm_the_tail_after_producer_exit() {
         let root = tempfile::tempdir().unwrap();
         let owner = AppState::live_player();
         let session = Arc::new(Session::new(owner.clone(), "test-input".into()));
-        let api = api(root.path(), Sessions(Arc::new(Mutex::new(Some(session.clone())))));
+        session.output.lock().unwrap().haru = true;
+    let api = api(root.path(), Sessions(Arc::new(Mutex::new(Some(session.clone())))));
         session.native.queue_finished_reply("first", frames, true);
         let next = || session.output.lock().unwrap().next(&session.native).unwrap();
         {
@@ -208,6 +210,7 @@ async fn next_reply_waits_for_the_confirmed_tail() {
     let root = tempfile::tempdir().unwrap();
     let owner = AppState::live_player();
     let session = Arc::new(Session::new(owner.clone(), "test-input".into()));
+    session.output.lock().unwrap().haru = true;
     let api = api(root.path(), Sessions(Arc::new(Mutex::new(Some(session.clone())))));
     session.output.lock().unwrap().watching = true;
     let next = || session.output.lock().unwrap().next(&session.native).unwrap();
@@ -241,6 +244,7 @@ async fn session_mute_and_stop() {
     let root = tempfile::tempdir().unwrap();
     let owner = AppState::live_player();
     let session = Arc::new(Session::new(owner.clone(), "test-input".into()));
+    session.output.lock().unwrap().haru = true;
     let api = api(root.path(), Sessions(Arc::new(Mutex::new(Some(session.clone())))));
     let path = "/speech/listen/mute";
     let body = |muted: bool| json!({"session_id":session.id,"epoch":session.epoch,"muted":muted});

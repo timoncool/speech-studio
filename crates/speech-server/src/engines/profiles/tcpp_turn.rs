@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 const MODEL: &str = acpp::SMART_TURN;
 const PROTOCOL: &str = "smart-turn-v3.2";
+#[cfg(test)]
 const REVISION: &str = "73ce4162f6cce370dd533c6782b772135c1b2a8e";
 const WEIGHTS: &str = "models/smart-turn/smart-turn-v3.2-f32.gguf";
 const SHA: &str = "dbd3fde8c39271b201c950d43f027318a3ec650292e40cecc37a29f82abc1e88";
@@ -36,7 +37,7 @@ fn threshold_supported(row: &Value) -> bool {
 }
 
 fn verify(row: &Value) -> Check<()> {
-    if row["release_id"] != REVISION || row.get("variant").is_some_and(|v| v != "f32") {
+    if row["release_id"].as_str().is_none_or(str::is_empty) || row.get("variant").is_some_and(|v| v != "f32") {
         return Err("unsupported_variant");
     }
     if !threshold_supported(row) { return Err("missing_contract"); }
@@ -82,7 +83,7 @@ fn verify(row: &Value) -> Check<()> {
         || ["generation", "files", "release_id", "protocol", "abi", "route_id", "revision"].iter()
             .any(|key| pkg[*key] != row[*key])
         || pkg["targetId"] != row["plannedTargetId"]
-        || (!row["runningReleaseId"].is_null() && row["runningReleaseId"] != REVISION)
+        || (!row["runningReleaseId"].is_null() && row["runningReleaseId"] != row["release_id"])
         || row["files"] != json!([{"role":"weights","fileId":"smart-turn-weights","bytes":WEIGHT_BYTES,"missing":false}])
     {
         return Err("generation_changed");

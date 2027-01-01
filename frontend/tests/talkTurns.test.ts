@@ -5,7 +5,8 @@ import { useTalk } from "../src/components/talk/useTalk";
 import { onLiveEvents, type LiveEvent } from "../src/lib/livePlayback";
 import { talkApi, type LiveHeard } from "../src/lib/talk";
 import { receiveTalkFeed } from "../src/lib/talkFeed";
-import { AMPHION, AmphionSupport, pendingProfile, proposeProfile, setTalkPrefs, talkPrefs } from "../src/lib/talkPrefs";
+import { pendingProfile, proposeProfile, setTalkPrefs, talkPrefs } from "../src/lib/talkPrefs";
+const TEST_PROFILE = "fixture-voice";
 import { subscribeDuplex } from "../src/lib/duplexPlayback";
 
 const player = vi.hoisted(() => ({ speaking: false, stopDuplex: vi.fn(), level: () => 0.7, bands: (n: number) => Array<number>(n).fill(0.6) }));
@@ -15,7 +16,7 @@ vi.mock("../src/lib/talkPrefs", async (importOriginal) => {
   const prefs = await importOriginal<typeof import("../src/lib/talkPrefs")>();
   return { ...prefs, setTalkPrefs: vi.fn(prefs.setTalkPrefs) };
 });
-vi.mock("../src/lib/duplexPlayback", () => ({ subscribeDuplex: vi.fn() }));
+vi.mock("../src/lib/duplexPlayback", () => ({ subscribeDuplex: vi.fn(), duplexSupport: async () => ({ binding: { model: TEST_PROFILE } }) }));
 vi.mock("../src/lib/api", () => ({ api: { mcpStatus: async () => ({ agent_connected: true }) } }));
 vi.mock("../src/lib/talk", () => ({
   talkApi: {
@@ -50,8 +51,8 @@ const unsubscribe = vi.fn();
 const disconnect = vi.fn();
 const listening: LiveHeard = { running: true, muted: false, lines: [], partial: null, error: null };
 const native = {
-  pid: "a", profile: AMPHION, session_id: "native", epoch: 1, starting: true, live: false, muted: false,
-  input: "pcm16", output: "pcm16", input_rate: 16000, output_rate: 48000,
+  pid: "a", profile: TEST_PROFILE, session_id: "native", epoch: 1, starting: true, live: false, muted: false,
+  input: "pcm16", output: "pcm16", input_rate: 24000, output_rate: 24000,
 } as const;
 
 function Probe({ fed }: { fed: boolean }) {
@@ -80,8 +81,7 @@ afterEach(async () => {
 
 async function mount(fed = false) {
   root = createRoot(document.createElement("div"));
-  const value = { compatible: true, installed: true, memory: true, language: true };
-  await act(async () => { root.render(createElement(AmphionSupport.Provider, { value }, createElement(Probe, { fed }))); });
+  await act(async () => { root.render(createElement(Probe, { fed })); });
 }
 
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -95,7 +95,7 @@ describe("Live conversation turns", () => {
     const startMic = talk.toggleMic;
     vi.mocked(subscribeDuplex).mockReturnValueOnce(vi.fn());
     vi.mocked(talkApi.listenStart).mockResolvedValueOnce(native);
-    proposeProfile({ profile: AMPHION });
+    proposeProfile({ profile: TEST_PROFILE });
     await act(async () => { await startMic(); });
     const [, confirm, ended] = vi.mocked(subscribeDuplex).mock.calls[0];
     const next = {};
@@ -115,12 +115,12 @@ describe("Live conversation turns", () => {
     vi.mocked(subscribeDuplex).mockReturnValueOnce(close);
     vi.mocked(talkApi.listenStart).mockResolvedValueOnce(native).mockResolvedValueOnce({ pid: "b" });
     vi.mocked(talkApi.toggleMute).mockResolvedValueOnce({ muted: true });
-    proposeProfile({ profile: AMPHION });
+    proposeProfile({ profile: TEST_PROFILE });
     await act(async () => { await talk.toggleMic(); });
     expect(talkPrefs().profile).toBeUndefined();
     const [, confirm] = vi.mocked(subscribeDuplex).mock.calls[0];
     await act(async () => { confirm(); });
-    expect(talkPrefs().profile).toBe(AMPHION);
+    expect(talkPrefs().profile).toBe(TEST_PROFILE);
     expect(pendingProfile()).toBeNull();
 
     const ordinary = {};
@@ -134,7 +134,7 @@ describe("Live conversation turns", () => {
     expect(talkApi.listenStart).toHaveBeenCalledOnce();
     expect(talk.running).toBe(true);
     expect(talk.muted).toBe(true);
-    expect(talkPrefs().profile).toBe(AMPHION);
+    expect(talkPrefs().profile).toBe(TEST_PROFILE);
     await act(async () => { expect(await talk.type("Вопрос")).toBe(false); });
     expect(talkApi.type).not.toHaveBeenCalled();
     await send(start("other", "1"));

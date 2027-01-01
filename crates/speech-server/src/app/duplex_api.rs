@@ -1,6 +1,5 @@
 use super::{component_sessions::{Action, Request}, refuse, AppState};
-use crate::components::amphion::UNIT;
-use crate::engines::duplex::{HARU, HARU_RELEASE, haru_build};
+use crate::engines::duplex::{HARU, haru_build};
 use crate::speech::{duplex::{Native, NativeBlock, NativeOutput}, stream, talk};
 use acpp_server::{asset::Build, DuplexCommand};
 use axum::{
@@ -113,7 +112,7 @@ impl LivePlayer {
             (&Method::GET, "/speech/live") | (&Method::DELETE, "/speech/listen")
             | (&Method::POST, "/speech/listen" | "/speech/listen/playback" | "/speech/listen/mute"))
             || (method == Method::GET && !uri.query().is_some_and(|query|
-                query.split('&').any(|pair| matches!(pair.strip_prefix("profile="), Some(UNIT | HARU)))))
+                query.split('&').any(|pair| matches!(pair.strip_prefix("profile="), Some(HARU)))))
             || (method == Method::POST && uri.path() == "/speech/listen"
                 && !body.as_ref().is_some_and(|v| native_profile(v) == Ok(true))) {
             return Err("bad_request");
@@ -140,7 +139,7 @@ pub(super) fn native_profile(body: &Value) -> Result<bool, &'static str> {
     }
     match body.get("profile") {
         None => Ok(false),
-        Some(profile) if (profile == UNIT || profile == HARU) && body.as_object().is_some_and(|map| map.len() == 1) => Ok(true),
+        Some(profile) if profile == HARU && body.as_object().is_some_and(|map| map.len() == 1) => Ok(true),
         _ => Err("bad_live_profile"),
     }
 }
@@ -224,8 +223,8 @@ impl Session {
         let reason = output.error.or(output.stopped.then_some("session_closed"));
         let status = if reason.is_some() { StatusCode::CONFLICT } else { StatusCode::OK };
         (status, Json(json!({
-            "session_id":self.id, "epoch":self.epoch, "profile":if output.haru { HARU } else { UNIT }, "pid":self.pid,
-            "input_rate":if output.haru { 24000 } else { 16000 }, "output_rate":if output.haru { 24000 } else { 48000 }, "input":"pcm16", "output":"pcm16",
+            "session_id":self.id, "epoch":self.epoch, "profile":HARU, "pid":self.pid,
+            "input_rate":24000, "output_rate":24000, "input":"pcm16", "output":"pcm16",
             "turn":"native", "muted":self.native.muted(), "live":reason.is_none() && output.seq > 0,
             "starting":reason.is_none() && output.seq == 0,
             "reason_code":reason, "error":reason
@@ -241,49 +240,54 @@ impl Session {
 }
 
 fn unavailable(reason: &'static str) -> Response {
-    (StatusCode::CONFLICT, Json(json!({"error":reason,"reason_code":reason,"profile":UNIT,"live":false}))).into_response()
+    (StatusCode::CONFLICT, Json(json!({"error":reason,"reason_code":reason,"profile":HARU,"live":false}))).into_response()
 }
 
 fn denied() -> Response {
     refuse(StatusCode::FORBIDDEN, "player_required", "player_required")
 }
 
-fn backend(name: &str) -> Result<Build, &'static str> {
-    match name {
-        "cuda12" => Ok(Build::Cuda12),
-        "cuda13" => Ok(Build::Cuda13),
-        _ => Err("backend_conflict"),
-    }
-}
-
 fn package(st: &AppState) -> Result<(Build, String), &'static str> {
-    selected_package(st, false)
-}
-
-fn selected_package(st: &AppState, haru: bool) -> Result<(Build, String), &'static str> {
-    let (unit, variant) = if haru { ("haru", "q8_0") } else { (UNIT, "fp8") };
+    let (unit, variant) = ("haru", "q8_0");
     Native::check_guard(&st.models_root).map_err(|reason| match reason.as_str() {
         "owner_gate_unavailable" => "owner_gate_unavailable",
         "text_guard_unavailable" => "text_guard_unavailable",
         "invalid_guard" => "invalid_guard",
         _ => "invalid_selection",
     })?;
+    if let Some(local) = crate::engines::duplex::local_weights(&st.models_root)? {
+        return Ok((haru_build(&st.models_root)?, local.model.entry().id.clone()));
+    }
     let sessions = crate::model_storage::sessions(&st.repo_root);
-    let inventory = sessions.diagnostics();
-    let generations = inventory["generations"].as_array().ok_or("invalid_selection")?;
-    let selected = generations.iter().find(|row| row["unit"] == unit && row["selected"] == true
-        && row["variant"] == variant).ok_or("missing_release")?;
-    let release = selected["release"].as_str().ok_or("missing_release")?;
+    let release = sessions.selected_release(unit, variant).ok_or("missing_release")?;
     let plan = sessions.prepare(Request {
-        unit_id: unit.into(), release_id: release.into(), variant: variant.into(),
+        unit_id: unit.into(), release_id: release.clone(), variant: variant.into(),
         digest: sessions.catalogue().digest(), action: Action::Select, offline: true,
     }).map_err(|_| "missing_contract")?;
     let [variant] = plan.selection().builds() else { return Err("missing_contract") };
-    if haru {
-        if release != HARU_RELEASE || variant.backend != "any" { return Err("generation_changed"); }
-        return Ok((haru_build(&st.models_root)?, release.to_owned()));
+    let [choice] = plan.selection().choices() else { return Err("missing_contract") };
+    if choice.unit_id != unit || choice.release_id != release || variant.backend != "any" {
+        return Err("generation_changed");
     }
-    Ok((backend(&variant.backend)?, release.to_owned()))
+    Ok((haru_build(&st.models_root)?, choice.release_id.clone()))
+}
+
+/// Cold candidates are not running routes. No microphone, downloads, server start or model load.
+pub(super) async fn candidate(st: AppState) -> Value {
+    let result = tokio::task::spawn_blocking(move || -> Result<Value, &'static str> {
+        use crate::engines::{acpp, profiles};
+        let (build, release) = package(&st)?;
+        let program = acpp::program(&st.repo_root, build).map_err(|_| "backend")?;
+        if !program.ready(&st.repo_root, build) { return Err("backend"); }
+        let mut row = json!({
+            "engine":"audio.cpp","family":"haru","model":HARU,"task":"duplex","mode":"streaming",
+            "planned_backend":acpp::backend_key(build.backend()),"profile_slug":"haru",
+            "display_name":"Haru 4B · GGUF","release_id":release,"state":"installed","protocol":"studio.duplex.v1"
+        });
+        row["route_id"] = profiles::route_id(&row).into();
+        Ok(row)
+    }).await.unwrap_or(Err("backend"));
+    result.unwrap_or_else(|code| json!({"reason":code}))
 }
 
 pub(super) async fn start(
@@ -308,10 +312,6 @@ pub(super) async fn start(
         return talk::listen_start(State(st), headers, body).await;
     }
     let haru = body.as_ref().is_some_and(|v| v.0["profile"] == HARU);
-    let unavailable = |reason: &'static str| {
-        if !haru { return unavailable(reason); }
-        (StatusCode::CONFLICT, Json(json!({"error":reason,"reason_code":reason,"profile":HARU,"live":false}))).into_response()
-    };
     {
         let mut slot = sessions.0.lock().unwrap();
         if let Some(session) = slot.as_ref() {
@@ -339,7 +339,7 @@ pub(super) async fn start(
     if headers.contains_key("x-speech-agent") || super::agent::by_agent(&headers) { return denied(); }
     if crate::listening::recognition::state()["running"] == true { return unavailable("busy"); }
     let check = st.clone();
-    let (build, release) = match tokio::task::spawn_blocking(move || if haru { selected_package(&check, true) } else { package(&check) }).await {
+    let (build, release) = match tokio::task::spawn_blocking(move || package(&check)).await {
         Ok(Ok(pair)) => pair,
         Ok(Err(reason)) => return unavailable(reason),
         Err(_) => return unavailable("probe_failed"),
@@ -442,7 +442,7 @@ impl Output {
                 let reply = self.reply.as_mut().filter(|r| r.block == block && r.ended.is_none()).ok_or("stale_reply")?;
                 if reply.issued != from { return Err("invalid_output_offset"); }
                 reply.issued += samples.len() as u64;
-                json!({"kind":"pcm","sample_rate":if self.haru { 24000 } else { 48000 },"frame_index":from,"samples":samples})
+                json!({"kind":"pcm","sample_rate":24000,"frame_index":from,"samples":samples})
             }
             NativeOutput::Cut { played } if self.haru => {
                 if !self.reply.as_ref().is_some_and(|r| r.block == block) { return Err("stale_reply"); }
@@ -458,7 +458,7 @@ impl Output {
                 if let Some(reply) = &mut self.reply {
                     if reply.block != block || reply.ended.is_some() { return Err("stale_reply"); }
                     if reply.issued != frames { return Err("invalid_output_length"); }
-                    let rate = if self.haru { 24000.0 } else { 48000.0 };
+                    let rate = 24000.0;
                     let tail = Duration::from_secs_f64((frames - reply.played) as f64 / rate);
                     // Allow the outstanding audio plus the same receipt grace as a Haru cut.
                     reply.ended = Some(Instant::now() + tail + Duration::from_secs(2));
@@ -517,7 +517,7 @@ pub(super) async fn events(
     headers: HeaderMap, Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let Some(profile) = q.get("profile") else { return stream::events(Query(q)).await };
-    if profile != UNIT && profile != HARU { return refuse(StatusCode::BAD_REQUEST, "bad_live_profile", "profile"); }
+    if profile != HARU { return refuse(StatusCode::BAD_REQUEST, "bad_live_profile", "profile"); }
     let Some(session) = sessions.0.lock().unwrap().clone() else { return unavailable("session_closed") };
     if !session.owns(&player, &headers) { return denied(); }
     if q.get("session_id") != Some(&session.id) || q.get("epoch") != Some(&session.epoch.to_string()) {

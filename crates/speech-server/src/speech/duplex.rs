@@ -418,7 +418,7 @@ impl Native {
                             control.join().map_err(|_| "tool_control_failed")?
                         })?
                     } else if command == DuplexCommand::ResumeOutput {
-                        // Detect a disconnected microphone before reopening Amphion output.
+                        // Detect a disconnected microphone before reopening output.
                         if !reader.haru && !self.finish.load(Ordering::Acquire) {
                             input.pump(self, &from, |pcm| upload.feed(pcm))?;
                         }

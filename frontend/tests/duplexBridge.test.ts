@@ -1,3 +1,7 @@
+vi.mock("../src/lib/duplexPlayback", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/lib/duplexPlayback")>(),
+  duplexSupport: async () => ({ binding: { model: TEST_PROFILE } }),
+}));
 import "./support/initialLanguage";
 import { act, createElement, useLayoutEffect } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +10,8 @@ import { useStore } from "../src/store";
 import { useTalk } from "../src/components/talk/useTalk";
 import { useAloudPlayback } from "../src/lib/livePlayback";
 import type { DuplexInvoke } from "../src/lib/nativeDuplex";
-import { AMPHION, AmphionSupport, pendingProfile, proposeProfile, talkPrefs } from "../src/lib/talkPrefs";
+import { pendingProfile, proposeProfile, talkPrefs } from "../src/lib/talkPrefs";
+const TEST_PROFILE = "fixture-voice";
 import { mount } from "./support/mounted";
 
 const invoke = vi.fn<DuplexInvoke>();
@@ -19,12 +24,10 @@ function Probe() {
   return null;
 }
 
-const show = () => mount(createElement(AmphionSupport.Provider, {
-  value: { compatible: true, installed: true, memory: true, language: true },
-}, createElement(Probe)));
+const show = () => mount(createElement(Probe));
 const identity = () => ({ session_id: "native", epoch });
-const session = () => ({ ...identity(), profile: AMPHION, starting: true, live: false, muted: false,
-  input: "pcm16", output: "pcm16", input_rate: 16000, output_rate: 48000 });
+const session = () => ({ ...identity(), profile: TEST_PROFILE, starting: true, live: false, muted: false,
+  input: "pcm16", output: "pcm16", input_rate: 24000, output_rate: 24000 });
 const http = vi.fn(async () => Response.json({ running: false, lines: [] }));
 
 beforeEach(() => {
@@ -43,7 +46,7 @@ beforeEach(() => {
     if (op === "stop") return { ...body, stopped: true };
     throw new Error(op);
   });
-  proposeProfile({ profile: AMPHION });
+  proposeProfile({ profile: TEST_PROFILE });
 });
 
 afterEach(() => {
@@ -86,7 +89,7 @@ it.each(["start", "open", "next"] as const)("fails closed on owner rejection at 
   await act(async () => { await talk.toggleMic(); });
   expect(talk.error).toBeTruthy();
   expect(talk.running).toBe(false);
-  expect(talkPrefs().profile).toBe(failure === "next" ? AMPHION : undefined);
+  expect(talkPrefs().profile).toBe(failure === "next" ? TEST_PROFILE : undefined);
   if (failure === "start") expect(invoke).toHaveBeenCalledOnce();
   else expect(invoke).toHaveBeenLastCalledWith("stop", identity());
   await ui.unmount();
@@ -106,7 +109,7 @@ it.each(["change", "cancel", "unmount", "departure"])("revokes delayed start on 
     if (reason === "departure") window.dispatchEvent(new Event("pagehide"));
   });
   await act(async () => { resolve(session()); await pending; });
-  expect(invoke.mock.calls).toEqual([["start", { profile: AMPHION }], ["stop", identity()]]);
+  expect(invoke.mock.calls).toEqual([["start", { profile: TEST_PROFILE }], ["stop", identity()]]);
   expect(talkPrefs().profile).toBeUndefined();
   if (reason === "change") expect(pendingProfile()).toBe(next);
   if (reason === "departure") window.dispatchEvent(new Event("pageshow"));

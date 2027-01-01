@@ -1,3 +1,8 @@
+let hasModel = true;
+vi.mock("../src/lib/duplexPlayback", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/lib/duplexPlayback")>(),
+  duplexSupport: async () => (hasModel ? { binding: { model: TEST_PROFILE, route_id: "test", Renderer: () => null, rules: { session: {}, request: {} } } } : { problem: "haru.install" }),
+}));
 import { act, createElement as h, Fragment } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import AssistantPanel from "../src/components/AssistantPanel";
@@ -5,7 +10,8 @@ import TalkControls from "../src/components/talk/TalkControls";
 import { useTalk } from "../src/components/talk/useTalk";
 import { LivePlayer, useAloudPlayback } from "../src/lib/livePlayback";
 import { bindDuplex, type DuplexInvoke } from "../src/lib/nativeDuplex";
-import { AmphionSupport, setTalkPrefs } from "../src/lib/talkPrefs";
+import { setTalkPrefs } from "../src/lib/talkPrefs";
+const TEST_PROFILE = "fixture-voice";
 import { mount } from "./support/mounted";
 
 function Controls() {
@@ -27,7 +33,7 @@ it.each(["duplex", "classic", "absent"])("explicit Live: %s", async mode => {
   const calls: string[] = [];
   invoke.mockReset().mockImplementation(async (op, body) => {
     if (op === "start") return { ...body, session_id: "a", epoch: 1, input: "pcm16", output: "pcm16",
-      input_rate: 16000, output_rate: 48000, starting: true };
+      input_rate: 24000, output_rate: 24000, starting: true };
     if (op === "open") return { ok: true };
     if (op === "next") return new Promise(() => {});
     if (op === "mute") return { session_id: "a", epoch: 1, muted: true };
@@ -54,10 +60,9 @@ it.each(["duplex", "classic", "absent"])("explicit Live: %s", async mode => {
   });
   const mic = vi.fn(() => { throw new Error("unexpected microphone access"); });
   vi.stubGlobal("navigator", Object.create(navigator, { mediaDevices: { value: { getUserMedia: mic } } }));
-  setTalkPrefs({ asr: "whisper" });
-  const view = (key: number) => h(AmphionSupport.Provider, {
-    value: mode === "absent" ? null : { compatible: true, installed: true, memory: true, language: true },
-  }, h(Fragment, null, h(AssistantPanel, { key, onClose: vi.fn() }), h(Controls)));
+  setTalkPrefs({ asr: "whisper", profile: undefined });
+  hasModel = mode !== "absent";
+  const view = (key: number) => h(Fragment, null, h(AssistantPanel, { key, onClose: vi.fn() }), h(Controls));
   const ui = await mount(view(0));
   const choice = () => ui.container.querySelector<HTMLSelectElement>("select[name=liveProfile]")!;
   expect(choice().labels?.[0]?.textContent).toBeTruthy();
@@ -72,7 +77,7 @@ it.each(["duplex", "classic", "absent"])("explicit Live: %s", async mode => {
     });
     expect(choice().value).toBe(value);
   };
-  const profile = "amphionlive_9b_fp8";
+  const profile = TEST_PROFILE;
   if (mode === "absent") expect(choice().options.length).toBe(1);
   else {
     await select(profile);

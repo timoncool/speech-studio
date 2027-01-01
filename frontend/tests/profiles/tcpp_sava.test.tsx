@@ -30,7 +30,7 @@ const route: ModelRoute = {
 
 it("explains turn detection without editable settings and rejects unexpected bindings", async () => {
   const onChange = vi.fn();
-  const props = { stage: "live" as const, route_id, release_id, rules: route.profile_params,
+  const props = { stage: "live" as const, route_id, selectedReleaseId: release_id, release_id, rules: route.profile_params,
     session: {}, request: {}, allowed: false, onChange };
   const { container, rerender } = await mount(<Renderer {...props} />);
   expect(container.textContent).toContain(i18n.t("sava.threshold"));

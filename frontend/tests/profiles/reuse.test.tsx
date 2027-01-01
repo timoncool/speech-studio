@@ -11,7 +11,7 @@ function route(): ModelRoute {
   const route_id = "r1-" + "a".repeat(64);
   const release_id = "2619b5cc7dcbc0235915104a293d7b94b3b8a1fc";
   return {
-    route_id, release_id, generation: "g1", family: "realtime_reuse", model: "realtime_reuse_f32",
+    route_id, selectedReleaseId: release_id, release_id, generation: "g1", family: "realtime_reuse", model: "realtime_reuse_f32",
     engine: "audio.cpp", task: "live", mode: "streaming", profile_slug: "reuse", profile_stage: "live",
     live_stage: "cleanup", live_reason: null,
     requested_backend: "cpu", planned_backend: "cpu", backend: "cpu", requested_device: null, actual_device: null,
@@ -35,6 +35,7 @@ it("rejects missing contracts, foreign releases, stages, bounds and changed devi
   expect(liveAvailable({ ...row, live_stage: null, live_reason: "missing_contract" })).toBe(false);
   expect(liveAvailable({ ...row, profile_stage: "asr" })).toBe(false);
   expect(liveAvailable({ ...row, packages: [{ ...row.packages[0], installed: false }] })).toBe(false);
+  expect(liveAvailable({ ...row, selectedReleaseId: "catalog-next", release_id: "catalog-next", packages: [{ ...row.packages[0], release_id: "catalog-next" }] })).toBe(true);
   expect(liveAvailable({ ...row, release_id: "foreign", packages: [{ ...row.packages[0], release_id: "foreign" }] })).toBe(false);
   const invalid = route();
   invalid.profile_params.session.exit_layer = { type: "integer", minimum: 2, maximum: 12 };

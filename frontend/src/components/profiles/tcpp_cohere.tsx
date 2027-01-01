@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { cohereRelease, type ProfileModule, type ProfileProps } from "../../lib/modelRoutes";
+import { type ProfileModule, type ProfileProps } from "../../lib/modelRoutes";
 import Hint from "../Hint";
 
 const languages = ["en", "fr", "de", "it", "es", "pt", "el", "nl", "pl", "zh", "ja", "ko", "vi", "ar"];
@@ -9,7 +9,7 @@ export const { identity, Renderer }: ProfileModule = {
   Renderer: function Renderer({ stage, model, release_id, session, request }: ProfileProps) {
     const { t, i18n } = useTranslation();
     const nano = model === "cohere-transcribe-2.0-nano";
-    if (stage !== "asr" || release_id !== cohereRelease || (!nano && model !== "cohere-transcribe-2.0")
+    if (stage !== "asr" || !release_id || (!nano && model !== "cohere-transcribe-2.0")
       || Object.keys(session).length || Object.keys(request).length) {
       return <p role="alert" className="text-warn">{t("speech.engineUnavailable")}</p>;
     }

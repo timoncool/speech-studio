@@ -5,7 +5,6 @@ import Hint from "../Hint";
 // eslint-disable-next-line react-refresh/only-export-components -- The slot registry reads identity and Renderer from the same module.
 export const identity = { slug: "delta_higgs", stages: ["tts"] } as const;
 
-const release = "c6e9db5a2062c15accc1b9bfa54d927bbdb124dc";
 const prefill = "reference_prefill_mode";
 const retry = "retry_on_token_limit";
 const modes = ["auto", "exact", "full"] as const;
@@ -35,7 +34,7 @@ function supportsRetry(props: ProfileProps): props is ProfileProps & {
 
 export function Renderer(props: ProfileProps) {
   const { t } = useTranslation();
-  if (props.stage !== "tts" || props.release_id !== release || !supportsPrefill(props)) {
+  if (props.stage !== "tts" || !props.release_id || !supportsPrefill(props)) {
     return <div role="status" className="space-y-1 text-xs text-warn wrap-anywhere">
       <p>{t("modelDeltaHiggs.unavailable")}</p>
       <p>{t("modelDeltaHiggs.policy")}</p>

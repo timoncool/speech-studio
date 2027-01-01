@@ -6,6 +6,7 @@ use super::slots::{Handler, Registration, Route, Unit};
 use acpp_server::Mode;
 
 const PATH: &str = "Haru-4B-GGUF/Haru-4B-Q8_0.gguf";
+#[cfg(test)]
 const REVISION: &str = "579922bb7e8135b6343edf9c66fc33747d59e7da";
 
 pub(super) fn register() -> Vec<Registration> {
@@ -21,7 +22,7 @@ pub(super) fn register() -> Vec<Registration> {
         protocol: "haru",
         abi: "gguf",
         verify: |row| {
-            if row["release_id"] != REVISION {
+            if row["release_id"].as_str().is_none_or(str::is_empty) || row["release_id"] != row["verified_release_id"] {
                 return Err("generation_changed");
             }
             if row["variant"] != "q8_0" || row["actual_device"].as_str().is_none_or(str::is_empty)
@@ -126,7 +127,7 @@ mod tests {
         let mut row = json!({
             "engine":"audio.cpp","family":"haru","model":"haru_4b_q8_0","task":"duplex",
             "mode":Mode::Streaming,"planned_backend":"cpu","backend":"cpu","available":true,
-            "installed":true,"running":true,"usable":true,"release_id":REVISION,"generation":"one",
+            "installed":true,"running":true,"usable":true,"release_id":REVISION,"verified_release_id":REVISION,"generation":"one",
             "protocol":"haru","abi":"gguf","files":["weights"]
         });
         row["route_id"] = profiles::route_id(&row).into();
@@ -155,6 +156,12 @@ mod tests {
         ready["output_rate"] = json!(24000);
         let bound = slots::resolve::<slots::Duplex>("haru", std::slice::from_ref(&ready), &selection, None)
             .unwrap().unwrap();
+        let mut switched = ready.clone();
+        switched["release_id"] = json!("next");
+        let verify = register()[0].verify;
+        assert_eq!(verify(&switched), Err("generation_changed"));
+        switched["verified_release_id"] = json!("next");
+        assert_eq!(verify(&switched), Ok(()));
         ready["actual_device"] = json!("other");
         assert_eq!(slots::resolve::<slots::Duplex>("haru", &[ready], &selection, Some(bound.snapshot())).err(),
             Some("generation_changed"));

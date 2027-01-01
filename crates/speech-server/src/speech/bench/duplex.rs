@@ -552,7 +552,9 @@ fn summary(name: &str, samples: impl Iterator<Item = Result<f64, &'static str>>)
 pub(super) fn run(root: &Path, models: &Path, rounds: usize) -> Result<Value, String> {
     if rounds > 10 { return Err("duplex_rounds_limit".into()); }
     let set = scenario(root)?;
-    let haru = set.config.release_id == duplex::HARU_RELEASE;
+    if crate::model_storage::sessions(root).selected_release("haru", "q8_0").as_deref()
+        != Some(set.config.release_id.as_str()) { return Err("missing_release".into()); }
+    let haru = true;
     let build = if haru { duplex::haru_build(models)? } else { speech_setup::build::build() };
     let mut series = BTreeMap::<&str, Vec<Measurements>>::new();
     let mut pairs = Vec::new();
@@ -633,7 +635,7 @@ pub(super) fn run(root: &Path, models: &Path, rounds: usize) -> Result<Value, St
     let release = Sha256::digest(set.config.release_id.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
     Ok(json!({
         "status":if complete { "paired" } else { "inconclusive" },
-        "profile":if haru { duplex::HARU } else { "amphionlive_9b_fp8" }, "backend":format!("{build:?}"), "rounds":rounds,
+        "profile":duplex::HARU, "backend":format!("{build:?}"), "rounds":rounds,
         "release_sha256":release, "interruptions":interruptions, "tool_reactions":if haru { json!("unsupported") } else { json!(tool_reactions) },
         "input_hz":if haru { 24000 } else { 16000 }, "output_hz":if haru { 24000 } else { 48000 }, "packet_ms":10, "correction_ms":set.config.correction_ms,
         "end_ms":set.config.end_ms, "seed":null, "memory_bytes":null,

@@ -16,7 +16,7 @@ function route(): ModelRoute {
   return {
     engine: "audio.cpp", family: "smart_turn", model: "smart-turn", abi: "gguf", mode: "offline",
     route_id: id, task: "turn", profile_stage: "live", profile_slug: "tcpp_turn",
-    profile_params: { session: {}, request: {} }, release_id: release, generation: "g1",
+    profile_params: { session: {}, request: {} }, selectedReleaseId: release, release_id: release, generation: "g1",
     planned_backend: "cpu", requested_backend: "cpu", backend: "cpu", requested_device: null,
     actual_device: "cpu", running: true, usable: true, selectable: true, reason: null,
     identity_reason: null, selection_reason: null,

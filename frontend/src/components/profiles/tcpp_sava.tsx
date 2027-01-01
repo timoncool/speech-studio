@@ -4,9 +4,9 @@ import Hint from "../Hint";
 
 export const { identity, Renderer }: ProfileModule = {
   identity: { slug: "tcpp_sava", stages: ["live"] },
-  Renderer: function Sava({ stage, release_id, session, request, rules }) {
+  Renderer: function Sava({ stage, selectedReleaseId, release_id, session, request, rules }) {
     const { t, i18n } = useTranslation();
-    if (stage !== "live" || release_id !== "14148ff23a26fb049b8491388b9b23c3ddd05834"
+    if (stage !== "live" || !release_id || release_id !== selectedReleaseId
       || [session, request, rules?.session, rules?.request].some(fields =>
         !fields || typeof fields !== "object" || Array.isArray(fields) || Object.keys(fields).length)) {
       return <p role="alert" className="text-warn">{t("speech.engineUnavailable")}</p>;

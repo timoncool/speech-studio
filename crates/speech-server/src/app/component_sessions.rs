@@ -1,4 +1,3 @@
-use crate::components::amphion;
 use crate::components::packages::compatible;
 use crate::{components::packages::{Selection, Snapshot as PackageSnapshot}, model_storage, setup::DlError};
 use anyhow::{ensure, Context, Result};
@@ -89,9 +88,7 @@ impl Receipt {
         if tinyasr::is_pack(unit) {
             tinyasr::validate_declaration(Self::declaration(snapshot, unit, release).context("missing_release")?)?;
         }
-        let backend = if cfg!(test) && unit == amphion::UNIT {
-            acpp_server::asset::Build::Cuda13
-        } else if unit == speech_setup::voxcpm_runner::RUNNER {
+        let backend = if unit == speech_setup::voxcpm_runner::RUNNER {
             acpp_server::asset::Build::Cuda13
         } else if variant.starts_with("bundle-") {
             compatible::backend(variant)?
@@ -213,12 +210,8 @@ impl Receipt {
             || self.units.contains_key("qwen3-tts-engine") || tinyasr::is_pack(&self.unit)
     }
 
-    fn shares_members(&self) -> bool {
-        self.unit == amphion::UNIT
-    }
-
     fn binds_digest(&self) -> bool {
-        self.shares_members() || tinyasr::is_pack(&self.unit)
+        tinyasr::is_pack(&self.unit)
     }
 
     fn model_path<'a>(&self, member: &'a Member) -> std::borrow::Cow<'a, str> {
@@ -250,12 +243,7 @@ impl Receipt {
         if let Some(path) = crate::components::qwen_flat_module(&self.unit, &member.path) {
             return format!("{}/{}", self.key, path);
         }
-        if self.unit == amphion::UNIT {
-            // Keep the descriptor's relative layout; an existing member must match before reuse.
-            format!("{}/{}", amphion::UNIT, member.path)
-        } else {
-            format!("{}/{}", self.key, self.model_path(member))
-        }
+        format!("{}/{}", self.key, self.model_path(member))
     }
 
     fn member_path(&self, root: &Path, member: &Member) -> Result<PathBuf> {
@@ -467,6 +455,13 @@ fn checked(root: &Path, relative: &str) -> Result<PathBuf> {
 const BASE: &str = "models/.speech-generations";
 
 impl Sessions {
+    pub(crate) fn selected_release(&self, unit: &str, variant: &str) -> Option<String> {
+        let inventory = self.diagnostics();
+        let row = inventory["generations"].as_array()?.iter().find(|row|
+            row["unit"] == unit && row["selected"] == true && row["variant"] == variant)?;
+        Some(row["release"].as_str()?.to_owned())
+    }
+
     pub(super) fn diagnostics(&self) -> serde_json::Value {
         use serde_json::json;
         let result = (|| -> Result<_> {
@@ -578,10 +573,6 @@ impl Sessions {
                 use std::os::unix::fs::PermissionsExt;
                 ensure!(std::fs::metadata(&path)?.permissions().mode() & 0o100 != 0, "program_not_executable");
             }
-        }
-        if receipt.unit == amphion::UNIT {
-            let descriptor = receipt.files.iter().find(|f| f.path == amphion::DESCRIPTOR).context("amphion_layout")?;
-            amphion::verify_descriptor(&receipt.release, &receipt.member_path(&self.root, descriptor)?)?;
         }
         Ok(())
     }
@@ -867,27 +858,6 @@ impl Plan {
     }
 
     fn reusable(&self) -> Result<Map<String, PathBuf>> {
-        if self.receipt.shares_members() {
-            let mut sources = Map::new();
-            for file in &self.receipt.files {
-                let path = self.receipt.member_path(&self.owner.root, file)?;
-                if path.try_exists()? {
-                    if self.receipt.unit == amphion::UNIT && self.intent.request.action == Action::Repair {
-                        let meta = path.symlink_metadata()?;
-                        ensure!(meta.is_file(), "unsafe_generation");
-                        if meta.len() != file.bytes ||
-                            speech_setup::sha256_file(&path, &|| false)?.as_ref() != Some(&file.sha256)
-                        {
-                            continue;
-                        }
-                    } else {
-                        verify_file(&path, file)?;
-                    }
-                    sources.insert(file.path.clone(), path);
-                }
-            }
-            return Ok(sources);
-        }
         if self.receipt.unit != "drama3" {
             return self.reusable_pins(false);
         }
@@ -896,7 +866,7 @@ impl Plan {
     }
 
     pub(crate) fn local_bytes(&self) -> Result<u64> {
-        let sources = if self.receipt.shares_members() || self.receipt.unit == "drama3" {
+        let sources = if self.receipt.unit == "drama3" {
             self.reusable()?
         } else {
             self.reusable_pins(true)?
@@ -997,7 +967,7 @@ impl Plan {
     }
 
     fn install(&self, prefix: &str, import_root: Option<&Path>) -> Result<()> {
-        let sources = if import_root.is_none() || self.receipt.shares_members() { self.reusable()? } else { Map::new() };
+        let sources = if import_root.is_none() { self.reusable()? } else { Map::new() };
         self.install_sources(prefix, import_root, &sources)
     }
 
@@ -1013,18 +983,9 @@ impl Plan {
         let key = &receipt.key;
         let repairing_module = receipt.repairable_module() && self.intent.request.action == Action::Repair;
         let (mut index, expected) = sessions.access(|live| {
-            let repair = receipt.unit == amphion::UNIT && self.intent.request.action == Action::Repair;
-            if repair {
-                for (generation, installed) in &live.index.installed {
-                    if installed.unit != amphion::UNIT { continue; }
-                    ensure!(!live.users.contains_key(generation) && !live.resident.contains(generation), "busy");
-                    ensure!(installed.files.iter().all(|old| receipt.files.iter()
-                        .all(|new| new.path != old.path || new == old)), "amphion_pin_mismatch");
-                }
-            }
             ensure!(!live.users.contains_key(key) && !live.resident.contains(key) &&
                 !live.children.contains_key(key) && !live.repairing.contains(key)
-                && (repair || repairing_module || !live.index.selected.values().any(|v| v == key)), "busy");
+                && (repairing_module || !live.index.selected.values().any(|v| v == key)), "busy");
             if repairing_module {
                 ensure!(live.index.installed.get(key) == Some(receipt), "not_installed");
                 ensure!(live.index.revisions.get(receipt.slot()).copied().unwrap_or_default()
@@ -1042,22 +1003,6 @@ impl Plan {
         }
         let mut copies = Vec::new();
         for file in &receipt.files {
-            if let Some(expected) = digest.filter(|_| receipt.shares_members()) {
-                ensure!(sessions.catalogue().digest() == expected, "digest_changed");
-                if sources.contains_key(&file.path) {
-                    verify_file(&receipt.member_path(&sessions.root, file)?, file)?;
-                    continue;
-                }
-                if let Some(folder) = import_root {
-                    for parent in folder.ancestors() {
-                        ensure!(!model_storage::linked(&parent.symlink_metadata()?), "unsafe_import");
-                    }
-                    let path = checked(folder, &file.path)?;
-                    ensure!(!model_storage::linked(&folder.join("models").symlink_metadata()?), "unsafe_import");
-                    let meta = path.symlink_metadata()?;
-                    ensure!(meta.is_file() && meta.len() == file.bytes, "pin_mismatch");
-                }
-            }
             let source = if import_root.is_some() {
                 PathBuf::from(&file.path)
             } else if let Some(path) = sources.get(&file.path) {
@@ -1254,23 +1199,6 @@ impl Lease {
             Ok(())
         })?;
         Ok(pin)
-    }
-
-    pub(crate) fn amphion_entry(&self) -> Result<acpp_server::ModelEntry> {
-        ensure!(self.receipt.unit == amphion::UNIT, "amphion_contract_mismatch");
-        self.owner.verify(&self.receipt)?;
-        Ok(acpp_server::ModelEntry {
-            id: self.receipt.key.clone(),
-            family: amphion::UNIT.into(),
-            path: self.lookup(amphion::DESCRIPTOR)?,
-            task: "s2s".into(),
-            mode: acpp_server::Mode::Streaming,
-            load_options: Default::default(),
-            session_options: Default::default(),
-            default_request_options: Default::default(),
-            busy_timeout_ms: None,
-            output_rate: Some(48_000),
-        })
     }
 
     pub(crate) fn includes(&self, unit: &str) -> bool { self.receipt.units.contains_key(unit) }

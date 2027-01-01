@@ -6628,31 +6628,6 @@
       ]
     },
     {
-      "unit_id": "amphionlive_9b_fp8",
-      "kind": "model",
-      "family": "audio",
-      "label": {
-        "en": "AmphionLive 9B FP8 bundle",
-        "ru": "Комплект AmphionLive 9B FP8",
-        "zh": "AmphionLive 9B FP8 套件",
-        "es": "Paquete AmphionLive 9B FP8",
-        "pt": "Pacote AmphionLive 9B FP8",
-        "fr": "Ensemble AmphionLive 9B FP8"
-      },
-      "releases": [
-        {
-          "release_id": "9f3dcbe79c1cc92c7c68e1ccd0268589b9a24a05",
-          "version": "1.0",
-          "order": 1,
-          "protocol": "amphionlive_9b_fp8",
-          "abi": "v1",
-          "withdrawn": true,
-          "reason": "{\"code\":\"artifact_pins_unverified\",\"thinker\":\"9f3dcbe79c1cc92c7c68e1ccd0268589b9a24a05\",\"perception\":\"ea30d66debe3740a08b573244286791d423d6b3e\",\"talker\":\"b7f7b77eeeef144090e1f2af59a219a538d3e6e2\",\"frontend_contract\":\"v5.1\",\"safetensors_bytes\":19156483720,\"files\":null,\"total_bytes\":null,\"nvidia_terms\":null,\"nvidia_reason\":\"nvidia_terms_unverified\",\"voice_ref\":null,\"voice_rights\":null,\"voice_reason\":\"voice_rights_unverified\"}",
-          "builds": []
-        }
-      ]
-    },
-    {
       "unit_id": "timoncool-audiocpp-cpu",
       "family": "audio",
       "kind": "engine",

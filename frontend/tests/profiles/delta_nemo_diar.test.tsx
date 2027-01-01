@@ -11,7 +11,7 @@ import { Renderer } from "../../src/components/profiles/delta_nemo_diar";
 import i18n from "../../src/lib/i18n";
 
 const route_id = "r1-" + "a".repeat(64);
-const release_id = "647d39feaa0e91dca5ce355a95403837b76dff56";
+const release_id = "catalog-test-revision";
 const model = "nemotron_3_diar_q8_0";
 
 const modes = ["very_high", "low", "very_low", "ultra_low", "asr_la0", "asr_la3", "asr_la6", "asr_la13"];
@@ -29,7 +29,7 @@ function binding() {
   const session: Fields = {};
   const request: Fields = {};
   return {
-    stage: "asr", route_id, release_id, allowed: true, rules, session, request,
+    stage: "asr", route_id, release_id, selectedReleaseId: release_id, allowed: true, rules, session, request,
     onChange: vi.fn<ProfileProps["onChange"]>().mockReturnValue(true),
   } satisfies ProfileProps;
 }
@@ -152,7 +152,7 @@ it("discards drafts on route change and disables editing when not allowed", asyn
 
 function route(): ModelRoute {
   return {
-    route_id, release_id, model, engine: "audio.cpp", family: "nemotron_3_diar", task: "diar", mode: "offline",
+    route_id, release_id, selectedReleaseId: release_id, model, engine: "audio.cpp", family: "nemotron_3_diar", task: "diar", mode: "offline",
     profile_slug: "delta_nemo_diar", profile_stage: "asr", profile_params: { session: {}, request: {} },
     requested_backend: "cpu", planned_backend: "cpu", backend: "cpu", requested_device: null, actual_device: null,
     running: true, usable: true, generation: "first", identity_reason: null,

@@ -13,7 +13,7 @@ mod tests;
 // Source inventory, not installation records: audio.cpp 7ec2ef77 (190 JSON model_specs plus the
 // two natively registered Speech analysis families in CMakeLists.txt), transcribe.cpp 490110a7.
 const AUDIO: &[&str] = &[
-    "ace_music", "ace_step", "amphionlive_9b_fp8", "apollo", "ast_audioset", "audio8_asr",
+    "ace_music", "ace_step",  "apollo", "ast_audioset", "audio8_asr",
     "audio8_tts", "audio_flamingo", "audiosr", "auk", "beat_this", "breeze_tts", "bs_roformer",
     "builtin_audio_utils", "canary_asr", "ced", "chatterbox", "chatterbox_turbo", "chotu_tts",
     "citrinet_asr", "cohere_asr", "cohere_asr2", "confucius4_r2t2", "confucius4_tts",

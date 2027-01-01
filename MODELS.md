@@ -17,7 +17,7 @@ A model’s weights are not the engine that runs them. Some models also need sha
 
 - **Speech from a voice sample** — VoxCPM2 generates 48 kHz speech. For Chinese or English, try IndexTTS2. For Russian, Mat-TTS v3 supports stress marks.
 - **Transcription and dictation** — TinyASR runs through audio.cpp. Pick one of 12 packs that covers your language. For Russian, choose EN-RU-UK.
-- **Voice conversations** — Haru 4B Q8 is an experimental streaming model. SAVA detects when you finish speaking.
+- **Voice conversations** — Haru 4B Q8 is an experimental streaming model. SAVA detects when you finish speaking. To use your own weights, place one Haru-compatible GGUF file with any name in `local/haru` under your models folder. The engine checks compatibility on load. Move the file out to switch back to the catalogue model.
 - **Training** — VoxCPM2 LoRA training uses separate Q8 weights and voxr on Windows x64 with CUDA 13 and an SM 89 GPU.
 
 **TinyASR · Language packs**
@@ -28,7 +28,6 @@ AR · EN-ES-IT-PT · EN-FA · EN-KM · EN-RU-UK · FR-DE · HI-MR-UR · ID-MS ·
 
 Parakeet TDT v3 · Parakeet Ultra · GigaAM v4 · GigaAM Multilingual v2 · Nemotron 3.5 · Nemotron Labs Unified ASR 0.6B · Cohere Transcribe 2.0 / Nano · CrisperWhisper Turbo
 
-**Not available for installation** — AmphionLive 9B FP8 ([components.json](docs/components/1/components.json), `amphionlive_9b_fp8`, `withdrawn`).
 
 <a id="devices"></a>
 ## Engines and devices

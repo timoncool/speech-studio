@@ -31,10 +31,10 @@ pub(super) fn register() -> Vec<Registration> {
 }
 
 fn verify(row: &Value) -> Check<()> {
-    let (base, release, variant) = match row["protocol"].as_str() {
-        Some(acpp::GIGAAM) => (acpp::GIGAAM, "442d9ac7b0e71f6db48ad8021600a51bf48509c8", "q6_k"),
-        Some(acpp::GIGAAM_MULTILINGUAL) => (acpp::GIGAAM_MULTILINGUAL,
-            "900498822f139362454a97a487a9e9778ca57b01", "q4_k_m"),
+    let release = row["release_id"].as_str().filter(|id| !id.is_empty()).ok_or("missing_release")?;
+    let (base, variant) = match row["protocol"].as_str() {
+        Some(acpp::GIGAAM) => (acpp::GIGAAM, "q6_k"),
+        Some(acpp::GIGAAM_MULTILINGUAL) => (acpp::GIGAAM_MULTILINGUAL, "q4_k_m"),
         _ => return Err("unsupported_protocol"),
     };
     let model = recognition::model(base).ok_or("unsupported_model")?;
@@ -65,7 +65,7 @@ fn verify(row: &Value) -> Check<()> {
     let pkg = selected.next().ok_or("package_not_selected")?;
     if selected.next().is_some() || pkg["installed"] != true || pkg["restartRequired"] == true
         || row["restartRequired"] == true || !row["packageReason"].is_null()
-        || pkg["unitId"] != unit || pkg["variant"] != variant || row["release_id"] != release
+        || pkg["unitId"] != unit || pkg["variant"] != variant || pkg["release_id"] != release
         || ["generation", "files", "release_id", "protocol", "abi", "route_id", "revision"].iter()
             .any(|key| pkg[*key] != row[*key])
         || pkg["targetId"] != row["plannedTargetId"]

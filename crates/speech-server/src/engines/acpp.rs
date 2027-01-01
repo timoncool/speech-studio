@@ -644,11 +644,6 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
     let detector = call.is_some_and(placement::Call::recognition_lane)
         && detector_gate(model, backend_key(build.backend())).is_some();
     let placement = placement::resolve(&config, model, snapshot, call)?;
-    if placement.as_ref().is_some_and(|p| p.build != build)
-        && config.models.iter().any(|m| m.id == model && m.family == crate::components::amphion::UNIT)
-    {
-        return Err("backend_conflict".into());
-    }
     placement::Placement::verify_voice(placement.as_ref(), build, snapshot)?;
     let build = placement.as_ref().map_or(build, |p| p.build);
     if placement.is_some() {

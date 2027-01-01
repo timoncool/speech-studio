@@ -1,12 +1,12 @@
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, type McpStatus } from "../../lib/api";
 import { aloudPlayback, onLiveEvents } from "../../lib/livePlayback";
 import { receiveTalkFeed } from "../../lib/talkFeed";
-import { AMPHION, AmphionSupport, HARU, onTalkPrefs, pendingProfile, proposeProfile, readyForDuplex, setTalkPrefs, talkPrefs } from "../../lib/talkPrefs";
+import { onTalkPrefs, pendingProfile, proposeProfile, setTalkPrefs, talkPrefs } from "../../lib/talkPrefs";
 import { followDuplexDeparture } from "../../lib/nativeDuplex";
 import { talkApi, type HeardLine, type Played, type NativeSession } from "../../lib/talk";
-import { haruSupport, subscribeDuplex } from "../../lib/duplexPlayback";
+import { duplexSupport, subscribeDuplex } from "../../lib/duplexPlayback";
 import { useAfterDownload } from "../../lib/useAfterDownload";
 import { errorText } from "../../lib/voices";
 import { applyLive, type ActiveLive, type LiveProfile } from "../../lib/liveModel";
@@ -25,7 +25,6 @@ const changedAgain = (s: { current: string }) => s.current === "again";
 export function useTalk({ fed }: { fed: boolean }) {
   const [running, setRunning] = useState(false);
   const { t } = useTranslation();
-  const support = useContext(AmphionSupport);
   const starting = useRef<number | null>(null);
   const pendingNative = useRef<(() => void) | null>(null);
   const duplex = useRef(false);
@@ -286,20 +285,16 @@ export function useTalk({ fed }: { fed: boolean }) {
     const { lang, device, asr, profile: saved } = talkPrefs();
     const candidate = pendingProfile();
     const selected = candidate ? candidate.profile : saved;
-    if (selected && selected !== HARU && (selected !== AMPHION || !readyForDuplex(support))) {
-      setError(t("amphion.blocked"));
-      return;
-    }
     const request = ++revision.current;
     starting.current = request;
     if (selected) pendingNative.current = () => {
       if (pendingProfile() !== candidate || talkPrefs().profile !== saved) revoke();
     };
     try {
-      if (selected === HARU) {
-        const status = await haruSupport();
+      if (selected) {
+        const status = await duplexSupport(selected);
         if (request !== revision.current || candidate !== pendingProfile()) return;
-        if (!status.binding || (candidate && candidate.identity !== status.identity) || !aloudPlayback())
+        if (status.binding?.model !== selected || (candidate && candidate.identity !== status.identity) || !aloudPlayback())
           throw new Error(t(status.problem ?? "haru.contract"));
       }
       const r = selected ? await talkApi.listenStart(lang, device || undefined, undefined, selected)
@@ -334,7 +329,7 @@ export function useTalk({ fed }: { fed: boolean }) {
           if (revision.current !== request) return;
           if (error) {
             revoke();
-            setError(selected === HARU ? `${errorText(error)} ${t("haru.return")}` : errorText(error));
+            setError(selected ? `${errorText(error)} ${t("haru.return")}` : errorText(error));
           } else {
             revision.current++;
             pendingNative.current = null;
@@ -374,14 +369,14 @@ export function useTalk({ fed }: { fed: boolean }) {
         void talkApi.listenStop(session).catch(error => console.error("[ERROR] duplex stop:", error));
       }
       if (request === revision.current && candidate === pendingProfile()) proposeProfile(null);
-      if (request === revision.current && selected === HARU) setError(`${errorText(e)} ${t("haru.return")}`);
+      if (request === revision.current && selected) setError(`${errorText(e)} ${t("haru.return")}`);
       else if (request === revision.current && (selected || !caught(e, () => {
         if (request === revision.current && !talkPrefs().profile) again.current();
       }))) setError(errorText(e));
     } finally {
       if (starting.current === request) starting.current = null;
     }
-  }, [caught, profile, support, t, revoke]);
+  }, [caught, profile, t, revoke]);
   useEffect(() => {
     again.current = () => { void listen(); };
   }, [listen]);

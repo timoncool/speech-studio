@@ -94,7 +94,7 @@ it("keeps the selected file target while the running card is stale and then rest
 
 function props(live: boolean): ProfileProps {
   const row = route(live);
-  return { route_id: row.route_id, release_id: row.packages[0].release_id, stage: live ? "live" : "asr",
+  return { model: row.model, selectedReleaseId: row.release_id!, route_id: row.route_id, release_id: row.packages[0].release_id, stage: live ? "live" : "asr",
     allowed: true, rules: row.profile_params, session: {}, request: {}, onChange: vi.fn(() => true) };
 }
 

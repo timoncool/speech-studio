@@ -24,7 +24,7 @@ function route(live: boolean) {
     running: true, usable: true, selectable: true, selection_reason: null, reason: null, identity_reason: null,
     requested_backend: "cpu", backend: "cpu", planned_backend: "cpu",
     actual_device: "processor", requested_device: "processor",
-    release_id: revision, generation: "g1",
+    selectedReleaseId: revision, release_id: revision, generation: "g1",
     packages: [{
       route_id, unitId: model, release_id: revision, generation: "g1", variant: "q8_0",
       installed: true, selected: true, busy: false, downloadBytes: 0, files: [], package: null,

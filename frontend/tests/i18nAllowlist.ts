@@ -34,7 +34,7 @@ export const SAME_AS_EN: Record<"*" | "ru" | "zh" | "es" | "pt" | "fr" | "tr", s
     "share.places.vk", "deviceTargets.ram", "deviceTargets.vram", "deformer.sitar", "up08.model",
   ],
   zh: ["share.places.vk", "units.gb", "units.mb", "units.kb", "units.b"],
-  es: ["cloudTabs.error", "report.kind.idea", "amphion.compatible", "amphion.no", "talk.style_aura", "talk.widget", "voices.attr_timbre", "share.places.vk", "speech.rateKhz", "batch.error", "prefs.idleMinutes", "journal.kind.proxy",
+  es: ["cloudTabs.error", "report.kind.idea", "talk.style_aura", "talk.widget", "voices.attr_timbre", "share.places.vk", "speech.rateKhz", "batch.error", "prefs.idleMinutes", "journal.kind.proxy",
     "tags.rate",    "speech.strictness_normal", "speech.pauseAuto", "voices.snr", "voice.g_female", "voice.g_male", "settings.auto", "settings.sec", "history.ms", "common.error", "setup.error", "units.gb", "units.mb", "units.kb", "units.b", "units.watt", "cloud.beta", "hwPreset.ram", "secrets.proxyTitle",
     ],
   pt: ["report.kind.bug", "speech.way_podcast", "listen.source_link", "talk.style_aura", "talk.widget", "voices.attr_timbre", "share.places.vk", "speech.rateKhz", "prefs.idleMinutes", "journal.kind.podcast", "journal.kind.download", "journal.kind.proxy",

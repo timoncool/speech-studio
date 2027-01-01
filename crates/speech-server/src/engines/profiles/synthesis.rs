@@ -168,7 +168,7 @@ impl Session {
             let catalogue = crate::model_storage::sessions(root).catalogue();
             let released = catalogue.units().is_some_and(|units| units.iter().any(|unit|
                 unit.unit_id == super::delta_drama::PACKAGE && unit.releases.iter().any(|release|
-                    release.release_id == super::delta_drama::REVISION && !release.builds.is_empty())));
+                    !release.release_id.is_empty() && !release.builds.is_empty())));
             return Err(if released { "missing_contract" } else { "missing_release" }.into());
         }
         #[cfg(speech_profile = "pocket")]

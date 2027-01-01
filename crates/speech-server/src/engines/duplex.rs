@@ -1,7 +1,6 @@
 //! Synchronous session owner. Only the bounded upload may be shared with another thread.
 use super::acpp;
 use crate::app::component_sessions::{Action, Request};
-use crate::components::amphion;
 use acpp_server::{
     asset::Build, AcppError, Backend, ControlAck, DuplexCommand, DuplexEvent, DuplexFilePin,
     DuplexModel, DuplexPackage, DuplexReply, DuplexSession, LiveSpeech, LiveSpeechEvent,
@@ -15,7 +14,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub(crate) const HARU: &str = "haru_4b_q8_0";
-pub(crate) const HARU_RELEASE: &str = "579922bb7e8135b6343edf9c66fc33747d59e7da";
 
 fn checked(stop: &AtomicBool) -> Result<(), String> {
     if stop.load(Ordering::SeqCst) {
@@ -46,24 +44,61 @@ pub(crate) fn haru_build(library: &Path) -> Result<Build, &'static str> {
     acpp::build_for(binding[0].as_str().ok_or("device_missing")?).map_err(|_| "backend_conflict")
 }
 
-fn model(entry: &ModelEntry, files: &[speech_setup::package_catalogue::FileEntry], stop: &AtomicBool)
-    -> Result<DuplexModel, String>
-{
-    pinned_model(&entry.id, &entry.path, false, files, stop)
+/// Only the explicitly user-owned directory is scanned. Never import, rename or repair these files.
+pub(crate) struct LocalWeights {
+    pub model: DuplexModel,
+    _file: std::fs::File,
 }
 
-fn pinned_model(id: &str, path: &Path, haru: bool, files: &[speech_setup::package_catalogue::FileEntry], stop: &AtomicBool)
+pub(crate) fn local_weights(library: &Path) -> Result<Option<LocalWeights>, &'static str> {
+    let dir = library.join("local").join("haru");
+    let entries = match dir.read_dir() {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("invalid_selection"),
+    };
+    let mut found = None;
+    for entry in entries {
+        let path = entry.map_err(|_| "invalid_selection")?.path();
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")) { continue; }
+        if found.is_some() { return Err("ambiguous_local_model"); }
+        let file = speech_engines::voxcpm::open_gguf(&path).map_err(|_| "invalid_local_model")?;
+        let meta = file.metadata().map_err(|_| "invalid_local_model")?;
+        let modified = meta.modified().map_err(|_| "invalid_local_model")?;
+        // Cache identity, not an allowlist. The engine checks tensor compatibility on load.
+        let id = format!("local-{}", blake3::hash(format!("{path:?}:{modified:?}:{}", meta.len()).as_bytes()));
+        let model = DuplexModel::local_haru(&id, &path).map_err(|_| "invalid_local_model")?;
+        found = Some(LocalWeights { model, _file: file });
+    }
+    Ok(found)
+}
+
+#[test]
+fn user_gguf_is_not_an_installer_pin() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("local/haru");
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(local_weights(root.path()).unwrap().is_none());
+    let path = dir.join("my model.GGUF");
+    std::fs::write(&path, b"wrong").unwrap();
+    assert!(local_weights(root.path()).is_err());
+    std::fs::write(&path, b"GGUFfixture").unwrap();
+    let local = local_weights(root.path()).unwrap().unwrap();
+    assert_eq!(local.model.entry().path, path);
+    drop(local);
+    std::fs::write(dir.join("other.gguf"), b"GGUFsecond").unwrap();
+    assert!(local_weights(root.path()).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"GGUFfixture");
+}
+
+fn pinned_model(id: &str, path: &Path, files: &[speech_setup::package_catalogue::FileEntry], stop: &AtomicBool)
     -> Result<DuplexModel, String>
 {
     let root = path.parent().ok_or("invalid_layout")?;
-    let prefix = if haru { "Haru-4B-GGUF/" } else { "amphionlive/" };
+    let prefix = "Haru-4B-GGUF/";
     let mut pins = Vec::new();
-    let mut voice = None;
     for file in files {
         let path = file.path.strip_prefix(prefix).ok_or("invalid_layout")?;
-        if file.role == "voice" && voice.replace(path).is_some() {
-            return Err("amphion_layout".into());
-        }
         pins.push(DuplexFilePin { path: path.into(), bytes: file.bytes, sha256: file.sha256.clone() });
     }
     let package = DuplexPackage {
@@ -79,11 +114,9 @@ fn pinned_model(id: &str, path: &Path, haru: bool, files: &[speech_setup::packag
             }
         },
     };
-    let result = if haru {
+    let result = {
         if pins.len() != 1 { return Err("haru_layout".into()); }
         DuplexModel::haru_4b_q8_0(id, &package, None)
-    } else {
-        DuplexModel::amphionlive_9b_fp8(id, &package, voice.ok_or("amphion_layout")?)
     };
     checked(stop)?;
     result.map_err(failure)
@@ -114,12 +147,7 @@ fn check_spec(config: &ServerConfig, entry: &ModelEntry, health: &Value, models:
         }
         return Ok(());
     }
-    if health.get("schema").is_some() || health["backend"] != "cuda"
-        || health.get("status").is_some_and(|status| status != "ok")
-    {
-        return Err("unavailable: cuda health".into());
-    }
-    amphion::check_running(entry, config, models).map_err(|e| format!("missing_contract: {e}"))
+    Err("missing_contract".into())
 }
 
 fn probe(config: &ServerConfig, entry: &ModelEntry, stop: &AtomicBool) -> Result<(), String> {
@@ -185,48 +213,43 @@ fn execute<T>(
 ) -> Result<T, String> {
     checked(stop)?;
     let release = release.filter(|s| !s.is_empty()).ok_or("missing_release")?;
-    let haru = release == HARU_RELEASE;
-    let (unit, variant) = if haru { ("haru", "q8_0") } else { (amphion::UNIT, "fp8") };
-    if !haru && build.backend() != Backend::Cuda { return Err("backend_conflict".into()); }
+    let (unit, variant) = ("haru", "q8_0");
     let snapshot = acpp::audio_snapshot(root)?;
     if !snapshot.belongs_to(root, library) { return Err("generation_changed".into()); }
-    let lease = acpp::selected(&snapshot, unit)?.ok_or("missing_release")?;
-    let sessions = crate::model_storage::sessions(root);
-    let plan = sessions.prepare(Request {
-        unit_id: unit.into(), release_id: release.into(), variant: variant.into(),
-        digest: sessions.catalogue().digest(), action: Action::Select, offline: true,
-    }).map_err(|e| format!("missing_release: {e}"))?;
-    if plan.generation() != lease.generation() { return Err("generation_changed".into()); }
-    let [variant] = plan.selection().builds() else { return Err("missing_contract".into()) };
-    if !haru && !matches!((build, variant.backend.as_str()), (Build::Cuda12, "cuda12") | (Build::Cuda13, "cuda13")) {
-        return Err("backend_conflict".into());
-    }
-    checked(stop)?;
-    let binding = || snapshot.audio_stage_binding(super::models::audio_stage("s2s")).map_err(|e| e.to_string());
-    let mut device = None;
-    let files = plan.selection().files();
-    let model = if haru {
-        if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some() {
-            return Err("external_server".into());
+    let saved = snapshot.audio_stage_binding(super::models::audio_stage("s2s")).map_err(|e| e.to_string())?;
+    let target = match saved[0].as_str() {
+        Some("cpu") if build == Build::Cpu => "cpu",
+        Some("gpu" | "vulkan") => saved[1]["target"].as_str().ok_or("device_missing")?,
+        Some("auto") if saved[1]["indexed"] == true => saved[1]["target"].as_str().ok_or("device_missing")?,
+        _ => return Err("device_missing".into()),
+    };
+    let managed_model;
+    let local = local_weights(library)?;
+    let (model, lease, verified) = if let Some(weights) = &local {
+        if release != weights.model.entry().id { return Err("generation_changed".into()); }
+        (&weights.model, None, weights.model.entry().id.clone())
+    } else {
+        let lease = acpp::selected(&snapshot, unit)?.ok_or("missing_release")?;
+        let sessions = crate::model_storage::sessions(root);
+        let plan = sessions.prepare(Request {
+            unit_id: unit.into(), release_id: release.into(), variant: variant.into(),
+            digest: sessions.catalogue().digest(), action: Action::Select, offline: true,
+        }).map_err(|e| format!("missing_release: {e}"))?;
+        let [choice] = plan.selection().choices() else { return Err("missing_contract".into()) };
+        if choice.unit_id != unit || choice.release_id != release || plan.generation() != lease.generation() {
+            return Err("generation_changed".into());
         }
+        let [variant] = plan.selection().builds() else { return Err("missing_contract".into()) };
+        checked(stop)?;
         if variant.backend != "any" { return Err("backend_conflict".into()); }
-        let saved = binding()?;
-        let target = match saved[0].as_str() {
-            Some("cpu") if build == Build::Cpu => "cpu",
-            Some("gpu" | "vulkan") => saved[1]["target"].as_str().ok_or("device_missing")?,
-            Some("auto") if saved[1]["indexed"] == true => saved[1]["target"].as_str().ok_or("device_missing")?,
-            _ => return Err("device_missing".into()),
-        };
-        device = Some((target.to_owned(), saved));
+        let files = plan.selection().files();
         let [file] = files else { return Err("haru_layout".into()) };
         if file.role != "weights" || file.path != "Haru-4B-GGUF/Haru-4B-Q8_0.gguf" {
             return Err("haru_layout".into());
         }
         let path = lease.lookup(&format!("models/{}", file.path)).map_err(|e| e.to_string())?;
-        pinned_model(lease.generation(), &path, true, files, stop)?
-    } else {
-        let entry = lease.amphion_entry().map_err(|e| e.to_string())?;
-        model(&entry, files, stop)?
+        managed_model = pinned_model(lease.generation(), &path, files, stop)?;
+        (&managed_model, Some(lease), choice.release_id.clone())
     };
     let entry = model.entry();
     acpp::with_duplex_server(root, library, build, &snapshot, entry, stop, |server| {
@@ -235,15 +258,15 @@ fn execute<T>(
         if !server.alive() || acpp::instance_config(server)? != config {
             return Err("generation_changed".into());
         }
-        if let Some((target, saved)) = &device {
-            if binding()? != *saved || config.backend != build.backend() { return Err("device_changed".into()); }
+        {
+            if snapshot.audio_stage_binding(super::models::audio_stage("s2s")).map_err(|e| e.to_string())? != saved || config.backend != build.backend() { return Err("device_changed".into()); }
             use super::profiles::{self, slots};
             let backend = acpp::backend_key(config.backend);
             let mut row = serde_json::json!({
                 "engine":"audio.cpp","family":entry.family,"model":HARU,"task":"duplex","mode":entry.mode,
                 "planned_backend":backend,"backend":backend,"available":true,"installed":true,
-                "running":true,"usable":true,"release_id":release,"generation":lease.generation(),
-                "protocol":entry.family,"abi":"gguf","files":[files[0].role],"variant":"q8_0",
+                "running":true,"usable":true,"release_id":release,"verified_release_id":verified,"generation":entry.id,
+                "protocol":entry.family,"abi":"gguf","files":["weights"],"variant":"q8_0",
                 "actual_device":target,"session_options":entry.session_options,"output_rate":entry.output_rate
             });
             row["route_id"] = profiles::route_id(&row).into();
@@ -253,10 +276,14 @@ fn execute<T>(
             slots::resolve::<slots::Duplex>("haru", &routes, &selection, None)
                 .map_err(str::to_owned)?.ok_or("consumer_unavailable")?;
         }
-        lease.confirm(&entry.id, false).map_err(|e| e.to_string())?;
-        let request = speech_request(&model);
-        drive(stop, || server.live_speech_duplex(&request, &model), |upload, reader| {
-            if haru { reader.negotiate_haru()?; }
+        if let Some(lease) = &lease {
+            lease.confirm(&entry.id, false).map_err(|e| e.to_string())?;
+        } else if local_weights(library)?.is_none_or(|current| current.model.entry() != entry) {
+            return Err("generation_changed".into());
+        }
+        let request = speech_request(model);
+        drive(stop, || server.live_speech_duplex(&request, model), |upload, reader| {
+            reader.negotiate_haru()?;
             consume(upload, reader)
         })
     })
@@ -429,7 +456,7 @@ mod tests {
             url: String::new(), mirrors: vec![], extract: Extract::None, contents: vec![], marker: None,
         }];
         let stop = AtomicBool::new(false);
-        let haru = pinned_model("generation", &path, true, &files, &stop).unwrap();
+        let haru = pinned_model("generation", &path, &files, &stop).unwrap();
         let entry = haru.entry();
         assert_eq!(entry.session_options["haru.weight_type"], "native");
         assert_eq!(haru.profile().input_hop(), Some(3200));
@@ -453,6 +480,6 @@ mod tests {
         }};
         assert!(DuplexModel::haru_4b_q8_0("generation", &package, Some(("bad", "../voice.wav"))).is_err());
         std::fs::write(&path, b"GGUFchanged").unwrap();
-        assert!(pinned_model("generation", &path, true, &files, &stop).is_err());
+        assert!(pinned_model("generation", &path, &files, &stop).is_err());
     }
 }

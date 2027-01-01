@@ -34,7 +34,7 @@ impl Plan {
         let groups = self.pin_groups()?;
         let donors = sessions.access(|live| {
             Ok(live.index.installed.iter().filter(|(key, old)| {
-                *key == &old.key && !old.shares_members() && old.unit != "drama3"
+                *key == &old.key && old.unit != "drama3"
                     && !live.repairing.contains(*key)
                     && !live.removing.iter().flatten().any(|id| old.units.contains_key(id))
             }).map(|(_, receipt)| receipt.clone()).collect::<Vec<_>>())

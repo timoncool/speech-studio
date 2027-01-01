@@ -255,7 +255,7 @@ connected and the address to paste.
   with Live's button in the window - no tool and no `ui_*` click or key does, and the window shows while it is on
   (`mic_state`, with the recogniser that hears now). With no window of the studio open for a few seconds it turns off by itself. `voice_listen_start` joins
   the conversation the person started (mic_off: ask them to press Live; its `engine` changes the recogniser of the
-  running conversation at once). For native Live send only `profile: "amphionlive_9b_fp8"` or `profile: "haru_4b_q8_0"`.
+  running conversation at once). For native Live send only `profile: "haru_4b_q8_0"`.
   Never mix it with engine, generation or live_profile. An agent can only join a session started
   by the native player on an existing recording (mic_off without input, player_required without
   a player). Check session_id, epoch, starting (awaiting the first output), live,
@@ -264,7 +264,7 @@ connected and the address to paste.
   (seq, time_ms, reply_id; reply_start, text, pcm, yield, reply_end, error, session_end).
   `voice_listen_playback` maps to POST /speech/listen/playback with string session_id and reply_id,
   integer epoch and cumulative played_frames (rendered mono samples since this reply_id began,
-  never queued samples; 48 kHz AmphionLive, 24 kHz Haru). Haru uses mono PCM16 at 24 kHz both ways;
+  never queued samples; 24 kHz Haru). Haru uses mono PCM16 at 24 kHz both ways;
   the 3200-sample model step is not a latency guarantee. On a Haru yield with receipt_required,
   discard unplayed audio immediately and confirm the final count with interrupted:true, even if unchanged.
   Reset the count at each new reply_id. These are output segments, not turns or microphone transcripts.
@@ -481,17 +481,11 @@ to `/speech/bench`, or run `live-bench <studio folder> duplex [rounds]` (1–10 
 Use only the owner's approved local set in `bench/duplex` under that Studio. Do not supply paths:
 
 - `manifest.json`: `{"release_id":"REPLACE_WITH_SELECTED_RELEASE","correction_ms":4000,"end_ms":12000}`.
-  The release must match the selected installed AmphionLive FP8 generation and local CUDA build
-  or the selected Haru Q8_0 generation with an explicit local device. For Haru, both arms apply
+  The release must match the selected Haru Q8_0 generation with an explicit local device. For Haru, both arms apply
   the same scheduled cutoff and resume, comparing confirmed post-resume audio at 24 kHz.
-  Only AmphionLive uses the tool and native yield checks below.
   Times are multiples of 10 ms, with end at most 60000 ms.
 - `prompt.wav` and `correction.wav`: mono PCM16 16 kHz, whole 10 ms packets. Finish the prompt before
   correction, start the correction with speech, and leave time after it for the resumed reply before end.
-  Ask for a sufficiently long Russian answer and, only for AmphionLive, a single local `bench_sum` call with JSON integer
-  operands `left` and `right` (signed 32-bit). This benchmark-only tool returns their sum; other tools,
-  empty arguments or repeat calls are errors. No Studio actions are executed.
-
 A pads the prompt with silence, B replaces the same interval with the correction. Each starts at
 `SessionStarted` with an independent paced uploader. Compare only matching first 100 ms of active
 pre-correction PCM. The native request has no seed control: seed is unknown, not a determinism claim.

@@ -483,7 +483,7 @@ pub(super) fn tools() -> Vec<Tool> {
             name: "voice_listen_start",
             description: "Join the spoken conversation the person started with Live's microphone button: each phrase they end with a pause is recognised for voice_listen, and their speaking over the studio is a voice_floor event (by the setting live_interrupt: you decide, the studio stops at once, or never). Only the person turns the microphone on, with their own button in the window; no tool and no ui_* click does. When it is off this answers mic_off: ask the person to press Live, then call this again. engine changes the recogniser of the running conversation at once, the microphone recording on (the setting asr_engine is only the default for new recordings); the answer names the recogniser that hears now (asr), as mic_state does, and echo_guard: how the studio keeps from hearing itself (mode of the setting live_echo_guard, owner_gate whether the owner's voice gate takes part, problem when it cannot). Pair it with say_start: listen, answer with say_text as you write, listen again.",
             schema: || object(json!({ "lang": { "type": "string" }, "device": { "type": "string", "description": "a microphone of voice_record_devices; none: the default one" }, "engine": { "type": "string", "enum": ["parakeet", "nemotron", "gigaam", "whisper", "tinyasr"], "description": "the recogniser; none: the one in the settings" },
-                "profile":{"type":"string","enum":["amphionlive_9b_fp8","haru_4b_q8_0"],"description":"Join native Live only; omit engine, generation and live_profile."},
+                "profile":{"type":"string","enum":["haru_4b_q8_0"],"description":"Join native Live only; omit engine, generation and live_profile."},
                 "generation": {"type":"integer","minimum":1},
                 "live_profile": {"type":"object","additionalProperties":false,"properties":{
                     "input":{"enum":["default","half_duplex"]},
@@ -498,7 +498,7 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "voice_listen_playback",
-            description: "Cumulative native frames actually played in this reply (24 kHz Haru, 48 kHz AmphionLive). Only the native output owner can confirm; agents are denied. Never grants microphone access.",
+            description: "Cumulative native frames actually played in this reply (24 kHz Haru). Only the native output owner can confirm; agents are denied. Never grants microphone access.",
             schema: || json!({"type":"object","additionalProperties":false,"properties":{
                 "session_id":{"type":"string","minLength":1,"maxLength":128},
                 "epoch":{"type":"integer","minimum":0},
@@ -587,7 +587,7 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "live_bench",
-            description: "Measure Live and keep each run as a separate JSON file in the studio's bench folder (returns its path). latency - median and p95 after_speech_ms, first_ms, heard_ms, queue_wait_ms and gaps over 300 ms for the last rounds conversation steps (default 200); floor - false cuts and missed turns on built-in phrases or bench/floor.json [{text or audio, lang, interrupt}]; asr - WER on bench/asr.json [{audio, text, lang}], timed over rounds repetitions; duplex - plays rounds A/B pairs aloud from bench/duplex/manifest.json (default 1, max 10), without microphone or downloads. Check playback and interruptions; only AmphionLive supports tools; Russian meaning needs listening.",
+            description: "Measure Live and keep each run as a separate JSON file in the studio's bench folder (returns its path). latency - median and p95 after_speech_ms, first_ms, heard_ms, queue_wait_ms and gaps over 300 ms for the last rounds conversation steps (default 200); floor - false cuts and missed turns on built-in phrases or bench/floor.json [{text or audio, lang, interrupt}]; asr - WER on bench/asr.json [{audio, text, lang}], timed over rounds repetitions; duplex - plays rounds A/B pairs aloud from bench/duplex/manifest.json (default 1, max 10), without microphone or downloads. Check playback and interruptions; Russian meaning needs listening.",
             schema: || object(json!({ "kind": { "type": "string", "enum": ["latency", "floor", "asr", "duplex"], "description": "duplex plays paired local bench/duplex scenarios aloud on the installed native backend. Check exclusions and listen for Russian causality; no microphone." }, "rounds": { "type": "integer", "minimum": 1 } }), &["kind"]),
             call: |args| {
                 let kind = text(args, "kind")?;

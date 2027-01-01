@@ -6,7 +6,7 @@ export const { identity, Renderer }: ProfileModule = {
   identity: { slug: "giga_vad", stages: ["asr"] },
   Renderer: function Renderer({ stage, release_id, request, session }: ProfileProps) {
     const { t, i18n } = useTranslation();
-    if (stage !== "asr" || release_id !== "02bb829817f9ae563a8ca8c6b91bb42f62e11524"
+    if (stage !== "asr" || !release_id
       || Object.keys(request).length || Object.keys(session).length) {
       return <p role="alert" className="text-warn">{t("speech.engineUnavailable")}</p>;
     }

@@ -631,6 +631,7 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
     }
     if row["generation"].as_str().is_none_or(str::is_empty)
         || row["release_id"].as_str().is_none_or(str::is_empty)
+        || (!row["selectedReleaseId"].is_null() && row["selectedReleaseId"] != row["release_id"])
         || row["files"].as_array().is_none_or(Vec::is_empty)
     {
         return Err("identity_unknown");

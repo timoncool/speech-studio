@@ -5,7 +5,6 @@ use crate::AcppError;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -76,28 +75,40 @@ fn session_fields<S: Serializer>(session: &Map<String, Value>, serializer: S) ->
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DuplexProfile {
     Haru4bQ8_0,
-    AmphionLive9bFp8,
+    #[cfg(test)]
+    TestTools,
 }
 
 impl DuplexProfile {
+    pub(crate) fn supports_tools(self) -> bool {
+        match self {
+            Self::Haru4bQ8_0 => false,
+            #[cfg(test)]
+            Self::TestTools => true,
+        }
+    }
+
     pub fn input_rate(self) -> u32 {
         match self {
             Self::Haru4bQ8_0 => 24_000,
-            Self::AmphionLive9bFp8 => 16_000,
+            #[cfg(test)]
+            Self::TestTools => 16_000,
         }
     }
 
     pub fn output_rate(self) -> u32 {
         match self {
             Self::Haru4bQ8_0 => 24_000,
-            Self::AmphionLive9bFp8 => 48_000,
+            #[cfg(test)]
+            Self::TestTools => 48_000,
         }
     }
 
     pub fn input_hop(self) -> Option<usize> {
         match self {
             Self::Haru4bQ8_0 => Some(3200),
-            Self::AmphionLive9bFp8 => None,
+            #[cfg(test)]
+            Self::TestTools => None,
         }
     }
 }
@@ -160,21 +171,6 @@ impl DuplexPackage<'_> {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Descriptor {
-    schema_version: u32,
-    family: String,
-    thinker_root: String,
-    perception_root: String,
-    talker_root: String,
-    frontend_contract: String,
-    voice_ref: String,
-    revisions: std::collections::BTreeMap<String, String>,
-    files: Vec<DuplexFilePin>,
-}
-
-/// Retain this checked selection for explicit protocol opt-in. Install entry().clone() in ServerConfig.
 #[derive(Clone, Debug)]
 pub struct DuplexModel {
     entry: ModelEntry,
@@ -199,6 +195,20 @@ impl DuplexModel {
     pub fn haru_4b_q8_0(id: &str, package: &DuplexPackage<'_>, voice: Option<(&str, &str)>) -> Result<Self, AcppError> {
         let pin = package.pin("Haru-4B-Q8_0.gguf")?;
         let path = package.checked(pin)?;
+        Self::haru_entry(id, &path, voice.map(|v| (package, v)))
+    }
+
+    /// User-supplied weights are not an installer package. No voice sidecars or executable paths.
+    pub fn local_haru(id: &str, path: &Path) -> Result<Self, AcppError> {
+        if !path.is_absolute() || !path.symlink_metadata().is_ok_and(|m| m.is_file())
+            || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+        {
+            return Err(invalid("local GGUF path"));
+        }
+        Self::haru_entry(id, path, None)
+    }
+
+    fn haru_entry(id: &str, path: &Path, voice: Option<(&DuplexPackage<'_>, (&str, &str))>) -> Result<Self, AcppError> {
         let mut magic = [0; 4];
         File::open(&path).and_then(|mut file| file.read_exact(&mut magic))
             .map_err(|e| invalid(&format!("Haru GGUF: {e}")))?;
@@ -209,7 +219,7 @@ impl DuplexModel {
         let mut entry = ModelEntry::new(id, "haru", &path, "s2s", Mode::Streaming);
         entry.output_rate = Some(profile.output_rate());
         entry.session_options.insert("haru.weight_type".into(), json!("native"));
-        if let Some((name, wav)) = voice {
+        if let Some((package, (name, wav))) = voice {
             if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')) {
                 return Err(invalid("voice preset name"));
             }
@@ -221,59 +231,13 @@ impl DuplexModel {
                 "voices": { (name): { "voice_ref": { "type": "path", "path": path } } }
             }));
         }
-        Ok(Self { entry, profile, voice: voice.map(|(name, _)| name.to_owned()) })
+        Ok(Self { entry, profile, voice: voice.map(|(_, (name, _))| name.to_owned()) })
     }
 
-    /// The owner pins the ASSETS v1 descriptor as well as its members. The pinned frontend
-    /// contract is v5.1; Talker uses the bundle's fixed 10 ODE steps, not request options.
-    pub fn amphionlive_9b_fp8(id: &str, package: &DuplexPackage<'_>, voice_ref: &str) -> Result<Self, AcppError> {
-        const FAMILY: &str = "amphionlive_9b_fp8";
-        let descriptor = package.pin("amphionlive.bundle.json")?;
-        let path = package.checked(descriptor)?;
-        let file = File::open(&path).map_err(|e| invalid(&e.to_string()))?;
-        let bundle: Descriptor = serde_json::from_reader(file).map_err(|e| invalid(&e.to_string()))?;
-        if id.trim().is_empty() || bundle.schema_version != 1 || bundle.family != FAMILY ||
-            bundle.voice_ref != voice_ref || bundle.frontend_contract == voice_ref ||
-            bundle.files.len() + 1 != package.files.len() || bundle.revisions.len() != 3 {
-            return Err(invalid("ASSETS v1 identity, voice or member count"));
-        }
-        let mut roots = Vec::new();
-        for (role, root) in [("thinker", bundle.thinker_root), ("perception", bundle.perception_root), ("talker", bundle.talker_root)] {
-            let prefix = format!("{root}/");
-            let folded = prefix.to_lowercase();
-            if !normalized(&root) || roots.iter().any(|other: &String| other.starts_with(&folded) || folded.starts_with(other)) ||
-                !bundle.revisions.get(role).is_some_and(|rev| !rev.trim().is_empty()) ||
-                !bundle.files.iter().any(|pin| pin.path.starts_with(&prefix) &&
-                    pin.path != voice_ref && pin.path != bundle.frontend_contract) {
-                return Err(invalid("missing or overlapping source root or revision"));
-            }
-            roots.push(folded);
-        }
-        let mut seen = HashSet::from([descriptor.path.to_lowercase()]);
-        for pin in &bundle.files {
-            if !seen.insert(pin.path.to_lowercase()) {
-                return Err(invalid("duplicate member"));
-            }
-            let member = package.checked(pin)?;
-            if pin.path == voice_ref {
-                check_wave(&member)?;
-            }
-        }
-        for name in [&bundle.frontend_contract, &bundle.voice_ref] {
-            if !bundle.files.iter().any(|pin| &pin.path == name) {
-                return Err(invalid("missing frontend contract or voice"));
-            }
-        }
-        let profile = DuplexProfile::AmphionLive9bFp8;
-        let mut entry = ModelEntry::new(id, FAMILY, &path, "s2s", Mode::Streaming);
-        entry.output_rate = Some(profile.output_rate());
-        Ok(Self { entry, profile, voice: None })
-    }
 
     pub(crate) fn validate(&self, config: &ServerConfig, request: &crate::LiveSpeechRequest) -> Result<(), AcppError> {
         let mut entries = config.models.iter().filter(|entry| entry.id == request.model);
         if entries.next() != Some(&self.entry) || entries.next().is_some() ||
-            (self.profile == DuplexProfile::AmphionLive9bFp8 && config.backend != Backend::Cuda) ||
             request.sample_rate != self.profile.input_rate() ||
             (request.voice.is_some() && request.voice != self.voice) {
             return Err(invalid("configured entry, backend, rate or preset mismatch"));

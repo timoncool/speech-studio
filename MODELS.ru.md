@@ -17,7 +17,7 @@
 
 - **Озвучка по образцу** — VoxCPM2 создаёт звук 48 кГц. Для китайского и английского попробуйте IndexTTS2. Для русского с разметкой ударений — Mat-TTS v3.
 - **Расшифровка и диктовка** — TinyASR работает через audio.cpp. Выберите один из 12 пакетов с нужным языком. Для русского подойдёт EN-RU-UK.
-- **Голосовой диалог** — Haru 4B Q8 отвечает голосом в потоке. Режим экспериментальный. SAVA определяет конец реплики.
+- **Голосовой диалог** — Haru 4B Q8 отвечает голосом в потоке. Режим экспериментальный. SAVA определяет конец реплики. Чтобы использовать свой файл, положите один совместимый с Haru файл GGUF в папку моделей → `local/haru`. Имя любое. Движок проверит совместимость при загрузке. Чтобы вернуться к модели из каталога, переместите файл из этой папки.
 - **Обучение** — Для обучения LoRA VoxCPM2 нужны отдельные веса Q8 и voxr под Windows x64 с CUDA 13 и видеокартой SM 89.
 
 **TinyASR · Языковые пакеты**
@@ -28,7 +28,6 @@ AR · EN-ES-IT-PT · EN-FA · EN-KM · EN-RU-UK · FR-DE · HI-MR-UR · ID-MS ·
 
 Parakeet TDT v3 · Parakeet Ultra · GigaAM v4 · GigaAM Multilingual v2 · Nemotron 3.5 · Nemotron Labs Unified ASR 0.6B · Cohere Transcribe 2.0 / Nano · CrisperWhisper Turbo
 
-**Недоступно для установки** — AmphionLive 9B FP8 ([components.json](docs/components/1/components.json), `amphionlive_9b_fp8`, `withdrawn`).
 
 <a id="devices"></a>
 ## Движки и устройства

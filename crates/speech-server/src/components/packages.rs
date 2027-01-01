@@ -123,7 +123,6 @@ fn resolve(doc: &pkg::Catalogue, backend: Build, ids: &[String], releases: &BTre
     registry.check_gemma(&plan)?;
     registry.check_diar(&plan)?;
     registry.check_qwen_native(&plan, doc)?;
-    super::amphion::check(&plan)?;
     super::families::trainer::check(&plan)?;
     Registry::check_voice_release(doc, &plan)?;
     compatible::check(&plan, &registry.host, backend)?;

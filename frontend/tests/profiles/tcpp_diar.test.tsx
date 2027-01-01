@@ -9,7 +9,7 @@ import type { Start } from "../../src/lib/listen";
 import i18n from "../../src/lib/i18n";
 
 const route_id = "r1-" + "a".repeat(64);
-const revision = "647d39feaa0e91dca5ce355a95403837b76dff56";
+const revision = "catalog-test-revision";
 const first = "t1-" + "1".repeat(64);
 const second = "t1-" + "2".repeat(64);
 
@@ -18,7 +18,7 @@ function inventory(target?: string, release = revision): Capabilities {
     route_id, engine: "audio.cpp", family: "nemotron_3_diar", model: "nemotron_3_diar_q8_0",
     task: "diar", mode: "offline", profile_slug: "delta_nemo_diar", profile_stage: "asr",
     selectable: true, running: true, usable: true, backend: "cuda", planned_backend: "cuda",
-    generation: "g1", release_id: release, profile_params: {
+    generation: "g1", selectedReleaseId: revision, release_id: release, profile_params: {
       session: {
         latency_profile: { type: "string", enum: ["very_high", "low", "very_low", "ultra_low", "asr_la0", "asr_la3", "asr_la6", "asr_la13"] },
         graph_arena_mb: { type: "integer", minimum: 1, maximum: 2147483647 },

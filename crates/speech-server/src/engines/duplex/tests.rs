@@ -231,66 +231,6 @@ fn oom_retry() {
 }
 
 #[test]
-fn old_server() {
-    use speech_setup::package_catalogue::{Extract, FileEntry, Root};
-    let folder = tempfile::tempdir().unwrap();
-    let root = folder.path();
-    let mut voice = hound::WavWriter::create(root.join("voice.wav"), hound::WavSpec {
-        channels: 1, sample_rate: 16000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int,
-    }).unwrap();
-    voice.write_sample(1i16).unwrap();
-    voice.finalize().unwrap();
-    let pin = |name: &str, role: &str| {
-        let bytes = std::fs::read(root.join(name)).unwrap();
-        FileEntry {
-            file_id: role.into(), role: role.into(), root: Root::Models, path: format!("amphionlive/{name}"),
-            bytes: bytes.len() as u64, sha256: Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect(),
-            url: String::new(), mirrors: vec![], extract: Extract::None, contents: vec![], marker: None,
-        }
-    };
-    let mut files = vec![pin("voice.wav", "voice")];
-    for role in ["thinker", "perception", "talker", "frontend"] {
-        std::fs::create_dir(root.join(role)).unwrap();
-        let name = format!("{role}/data");
-        std::fs::write(root.join(&name), role.as_bytes()).unwrap();
-        files.push(pin(&name, role));
-    }
-    let members: Vec<_> = files.iter().map(|f| json!({
-        "path":f.path.strip_prefix("amphionlive/").unwrap(),"bytes":f.bytes,"sha256":f.sha256
-    })).collect();
-    let bundle = "amphionlive.bundle.json";
-    std::fs::write(root.join(bundle), json!({
-        "schema_version":1,"family":amphion::UNIT,"thinker_root":"thinker","talker_root":"talker",
-        "perception_root":"perception","frontend_contract":"frontend/data","voice_ref":"voice.wav",
-        "revisions":{"thinker":"1","perception":"2","talker":"3"},"files":members
-    }).to_string()).unwrap();
-    files.push(pin(bundle, "bundle"));
-    let entry = ModelEntry {
-        id: "generation".into(), family: amphion::UNIT.into(), path: root.join(bundle),
-        task: "s2s".into(), mode: Mode::Streaming, load_options: Default::default(),
-        session_options: Default::default(), default_request_options: Default::default(),
-        busy_timeout_ms: None, output_rate: Some(48000),
-    };
-    let profile = model(&entry, &files, &AtomicBool::new(false)).unwrap();
-    assert_eq!((profile.profile().input_rate(), profile.profile().output_rate()), (16000, 48000));
-    std::fs::write(root.join("talker/data"), b"broken").unwrap();
-    assert!(model(&entry, &files, &AtomicBool::new(false)).is_err());
-    let entry = profile.entry().clone();
-    let config = acpp::config(root, vec![entry.clone()], Build::Cuda13);
-    let health = json!({"backend":"cuda"});
-    let mut spec = json!({"data":[{"id":entry.id,"family":amphion::UNIT,"task":"s2s","mode":"streaming","params":[]}]});
-    check_spec(&config, &entry, &health, &spec).unwrap();
-    assert!(check_spec(&config, &entry, &json!({"backend":"cpu"}), &spec).is_err());
-    spec["data"][0]["params"] = json!(["unknown"]);
-    assert!(check_spec(&config, &entry, &health, &spec).is_err());
-    assert!(check_spec(&config, &entry, &health, &json!({"data":[]})).is_err());
-    let peer = Arc::new(Peer::default());
-    peer.events.lock().unwrap().push_back(LiveSpeechEvent::TextDelta("legacy".into()));
-    let error = drive(&AtomicBool::new(false), || Ok(Fake(peer)), |_, rx| rx.next_event(Duration::ZERO)).unwrap_err();
-    assert!(error.starts_with("missing_contract"));
-}
-
-#[test]
 fn no_release() {
     let root = Path::new(".");
     let outcome = run::<()>(root, root, Build::Cuda13, None, &AtomicBool::new(false), |_, _| unreachable!());

@@ -6,7 +6,7 @@ export const identity = { slug: "delta_qwen", stages: ["tts"] } as const;
 
 export function Renderer({ stage, release_id }: ProfileProps) {
   const { t } = useTranslation();
-  if (stage !== "tts" || release_id !== "b7ee2e8c7459c3bea99da23e3d178125a7d1713c") {
+  if (stage !== "tts" || !release_id) {
     return <p role="status" className="text-warn">{t("modelSpeech.unsupported")}</p>;
   }
   return <p role="status" data-reason="missing_contract" className="text-warn wrap-anywhere">

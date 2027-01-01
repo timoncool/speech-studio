@@ -3,7 +3,8 @@ import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useTalk } from "../src/components/talk/useTalk";
 import * as playback from "../src/lib/livePlayback";
-import { AMPHION, AmphionSupport, HARU, setTalkPrefs } from "../src/lib/talkPrefs";
+import { setTalkPrefs } from "../src/lib/talkPrefs";
+const TEST_PROFILE = "fixture-voice";
 import { mount } from "./support/mounted";
 import { bindDuplex, type DuplexInvoke } from "../src/lib/nativeDuplex";
 
@@ -12,7 +13,7 @@ bindDuplex(invoke, () => true, vi.fn());
 
 vi.mock("../src/lib/duplexPlayback", async importOriginal => ({
   ...await importOriginal<typeof import("../src/lib/duplexPlayback")>(),
-  haruSupport: async () => ({ binding: {} }),
+  duplexSupport: async () => ({ binding: { model: TEST_PROFILE } }),
 }));
 
 afterEach(() => {
@@ -23,9 +24,9 @@ afterEach(() => {
 });
 
 let epoch = 0;
-it.each([HARU, AMPHION] as const)("%s keeps one turn per reply and reports the audible tail", async profile => {
+it.each([TEST_PROFILE] as const)("%s keeps one turn per reply and reports the audible tail", async profile => {
   vi.useFakeTimers();
-  const rate = profile === HARU ? 24000 : 48000;
+  const rate = 24000;
   let clock = 0;
   const nodes: { onended?: () => void; stop: ReturnType<typeof vi.fn> }[] = [];
   const graph = { connect: () => graph, gain: { value: 1 } };
@@ -51,7 +52,7 @@ it.each([HARU, AMPHION] as const)("%s keeps one turn per reply and reports the a
   invoke.mockImplementation(async (op, body) => {
     if (op === "start")
       return { session_id: "s", epoch: ++epoch, profile, starting: true,
-        input: "pcm16", output: "pcm16", input_rate: profile === HARU ? rate : 16000, output_rate: rate };
+        input: "pcm16", output: "pcm16", input_rate: rate, output_rate: rate };
     if (op === "open") return { ok: true };
     if (op === "next") return new Promise(resolve => { deliver = resolve; });
     if (op === "stop") return { ...body, stopped: true };
@@ -71,9 +72,9 @@ it.each([HARU, AMPHION] as const)("%s keeps one turn per reply and reports the a
     talk = useTalk({ fed: false });
     return null;
   }
-  const ui = await mount(<AmphionSupport.Provider value={{ compatible: true, installed: true, memory: true, language: true }}>
+  const ui = await mount(<>
     <View />
-  </AmphionSupport.Provider>);
+  </>);
   await act(async () => { await talk.toggleMic(); });
   const emit = async (seq: number, kind: string, data = {}, reply_id = "a") => {
     deliver({ session_id: "s", epoch, seq, kind, reply_id, ...data });
@@ -102,14 +103,14 @@ it.each([HARU, AMPHION] as const)("%s keeps one turn per reply and reports the a
     await emit(7, "reply_start", {}, "b");
     await emit(8, "text", { text: "wrong" });
     await emit(9, "text", { text: "two" }, "b");
-    await emit(10, "yield", { receipt_required: profile === HARU }, "b");
+    await emit(10, "yield", { receipt_required: profile === TEST_PROFILE }, "b");
     await emit(11, "reply_end", {}, "b");
     await emit(12, "reply_start", {}, "empty");
     await emit(13, "reply_end", { frames: 0 }, "empty");
   });
   expect(receipts.slice(1)).toEqual([
     { session_id: "s", epoch, reply_id: "a", played_frames: rate / 10, interrupted: false },
-    ...(profile === HARU ? [{ session_id: "s", epoch, reply_id: "b", played_frames: 0, interrupted: true }] : []),
+    ...(profile === TEST_PROFILE ? [{ session_id: "s", epoch, reply_id: "b", played_frames: 0, interrupted: true }] : []),
   ]);
   expect(talk.turns.map(turn => turn.text)).toEqual(["one turn", "two"]);
   expect(talk.saying).toBeNull();

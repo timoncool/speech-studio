@@ -116,6 +116,8 @@ export default function ListeningProfile({ value, onChange, routes, disabled, pr
       const row = profileRows.find(r => r.task === task && r.route_id === selected.route_id);
       if (!row) return null;
       const pkg = row.packages.find(p => p.selected && p.installed);
+      if (row.selectedReleaseId && row.selectedReleaseId !== row.release_id)
+        return <p key={task} role="alert" className="text-warn">{t("speech.engineUnavailable")}</p>;
       const binding = pkg && !stale ? resolveProfile(profileRows, row, pkg, "asr") : null;
       return <ProfileSlot key={JSON.stringify([task, row.route_id, row.generation, row.revision])}
         allowed={!disabled && !invalid && !stale} binding={binding}

@@ -32,7 +32,7 @@ fn inventory_matches_the_source_snapshot_not_the_host() {
         assert_eq!(ids.iter().map(|id| id.as_str().unwrap()).collect::<std::collections::BTreeSet<_>>().len(), count);
     }
     assert!(AUDIO.contains(&"qwen_audio_jev"));
-    for family in ["silero_vad", "voxlingua107", "tinyasr", "mat_tts_v3", "amphionlive_9b_fp8", "sava"] {
+    for family in ["silero_vad", "voxlingua107", "tinyasr", "mat_tts_v3",  "sava"] {
         assert!(AUDIO.contains(&family), "{family}");
     }
     assert!(TRANSCRIBE.contains(&"Nemotron-3-Diarization"));

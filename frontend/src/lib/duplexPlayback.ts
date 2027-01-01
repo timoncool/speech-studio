@@ -1,23 +1,42 @@
 import { api, ApiError, requestSetupDetails } from "./api";
 import { nextNative, openNative, reportNative } from "./nativeDuplex";
 import { aloudPlayback, type DuplexReply } from "./livePlayback";
-import { modelRoutes, resolveProfile, targetProblem, type ModelRoute } from "./modelRoutes";
+import { modelRoutes, profileRegistry, resolveProfile, targetProblem, type ModelRoute } from "./modelRoutes";
 import type { NativeSession } from "./talk";
-import { HARU } from "./talkPrefs";
+
 
 type DuplexRoute = ModelRoute & {
+  display_name?: string;
   duplex?: { protocol: string; input_rate: number; output_rate: number; actions: string[] };
 };
 
-export async function haruSupport() {
+function coldCandidate(item: Record<string, unknown>, profile?: string) {
+  if (item.reason === "missing_release") return { problem: "haru.install" } as const;
+  if (item.reason === "backend") return { problem: "haru.backend" } as const;
+  const { model, route_id, release_id, planned_backend: backend, profile_slug } = item;
+  const mod = typeof profile_slug === "string" ? profileRegistry(profile_slug) : null;
+  if (!mod?.identity.stages.includes("duplex") || item.task !== "duplex" || item.mode !== "streaming" ||
+      item.protocol !== "studio.duplex.v1" || item.state !== "installed" || item.engine !== "audio.cpp" ||
+      typeof model !== "string" || !model || (profile && model !== profile) ||
+      typeof route_id !== "string" || !/^r1-[a-f0-9]{64}$/.test(route_id) ||
+      typeof release_id !== "string" || !release_id || typeof backend !== "string" || !backend)
+    return { problem: "haru.contract" } as const;
+  return { label: typeof item.display_name === "string" ? item.display_name : model, binding: { model, route_id, release_id, stage: "duplex" as const, Renderer: mod.Renderer,
+    rules: { session: {}, request: {} } }, backend, identity: JSON.stringify([route_id, release_id, backend]) };
+}
+
+export async function duplexSupport(profile?: string) {
   const release = requestSetupDetails();
   try {
-    const routes = modelRoutes(await api.setupStatus());
-    const row: DuplexRoute | undefined = routes?.find(r => r.model === HARU);
+    const setup = await api.setupStatus();
+    const routes = modelRoutes(setup);
+    const cold = (setup as { duplex_candidate?: Record<string, unknown> }).duplex_candidate;
+    if (cold && routes && !routes.some(r => r.task === "duplex")) return coldCandidate(cold, profile);
+    const row: DuplexRoute | undefined = routes?.find(r => r.task === "duplex" && (!profile || profile === r.model));
     if (!routes || !row) return { problem: "haru.contract" } as const;
     const pkg = row.packages.find(p => p.selected);
-    if (!pkg?.installed || pkg.variant !== "q8_0" || pkg.unitId !== "haru" ||
-        pkg.files?.length !== 1 || pkg.files[0]?.missing !== false) return { problem: "haru.install" } as const;
+    if (!pkg?.installed ||
+        !pkg.files?.length || pkg.files.some(file => file.missing !== false)) return { problem: "haru.install" } as const;
     const target = row.targets?.find(t => t.targetId === row.plannedTargetId);
     const reason = targetProblem(row);
     if (!target || !target.requiredBytes || reason?.match(/memory|ram/)) return { problem: "haru.memory" } as const;
@@ -26,15 +45,15 @@ export async function haruSupport() {
         !row.backend || row.backend !== row.planned_backend) return { problem: "haru.backend" } as const;
     const binding = resolveProfile(routes, row, pkg, "duplex");
     const caps = row.duplex;
-    if (!binding || row.profile_slug !== "haru" || row.engine !== "audio.cpp" || row.family !== "haru" ||
-        !/^r1-[a-f0-9]{64}$/.test(row.route_id) || routes.filter(r => r.model === HARU).length !== 1 ||
-        pkg.release_id !== "579922bb7e8135b6343edf9c66fc33747d59e7da" || pkg.busy || pkg.restartRequired ||
+    if (!binding || row.engine !== "audio.cpp" ||
+        !/^r1-[a-f0-9]{64}$/.test(row.route_id) || routes.filter(r => r.task === "duplex" && r.model === row.model).length !== 1 ||
+        binding.release_id !== pkg.release_id || pkg.busy || pkg.restartRequired ||
         row.restartRequired || row.pendingTargetId || row.packages.filter(p => p.selected).length !== 1 ||
         caps?.protocol !== "studio.duplex.v1" || caps.input_rate !== 24000 || caps.output_rate !== 24000 ||
         !Array.isArray(caps.actions) || caps.actions.length !== 3 ||
         !["played_frames", "interrupt_output", "resume_output"].every(action => caps.actions.includes(action)))
       return { problem: "haru.contract" } as const;
-    return { binding, backend: row.backend, identity: JSON.stringify([row.route_id, row.generation, row.revision, target.targetId, row.backend]) };
+    return { label: row.display_name, binding, backend: row.backend, identity: JSON.stringify([row.route_id, pkg.release_id, row.generation, row.revision, target.targetId, row.backend]) };
   } finally {
     release();
   }
@@ -44,7 +63,7 @@ let lastEpoch = -1;
 
 export function subscribeDuplex(session: NativeSession, confirmed: () => void, ended: (error?: unknown) => void,
   conversation?: (kind: "start" | "text" | "end", text?: string) => void) {
-  const { session_id, epoch, profile, output_rate } = session;
+  const { session_id, epoch, output_rate } = session;
   const player = aloudPlayback();
   if (!player || epoch <= lastEpoch)
     throw new ApiError("invalid_response", "duplex");
@@ -59,7 +78,7 @@ export function subscribeDuplex(session: NativeSession, confirmed: () => void, e
   const stream = player.openDuplex("session", session_id, epoch, async (reply, played_frames, interrupted) => {
     if (closed || epoch !== lastEpoch) return;
     if (interrupted) {
-      if (profile !== HARU || !cuts.has(reply.reply_id)) return;
+      if (!cuts.has(reply.reply_id)) return;
     } else if (reply !== current && draining.get(reply.reply_id) !== reply) return;
     try {
       await reportNative(session, reply.reply_id, played_frames, interrupted);
@@ -108,8 +127,8 @@ export function subscribeDuplex(session: NativeSession, confirmed: () => void, e
         stream.start(current);
         conversation?.("start");
       } else if (event.kind === "yield" && draining.has(reply_id)) {
-        if (profile === HARU && event.receipt_required !== true) throw new ApiError("invalid_response", "receipt_required");
-        if (profile === HARU) cuts.add(reply_id);
+        if (event.receipt_required !== true) throw new ApiError("invalid_response", "receipt_required");
+        cuts.add(reply_id);
         stream.yield(draining.get(reply_id)!);
         draining.delete(reply_id);
         if (!current && !draining.size) conversation?.("end");
@@ -123,8 +142,8 @@ export function subscribeDuplex(session: NativeSession, confirmed: () => void, e
             throw new ApiError("invalid_response", "pcm");
           stream.pcm(current, event.frame_index, Int16Array.from(event.samples));
         } else if (event.kind === "yield") {
-          if (profile === HARU && event.receipt_required !== true) throw new ApiError("invalid_response", "receipt_required");
-          if (profile === HARU) cuts.add(reply_id);
+          if (event.receipt_required !== true) throw new ApiError("invalid_response", "receipt_required");
+          cuts.add(reply_id);
           stream.yield(current);
           current = undefined;
           conversation?.("end");

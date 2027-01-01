@@ -4,6 +4,7 @@ use crate::engines::qwen_tts::ENGINE;
 use acpp_server::{Mode, SpeechRequest, VoiceRef};
 use serde_json::{json, Value};
 
+#[cfg(test)]
 const RELEASE: &str = "b7ee2e8c7459c3bea99da23e3d178125a7d1713c";
 const FIELD: &str = "text_conditioning_mode";
 
@@ -50,8 +51,8 @@ fn verify(row: &Value) -> Check<()> {
     let files = package["files"].as_array().ok_or("artifact_missing")?;
     let dependencies = package["dependencies"].as_array().ok_or("missing_release")?;
     if package["protocol"] != "audiocpp-qwen" || package["abi"] != "gguf"
-        || package["release_id"] != RELEASE || dependencies.len() != 1
-        || dependencies[0]["unitId"] != "qwen3-tts-codec" || dependencies[0]["releaseId"] != RELEASE
+        || row["release_id"].as_str().is_none_or(str::is_empty) || dependencies.len() != 1
+        || dependencies[0]["unitId"] != "qwen3-tts-codec" || dependencies[0]["releaseId"] != package["release_id"]
         || dependencies[0]["variant"] != "codec"
     {
         return Err("package_incompatible");

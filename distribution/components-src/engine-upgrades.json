@@ -213,11 +213,6 @@
       "unit_id": "voxcpm2",
       "release_id": "445cb2157d72040b54cff1809424bd072fa9707b",
       "reason_sha256": "bb612a238855e23af332b75e956d823378f1976c87c8d77c9cd38027f829765d"
-    },
-    {
-      "unit_id": "amphionlive_9b_fp8",
-      "release_id": "9f3dcbe79c1cc92c7c68e1ccd0268589b9a24a05",
-      "reason_sha256": "2c3f28ae59836ff40d99c6f75138e8c2f5ea4641f99d8d8131e44b5c22730b25"
     }
   ]
 }

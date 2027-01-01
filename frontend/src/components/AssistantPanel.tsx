@@ -1,6 +1,6 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AMPHION, AmphionSupport, HARU, proposeProfile, readyForDuplex, useTalkPrefs } from "../lib/talkPrefs";
-import { haruSupport } from "../lib/duplexPlayback";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { proposeProfile, useTalkPrefs } from "../lib/talkPrefs";
+import { duplexSupport } from "../lib/duplexPlayback";
 import ProfileSlot from "./ProfileSlot";
 import { useTranslation } from "react-i18next";
 import { Bot, Check, CircleAlert, KeyRound, Loader2, Send, Square, Trash2, Wrench, X } from "lucide-react";
@@ -120,14 +120,12 @@ function storedProject(mode: Mode) {
 
 export default function AssistantPanel({ onClose }: { onClose: () => void }) {
   const { t, i18n } = useTranslation();
-  const support = useContext(AmphionSupport);
-  const ready = readyForDuplex(support);
   const { profile } = useTalkPrefs();
-  const [haru, setHaru] = useState<Awaited<ReturnType<typeof haruSupport>>>();
+  const [duplex, setDuplex] = useState<Awaited<ReturnType<typeof duplexSupport>>>();
   useEffect(() => {
     let disposed = false;
-    haruSupport().then(result => { if (!disposed) setHaru(result); }, () => {
-      if (!disposed) setHaru({ problem: "haru.contract" });
+    duplexSupport().then(result => { if (!disposed) setDuplex(result); }, () => {
+      if (!disposed) setDuplex({ problem: "haru.contract" });
     });
     return () => { disposed = true; };
   }, []);
@@ -529,30 +527,23 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
       {body()}
       <details className="shrink-0 space-y-1 border-t border-[var(--color-border)] p-3 text-[12px]">
         <summary className="cursor-pointer">{t("uxassist.live")}</summary>
-        <label className="block">{t("amphion.profile")}
+        <label className="block">{t("liveChoice.profile")}
           <select name="liveProfile" className={`${box} w-full`} value={profile ?? ""}
             onChange={e => {
               const value = e.target.value;
-              if (value === HARU && haru?.binding) proposeProfile({ profile: HARU, identity: haru.identity });
-              if (value === AMPHION && ready) proposeProfile({ profile: AMPHION });
+              if (value && value === duplex?.binding?.model) proposeProfile({ profile: value, identity: duplex.identity });
               if (!value) proposeProfile({});
             }}>
-            <option value="">{t("amphion.classic")}</option>
-            {ready && <option value={AMPHION}>{t("amphion.model")}</option>}
-            {!ready && profile === AMPHION && <option disabled value={profile}>{t("amphion.blocked")}</option>}
-            {(haru?.binding || profile === HARU) && <option disabled={!haru?.binding} value={HARU}>{t("haru.model")}</option>}
+            <option value="">{t("liveChoice.classic")}</option>
+            {profile && profile !== duplex?.binding?.model && <option disabled value={profile}>{profile}</option>}
+            {duplex?.binding && <option value={duplex.binding.model}>{duplex.label ?? duplex.binding.model}</option>}
           </select>
         </label>
-        {haru?.problem && <p role="status">{t(haru.problem)}</p>}
-        {profile === HARU && haru?.binding && <>
-          <p>{haru.backend}</p>
-          <ProfileSlot binding={haru.binding} allowed values={{ route_id: haru.binding.route_id, session: {}, request: {} }} onChange={null} />
+        {duplex?.problem && <p role="status">{t(duplex.problem)}</p>}
+        {duplex?.binding && profile === duplex.binding.model && <>
+          <p>{duplex.backend}</p>
+          <ProfileSlot binding={duplex.binding} allowed values={{ route_id: duplex.binding.route_id, session: {}, request: {} }} onChange={null} />
         </>}
-        {profile !== HARU && <div role="status">
-          {support && (["compatible", "installed", "memory", "language"] as const).map(key =>
-            <p key={key}>{t(`amphion.${key}`)} {t(support[key] === true ? "amphion.yes" : support[key] === false ? "amphion.no" : "amphion.unknown")}</p>)}
-          {t(ready ? "amphion.start" : "amphion.blocked")}
-        </div>}
       </details>
     </aside>
   );

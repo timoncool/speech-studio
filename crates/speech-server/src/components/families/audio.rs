@@ -87,14 +87,6 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
             file("weights", Root::Models, path, Extract::None, &[]));
     }
     // Model-only requests use a portable backend even on Metal-only hosts.
-    // Restrict executable registration separately from signed weight layouts.
-    if matches!(build, Build::Cuda12 | Build::Cuda13) {
-        use crate::components::amphion;
-        for approval in amphion::approvals() {
-            registry.owners.push(Some(amphion::UNIT));
-            registry.host.adapters.push(approval.adapter());
-        }
-    }
     next_transcribe::register_weights(registry);
     register_models(registry);
     registry.register_profiles("audio");

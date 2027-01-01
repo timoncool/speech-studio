@@ -1,6 +1,6 @@
 import { ApiError } from "./api";
 import type { NativeSession } from "./talk";
-import { AMPHION, HARU, type NativeProfile } from "./talkPrefs";
+import { type NativeProfile } from "./talkPrefs";
 
 type Operation = "start" | "open" | "next" | "playback" | "mute" | "stop";
 export type DuplexInvoke = (operation: Operation, body: Record<string, unknown>) => Promise<unknown>;
@@ -55,7 +55,7 @@ export function stopNative(session: NativeSession) {
 }
 
 export async function startNative(profile: NativeProfile) {
-  if (profile !== HARU && profile !== AMPHION) throw new ApiError("bad_live_profile", "start");
+  if (!profile?.trim()) throw new ApiError("bad_live_profile", "start");
   const started = generation;
   const previous = lastEpoch;
   const result = await call("start", { profile });
@@ -66,7 +66,7 @@ export async function startNative(profile: NativeProfile) {
   const session = result as NativeSession;
   if (epoch < lastEpoch || started !== generation || result.profile !== profile || result.starting !== true ||
       result.input !== "pcm16" || result.output !== "pcm16" ||
-      result.input_rate !== (profile === HARU ? 24000 : 16000) || result.output_rate !== (profile === HARU ? 24000 : 48000)) {
+      result.input_rate !== 24000 || result.output_rate !== 24000) {
     await stopNative(session);
     throw new ApiError("invalid_response", "start");
   }

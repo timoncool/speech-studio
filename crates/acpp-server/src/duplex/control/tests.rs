@@ -10,7 +10,7 @@ use std::thread;
 
 const WAIT: Duration = Duration::from_secs(5);
 const HARU: DuplexProfile = DuplexProfile::Haru4bQ8_0;
-const AMPHION: DuplexProfile = DuplexProfile::AmphionLive9bFp8;
+const TEST_TOOLS: DuplexProfile = DuplexProfile::TestTools;
 const CAPS: &str = "played_frames,interrupt_output,resume_output";
 const TOOLS: &str = "played_frames,interrupt_output,resume_output,tool_result,yield,tool_call";
 const KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -121,60 +121,6 @@ fn haru_preset() {
     let mut wrong = cfg.clone();
     wrong.models[0].session_options.clear();
     assert!(model.validate(&wrong, &req).is_err());
-}
-
-#[test]
-fn assets_v1() {
-    let mut files = Files::new();
-    files.voice();
-    for path in ["Thinker/a", "Perception/b", "Talker/c"] {
-        files.add(path, path.as_bytes());
-    }
-    files.add("frontend", b"5.1");
-    let members: Vec<_> = files.pins.iter().map(|pin| json!({
-        "path":pin.path,"bytes":pin.bytes,"sha256":pin.sha256
-    })).collect();
-    let mut descriptor = json!({
-        "schema_version":1,"family":"amphionlive_9b_fp8",
-        "thinker_root":"Thinker","perception_root":"Perception","talker_root":"Talker",
-        "frontend_contract":"frontend","voice_ref":"voice.wav",
-        "revisions":{"thinker":"a","perception":"b","talker":"c"},"files":members
-    });
-    let name = "amphionlive.bundle.json";
-    files.add(name, descriptor.to_string().as_bytes());
-    let build = |files: &Files| DuplexModel::amphionlive_9b_fp8("local", &files.package(), "voice.wav");
-    let model = build(&files).unwrap();
-    assert_eq!(model.entry().output_rate, Some(48000));
-    let mut cfg = config(&model);
-    assert_eq!(cfg.json(1)["models"][0], json!({
-        "family":"amphionlive_9b_fp8","task":"s2s","mode":"streaming","id":"local",
-        "path":files.root.canonicalize().unwrap().join(name)
-    }));
-    model.validate(&cfg, &request(AMPHION)).unwrap();
-    assert!(model.validate(&cfg, &request(HARU)).is_err());
-    cfg.backend = Backend::Cpu;
-    assert!(model.validate(&cfg, &request(AMPHION)).is_err());
-    cfg.backend = Backend::Cuda;
-    cfg.models[0].load_options.insert("key".into(), json!(1));
-    assert!(model.validate(&cfg, &request(AMPHION)).is_err());
-    assert!(DuplexModel::amphionlive_9b_fp8("local", &files.package(), "other.wav").is_err());
-    fs::write(files.root.join("frontend"), b"5.0").unwrap();
-    assert!(build(&files).is_err());
-    fs::write(files.root.join("frontend"), b"5.1").unwrap();
-    for (field, value) in [
-        ("talker_root", json!("../Talker")), ("thinker_root", json!("Perception")),
-        ("perception_root", json!("missing")), ("schema_version", json!("1")),
-    ] {
-        let old = std::mem::replace(&mut descriptor[field], value);
-        files.pins.pop();
-        files.add(name, descriptor.to_string().as_bytes());
-        assert!(build(&files).is_err());
-        descriptor[field] = old;
-    }
-    descriptor["files"][1]["sha256"] = json!(KEY);
-    files.pins.pop();
-    files.add(name, descriptor.to_string().as_bytes());
-    assert!(build(&files).is_err());
 }
 
 type Socket = BufReader<TcpStream>;
@@ -408,7 +354,7 @@ fn two_cuts() {
 
 #[test]
 fn tools_and_rejections() {
-    let (mut peer, live) = Peer::open(AMPHION, KEY, 7);
+    let (mut peer, live) = Peer::open(TEST_TOOLS, KEY, 7);
     peer.event("yield", json!({}));
     assert_eq!(peer.read(&live), ReplyEvent::Yield { reason: None });
     peer.event("tool_call", json!({"name":"test","arguments":"{}","call_id":"c"}));
@@ -451,8 +397,8 @@ fn negotiation() {
         (HARU, headers(24000, 24000, TOOLS, KEY)),
         (HARU, headers(24000, 48000, CAPS, KEY)),
         (HARU, headers(16000, 24000, CAPS, KEY)),
-        (AMPHION, headers(24000, 24000, TOOLS, KEY)),
-        (AMPHION, headers(16000, 48000, CAPS, KEY)),
+        (TEST_TOOLS, headers(24000, 24000, TOOLS, KEY)),
+        (TEST_TOOLS, headers(16000, 48000, CAPS, KEY)),
     ] {
         let (listener, live) = connect(profile, &request(profile));
         let (mut socket, _) = accept(&listener);
@@ -489,7 +435,7 @@ fn reconnect_and_redirect() {
 #[test]
 fn close_in_flight() {
     for mode in ["cancel","disconnect","eof","bad_ack","404"] {
-        let (mut peer, live) = Peer::open(AMPHION, KEY, 1);
+        let (mut peer, live) = Peer::open(TEST_TOOLS, KEY, 1);
         peer.event("tool_call", json!({"call_id":"c","name":"test","arguments":""}));
         assert!(matches!(peer.read(&live), ReplyEvent::ToolCall { .. }));
         let reply = peer.reply.clone();
