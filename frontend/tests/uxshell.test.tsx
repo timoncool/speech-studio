@@ -6,7 +6,7 @@ import Hotkeys from "../src/components/shell/Hotkeys";
 import TopBar from "../src/components/shell/TopBar";
 import { setBinding } from "../src/lib/shortcuts";
 import { setSimpleMode, simpleModeOn } from "../src/lib/simpleMode";
-import { useStore } from "../src/store";
+import { useStore, type Activity } from "../src/store";
 import i18n from "../src/lib/i18n";
 
 vi.mock("../src/components/settings/SettingsModal", () => ({ default: () => null }));
@@ -131,4 +131,97 @@ it("distinguishes unknown progress from a measured zero", async () => {
   expect(status.textContent).toBe("Example");
   await act(async () => useStore.setState({ progress: { ...progress, pct: 0 } }));
   expect(status.textContent).toContain("0%");
+});
+
+async function openJournal(activities: Activity[]) {
+  useStore.setState({ activities });
+  const { container } = await shell();
+  const trigger = [...container.querySelectorAll("button")].find(button => button.title === i18n.t("status.log"))!;
+  trigger.focus();
+  await act(async () => trigger.click());
+  const log = container.querySelector<HTMLElement>('[role="log"]')!;
+  expect(document.activeElement).toBe(log);
+  const times = () => [...log.querySelectorAll("time")].map(time => time.textContent);
+  return { trigger, log, times };
+}
+
+const journalTime = (ms: number) => new Date(ms).toLocaleTimeString(i18n.language);
+
+it("folds only adjacent events and keeps an expanded run focused as the journal grows", async () => {
+  const activities = ["Alpha", "Alpha", "Beta", "Alpha"].map((text, index) => ({
+    text, t: 1000 * (index + 1), kind: "done" as const,
+  }));
+  const { trigger, log, times } = await openJournal(activities);
+  expect(times()).toEqual([4000, 3000, 2000].map(journalTime));
+  expect(log.textContent).toMatch(/Alpha.*Beta.*Alpha/);
+  expect(log.querySelectorAll("button")).toHaveLength(2);
+  const toggle = log.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  expect(toggle.textContent).toBe(i18n.t("r34journal.total", { total: "2" }));
+  expect(toggle.getAttribute("aria-label")).toBe(i18n.t("r34journal.show", { total: "2", message: "Alpha" }));
+  toggle.focus();
+  await act(async () => {
+    // happy-dom does not perform the native Enter click.
+    if (toggle.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))) toggle.click();
+  });
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(times()).toEqual([4000, 3000, 2000, 1000].map(journalTime));
+  const updated = [...activities, { ...activities[3], t: 5000 }, { ...activities[3], t: 6000 }];
+  await act(async () => useStore.setState({ activities: updated }));
+  expect(document.activeElement).toBe(toggle);
+  expect(times()).toEqual([6000, 3000, 2000, 1000].map(journalTime));
+  const newest = log.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  expect(newest.textContent).toBe(i18n.t("r34journal.total", { total: "3" }));
+  await act(async () => toggle.click());
+  await act(async () => newest.click());
+  expect(times()).toEqual([6000, 5000, 4000, 3000, 2000].map(journalTime));
+  expect(useStore.getState().activities).toBe(updated);
+  expect(updated).toHaveLength(6);
+  await press("Escape");
+  expect(log.isConnected).toBe(false);
+  expect(document.activeElement).toBe(trigger);
+  await act(async () => trigger.click());
+  expect(document.querySelector('[role="log"] button[aria-expanded="true"]')).toBeNull();
+});
+
+it("keeps matching text from different kinds and targets separate and reports failed clearing", async () => {
+  const clearJournal = vi.fn().mockRejectedValue(new Error("Clear rejected"));
+  useStore.setState({ clearJournal });
+  const activities: Activity[] = [
+    { t: 1000, kind: "error", text: "Same" },
+    { t: 2000, kind: "agent", text: "Same" },
+    { t: 3000, kind: "agent", text: "Same", target: "other" },
+  ];
+  const { log, times } = await openJournal(activities);
+  expect(times()).toEqual([3000, 2000, 1000].map(journalTime));
+  expect(log.textContent?.match(/Same/g)).toHaveLength(3);
+  expect(log.querySelector("button[aria-expanded]")).toBeNull();
+  const clear = log.querySelector("button")!;
+  expect(clear.textContent).toBe(i18n.t("status.clear"));
+  clear.focus();
+  await act(async () => clear.click());
+  expect(clearJournal).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(log);
+  expect(log.textContent).toMatch(/Clear rejected.*Same.*Same.*Same/);
+});
+
+it("updates expanded timestamps and disclosure names when the language changes", async () => {
+  const original = i18n.language;
+  const other = original === "ru" ? "en" : "ru";
+  const event: Activity = { t: 1000, kind: "agent", text: "", verb: "Action", target: "Example" };
+  const { log, times } = await openJournal([event, { ...event, t: 2000 }]);
+  const toggle = log.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  toggle.focus();
+  await act(async () => toggle.click());
+  const before = toggle.getAttribute("aria-label");
+  try {
+    await act(async () => { await i18n.changeLanguage(other); });
+    const message = i18n.t("journal.line", { verb: event.verb, kind: "", target: " " + i18n.t("journal.quoted", { name: event.target }) });
+    expect(log.textContent).toContain(message);
+    expect(toggle.getAttribute("aria-label")).not.toBe(before);
+    expect(toggle.getAttribute("aria-label")).toBe(i18n.t("r34journal.hide", { total: "2", message }));
+    expect(times()).toEqual([2000, 1000].map(journalTime));
+    expect(document.activeElement).toBe(toggle);
+  } finally {
+    await act(async () => { await i18n.changeLanguage(original); });
+  }
 });

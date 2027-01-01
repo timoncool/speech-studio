@@ -63,9 +63,60 @@ function ModeSwitcher() {
   );
 }
 
+type JournalGroup = { event: Activity; message: string; times: number[]; start: number };
+
+function journalGroups(activities: Activity[], words: (event: Activity) => string) {
+  const groups: JournalGroup[] = [];
+  activities.forEach((event, start) => {
+    const message = words(event);
+    const previous = groups.at(-1);
+    const fields = Object.keys(event) as (keyof Activity)[];
+    if (previous && previous.message === message &&
+        fields.length === Object.keys(previous.event).length &&
+        fields.every(field => field === "t" || (Object.hasOwn(previous.event, field) && previous.event[field] === event[field]))) {
+      previous.times.push(event.t);
+    } else {
+      groups.push({ event, message, times: [event.t], start });
+    }
+  });
+  return groups.reverse();
+}
+
+function JournalRow({ group }: { group: JournalGroup }) {
+  const { t, i18n } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const { event, message, times } = group;
+  const fmt = (ms: number) => new Date(ms).toLocaleTimeString(i18n.language);
+  const total = times.length.toLocaleString(i18n.language);
+  return (
+    <div className="flex items-start gap-2 px-2 py-1 text-[12px]">
+      <time className="mono text-[10px] text-[var(--color-muted)]/70 tabnum shrink-0 mt-[3px]">{fmt(times[times.length - 1])}</time>
+      {event.kind === "agent"
+        ? <Bot size={12} aria-label={t("bridge.agent")} className="shrink-0 mt-[3px] text-[var(--color-accent)]" />
+        : <span className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${event.kind === "error" ? "bg-[var(--color-warn)]" : event.kind === "done" ? "bg-[var(--color-accent)]" : "bg-[var(--color-muted)]"}`} />}
+      <div className="min-w-0">
+        <span className={`leading-snug break-words ${event.kind === "error" ? "text-[var(--color-warn)]" : "text-[var(--color-text)]"}`}>{message}</span>
+        {times.length > 1 && (
+          <button type="button" aria-expanded={expanded}
+            aria-label={t(expanded ? "r34journal.hide" : "r34journal.show", { total, message })}
+            onClick={() => setExpanded(!expanded)}
+            className="ml-1 inline-flex items-center rounded-md bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[var(--color-text)] hover:text-[var(--color-accent)]">
+            {t("r34journal.total", { total })}<ChevronDown size={12} className={expanded ? "rotate-180" : ""} />
+          </button>
+        )}
+        {expanded && (
+          <ul className="flex flex-wrap gap-x-3 mono text-[11px] text-[var(--color-muted)] tabnum">
+            {times.slice(0, -1).reverse().map((time, index) => <li key={index}><time>{fmt(time)}</time></li>)}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // Статус-строка в шапке: текущее действие приложения + разворот по клику в полный журнал (что делалось).
 function StatusBar() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const activities = useStore((s) => s.activities);
   const loadJournal = useStore((s) => s.loadJournal);
   const reload = useCallback(() => {
@@ -110,7 +161,6 @@ function StatusBar() {
   const errored = !busy && last?.kind === "error" && last.t > seen;
   const recent = !!last && (errored || now - last.t < 10_000);
   const text = busy ? busyText + eta : (recent && last ? words(last) : t(firstRun ? "status.setupNeeded" : "status.idle"));
-  const fmt = (ms: number) => new Date(ms).toLocaleTimeString(i18n.language);
   return (
     <div className="w-24 grow shrink-0 group-data-[fit=compact]:w-7"
       onBlur={(e) => { if (open && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
@@ -138,14 +188,8 @@ function StatusBar() {
               }} className="text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)] transition-colors">{t("status.clear")}</button>}
             </div>
             {activities.length === 0 && <div className="text-[11px] text-[var(--color-muted)]/60 py-3 text-center">—</div>}
-            {[...activities].reverse().map((a, i) => (
-              <div key={i} className="flex items-start gap-2 px-2 py-1 text-[12px]">
-                <span className="mono text-[10px] text-[var(--color-muted)]/70 tabnum shrink-0 mt-[3px]">{fmt(a.t)}</span>
-                {a.kind === "agent"
-                  ? <Bot size={12} aria-label={t("bridge.agent")} className="shrink-0 mt-[3px] text-[var(--color-accent)]" />
-                  : <span className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${a.kind === "error" ? "bg-[var(--color-warn)]" : a.kind === "done" ? "bg-[var(--color-accent)]" : "bg-[var(--color-muted)]"}`} />}
-                <span className={`leading-snug break-words min-w-0 ${a.kind === "error" ? "text-[var(--color-warn)]" : "text-[var(--color-text)]"}`}>{words(a)}</span>
-              </div>
+            {journalGroups(activities, words).map(group => (
+              <JournalRow key={`${group.start}:${group.event.t}`} group={group} />
             ))}
           </div>
         </div>

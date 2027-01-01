@@ -1,0 +1,51 @@
+{
+  "en": {
+    "r34journal": {
+      "total": "×{{total}}",
+      "show": "Show timestamps (×{{total}}): {{message}}",
+      "hide": "Hide earlier timestamps (×{{total}}): {{message}}"
+    }
+  },
+  "ru": {
+    "r34journal": {
+      "total": "×{{total}}",
+      "show": "Показать время записей (×{{total}}): {{message}}",
+      "hide": "Скрыть время предыдущих записей (×{{total}}): {{message}}"
+    }
+  },
+  "zh": {
+    "r34journal": {
+      "total": "×{{total}}",
+      "show": "显示记录时间 (×{{total}}): {{message}}",
+      "hide": "隐藏较早的记录时间 (×{{total}}): {{message}}"
+    }
+  },
+  "es": {
+    "r34journal": {
+      "total": "×{{total}}",
+      "show": "Mostrar las horas (×{{total}}): {{message}}",
+      "hide": "Ocultar las horas anteriores (×{{total}}): {{message}}"
+    }
+  },
+  "pt": {
+    "r34journal": {
+      "total": "×{{total}}",
+      "show": "Mostrar horários (×{{total}}): {{message}}",
+      "hide": "Ocultar horários anteriores (×{{total}}): {{message}}"
+    }
+  },
+  "fr": {
+    "r34journal": {
+      "total": "×{{total}}",
+      "show": "Afficher les horaires (×{{total}}): {{message}}",
+      "hide": "Masquer les horaires précédents (×{{total}}): {{message}}"
+    }
+  },
+  "tr": {
+    "r34journal": {
+      "total": "×{{total}}",
+      "show": "Kayıt saatlerini göster (×{{total}}): {{message}}",
+      "hide": "Önceki kayıt saatlerini gizle (×{{total}}): {{message}}"
+    }
+  }
+}
