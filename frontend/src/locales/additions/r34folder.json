@@ -1,0 +1,100 @@
+{
+  "en": {
+    "r34folder": {
+      "recordings": "Recordings folder",
+      "transcripts": "Save transcripts to",
+      "source": "{{pick}} — recordings folder",
+      "destination": "{{pick}} — transcript folder",
+      "same": "Next to the recordings",
+      "once": "One run, no monitoring.",
+      "watch": "Keep watching for new recordings.",
+      "example": "Example: {{files}}",
+      "sample": "recording",
+      "noFormats": "No formats selected."
+    }
+  },
+  "ru": {
+    "r34folder": {
+      "recordings": "Папка с записями",
+      "transcripts": "Сохранить расшифровки в",
+      "source": "{{pick}} — папка с записями",
+      "destination": "{{pick}} — папка для расшифровок",
+      "same": "Рядом с записями",
+      "once": "Один раз, без наблюдения.",
+      "watch": "Следить за новыми записями.",
+      "example": "Пример: {{files}}",
+      "sample": "запись",
+      "noFormats": "Форматы не выбраны."
+    }
+  },
+  "zh": {
+    "r34folder": {
+      "recordings": "录音文件夹",
+      "transcripts": "转写文件保存位置",
+      "source": "{{pick}}录音文件夹",
+      "destination": "{{pick}}转写文件夹",
+      "same": "与录音保存在同一文件夹",
+      "once": "仅处理一次，不监视文件夹。",
+      "watch": "持续监视新录音。",
+      "example": "示例：{{files}}",
+      "sample": "录音",
+      "noFormats": "未选择格式。"
+    }
+  },
+  "es": {
+    "r34folder": {
+      "recordings": "Carpeta de grabaciones",
+      "transcripts": "Guardar transcripciones en",
+      "source": "{{pick}} — carpeta de grabaciones",
+      "destination": "{{pick}} — carpeta de transcripciones",
+      "same": "Junto a las grabaciones",
+      "once": "Una sola vez, sin supervisión posterior.",
+      "watch": "Seguir buscando grabaciones nuevas.",
+      "example": "Ejemplo: {{files}}",
+      "sample": "grabación",
+      "noFormats": "No hay formatos seleccionados."
+    }
+  },
+  "pt": {
+    "r34folder": {
+      "recordings": "Pasta de gravações",
+      "transcripts": "Salvar transcrições em",
+      "source": "{{pick}} — pasta de gravações",
+      "destination": "{{pick}} — pasta de transcrições",
+      "same": "Junto às gravações",
+      "once": "Uma vez, sem monitoramento.",
+      "watch": "Continuar monitorando novas gravações.",
+      "example": "Exemplo: {{files}}",
+      "sample": "gravação",
+      "noFormats": "Nenhum formato selecionado."
+    }
+  },
+  "fr": {
+    "r34folder": {
+      "recordings": "Dossier des enregistrements",
+      "transcripts": "Enregistrer les transcriptions dans",
+      "source": "{{pick}} — dossier des enregistrements",
+      "destination": "{{pick}} — dossier des transcriptions",
+      "same": "À côté des enregistrements",
+      "once": "Un seul passage, sans surveillance.",
+      "watch": "Continuer à surveiller les nouveaux enregistrements.",
+      "example": "Exemple : {{files}}",
+      "sample": "enregistrement",
+      "noFormats": "Aucun format sélectionné."
+    }
+  },
+  "tr": {
+    "r34folder": {
+      "recordings": "Kayıt klasörü",
+      "transcripts": "Dökümlerin kaydedileceği klasör",
+      "source": "{{pick}} — kayıt klasörü",
+      "destination": "{{pick}} — döküm klasörü",
+      "same": "Kayıtlarla aynı klasörde",
+      "once": "İzleme olmadan tek seferlik işlem.",
+      "watch": "Yeni kayıtları izlemeye devam et.",
+      "example": "Örnek: {{files}}",
+      "sample": "kayıt",
+      "noFormats": "Biçim seçilmedi."
+    }
+  }
+}

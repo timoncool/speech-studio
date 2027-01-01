@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ComponentProps } from "react";
+import { useEffect, useId, useRef, useState, type ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
 import { FolderOpen, FolderSearch, Loader2, Play, Square } from "lucide-react";
 import { api } from "../../lib/api";
@@ -26,10 +26,13 @@ export function StartProfile(props: ComponentProps<typeof ListeningProfile>) {
   );
 }
 
-/** A folder of recordings recognised in the background into subtitle or text files next to them, once or watching it
- * for new files; the studio goes on with it after a restart. */
 export default function WatchFolder({ start, onOpen }: { start: Start; onOpen: (pid: string) => void }) {
   const { t } = useTranslation();
+  const sourceId = useId();
+  const destinationId = useId();
+  const destinationButton = useRef<HTMLButtonElement>(null);
+  const summaryId = useId();
+  const [pickError, setPickError] = useState<string | null>(null);
   const [status, setStatus] = useState<WatchStatus | null>(null);
   const [folder, setFolder] = useState("");
   const [config, setConfig] = useState(start);
@@ -66,7 +69,8 @@ export default function WatchFolder({ start, onOpen }: { start: Start; onOpen: (
     return () => window.clearInterval(id);
   }, [on]);
   const pick = async (set: (dir: string) => void) => {
-    try { const r = await api.pickFolder(); if (r.dir) set(r.dir); } catch (e) { setError(errorText(e)); }
+    setPickError(null);
+    try { const r = await api.pickFolder(); if (r.dir) set(r.dir); } catch (e) { setPickError(errorText(e)); }
   };
   const act = async (f: () => Promise<WatchStatus>) => {
     setBusy(true);
@@ -76,6 +80,9 @@ export default function WatchFolder({ start, onOpen }: { start: Start; onOpen: (
   const subtitles = formats.some((f) => f === "srt" || f === "vtt" || f === "ass");
   const items = status?.config.folder === folder ? status.items : [];
   const total = items.length;
+  const locked = on || busy || !status;
+  const pickLabel = t("listen.watchPick");
+  const pickerClass = "inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-border hover:border-accent focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40";
   return (
     <div className="rounded-xl border border-[var(--color-border)] px-4 py-3 space-y-2.5">
       <div className="flex items-center gap-2">
@@ -83,15 +90,27 @@ export default function WatchFolder({ start, onOpen }: { start: Start; onOpen: (
         <span className="text-[13px] font-medium">{t("listen.watchTitle")}</span>
         {on && <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-[var(--color-accent)]"><Loader2 size={12} className="animate-spin" />{status?.running && !status.queued && status.config.keep ? t("listen.watchWatching") : t("listen.watchWorking")}</span>}
       </div>
-      <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">{t("listen.watchHint")}</p>
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5 text-[12px]">
-        <span className="text-[var(--color-muted)]">{t("listen.watchFolder")}</span>
-        <span className={`truncate ${folder ? "mono text-[11px]" : "text-[var(--color-muted)]"}`} title={folder}>{folder || t("listen.watchNoFolder")}</span>
-        <button onClick={() => void pick(dir => {
+        <span className="text-muted">{t("r34folder.recordings")}</span>
+        <span id={sourceId} className={`[overflow-wrap:anywhere] ${folder ? "mono text-[11px]" : "text-muted"}`}>{folder || t("listen.watchNoFolder")}</span>
+        <button type="button" aria-label={t("r34folder.source", { pick: pickLabel })} aria-describedby={sourceId} onClick={() => void pick(dir => {
           if (dir !== folder) setKeep(false);
           setFolder(dir);
-        })} disabled={on || busy || !status} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--color-border)] hover:border-[var(--color-accent)] disabled:opacity-40"><FolderOpen size={12} />{t("listen.watchPick")}</button>
+        })} disabled={locked} className={pickerClass}><FolderOpen size={12} />{pickLabel}</button>
+        <span className="text-muted">{t("r34folder.transcripts")}</span>
+        <span id={destinationId} className="[overflow-wrap:anywhere]">
+          {!out && <span>{t("r34folder.same")} </span>}
+          <span className="mono text-[11px]">{out || folder}</span>
+        </span>
+        <button ref={destinationButton} type="button" aria-label={t("r34folder.destination", { pick: pickLabel })} aria-describedby={destinationId}
+          onClick={() => void pick(setOut)} disabled={locked} className={pickerClass}><FolderOpen size={12} />{pickLabel}</button>
+        {out && <button type="button" onClick={() => {
+          setOut("");
+          setPickError(null);
+          destinationButton.current?.focus();
+        }} disabled={locked} className="col-start-2 col-span-2 justify-self-start text-muted underline hover:text-text disabled:opacity-40">{t("listen.watchOutReset")}</button>}
       </div>
+      {pickError && <p role="alert" className="text-xs text-warn break-words">{pickError}</p>}
       <fieldset disabled={on || busy || !status || !folder} className="flex flex-wrap gap-3 text-xs disabled:opacity-60">
         <legend className="sr-only">{t("listen.watchTitle")}</legend>
         {[false, true].map(watch => (
@@ -100,18 +119,9 @@ export default function WatchFolder({ start, onOpen }: { start: Start; onOpen: (
             {t(watch ? "listen.watchKeep" : "uxlisten.once")}
           </label>
         ))}
-        <Hint text={t("listen.watchKeepHint")} />
       </fieldset>
       <StartProfile value={config} routes={routes} onChange={setConfig} disabled={on || busy || !status} />
-      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 text-xs">
-        <span className="text-[var(--color-muted)]">{t("listen.watchOut")}</span>
-        <span className={`truncate ${out ? "mono text-[11px]" : ""}`} title={out}>{out || t("listen.watchOutSame")}</span>
-        <span className="flex gap-1">
-          {out && <button onClick={() => setOut("")} disabled={on} className="px-2 py-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40">{t("listen.watchOutReset")}</button>}
-          <button onClick={() => void pick(setOut)} disabled={on} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--color-border)] hover:border-[var(--color-accent)] disabled:opacity-40"><FolderOpen size={12} />{t("listen.watchOutPick")}</button>
-        </span>
-      </div>
-      <fieldset disabled={on} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] disabled:opacity-60">
+      <fieldset disabled={locked} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] disabled:opacity-60">
         <legend className="sr-only">{t("batch.formats")}</legend>
         <span className="text-[var(--color-muted)]">{t("batch.formats")} <Hint text={t("hint.watchFormats")} /></span>
         {TRANSCRIPT_FORMATS.map((f) => (
@@ -132,11 +142,17 @@ export default function WatchFolder({ start, onOpen }: { start: Start; onOpen: (
           </select>
         </label>
       )}
+      <p id={summaryId} aria-live="polite" className="text-xs text-muted [overflow-wrap:anywhere]">
+        {folder && <>
+          {t(keep ? "r34folder.watch" : "r34folder.once")}{" "}
+          {formats.length ? t("r34folder.example", { files: formats.map(format => `${t("r34folder.sample")}.${format}`).join(", ") }) : t("r34folder.noFormats")}
+        </>}
+      </p>
       <div className="flex items-center gap-2">
         {on ? (
           <button onClick={() => void act(listenApi.watchStop)} disabled={busy} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-warn)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40"><Square size={12} />{t("listen.watchStop")}</button>
         ) : (
-          <button onClick={() => void act(() => listenApi.watchStart({ folder, out, formats, keep, ...config, rules: subtitles ? rules : "", digits }))} disabled={busy || !status || routes.invalid || routes.unsupportedLanguage || !folder || !formats.length}
+          <button aria-describedby={`${destinationId} ${summaryId}`} onClick={() => void act(() => listenApi.watchStart({ folder, out, formats, keep, ...config, rules: subtitles ? rules : "", digits }))} disabled={busy || !status || routes.invalid || routes.unsupportedLanguage || !folder || !formats.length}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40">
             {busy ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}{t(items.some((i) => i.state === "queued" || i.state === "working") ? "listen.watchGoOn" : "listen.watchStart")}
           </button>
