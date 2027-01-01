@@ -30,7 +30,12 @@ beforeEach(() => {
   unexpected.length = 0;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
-    const path = new URL(url, "http://localhost").pathname;
+    const target = new URL(url, "http://localhost");
+    const path = target.pathname;
+    if (!["localhost", "127.0.0.1"].includes(target.hostname)) {
+      unexpected.push(target.origin);
+      throw new Error(target.origin);
+    }
     requests.push(`${init.method ?? "GET"} ${path}`);
     if (init.method && init.method !== "GET") {
       writes.push({ path, body: typeof init.body === "string" ? JSON.parse(init.body) : init.body });
@@ -47,6 +52,14 @@ beforeEach(() => {
       case "/listen/subtitle-rules": return Response.json({ rules: [] });
       case "/listen/watch": return Response.json(watch);
       case "/listen/upload": return uploadResponse;
+      case "/listen/sample": {
+        if (init.method === "PUT") {
+          expect(new Headers(init.headers).get("x-project-rev")).toBe("1");
+          return Response.json(JSON.parse(String(init.body)), { headers: { "x-project-rev": "2" } });
+        }
+        return Response.json({ kind: "listening", duration: 12, settings, speakers: {}, lines: [], made: null },
+          { headers: { "x-project-rev": "1" } });
+      }
       case "/listen/quick/text": return quickResponse;
       case "/pick-folder": return Response.json({ dir: folder });
       case "/listen/record/start": return Response.json({ pid: "recording" });
@@ -159,8 +172,15 @@ it.each(["quick", "editor"])("shows the %s outcome and submits a single file onc
     expect(editor.disabled).toBe(true);
     await click(editor);
     await act(async () => finishUpload(Response.json(project)));
-    expect(writes.map(call => call.path)).toEqual(["/listen/quick/text", "/listen/upload"]);
+    expect(requests.slice(settled.length)).toEqual([
+      "POST /listen/quick/text", "POST /listen/upload", "GET /listen/sample", "PUT /listen/sample",
+    ]);
+    expect(writes.map(call => call.path)).toEqual(["/listen/quick/text", "/listen/upload", "/listen/sample"]);
     expect((writes[1].body as FormData).get("file")).toMatchObject({ name: file.name, size: file.size });
+    expect(writes[2].body).toMatchObject({
+      lines: [{ text: "Local transcript", timing: "none", words: [], start: 0, end: 12, approx: true }],
+    });
+    expect(followJob).toHaveBeenCalledTimes(1);
   } else {
     await act(async () => finishUpload(Response.json(project)));
     expect(followJob).not.toHaveBeenCalled();
@@ -270,6 +290,7 @@ it("keeps the URL and language through four tabs without probing, recording or c
   expect(container.textContent).toContain(i18n.t("listen.noProjects"));
   expect(container.querySelector<HTMLSelectElement>(`select[aria-label="${i18n.t("listen.engine")}"]`)!.value).toBe("");
   const lang = container.querySelector<HTMLSelectElement>(`select[aria-label="${i18n.t("speech.lang")}"]`)!;
+  const baseline = requests.length;
   await act(async () => {
     lang.value = "fr";
     lang.dispatchEvent(new Event("change", { bubbles: true }));
@@ -285,6 +306,11 @@ it("keeps the URL and language through four tabs without probing, recording or c
   await click(tabs[2]);
   await click(button(container, i18n.t("listen.micStart")));
   await click(tabs[3]);
+  const localReads = new Set([
+    "GET /url/tool", "GET /url/fetches", "GET /record/devices", "GET /listen/watch",
+    "GET /listen/subtitle-rules", "GET /engine/capabilities", "GET /setup/status", "GET /setup/catalogue",
+  ]);
+  expect(requests.slice(baseline).filter(request => !localReads.has(request))).toEqual([]);
   const initialized = requests.slice();
   await click(tabs[1]);
   expect(container.querySelector<HTMLInputElement>("form input")!.value).toBe("https://example.invalid/test");

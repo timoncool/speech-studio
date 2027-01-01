@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Copy, Download, FileAudio, Loader2, Sparkles, X } from "lucide-react";
-import { apiFetch, BASE, coded } from "../../lib/api";
-import { listenApi, MEDIA, prepare, type Start } from "../../lib/listen";
+import { ApiError, apiFetch, BASE, coded, snapshotRev } from "../../lib/api";
+import { listenApi, MEDIA, newSpeaker, prepare, type Start } from "../../lib/listen";
 import { followJob } from "../../lib/followJob";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
@@ -61,6 +61,22 @@ export default function QuickListen({ start, onOpen, onClose }: { start: Start; 
       uploaded.current ??= await listenApi.upload(made.file);
       const { pid, project } = uploaded.current;
       await prepare(pid, project, made.config);
+      if (made.text.trim()) {
+        const fresh = await listenApi.get(pid);
+        const revision = snapshotRev(fresh);
+        if (revision === undefined) throw new ApiError("invalid_revision", "x-project-rev");
+        if (fresh.made || fresh.lines.length) throw new ApiError("project_changed", pid);
+        const [speaker, name] = newSpeaker(fresh.speakers, n => t("listen.speakerN", { n }));
+        // The quick result has no word boundaries or speaker attribution.
+        await listenApi.put(pid, {
+          ...fresh,
+          speakers: { ...fresh.speakers, [speaker]: name },
+          lines: [{
+            id: "l1", start: 0, end: fresh.duration, speaker, text: made.text, words: [],
+            timing: "none", approx: true, flag: null, evidence: null, hidden: false,
+          }],
+        }, revision);
+      }
       onOpen(pid);
     } catch (e) { setError(errorText(e)); } finally {
       pending.current = false;
