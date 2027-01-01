@@ -44,6 +44,7 @@ function MusicButton({ onMusic }: { onMusic: () => void }) {
   const [launch, setLaunch] = useState(0);
   const launcher = useRef<HTMLButtonElement>(null);
   const restoring = useRef(false);
+  const suppressHover = useRef(false);
   const title = t("tracks.musicTitle");
   useLayoutEffect(() => {
     if (!launch) return;
@@ -52,16 +53,26 @@ function MusicButton({ onMusic }: { onMusic: () => void }) {
       .find(element => element.getAttribute("aria-label") === title);
     if (!dialog) return;
     tabInDialog(dialog, false);
-    function cycle(event: KeyboardEvent) {
+    const cycle = (event: KeyboardEvent) => {
       if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+      if (!dialog.isConnected || (event.target !== document.body && !dialog.contains(event.target as Node))) return;
       event.preventDefault();
-      tabInDialog(event.currentTarget as HTMLElement, event.shiftKey);
+      tabInDialog(dialog, event.shiftKey);
+    };
+    document.addEventListener("keydown", cycle, true);
+    function resumeHover(event: MouseEvent) {
+      if (!suppressHover.current) return;
+      suppressHover.current = false;
+      if (launcher.current?.contains(event.target as Node)) {
+        launcher.current.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      }
     }
-    dialog.addEventListener("keydown", cycle);
     const observer = new MutationObserver(() => {
       if (dialog.isConnected) return;
       observer.disconnect();
-      dialog.removeEventListener("keydown", cycle);
+      document.removeEventListener("keydown", cycle, true);
+      // Uncovering the launcher can generate a boundary event without any pointer movement.
+      document.addEventListener("mousemove", resumeHover, { once: true, capture: true });
       restoring.current = true;
       launcher.current?.focus({ preventScroll: true });
       restoring.current = false;
@@ -69,18 +80,24 @@ function MusicButton({ onMusic }: { onMusic: () => void }) {
     observer.observe(dialog.parentElement!, { childList: true });
     return () => {
       observer.disconnect();
-      dialog.removeEventListener("keydown", cycle);
+      document.removeEventListener("keydown", cycle, true);
+      document.removeEventListener("mousemove", resumeHover, true);
     };
   }, [launch, title]);
   return (
-    <Tip key={launch} text={t("tracks.musicHint")}>
-      <button ref={launcher} type="button" aria-haspopup="dialog"
-        onFocus={event => { if (restoring.current) event.stopPropagation(); }}
-        onClick={() => { setLaunch(value => value + 1); onMusic(); }}
-        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)] focus-visible:outline focus-visible:outline-[var(--color-accent)]">
-        <Music size={12} />{t("tracks.music")}
-      </button>
-    </Tip>
+    <span className="inline-flex" onMouseEnter={event => { if (suppressHover.current) event.stopPropagation(); }}>
+      <Tip key={launch} text={t("tracks.musicHint")}>
+        <button ref={launcher} type="button" aria-haspopup="dialog"
+          onFocus={event => {
+            if (restoring.current) event.stopPropagation();
+            else suppressHover.current = false;
+          }}
+          onClick={() => { suppressHover.current = true; setLaunch(value => value + 1); onMusic(); }}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)] focus-visible:outline focus-visible:outline-[var(--color-accent)]">
+          <Music size={12} />{t("tracks.music")}
+        </button>
+      </Tip>
+    </span>
   );
 }
 
@@ -517,7 +534,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
             const forecast = r.forecast!;
             const excess = forecast.overflow && forecast.available !== undefined ? forecast.seconds - forecast.available : 0;
             return <button key={r.block} onClick={() => onJump(r.block)} className="max-w-full rounded border border-dashed border-[var(--color-border)] px-2 py-1 text-left text-[11px] hover:border-[var(--color-accent)] focus-visible:outline focus-visible:outline-[var(--color-accent)]">
-              <span className="block max-w-64 truncate">{textOf(r.block)}</span>
+              <span className={forecastDetails ? "block max-w-64 whitespace-pre-wrap wrap-anywhere" : "block max-w-64 truncate"}>{textOf(r.block)}</span>
               <strong>{t("r34timing.estimate", { seconds: approximate(forecast.seconds) })}</strong>
               {excess > 0 && <span className="ml-2 text-[var(--color-warn)]">{t("r34timing.over", { seconds: approximate(excess) })}</span>}
               <span hidden={!forecastDetails}>
@@ -580,10 +597,13 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
                 const who = owner ? owner.name : r.speaker;
                 const duration = r.voiced && (r.track || currentLayout) ? t("r34timing.duration", { seconds: number(length) })
                   : currentLayout && r.forecast ? t("r34timing.estimate", { seconds: approximate(r.forecast.seconds) }) : "";
+                const label = r.track ? r.label : textOf(r.block);
+                const caption = r.track ? `${label} · ${duration}` : duration ? `${duration} · ${label}` : label;
+                const identity = r.track ? `${who} · ${label}` : who;
                 return (
                   <div key={r.block}>
                     {editing && r.voiced ? (
-                      <div role="group" aria-label={`${t("timeline.block", { speaker: who, at: clock(v.start) })}${duration ? ` · ${duration}` : ""}`}
+                      <div role="group" aria-label={`${t("timeline.block", { speaker: identity, at: clock(v.start) })}${duration ? ` · ${duration}` : ""}`}
                         onPointerDown={(e) => begin(e, r, "move")} onPointerMove={(e) => move(e, r)} onPointerUp={(e) => end(e, r)}
                         className={`absolute rounded-[4px] border overflow-hidden select-none touch-none ${owner?.muted ? "opacity-40" : ""} ${drag?.block === r.block && drag.kind === "move" ? "cursor-grabbing z-10" : "cursor-grab"}`}
                         style={{ left, width, top, height, borderColor: tint, background: `color-mix(in oklab, ${tint} 22%, transparent)` }}>
@@ -592,7 +612,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
                           {v.mix.fade_in > 0 && <path d={`M0 0 L${(v.mix.fade_in / length) * 1000} 0 L0 100 Z`} fill="rgba(0,0,0,0.5)" />}
                           {v.mix.fade_out > 0 && <path d={`M${1000 - (v.mix.fade_out / length) * 1000} 0 L1000 0 L1000 100 Z`} fill="rgba(0,0,0,0.5)" />}
                         </svg>
-                        <span aria-hidden className="absolute left-2.5 right-2.5 top-2 text-[10px] leading-[14px] text-[var(--color-text)] truncate pointer-events-none">{duration && `${duration} · `}{r.track ? r.label : textOf(r.block)}</span>
+                        <span aria-hidden className="absolute left-2.5 right-2.5 top-2 text-[10px] leading-[14px] text-[var(--color-text)] truncate pointer-events-none">{caption}</span>
                         <button onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); if (r.track && r.file) onPlayMedia(r.file, v.cut); else onPlay(r.block); }}
                           className="absolute left-2.5 bottom-1 p-0.5 rounded bg-[var(--color-accent)] text-[var(--color-on-accent)]" {...named(t("timeline.listen"))}><Play size={9} /></button>
                         <div onPointerDown={(e) => begin(e, r, "gain")} onPointerMove={(e) => move(e, r)} onPointerUp={(e) => end(e, r)}
@@ -617,11 +637,11 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
                         ))}
                       </div>
                     ) : (
-                      <button onClick={() => { if (!r.track) onJump(r.block); }} title={`${who} · ${clock(r.start)}–${clock(r.end)}${r.voiced ? "" : ` · ${t("timeline.estimate")}`}`}
+                      <button onClick={() => { if (!r.track) onJump(r.block); }} title={`${identity} · ${clock(r.start)}–${clock(r.end)}${r.voiced ? "" : ` · ${t("timeline.estimate")}`}`}
                         className={`absolute rounded-[4px] border ${r.voiced ? "" : "border-dashed"} ${owner?.muted ? "opacity-40" : ""} hover:brightness-125`}
                         style={{ left, width, top, height, borderColor: tint, background: r.voiced ? `color-mix(in oklab, ${tint} 35%, transparent)` : "transparent" }}
-                        aria-label={`${t("timeline.block", { speaker: who, at: clock(r.start) })}${duration ? ` · ${duration}` : ""}${r.voiced ? "" : ` · ${t("timeline.estimate")} · ${textOf(r.block)}`}`}>
-                        <span aria-hidden className="block px-1 text-[10px] leading-[20px] text-left text-[var(--color-text)] truncate pointer-events-none">{duration && `${duration} · `}{r.track ? r.label : textOf(r.block)}</span>
+                        aria-label={`${t("timeline.block", { speaker: identity, at: clock(r.start) })}${duration ? ` · ${duration}` : ""}${r.voiced ? "" : ` · ${t("timeline.estimate")} · ${label}`}`}>
+                        <span aria-hidden className="block px-1 text-[10px] leading-[20px] text-left text-[var(--color-text)] truncate pointer-events-none">{caption}</span>
                       </button>
                     )}
                     {r.overlap && !editing && (

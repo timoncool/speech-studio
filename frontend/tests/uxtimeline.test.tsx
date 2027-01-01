@@ -107,6 +107,29 @@ it("separates approximate, zero, missing and recorded durations and discloses th
   expect(play).not.toHaveBeenCalled();
 });
 
+it("reveals long replies in details and keeps media names first at fit and in montage", async () => {
+  const prefix = "A very long opening shared by both replies. ".repeat(5);
+  vi.spyOn(speechApi, "mediaPeaks").mockResolvedValue({ secs: 1, per_second: 1, peaks: [0.5] });
+  const { container } = await mount(<ProjectTimeline {...timeline().props} textOf={id => prefix + id}
+    tracks={[{ id: "ambient", name: "Room", muted: false, gain_db: 0,
+      clips: [{ id: "sound", file: "rain.wav", label: "Rain", duration: 1, start: 59, cut: null }] }]} />);
+  await resize(840);
+  const media = viewport.querySelector<HTMLButtonElement>('button[title*="Rain"]')!;
+  expect(media.textContent).toMatch(/^Rain.*1 с/);
+  const button = (name: string) => Array.from(container.querySelectorAll("button")).find(item => item.textContent === name)!;
+  await click(button("Как рассчитана длительность"));
+  const replies = container.querySelectorAll('[aria-label="idea03.title"] button > span:first-child');
+  expect(Array.from(replies, reply => reply.textContent)).toEqual([prefix + "one", prefix + "two"]);
+  for (const reply of replies) {
+    expect(reply.classList.contains("truncate")).toBe(false);
+    expect(reply.classList.contains("whitespace-pre-wrap")).toBe(true);
+  }
+  await click(button("timeline.montage"));
+  expect(viewport.querySelector('[role="group"]')?.textContent).toMatch(/^Rain.*1 с/);
+  expect(jump).not.toHaveBeenCalled();
+  expect(change).not.toHaveBeenCalled();
+});
+
 it("keeps a short recording readable at fit and hides stale durations through a failed refresh", async () => {
   vi.mocked(speechApi.timeline).mockResolvedValue({ blocks: [
     { ...row("short", 0, 1.25), voiced: true, take: "short.wav", take_secs: 1.25 },
@@ -168,12 +191,29 @@ it.each(["mouse", "Enter"])("dismisses the music hint on %s activation and resto
   await act(async () => { first!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })); });
   expect(dialog.contains(document.activeElement)).toBe(true);
   expect(document.activeElement).not.toBe(first);
+  const refresh = button("tracks.refresh");
+  let finish!: (value: { studios: [] }) => void;
+  vi.mocked(speechApi.musicStudios).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await act(async () => { refresh.focus(); refresh.click(); });
+  expect(refresh.isConnected).toBe(false);
+  expect(document.activeElement).toBe(document.body);
+  const tab = new KeyboardEvent("keydown", { key: "Tab", shiftKey: method === "Enter", bubbles: true, cancelable: true });
+  await act(async () => { document.body.dispatchEvent(tab); });
+  expect(tab.defaultPrevented).toBe(true);
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  await act(async () => { finish({ studios: [] }); });
   await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
   expect(container.querySelector('[role="dialog"]')).toBeNull();
   const restored = button("tracks.music");
   expect(document.activeElement).toBe(restored);
   expect(tooltip()).toBeNull();
   expect(restored.closest("[aria-describedby]")).toBeNull();
+  await act(async () => { restored.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
+  expect(tooltip()).toBeNull();
+  if (method === "mouse") {
+    await act(async () => { restored.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 10 })); });
+    expect(tooltip()?.textContent).toBe("tracks.musicHint");
+  }
   await act(async () => { button("tracks.addFolder").focus(); });
   await act(async () => { restored.focus(); });
   expect(tooltip()?.textContent).toBe("tracks.musicHint");
