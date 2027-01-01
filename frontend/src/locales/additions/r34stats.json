@@ -1,0 +1,65 @@
+{
+  "en": {
+    "r34stats": {
+      "loading": "Loading speaker statistics…",
+      "empty": "No speakers to show.",
+      "failed": "Could not load speaker statistics.",
+      "retry": "Retry",
+      "details": "Error details"
+    }
+  },
+  "ru": {
+    "r34stats": {
+      "loading": "Загружаем статистику говорящих…",
+      "empty": "Нет говорящих для отображения.",
+      "failed": "Не удалось загрузить статистику говорящих.",
+      "retry": "Повторить",
+      "details": "Подробности ошибки"
+    }
+  },
+  "zh": {
+    "r34stats": {
+      "loading": "正在加载说话人统计信息…",
+      "empty": "没有可显示的说话人。",
+      "failed": "无法加载说话人统计信息。",
+      "retry": "重试",
+      "details": "错误详情"
+    }
+  },
+  "es": {
+    "r34stats": {
+      "loading": "Cargando estadísticas de los hablantes…",
+      "empty": "No hay hablantes que mostrar.",
+      "failed": "No se pudieron cargar las estadísticas de los hablantes.",
+      "retry": "Reintentar",
+      "details": "Detalles del error"
+    }
+  },
+  "pt": {
+    "r34stats": {
+      "loading": "Carregando estatísticas dos falantes…",
+      "empty": "Não há falantes para exibir.",
+      "failed": "Não foi possível carregar as estatísticas dos falantes.",
+      "retry": "Tentar novamente",
+      "details": "Detalhes do erro"
+    }
+  },
+  "fr": {
+    "r34stats": {
+      "loading": "Chargement des statistiques des locuteurs…",
+      "empty": "Aucun locuteur à afficher.",
+      "failed": "Impossible de charger les statistiques des locuteurs.",
+      "retry": "Réessayer",
+      "details": "Détails de l’erreur"
+    }
+  },
+  "tr": {
+    "r34stats": {
+      "loading": "Konuşmacı istatistikleri yükleniyor…",
+      "empty": "Gösterilecek konuşmacı yok.",
+      "failed": "Konuşmacı istatistikleri yüklenemedi.",
+      "retry": "Yeniden dene",
+      "details": "Hata ayrıntıları"
+    }
+  }
+}

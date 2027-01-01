@@ -50,36 +50,80 @@ export function SpeakerName({ speaker, name, onRename }: { speaker: string; name
 
 /** Who speaks how much in the recording, over the lines shown: talk time and share, lines, words, pace, longest stretch. */
 /** `refresh` changes when the saved project changes; `undefined` while a save is on its way. */
-export default function ListenStats({ pid, refresh, speakers, onRename, saveError, onClose,
-  sampleFor, previewSpeaker, onPreview, audioError }: {
+type ListenStatsProps = {
   pid: string; refresh: unknown; speakers: Record<string, string>; onRename: Rename;
   saveError: string | null; onClose: () => void;
   sampleFor: (speaker: string) => ListenLine | undefined;
   previewSpeaker: string | null; onPreview: (line: ListenLine) => void; audioError: boolean;
-}) {
+};
+
+export default function ListenStats(props: ListenStatsProps) {
+  return <StatsDialog key={props.pid} {...props} />;
+}
+
+function StatsDialog({ pid, refresh, speakers, onRename, saveError, onClose,
+  sampleFor, previewSpeaker, onPreview, audioError }: ListenStatsProps) {
   const { t } = useTranslation();
   const dialog = useRef<HTMLDivElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
   useEscapeLayer(onClose, true, true, dialog);
   const [stats, setStats] = useState<SpeakerStats | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
     if (refresh === undefined) return;
     let alive = true;
-    listenApi.stats(pid).then((s) => { if (alive) { setStats(s); setError(null); } }, (e: unknown) => { if (alive) setError(errorText(e)); });
+    setLoading(true);
+    setError(null);
+    listenApi.stats(pid).then((result) => {
+      if (!alive) return;
+      setStats(result);
+      setLoading(false);
+    }, (cause: unknown) => {
+      if (!alive) return;
+      setError(errorText(cause));
+      setLoading(false);
+    });
     return () => { alive = false; };
-  }, [pid, refresh]);
+  }, [pid, refresh, attempt]);
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={onClose}>
       <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="ls-title" className="w-[min(94vw,720px)] max-h-[90vh] flex flex-col rounded-xl glass-panel anim-pop p-5 gap-3" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 id="ls-title" className="font-semibold">{t("listen.statsTitle")}</h2>
-          <button onClick={onClose} className="text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("a11y.close"))}><X size={16} /></button>
+          <button ref={close} onClick={onClose} className="text-[var(--color-muted)] hover:text-[var(--color-text)] focus-visible:outline-accent" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
         {saveError && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{saveError}</p>}
         {audioError && <p role="alert" className="text-xs text-warn">{t("listenProcess.audioError")}</p>}
-        {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
-        {!stats && !error && <Loader2 size={14} className="animate-spin text-[var(--color-muted)]" />}
-        {stats && (
+        {error !== null && (
+          <div className="text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <p role="alert" className="text-warn">{t("r34stats.failed")}</p>
+              <button type="button" disabled={refresh === undefined}
+                className="rounded-md border border-[var(--color-border)] px-2 py-1 hover:text-accent focus-visible:outline-accent disabled:opacity-50"
+                onMouseDown={event => {
+                  if (document.activeElement instanceof HTMLInputElement) event.preventDefault();
+                }}
+                onClick={event => {
+                  if (document.activeElement === event.currentTarget) close.current?.focus();
+                  setAttempt(attempt + 1);
+                }}>
+                {t("r34stats.retry")}
+              </button>
+            </div>
+            {error && <details className="mt-1 text-muted">
+              <summary className="cursor-pointer focus-visible:outline-accent">{t("r34stats.details")}</summary>
+              <p className="max-h-28 overflow-auto break-words">{error}</p>
+            </details>}
+          </div>
+        )}
+        {loading && <p role="status" className="flex items-center gap-2 text-xs text-muted">
+          <Loader2 size={14} aria-hidden="true" className="animate-spin" />{t("r34stats.loading")}
+        </p>}
+        {!loading && error === null && stats?.speakers.length === 0 &&
+          <p role="status" className="text-xs text-muted">{t("r34stats.empty")}</p>}
+        {stats && stats.speakers.length > 0 && (
           <>
             <p className="text-[12px] text-[var(--color-muted)] tabnum">{t("listen.statsTalk", { talk: clock(stats.talk_seconds), total: clock(stats.duration) })}</p>
             <div className="overflow-auto">

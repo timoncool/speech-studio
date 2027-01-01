@@ -1,5 +1,6 @@
 import "./support/initialLanguage";
 import { act } from "react";
+import i18n from "i18next";
 import { afterEach, expect, it, vi } from "vitest";
 import ListenStats from "../src/components/listening/ListenStats";
 import { listenApi, type SpeakerStats } from "../src/lib/listen";
@@ -14,17 +15,20 @@ const stats: SpeakerStats = {
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-async function openStats() {
+async function openStats(firstResponse?: () => Promise<SpeakerStats>) {
   const request = vi.spyOn(listenApi, "stats").mockResolvedValue(stats);
+  if (firstResponse) request.mockImplementationOnce(firstResponse);
   const onRename = vi.fn();
   const onClose = vi.fn();
-  const ui = (refresh: number, name: string, saveError: string | null = null) =>
-    <ListenStats pid="p" refresh={refresh} speakers={{ "2": name, "7": "Alex" }}
-      sampleFor={() => undefined} previewSpeaker={null} onPreview={vi.fn()} audioError={false}
+  const onPreview = vi.fn();
+  const ui = (refresh: number | undefined, name: string, saveError: string | null = null, pid = "p") =>
+    <ListenStats pid={pid} refresh={refresh} speakers={{ "2": name, "7": "Alex" }}
+      sampleFor={() => undefined} previewSpeaker={null} onPreview={onPreview} audioError={false}
       onRename={onRename} onClose={onClose} saveError={saveError} />;
-  const { container, rerender } = await mount(ui(1, "Alex"));
+  const { container, rerender, unmount } = await mount(ui(1, "Alex"));
   const fields = () => [...container.querySelectorAll<HTMLInputElement>("tbody input")];
-  return { request, ui, rerender, onRename, onClose, fields, container };
+  const retry = () => [...container.querySelectorAll("button")].find(button => button.textContent === i18n.t("r34stats.retry"));
+  return { request, ui, rerender, unmount, onRename, onClose, onPreview, fields, container, retry };
 }
 
 async function typeName(input: HTMLInputElement, value: string) {
@@ -82,4 +86,93 @@ it("keeps a draft, current project name and save error across a late stats respo
   expect(fields().map(input => input.value)).toEqual(["Current", "Draft"]);
   expect(container.querySelector('[role="alert"]')?.textContent).toBe("Save failed");
   expect(onRename).not.toHaveBeenCalled();
+});
+
+it("shows the cause only in details and coalesces rapid retries while keeping focus inside", async () => {
+  const { request, container, retry, fields, onRename, onPreview, onClose } =
+    await openStats(async () => { throw new Error("stats offline"); });
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(i18n.t("r34stats.failed"));
+  expect(container.querySelector("table")).toBeNull();
+  const details = container.querySelector("details")!;
+  expect(details.open).toBe(false);
+  expect(details.querySelector("summary")?.textContent).toBe(i18n.t("r34stats.details"));
+  expect(details.textContent).toContain("stats offline");
+  let finish!: (result: SpeakerStats) => void;
+  request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const button = retry()!;
+  await act(async () => {
+    button.focus();
+    button.click();
+    button.click();
+  });
+  expect(request.mock.calls).toEqual([["p"], ["p"]]);
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(i18n.t("r34stats.loading"));
+  expect(retry()).toBeUndefined();
+  expect(document.activeElement?.getAttribute("aria-label")).toBe(i18n.t("a11y.close"));
+  await act(async () => finish(stats));
+  expect(container.querySelector('[role="alert"], [role="status"], details')).toBeNull();
+  expect(fields()).toHaveLength(2);
+  expect(fields()[0].getAttribute("aria-label")).toBe(i18n.t("listen.speakerName") + ": Alex (7)");
+  expect(onRename).not.toHaveBeenCalled();
+  expect(onPreview).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it("distinguishes empty success from waiting and ignores late requests after switching or closing", async () => {
+  const { request, container, ui, rerender, unmount, fields, retry, onPreview } = await openStats();
+  let finish!: (result: SpeakerStats) => void;
+  request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await rerender(ui(2, "Alex"));
+  request.mockResolvedValueOnce({ ...stats, speakers: [] });
+  await rerender(ui(undefined, "New", null, "other"));
+  expect(fields()).toHaveLength(0);
+  expect(request).toHaveBeenCalledTimes(2);
+  await rerender(ui(1, "New", null, "other"));
+  expect(request).toHaveBeenLastCalledWith("other");
+  await act(async () => finish(stats));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(i18n.t("r34stats.empty"));
+  expect(container.querySelector('table, [role="alert"]')).toBeNull();
+  expect(retry()).toBeUndefined();
+  let fail!: (error: Error) => void;
+  request.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  await rerender(ui(2, "New", null, "other"));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(i18n.t("r34stats.loading"));
+  await unmount();
+  await act(async () => fail(new Error("late")));
+  expect(container.childElementCount).toBe(0);
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(onPreview).not.toHaveBeenCalled();
+});
+
+it("keeps the failed rename and focused draft separate from statistics retries", async () => {
+  const { request, container, ui, rerender, fields, retry, onRename, onPreview } = await openStats();
+  await typeName(fields()[1], "Lee");
+  await press(fields()[1], "Enter");
+  await rerender(ui(undefined, "Lee", "Save failed"));
+  expect(retry()).toBeUndefined();
+  expect(request).toHaveBeenCalledOnce();
+  await typeName(fields()[0], "Draft");
+  request.mockRejectedValueOnce(new Error("stats failed"));
+  await rerender(ui(2, "Lee", "Save failed"));
+  expect(container.querySelectorAll('[role="alert"]')).toHaveLength(2);
+  await rerender(ui(undefined, "Lee", "Save failed"));
+  expect(retry()!.disabled).toBe(true);
+  await act(async () => retry()!.click());
+  expect(request).toHaveBeenCalledTimes(2);
+  request.mockRejectedValueOnce(new Error("still offline"));
+  await rerender(ui(3, "Lee", "Save failed"));
+  const button = retry()!;
+  await act(async () => {
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    if (button.dispatchEvent(down)) button.focus();
+    button.click();
+  });
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(document.activeElement).toBe(fields()[0]);
+  expect(fields().map(input => input.value)).toEqual(["Draft", "Lee"]);
+  expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("Save failed");
+  expect(retry()).toBeUndefined();
+  expect(onRename.mock.calls).toEqual([["2", "Lee"]]);
+  expect(onPreview).not.toHaveBeenCalled();
 });
