@@ -5,6 +5,7 @@ import { clock, listenApi, type ListenLine, type SpeakerStats } from "../../lib/
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
+import { comboOf, matches } from "../../lib/shortcuts";
 import { Tip } from "../Hint";
 
 type Rename = (speaker: string, name: string) => void;
@@ -82,7 +83,8 @@ function StatsDialog({ pid, refresh, speakers, onRename, saveError, onClose,
   useEscapeLayer(onClose, true, true, dialog);
   const [stats, setStats] = useState<SpeakerStats | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const lastRetry = useRef<{ until: number; x: number; y: number } | null>(null);
+  const retryAfter = useRef(0);
+  const retryPoint = useRef<{ x: number; y: number } | null>(null);
   const request = useMemo(() => ({ refresh, attempt }), [refresh, attempt]);
   const [settled, setSettled] = useState<{ request: typeof request; error: string | null } | null>(null);
   const loading = !settled || (refresh !== undefined && settled.request !== request);
@@ -110,9 +112,8 @@ function StatsDialog({ pid, refresh, speakers, onRename, saveError, onClose,
 
   // A double click can land on a different control after Retry disappears.
   function guardRetryClick(event: MouseEvent) {
-    const retry = lastRetry.current;
-    if (!retry || Date.now() >= retry.until) return;
-    if (event.type === "click" && event.detail === 0 && event.target === close.current) return;
+    const retry = retryPoint.current;
+    if (!retry || Date.now() >= retryAfter.current || (event.type === "click" && event.detail === 0)) return;
     if (Math.abs(event.clientX - retry.x) > 5 || Math.abs(event.clientY - retry.y) > 5) return;
     event.preventDefault();
     event.stopPropagation();
@@ -122,7 +123,15 @@ function StatsDialog({ pid, refresh, speakers, onRename, saveError, onClose,
     <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={onClose}
       onMouseDownCapture={guardRetryClick} onClickCapture={guardRetryClick}>
       <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="ls-title" className="w-[min(94vw,720px)] max-h-[90vh] flex flex-col rounded-xl glass-panel anim-pop p-5 gap-3" onClick={(e) => e.stopPropagation()}
-        onKeyDown={event => event.stopPropagation()}>
+        onKeyDown={event => {
+          const key = event.nativeEvent;
+          if (key.key === " " || matches(key, "search") || matches(key, "undo") || matches(key, "redo")
+            || comboOf(key) === "Ctrl+Y"
+            || (event.target instanceof HTMLElement && event.target.closest("details")
+              && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(key.key))) {
+            event.stopPropagation();
+          }
+        }}>
         <div className="flex items-center justify-between">
           <h2 id="ls-title" className="font-semibold">{t("listen.statsTitle")}</h2>
           <button ref={close} onClick={onClose}
@@ -144,8 +153,9 @@ function StatsDialog({ pid, refresh, speakers, onRename, saveError, onClose,
                 className="rounded-md border border-[var(--color-border)] px-2 py-1 hover:text-accent focus-visible:outline-accent disabled:opacity-50"
                 onClick={event => {
                   const now = Date.now();
-                  if (lastRetry.current && now < lastRetry.current.until) return;
-                  lastRetry.current = { until: now + RETRY_INTERVAL_MS, x: event.clientX, y: event.clientY };
+                  if (now < retryAfter.current) return;
+                  retryAfter.current = now + RETRY_INTERVAL_MS;
+                  retryPoint.current = event.detail > 0 ? { x: event.clientX, y: event.clientY } : null;
                   if (document.activeElement === event.currentTarget) close.current?.focus();
                   setAttempt(attempt + 1);
                 }}>

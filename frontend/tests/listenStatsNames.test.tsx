@@ -137,6 +137,60 @@ it("ignores the second click even if the retry already failed, then allows anoth
   expect(fields()).toHaveLength(2);
 });
 
+it("allows keyboard disclosure immediately after a keyboard retry fails", async () => {
+  const { request, retry, container, onClose } = await openStats(async () => { throw new Error("offline"); });
+  vi.spyOn(Date, "now").mockReturnValue(1000);
+  request.mockRejectedValueOnce(new Error("offline again"));
+  const button = retry()!;
+  button.focus();
+  await press(button, "Enter");
+  await act(async () => button.click());
+  const close = document.activeElement!;
+  expect(close.getAttribute("aria-label")).toBe(i18n.t("a11y.close"));
+  await act(async () => {
+    close.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+  });
+  const details = container.querySelector("details")!;
+  const summary = details.querySelector("summary")!;
+  expect(document.activeElement).toBe(summary);
+  await act(async () => {
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    expect(summary.dispatchEvent(enter)).toBe(true);
+    const click = new MouseEvent("click", { detail: 0, bubbles: true, cancelable: true });
+    expect(summary.dispatchEvent(click)).toBe(true);
+    // Model the browser's default disclosure action after the uncancelled keyboard click.
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+  });
+  expect(details.open).toBe(true);
+  expect(details.querySelector<HTMLElement>('[role="region"]')?.tabIndex).toBe(0);
+  expect(document.activeElement).toBe(summary);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it("passes zoom and fullscreen to the app but isolates editor commands", async () => {
+  const { container } = await openStats(async () => { throw new Error("offline"); });
+  const summary = container.querySelector("summary")!;
+  summary.focus();
+  const received: string[] = [];
+  const listener = (event: KeyboardEvent) => { received.push(event.key); };
+  window.addEventListener("keydown", listener);
+  try {
+    for (const key of ["+", "-", "0", "F10", " ", "ArrowDown", "f", "z", "Z", "y"]) {
+      const ctrlKey = !["F10", " ", "ArrowDown"].includes(key);
+      const event = new KeyboardEvent("keydown", {
+        code: /^[a-z]$/i.test(key) ? "Key" + key.toUpperCase() : key,
+        key, ctrlKey, shiftKey: key === "Z" || key === "+", bubbles: true, cancelable: true,
+      });
+      expect(summary.dispatchEvent(event)).toBe(true);
+    }
+    expect(received).toEqual(["+", "-", "0", "F10"]);
+  } finally {
+    window.removeEventListener("keydown", listener);
+  }
+});
+
 it("ignores a second click on the exposed scrim after retry shrinks the dialog", async () => {
   const { request, container, retry, onClose, onPreview } =
     await openStats(async () => { throw new Error("offline ".repeat(200)); });
@@ -146,7 +200,7 @@ it("ignores a second click on the exposed scrim after retry shrinks the dialog",
   const time = vi.spyOn(Date, "now").mockReturnValue(1000);
   let finish!: (result: SpeakerStats) => void;
   request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-  const mouse = { bubbles: true, cancelable: true, clientX: 620, clientY: 270 };
+  const mouse = { bubbles: true, cancelable: true, clientX: 620, clientY: 270, detail: 1 };
   await act(async () => {
     const button = retry()!;
     button.focus();
@@ -206,7 +260,7 @@ it("preserves a draft when the second physical click lands on the pending dialog
   let finish!: (result: SpeakerStats) => void;
   request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   vi.spyOn(Date, "now").mockReturnValue(1000);
-  const mouse = { bubbles: true, cancelable: true, clientX: 320, clientY: 250 };
+  const mouse = { bubbles: true, cancelable: true, clientX: 320, clientY: 250, detail: 1 };
   async function clickAtRetry(target: HTMLElement) {
     await act(async () => {
       if (target.dispatchEvent(new MouseEvent("mousedown", mouse))) input.blur();
