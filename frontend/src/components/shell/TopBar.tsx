@@ -63,9 +63,58 @@ function ModeSwitcher() {
   );
 }
 
-type JournalGroup = { event: Activity; message: string; times: number[]; key: number };
+type JournalGroup = { event: Activity; message: string; times: number[]; key: number; expanded: boolean };
 type JournalProps = { activities: Activity[]; words: (event: Activity) => string };
-type JournalSnapshot = JournalProps & { groups: JournalGroup[]; nextKey: number };
+type JournalSnapshot = JournalProps & { groups: JournalGroup[]; nextKey: number; focused: number | null };
+
+function reconcileJournal(prior: JournalSnapshot, activities: Activity[], rows: JournalGroup[]) {
+  // Local and persisted timestamps can differ. Align the ordered events with
+  // gaps on either side, preferring exact matches over any number of retimings.
+  const identity = (event: Activity) => JSON.stringify(event, Object.keys(event).filter(key => key !== "t").sort());
+  const before = prior.activities.map(identity);
+  const after = activities.map(identity);
+  const oldRows = prior.groups.flatMap(group => group.times.map(() => group));
+  const exact = Math.min(before.length, after.length) + 1;
+  const scores = Array.from({ length: before.length + 1 }, () => new Uint32Array(after.length + 1));
+  for (let i = 0; i < before.length; i++) {
+    for (let j = 0; j < after.length; j++) {
+      const weight = prior.activities[i].t === activities[j].t ? exact : 1;
+      const match = before[i] === after[j] ? scores[i][j] + weight : 0;
+      scores[i + 1][j + 1] = Math.max(match, scores[i][j + 1], scores[i + 1][j]);
+    }
+  }
+
+  const overlaps = new Map<JournalGroup, Map<JournalGroup, number>>();
+  let i = before.length;
+  let j = after.length;
+  while (i > 0 && j > 0) {
+    const score = scores[i][j];
+    if (score === scores[i][j - 1]) { j--; continue; }
+    if (score === scores[i - 1][j]) { i--; continue; }
+    const old = oldRows[--i];
+    const group = rows[--j];
+    if ((old.times.length > 1) !== (group.times.length > 1)) continue;
+    const targets = overlaps.get(old) ?? new Map<JournalGroup, number>();
+    targets.set(group, (targets.get(group) ?? 0) + (score - scores[i][j]));
+    overlaps.set(old, targets);
+  }
+
+  // A split can reuse a key only once. A merge keeps the focused button
+  // and inherits expansion even when a different contributor was expanded.
+  const contributors = new Map<JournalGroup, JournalGroup[]>();
+  for (const [old, targets] of overlaps) {
+    const [target] = [...targets].sort((a, b) => b[1] - a[1])[0];
+    const sources = contributors.get(target);
+    if (sources) sources.push(old);
+    else contributors.set(target, [old]);
+  }
+  for (const [group, sources] of contributors) {
+    const focused = sources.find(source => source.key === prior.focused);
+    const expanded = sources.find(source => source.expanded);
+    group.key = (focused ?? expanded ?? sources[0]).key;
+    group.expanded = !!expanded;
+  }
+}
 
 function journalGroups({ activities, words }: JournalProps, prior?: JournalSnapshot): JournalSnapshot {
   const groups: JournalGroup[] = [];
@@ -81,33 +130,17 @@ function journalGroups({ activities, words }: JournalProps, prior?: JournalSnaps
       previous.times.push(event.t);
       rows.push(previous);
     } else {
-      const group = { event, message, times: [event.t], key: -1 };
+      const group = { event, message, times: [event.t], key: -1, expanded: false };
       groups.push(group);
       rows.push(group);
     }
   });
-  if (prior) {
-    // Deletions preserve order; new entries append. Find the surviving prefix,
-    // then align it backwards so evicted duplicates cannot claim later runs.
-    const identity = (event: Activity) => JSON.stringify(event, Object.keys(event).sort());
-    const before = prior.activities.map(identity);
-    const after = activities.map(identity);
-    const oldRows = prior.groups.flatMap(group => group.times.map(() => group));
-    let surviving = 0;
-    for (const id of before) {
-      if (id === after[surviving]) surviving++;
-    }
-    for (let index = before.length - 1; index >= 0 && surviving > 0; index--) {
-      if (before[index] !== after[surviving - 1]) continue;
-      const group = rows[--surviving];
-      const old = oldRows[index];
-      if (group.key === -1 && (group.times.length > 1) === (old.times.length > 1)) group.key = old.key;
-    }
-  }
+  if (prior) reconcileJournal(prior, activities, rows);
   for (const group of groups) {
     if (group.key === -1) group.key = nextKey++;
   }
-  return { activities, words, groups, nextKey };
+  const focused = prior && groups.some(group => group.key === prior.focused) ? prior.focused : null;
+  return { activities, words, groups, nextKey, focused };
 }
 
 function JournalRows(props: JournalProps) {
@@ -115,8 +148,13 @@ function JournalRows(props: JournalProps) {
   if (snapshot.activities !== props.activities || snapshot.words !== props.words) {
     setSnapshot(journalGroups(props, snapshot));
   }
+  const focus = (focused: number | null) => setSnapshot(current => ({ ...current, focused }));
+  const toggle = (key: number) => setSnapshot(current => ({
+    ...current,
+    groups: current.groups.map(group => group.key === key ? { ...group, expanded: !group.expanded } : group),
+  }));
   return snapshot.groups.map((group, index) => (
-    <JournalRow key={group.key} group={group} position={snapshot.groups.length - index} />
+    <JournalRow key={group.key} group={group} position={snapshot.groups.length - index} focus={focus} toggle={toggle} />
   )).reverse();
 }
 
@@ -127,10 +165,11 @@ function restoreJournalFocus(button: HTMLButtonElement | null) {
   };
 }
 
-function JournalRow({ group, position }: { group: JournalGroup; position: number }) {
+function JournalRow({ group, position, focus, toggle }: {
+  group: JournalGroup; position: number; focus: (key: number | null) => void; toggle: (key: number) => void;
+}) {
   const { t, i18n } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
-  const { event, message, times } = group;
+  const { event, message, times, expanded } = group;
   const fmt = (ms: number) => new Date(ms).toLocaleTimeString(i18n.language);
   const total = times.length.toLocaleString(i18n.language);
   const latest = fmt(times[times.length - 1]);
@@ -149,7 +188,7 @@ function JournalRow({ group, position }: { group: JournalGroup; position: number
             aria-label={t(expanded ? "r34journal.hide" : "r34journal.show", {
               total, message, latest, kind, position: position.toLocaleString(i18n.language),
             })}
-            onClick={() => setExpanded(!expanded)}
+            onFocus={() => focus(group.key)} onBlur={() => focus(null)} onClick={() => toggle(group.key)}
             className="ml-1 inline-flex items-center rounded-md bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[var(--color-text)] hover:text-[var(--color-accent)]">
             {t("r34journal.total", { total })}<ChevronDown size={12} className={expanded ? "rotate-180" : ""} />
           </button>

@@ -160,7 +160,7 @@ it("folds only adjacent events and keeps an expanded run focused as the journal 
   expect(toggle.getAttribute("aria-label")).toBe(i18n.t("r34journal.show", {
     total: "2", message: "Alpha", latest: journalTime(2000), kind: i18n.t("r34journal.done"), position: "3",
   }));
-  toggle.focus();
+  await act(async () => toggle.focus());
   await act(async () => {
     // happy-dom does not perform the native Enter click.
     if (toggle.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))) toggle.click();
@@ -196,7 +196,7 @@ it("keeps the focused run expanded when the oldest of 500 events rolls off", asy
   expect(recent.getAttribute("aria-label")).toContain(journalTime(5000));
   expect(older.getAttribute("aria-label")).toContain(journalTime(2000));
   expect(recent.getAttribute("aria-label")).not.toBe(older.getAttribute("aria-label"));
-  older.focus();
+  await act(async () => older.focus());
   await act(async () => older.click());
   const updated = activities.slice(1).map(event => ({ ...event }));
   updated.push({ t: 6000, kind: "error", text: "New" });
@@ -214,7 +214,7 @@ it("keeps the oldest disclosure focused when its first event expires but two rem
   }));
   const { log, times, trigger } = await openJournal(activities);
   const [newest, oldest] = log.querySelectorAll<HTMLButtonElement>("button[aria-expanded]");
-  oldest.focus();
+  await act(async () => oldest.focus());
   await act(async () => oldest.click());
   expect(times()).toEqual([500000, 3000, 2000, 1000].map(journalTime));
   const updated = activities.slice(1).map(event => ({ ...event }));
@@ -233,7 +233,7 @@ it("retains expansion when a single run loses and gains events in one refresh", 
   const activities: Activity[] = [1000, 2000, 3000].map(t => ({ t, kind: "error", text: "Same" }));
   const { log, times } = await openJournal(activities);
   const toggle = log.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-  toggle.focus();
+  await act(async () => toggle.focus());
   await act(async () => toggle.click());
   for (const start of [2000, 3000]) {
     const refreshed = activities.map((event, index) => ({ ...event, t: start + index * 1000 }));
@@ -248,7 +248,7 @@ it("keeps a run expanded after deleting its latest event and restores log focus 
   const activities: Activity[] = [1000, 2000, 3000].map(t => ({ t, kind: "done", text: "Alpha" }));
   const { log, times, trigger } = await openJournal(activities);
   const toggle = log.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-  toggle.focus();
+  await act(async () => toggle.focus());
   await act(async () => toggle.click());
   await act(async () => useStore.setState({ activities: activities.slice(0, 2).map(event => ({ ...event })) }));
   expect(document.activeElement).toBe(toggle);
@@ -267,7 +267,7 @@ it("returns focus to the journal when rollover leaves a singleton", async () => 
   }));
   const { log, times, trigger } = await openJournal(activities);
   const [newest, oldest] = log.querySelectorAll<HTMLButtonElement>("button[aria-expanded]");
-  oldest.focus();
+  await act(async () => oldest.focus());
   await act(async () => oldest.click());
   const updated = activities.slice(1);
   updated.push({ t: 501000, kind: "error", text: "New" });
@@ -288,7 +288,7 @@ it("matches surviving runs in sequence when an evicted event has the same timest
   }));
   const { log, times } = await openJournal(activities);
   const [later, alpha] = log.querySelectorAll<HTMLButtonElement>("button[aria-expanded]");
-  alpha.focus();
+  await act(async () => alpha.focus());
   await act(async () => alpha.click());
   const updated = activities.slice(1).map(event => ({ ...event }));
   updated.push({ t: 500000, kind: "error", text: "New" });
@@ -335,13 +335,93 @@ it("keeps matching text from different kinds and targets separate and reports fa
   expect(log.textContent).toMatch(/Clear rejected.*Same.*Same.*Same/);
 });
 
+it("keeps retimed and unchanged disclosures through language reloads, gaps and eviction", async () => {
+  const original = i18n.language;
+  const activities: Activity[] = ["Alpha", "Alpha", "Beta", "Beta"].map((text, index) => ({
+    t: (index + 1) * 1000, kind: "done", text,
+  }));
+  const { log, times } = await openJournal(activities);
+  const [beta, alpha] = log.querySelectorAll<HTMLButtonElement>("button[aria-expanded]");
+  await act(async () => { alpha.click(); beta.click(); beta.focus(); });
+  let persisted = activities.map(event => ({ ...event, t: event.text === "Alpha" ? event.t + 1 : event.t }));
+  const loadJournal = vi.fn(async () => useStore.setState({ activities: persisted }));
+  await act(async () => useStore.setState({ loadJournal }));
+  expect(loadJournal).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(beta);
+  expect(alpha.getAttribute("aria-expanded")).toBe("true");
+  expect(times()).toEqual([4000, 3000, 2001, 1001].map(journalTime));
+  await act(async () => alpha.focus());
+  persisted = [
+    { t: 500, kind: "agent", text: "Added" },
+    { t: 1100, kind: "done", text: "Alpha" },
+    { t: 2200, kind: "done", text: "Alpha" },
+    { t: 2500, kind: "done", text: "Alpha" },
+    ...persisted.slice(2),
+  ];
+  try {
+    await act(async () => { await i18n.changeLanguage(original === "ru" ? "en" : "ru"); });
+    expect(loadJournal).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(alpha);
+    expect(alpha.getAttribute("aria-expanded")).toBe("true");
+    expect(beta.getAttribute("aria-expanded")).toBe("true");
+    expect(times()).toEqual([4000, 3000, 2500, 2200, 1100, 500].map(journalTime));
+    persisted = persisted.slice(2).map(event => ({ ...event, t: event.t + 1000 }));
+    await act(async () => loadJournal());
+    expect(document.activeElement).toBe(alpha);
+    expect(times()).toEqual([5000, 4000, 3500, 3200].map(journalTime));
+  } finally {
+    await act(async () => { await i18n.changeLanguage(original); });
+  }
+});
+
+it.each(["older", "newer", "unfocused", "focused collapsed"])(
+  "keeps the contributing disclosure and expanded times after a merge: %s", async scenario => {
+    const activities: Activity[] = ["Alpha", "Alpha", "Beta", "Alpha", "Alpha"].map((text, index) => ({
+      t: (index + 1) * 1000, kind: "done", text,
+    }));
+    const { log, times, trigger } = await openJournal(activities);
+    const [newer, older] = log.querySelectorAll<HTMLButtonElement>("button[aria-expanded]");
+    const expanded = scenario === "newer" ? newer : older;
+    const retained = scenario === "focused collapsed" ? newer : expanded;
+    await act(async () => {
+      expanded.click();
+      if (scenario === "unfocused") log.focus();
+      else retained.focus();
+    });
+    const merged = activities.filter(event => event.text === "Alpha").map(event => ({ ...event }));
+    await act(async () => useStore.setState({ activities: merged }));
+    expect(log.querySelectorAll("button[aria-expanded]")).toHaveLength(1);
+    expect(log.querySelector("button[aria-expanded]")).toBe(retained);
+    expect(document.activeElement).toBe(scenario === "unfocused" ? log : retained);
+    expect(retained.getAttribute("aria-expanded")).toBe("true");
+    expect(retained.textContent).toBe(i18n.t("r34journal.total", { total: "4" }));
+    expect(times()).toEqual([5000, 4000, 2000, 1000].map(journalTime));
+    await press("Escape");
+    expect(document.activeElement).toBe(trigger);
+  },
+);
+
+it("does not transfer focus or expansion to an equal-text run with another target", async () => {
+  const activities: Activity[] = ["first", "first", "second", "second"].map((target, index) => ({
+    t: (index + 1) * 1000, kind: "agent", text: "Same", target,
+  }));
+  const { log, times } = await openJournal(activities);
+  const [second, first] = log.querySelectorAll<HTMLButtonElement>("button[aria-expanded]");
+  await act(async () => { first.focus(); first.click(); });
+  await act(async () => useStore.setState({ activities: activities.slice(2) }));
+  expect(document.activeElement).toBe(log);
+  expect(log.querySelector("button[aria-expanded]")).toBe(second);
+  expect(second.getAttribute("aria-expanded")).toBe("false");
+  expect(times()).toEqual([4000].map(journalTime));
+});
+
 it("updates expanded timestamps and disclosure names when the language changes", async () => {
   const original = i18n.language;
   const other = original === "ru" ? "en" : "ru";
   const event: Activity = { t: 1000, kind: "agent", text: "", verb: "Action", target: "Example" };
   const { log, times } = await openJournal([event, { ...event, t: 2000 }]);
   const toggle = log.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-  toggle.focus();
+  await act(async () => toggle.focus());
   await act(async () => toggle.click());
   const before = toggle.getAttribute("aria-label");
   try {
