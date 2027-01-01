@@ -194,7 +194,7 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
             ))}
           </div>
           <div role="tabpanel" id="listen-source-panel" aria-labelledby={`listen-source-${source}`} className="space-y-3">
-            <div hidden={source === "folder" || source === "link"}>
+            <div hidden={source === "folder" || source === "link"} className="[&_fieldset>fieldset:has([role=alert])]:block!">
               <StartProfile value={start} onChange={pickStart} routes={routes} disabled={busy || batchRunning || micActive} />
             </div>
             {source === "file" && !quick && (

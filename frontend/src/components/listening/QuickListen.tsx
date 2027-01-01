@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Copy, FileAudio, Loader2, Sparkles, X } from "lucide-react";
 import { listenApi, MEDIA, prepare, type Start } from "../../lib/listen";
@@ -22,7 +22,11 @@ export default function QuickListen({ start, onOpen, onClose }: { start: Start; 
   const [made, setMade] = useState<{ pid: string; file: string; text: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
   useEscapeLayer(() => { if (!busy) onClose(); }, true, true, dialog);
+  useLayoutEffect(() => {
+    close.current?.focus();
+  }, []);
   const run = async (f: File) => {
     if (busy || routes.invalid || routes.unsupportedLanguage) return;
     setBusy(true);
@@ -46,10 +50,12 @@ export default function QuickListen({ start, onOpen, onClose }: { start: Start; 
       <div ref={dialog} role="dialog" aria-modal="true" aria-label={t("listen.quickTitle")} onClick={(e) => e.stopPropagation()} className="w-[min(94vw,620px)] max-h-[90vh] overflow-y-auto flex flex-col rounded-xl glass-panel anim-pop p-5 gap-3">
         <div className="flex items-center justify-between">
           <h2 className="font-semibold flex items-center gap-2"><Sparkles size={16} className="text-[var(--color-accent)]" />{t("listen.quickTitle")}</h2>
-          <button onClick={onClose} disabled={busy} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("a11y.close"))}><X size={16} /></button>
+          <button ref={close} onClick={onClose} disabled={busy} className="text-[var(--color-muted)] hover:text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-30" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
         <p id="quick-output" className="text-[12px] text-[var(--color-muted)]">{t("r34quickasr.output")}</p>
-        <StartProfile value={config} routes={routes} onChange={setConfig} disabled={busy} />
+        <div className="[&_fieldset>fieldset:has([role=alert])]:block!">
+          <StartProfile value={config} routes={routes} onChange={setConfig} disabled={busy} />
+        </div>
         <div className="flex items-center gap-2">
           <button aria-describedby="quick-output" onClick={() => input.current?.click()} disabled={busy || routes.invalid || routes.unsupportedLanguage} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
             {busy ? <Loader2 size={14} className="animate-spin" /> : <FileAudio size={14} />}{t("listen.quickPick")}

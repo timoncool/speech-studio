@@ -75,7 +75,11 @@ it.each(["quick", "editor"])("shows the %s outcome and submits a single file onc
   expect(document.getElementById(quick.getAttribute("aria-describedby")!)?.textContent).toBe(i18n.t("r34quickasr.text"));
   if (mode === "quick") {
     await click(quick);
-    expect([...container.querySelectorAll("button")].map(item => item.textContent)).not.toContain(i18n.t("listen.pickFile"));
+    const outside = [...container.querySelectorAll("button")].filter(item => !item.closest('[role="dialog"]'));
+    expect(outside.map(item => item.textContent)).not.toContain(i18n.t("listen.pickFile"));
+    expect(container.querySelector('[role="tabpanel"] input[type="file"]')).toBeNull();
+    expect(container.querySelectorAll('input[type="file"]')).toHaveLength(1);
+    expect(button(container.querySelector('[role="dialog"]')!, i18n.t("listen.quickPick")).disabled).toBe(false);
   }
   const pick = button(container, i18n.t(mode === "quick" ? "listen.quickPick" : "listen.pickFile"));
   expect(document.getElementById(pick.getAttribute("aria-describedby")!)?.textContent)
@@ -109,6 +113,8 @@ it("cancels quick selection and returns focus without saving the draft language 
   quick.focus();
   await click(quick);
   const dialog = container.querySelector('[role="dialog"]')!;
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement?.getAttribute("aria-label")).toBe(i18n.t("a11y.close"));
   const selector = 'select[aria-label="' + i18n.t("speech.lang") + '"]';
   const language = dialog.querySelector<HTMLSelectElement>(selector)!;
   expect(language.value).toBe("fr");
