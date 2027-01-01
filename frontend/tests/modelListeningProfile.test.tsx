@@ -43,6 +43,14 @@ beforeEach(() => {
     if (path === "/engine/capabilities") return Response.json({ asr_engines: ["parakeet", "whisper"], engine_capabilities: { schema: 1, routes: rows } });
     if (path === "/voices") return Response.json({ voices: ["own", ""].map(consent => ({ name: consent || "private", audio: "a", card: { consent } })) });
     if (path === "/listen/watch") return Response.json(watch);
+    if (path === "/listen/quick/text") {
+      const data = init.body as FormData;
+      expect(data.get("file")).toMatchObject({ name: "a.wav" });
+      expect(JSON.parse(String(data.get("settings")))).toMatchObject({
+        lang: "auto", profiles: { asr: { route_id: "asroffline" } },
+      });
+      return Response.json({ job_id: "quick-job" });
+    }
     if (path === "/listen/upload") return Response.json({ pid: "p", project: recording });
     if (path === "/listen/p/export") return Response.json({ file: "a.txt", text: "Привет world" });
     if (path === "/listen/subtitle-rules") return Response.json({ rules: [] });
@@ -126,15 +134,14 @@ it("retains a missing choice, refreshes it, and cancels quick mode without write
   expect(calls).toHaveLength(0);
 });
 
-it("passes the quick selection to the exact project before recognition", async () => {
-  vi.spyOn(api, "watchJob").mockResolvedValue({ pid: "p" });
+it("sends the selected quick profile with the file without creating a project", async () => {
+  vi.spyOn(api, "watchJob").mockResolvedValue({ text: "Привет world" });
   const { container } = await mount(<QuickListen start={{ engine: "", lang: "auto" }} onOpen={vi.fn()} onClose={vi.fn()} />);
   await choose(select(container, i18n.t("listen.engine")), "asroffline");
   const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
   Object.defineProperty(input, "files", { value: [new File(["a"], "a.wav")] });
   await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
-  expect(calls.map(c => c.path)).toEqual(["/listen/upload", "/listen/p", "/listen/p/transcribe", "/listen/p/export"]);
-  expect(calls[1]).toMatchObject({ rev: "7", body: { settings: { lang: "auto", profiles: { asr: { route_id: "asroffline" } } } } });
+  expect(calls.map(c => c.path)).toEqual(["/listen/quick/text"]);
   expect(container.textContent).toContain("Привет world");
 });
 

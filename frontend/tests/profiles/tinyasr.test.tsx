@@ -5,7 +5,7 @@ import QuickListen from "../../src/components/listening/QuickListen";
 import { api, type Capabilities } from "../../src/lib/api";
 import * as jobs from "../../src/lib/followJob";
 import i18n from "../../src/lib/i18n";
-import { listenApi, type ListenProject, type Start } from "../../src/lib/listen";
+import { listenApi, type Start } from "../../src/lib/listen";
 import { resolveProfile, type ModelRoute, type Package } from "../../src/lib/modelRoutes";
 import { mount } from "../support/mounted";
 
@@ -52,18 +52,19 @@ async function choose(select: HTMLSelectElement, value: string) {
 test("Quick mounts the offline slot and retains the language and route across cancellation and retry", async () => {
   const row = probe();
   capabilities(row);
-  const project = { kind: "listening", settings: { engine: "parakeet", lang: "auto" } } as ListenProject;
-  vi.spyOn(listenApi, "upload").mockResolvedValue({ pid: "tinyfile", project });
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(project), {
-    headers: { "x-project-rev": "7", "content-type": "application/json" },
-  })));
-  const put = vi.spyOn(listenApi, "put").mockResolvedValue(project);
-  const start = vi.spyOn(listenApi, "transcribe").mockResolvedValue({ job_id: "offline" });
-  vi.spyOn(jobs, "followJob").mockRejectedValueOnce(new Error("cancelled"))
-    .mockRejectedValueOnce(new Error("generation_changed")).mockResolvedValueOnce(undefined);
-  const output = vi.spyOn(listenApi, "export").mockResolvedValue({
-    file: "one.txt", text: "Привіт, світе!", too_fast: null, digits_unknown: null,
+  const start = vi.fn(async (url: string, init: RequestInit) => {
+    expect(url.endsWith("/listen/quick/text")).toBe(true);
+    const form = init.body as FormData;
+    expect(form.get("file")).toMatchObject({ name: "one.wav" });
+    expect(JSON.parse(String(form.get("settings")))).toEqual({
+      engine: "", lang: "uk", profiles: { asr: { route_id: row.route_id, session: {}, request: {} } },
+    });
+    return Response.json({ job_id: "offline" });
   });
+  vi.stubGlobal("fetch", start);
+  const upload = vi.spyOn(listenApi, "upload");
+  vi.spyOn(jobs, "followJob").mockRejectedValueOnce(new Error("cancelled"))
+    .mockRejectedValueOnce(new Error("generation_changed")).mockResolvedValueOnce({ text: "Привіт, світе!" });
   const { container } = await mount(<QuickListen start={{ engine: "", lang: "auto" }}
     onOpen={vi.fn()} onClose={vi.fn()} />);
   const selects = container.querySelectorAll("select");
@@ -75,16 +76,13 @@ test("Quick mounts the offline slot and retains the language and route across ca
   for (const reason of ["cancelled", "generation_changed"]) {
     await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(reason);
-    expect(put).toHaveBeenLastCalledWith("tinyfile", {
-      kind: "listening",
-      settings: { engine: "", lang: "uk", profiles: { asr: { route_id: row.route_id, session: {}, request: {} } } },
-    }, 7);
+    expect(container.querySelector("pre")).toBeNull();
   }
-  expect(put).toHaveBeenCalledTimes(2);
-  expect(output).not.toHaveBeenCalled();
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(upload).not.toHaveBeenCalled();
   await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
   expect(start).toHaveBeenCalledTimes(3);
-  expect(output).toHaveBeenCalledWith("tinyfile", "txt", true, true);
+  expect(upload).not.toHaveBeenCalled();
   expect(container.querySelector("pre")?.textContent).toBe("Привіт, світе!");
   await choose(selects[0], "parakeet");
   expect(container.textContent).not.toContain(i18n.t("modelTinyAsr.file"));
@@ -131,7 +129,8 @@ test("Quick refuses a changed CPU target and retries the saved selection only wh
   const saved: Start = { engine: "", lang: "ru", profiles: {
     asr: { route_id: row.route_id, targetId: first, session: {}, request: {} },
   } };
-  const upload = vi.spyOn(listenApi, "upload").mockRejectedValue(new Error("cancelled"));
+  const upload = vi.fn(async (_url: string, _init: RequestInit) => { throw new Error("cancelled"); });
+  vi.stubGlobal("fetch", upload);
   const { container } = await mount(<QuickListen start={saved} onOpen={vi.fn()} onClose={vi.fn()} />);
   const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
   Object.defineProperty(input, "files", { value: [new File(["pcm"], "one.wav")] });
@@ -144,6 +143,8 @@ test("Quick refuses a changed CPU target and retries the saved selection only wh
   expect(container.textContent).toContain(i18n.t("modelTinyAsr.file"));
   await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
   expect(upload).toHaveBeenCalledTimes(1);
+  expect(upload.mock.calls[0][0]).toMatch(/\/listen\/quick\/text$/);
+  expect(JSON.parse(String((upload.mock.calls[0][1].body as FormData).get("settings")))).toEqual(saved);
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("cancelled");
   expect(saved.profiles?.asr?.targetId).toBe(first);
 });

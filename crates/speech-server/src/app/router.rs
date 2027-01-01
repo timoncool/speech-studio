@@ -810,6 +810,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/openai/log", get(openai_api::requests).delete(openai_api::clear_requests))
         .route("/v1/audio/speech", post(openai_api::speech))
         .route("/v1/audio/transcriptions", post(openai_api::transcriptions))
+        .route("/listen/quick/text", post(listen_api::quick_text))
         .route("/listen/upload", post(listen_api::upload))
         .route("/listen/from-path", post(listen_api::from_path))
         .route("/separate", post(listen_api::separate_file))

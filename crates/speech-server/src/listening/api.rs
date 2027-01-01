@@ -36,9 +36,50 @@ fn make(workspace: &Path, pid: &str, name: &str, source: &str, origin: &str) -> 
 }
 
 /// POST /listen/upload (multipart, поле file) — новый проект из файла записи; файл пишется на диск по частям.
-pub async fn upload(State(st): State<AppState>, mut multipart: axum::extract::Multipart) -> Response {
+pub async fn upload(State(st): State<AppState>, multipart: axum::extract::Multipart) -> Response {
+    receive(st, multipart, None).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuickStart {
+    engine: String,
+    lang: String,
+    profiles: Option<super::model_routes::Profiles>,
+}
+
+pub async fn quick_text(State(st): State<AppState>, mut multipart: axum::extract::Multipart) -> Response {
+    let settings = {
+        let Ok(Some(mut field)) = multipart.next_field().await else {
+            return refuse(StatusCode::BAD_REQUEST, "bad_request", "Missing settings");
+        };
+        if field.name() != Some("settings") {
+            return refuse(StatusCode::BAD_REQUEST, "bad_request", "Expected settings first");
+        }
+        let mut bytes = Vec::new();
+        loop {
+            match field.chunk().await {
+                Ok(Some(chunk)) if bytes.len() + chunk.len() <= 65536 => bytes.extend_from_slice(&chunk),
+                Ok(None) => break,
+                _ => return refuse(StatusCode::BAD_REQUEST, "bad_request", "Invalid settings"),
+            }
+        }
+        match serde_json::from_slice::<QuickStart>(&bytes) {
+            Ok(v) => v,
+            Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_request", e.to_string()),
+        }
+    };
+    let tmp = match tempfile::tempdir() {
+        Ok(tmp) => tmp,
+        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "io", e.to_string()),
+    };
+    receive(st, multipart, Some((tmp, settings))).await
+}
+
+async fn receive(st: AppState, mut multipart: axum::extract::Multipart, quick: Option<(tempfile::TempDir, QuickStart)>) -> Response {
     let pid = crate::platform::ids::new_id();
-    let dir = crate::listening::project_dir(&st.workspace, &pid);
+    let workspace = quick.as_ref().map_or(st.workspace.as_path(), |(tmp, _)| tmp.path());
+    let dir = crate::listening::project_dir(workspace, &pid);
     let mut got: Option<(String, String)> = None;
     if let Ok(Some(mut field)) = multipart.next_field().await {
         let original = field.file_name().unwrap_or("record.wav").to_string();
@@ -73,6 +114,26 @@ pub async fn upload(State(st): State<AppState>, mut multipart: axum::extract::Mu
         got = Some((original, source));
     }
     let Some((original, source)) = got else { return refuse(StatusCode::BAD_REQUEST, "bad_request", "no file") };
+    if let Some((tmp, settings)) = quick {
+        let mut project = ListenProject::new("", &source, &original);
+        project.settings.engine = settings.engine;
+        project.settings.lang = settings.lang;
+        project.settings.profiles = settings.profiles;
+        if let Err(e) = project.validate() {
+            return refuse(StatusCode::BAD_REQUEST, "bad_request", e);
+        }
+        let mut p = paths(&st);
+        p.workspace = tmp.path().to_owned();
+        // The queue owns the temporary upload until completion, rejection or cancellation.
+        let job: jobs::JobFn = Box::new(move |progress| {
+            let _guard = tmp;
+            listen_jobs::recognize(&p, &pid, project, None, &|ev| progress(ev))
+        });
+        return match st.jobs.enqueue(jobs::JobMeta::new(jobs::JobKind::Analyze, None), job).await {
+            Ok(job_id) => Json(json!({ "job_id": job_id })).into_response(),
+            Err(e) => crate::app::enqueue_error(e),
+        };
+    }
     let ws = st.workspace.clone();
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || {
         let made = make(&ws, &pid, &super::stem(&original), &source, &original);
@@ -645,6 +706,46 @@ mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn quick_text_rejects_bad_uploads_without_writing_to_projects() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let files = || std::fs::read_dir(&state.workspace).into_iter().flatten()
+            .map(|e| e.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>();
+        let before = files();
+        let router = axum::Router::new().route("/listen/quick/text", axum::routing::post(quick_text))
+            .with_state(state.clone());
+        for (settings, file) in [(r#"{"engine":"","lang":"auto"}"#, "invalid.exe"),
+            (r#"{"engine":"","lang":"auto","pid":"existing"}"#, "test.wav")] {
+            let data = format!("--b\r\nContent-Disposition: form-data; name=\"settings\"\r\n\r\n{settings}\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file}\"\r\n\r\naudio\r\n--b--\r\n");
+            let req = Request::post("/listen/quick/text").header("Content-Type", "multipart/form-data; boundary=b")
+                .body(Body::from(data)).unwrap();
+            assert_eq!(router.clone().oneshot(req).await.unwrap().status(), StatusCode::BAD_REQUEST);
+            assert_eq!(files(), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn quick_text_empty_audio_fails_in_queue_without_a_saved_recording() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let router = axum::Router::new().route("/listen/quick/text", axum::routing::post(quick_text))
+            .with_state(state.clone());
+        let data = concat!("--b\r\nContent-Disposition: form-data; name=\"settings\"\r\n\r\n",
+            r#"{"engine":"","lang":"auto"}"#, "\r\n--b\r\n",
+            "Content-Disposition: form-data; name=\"file\"; filename=\"empty.wav\"\r\n\r\n\r\n--b--\r\n");
+        let req = Request::post("/listen/quick/text").header("Content-Type", "multipart/form-data; boundary=b")
+            .body(Body::from(data)).unwrap();
+        let reply = router.oneshot(req).await.unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(&to_bytes(reply.into_body(), 4096).await.unwrap()).unwrap();
+        assert!(body.get("pid").is_none());
+        let job = state.jobs.wait(body["job_id"].as_str().unwrap(), 10).await.unwrap();
+        assert_ne!(job["status"], "done", "{job}");
+        assert!(job["pid"].is_null());
+        assert_eq!(std::fs::read_dir(&state.workspace).into_iter().flatten().count(), 0);
+    }
 
     #[tokio::test]
     async fn invalid_lane_never_returns_the_mix_or_a_client_supplied_file() {

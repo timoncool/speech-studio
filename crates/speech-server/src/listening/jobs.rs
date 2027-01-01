@@ -652,7 +652,11 @@ pub fn transcribe(p: &ListenPaths, pid: &str, progress: &dyn Fn(Value)) -> Resul
     transcribe_snapshot(p, pid, project, revision, progress)
 }
 
-pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: ListenProject, revision: u64, progress: &dyn Fn(Value)) -> Result<Value, String> {
+pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, project: ListenProject, revision: u64, progress: &dyn Fn(Value)) -> Result<Value, String> {
+    recognize(p, pid, project, Some(revision), progress)
+}
+
+pub(super) fn recognize(p: &ListenPaths, pid: &str, mut project: ListenProject, revision: Option<u64>, progress: &dyn Fn(Value)) -> Result<Value, String> {
     let source = range_asr::Source::read(&p.workspace, pid, &project)?;
     let src = source.path.clone();
     let mut s = project.settings.clone();
@@ -814,12 +818,31 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
         detected_lang, profiles: s.profiles.clone(), separated: clean.is_some(), hidden });
     let commit = || {
         if let Some(plan) = &separation { plan.check(&p.repo_root, &p.models_root)?; }
-        publish(p, pid, project, revision, &source, lines, progress)
+        if let Some(rev) = revision {
+            return publish(p, pid, project, rev, &source, lines, progress);
+        }
+        project.lines = lines;
+        model_routes::verify_packages(p, &project, project.settings.profiles.as_ref().and_then(|s| s.diar.as_ref()))?;
+        quick_result(&project)
     };
     match stage {
         Some(stage) => publish_tracks(stage, &work, &["audio16.wav", "vocals16.wav"], commit),
         None => commit(),
     }
+}
+
+fn quick_result(project: &ListenProject) -> Result<Value, String> {
+    let opts = super::export::Opts { speakers: true, times: true, rules: None, digits: false };
+    Ok(json!({ "text": super::export::render(project, "txt", &opts)? }))
+}
+
+#[test]
+fn quick_text_returns_only_text() {
+    let mut project = ListenProject::new("private", "source.wav", "private.wav");
+    project.lines.push(Line { text: "Hello".into(), end: 1.0, ..Line::default() });
+    let result = quick_result(&project).unwrap();
+    assert_eq!(result.as_object().unwrap().len(), 1);
+    assert!(result["text"].as_str().unwrap().contains("Hello"));
 }
 
 pub(super) fn publish(p: &ListenPaths, pid: &str, mut project: ListenProject, revision: u64,
