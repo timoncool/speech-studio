@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Loader2, Pause, Play, Scale, X } from "lucide-react";
 import { confirmedPair, engineOf, speechApi, voiceOf, type AbPair, type Block, type SpeechProject, type Take } from "../../lib/speech";
 import { isCloudEngine, useEngines } from "../../lib/engines";
+import { useVoices } from "../../lib/voices";
 import { decide } from "../../lib/directorReview";
 import { api, ApiError, SELECTION_CHANGED } from "../../lib/api";
 import { referenceProblem, sameSpeechProfile, type AbSide } from "../../lib/speech";
@@ -42,6 +43,7 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
   const { t, i18n } = useTranslation();
   const number = new Intl.NumberFormat(i18n.language).format;
   const catalog = useEngines();
+  const library = useVoices();
   const engines = catalog?.filter(e => e.id.trim() && !isCloudEngine(e.id) && !e.unavailable) || [];
   const current = engineOf(project, block);
   const [sides, setSides] = useState<Side[] | null>(null);
@@ -52,6 +54,7 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
   const [error, setProblem] = useState<Problem | null>(null);
   const [referenceError, setReferenceError] = useState<{ index: number; key: NonNullable<ReturnType<typeof referenceProblem>> } | null>(null);
   const reasonId = useId();
+  const recovery = useRef<HTMLButtonElement>(null);
   const locked = useRef(false);
   const controller = useRef(new AbortController());
   const dialog = useRef<HTMLDivElement>(null);
@@ -111,7 +114,19 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
         ? { field: "voice", message: t("speech.voiceTranscriptRequired") } : null;
     const value = voice ?? inherited;
     if (!model_profile && (value ? e.presets.some(p => p.id === value) : !e.needs_voice)) return null;
-    if (value?.trim() && e.clone !== "none" && !catalog?.some(x => x.presets.some(p => p.id === value))) return null;
+    if (value?.trim() && e.clone !== "none" && !catalog?.some(x => x.presets.some(p => p.id === value))) {
+      if (model_profile) return null;
+      if (library.error) return { field: "voice", message: t("voice.catalogFailed", { error: library.error }) };
+      if (!library.listing) return { field: "voice", message: t("talk.voiceLoading") };
+      const matches = library.listing.voices.filter(entry => entry.name === value);
+      const entry = matches[0];
+      if (matches.length !== 1 || !entry.audio || entry.size <= 0 || entry.card.kind === "preset"
+        || library.listing.broken.some(item => item.name === value))
+        return { field: "voice", message: t("speech.engineNeedsLibraryVoice") };
+      if (e.ref_text_required && !entry.transcript?.trim())
+        return { field: "voice", message: t("speech.voiceTranscriptRequired") };
+      return null;
+    }
     return { field: "voice", message: e.clone === "none" ? t("speech.pickVoice") : t("ab.needsVoice", { engine: e.name }) };
   };
   const effectiveVoice = (side: Side) => {
@@ -149,20 +164,47 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
   const blockedSide = issues.findIndex(Boolean);
   const blocker = general || issues[blockedSide]?.message || (same(shown[0], shown[1]) ? t("ab.same") : null);
   const target = general ? null : blockedSide >= 0 ? blockedSide : blocker ? 1 : referenceError?.index;
-  const field = target == null ? null : issues[target]?.field ?? "voice";
+  let field = target == null ? null : issues[target]?.field ?? "voice";
+  if (target === 1 && blocker && blockedSide < 0) {
+    const engine = engines.find(e => e.id === shown[1].engine);
+    if (engine?.clone === "none" && ![null, ...engine.presets.map(p => p.id)].some(voice => {
+      const alternative = { ...shown[1], voice };
+      return !issue(alternative) && !same(shown[0], alternative);
+    })) field = engines.some(e => e.id !== engine.id && supports(e)) ? "engine" : null;
+  }
   const reason = blocker || (referenceError && t(referenceError.key));
-  const selector = field === "engine" ? "> select" : field === "profile" ? "fieldset select" : '[role="combobox"]';
-  const targetControl = () => target == null ? null
-    : dialog.current?.querySelector<HTMLElement>(`[data-side="${target}"] ${selector}`);
+  const targetControl = () => {
+    const side = dialog.current?.querySelector(`[data-side="${target}"]`);
+    if (!side || !field) return null;
+    if (field === "profile") {
+      return [...side.querySelectorAll<HTMLSelectElement>("label select")].find(select =>
+        !select.disabled && select.closest("label")?.firstChild?.textContent === t("neuTts.language"));
+    }
+    return side.querySelector<HTMLElement>(field === "engine" ? "select" : '[role="combobox"]');
+  };
   useLayoutEffect(() => {
-    // VoicePicker and ModelSpeechProfile don't forward ARIA attributes to their inputs.
-    const control = targetControl();
-    if (!control) return;
-    const previous = control.getAttribute("aria-describedby");
-    control.setAttribute("aria-describedby", previous ? `${previous} ${reasonId}` : reasonId);
+    const action = recovery.current;
+    if (!action || !dialog.current) return;
+    // The nested profile fields mount asynchronously and don't forward ARIA attributes.
+    let restore: (() => void) | undefined;
+    const link = () => {
+      restore?.();
+      const control = targetControl();
+      action.disabled = busy || !control;
+      if (!control) return;
+      const previous = control.getAttribute("aria-describedby");
+      control.setAttribute("aria-describedby", previous ? `${previous} ${reasonId}` : reasonId);
+      restore = () => {
+        if (previous) control.setAttribute("aria-describedby", previous);
+        else control.removeAttribute("aria-describedby");
+      };
+    };
+    link();
+    const observer = new MutationObserver(link);
+    if (field === "profile") observer.observe(dialog.current, { childList: true, subtree: true });
     return () => {
-      if (previous) control.setAttribute("aria-describedby", previous);
-      else control.removeAttribute("aria-describedby");
+      observer.disconnect();
+      restore?.();
     };
   });
   const setSide = (i: number, change: Partial<Side>) => {
@@ -323,7 +365,7 @@ function Comparison({ pid, project, block, onReload, onClose, profile }: Props &
             </div>
             {reason && <div className="flex flex-wrap items-center gap-2 text-xs wrap-anywhere">
               <p id={reasonId} role="alert" className="text-warn">{reason}</p>
-              {target != null && <button type="button" disabled={busy} onClick={() => targetControl()?.focus()}
+              {target != null && field && <button ref={recovery} type="button" disabled={busy} onClick={() => targetControl()?.focus()}
                 className="text-accent underline focus-visible:outline-accent">
                 {t(field === "engine" ? "r34blind.engine" : field === "profile" ? "r34blind.profile" : "r34blind.voice",
                   { n: number(target + 1) })}

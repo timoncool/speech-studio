@@ -203,6 +203,83 @@ it.each([null, "Guest"])("links the first unmet voice requirement with inherited
   } finally { await ui.close(); }
 });
 
+it("blocks a missing inherited library recording on both clone engines before submitting", async () => {
+  const ui = await openDialog("en", { catalog: engines.slice(0, 2).map(e => ({ ...e, presets: [] })),
+    settings: { voice: "Absent" }, block: { own_ref: null } });
+  try {
+    const { rootNode, t } = ui;
+    expect([...rootNode.querySelectorAll("select")].map(select => select.value)).toEqual(["first", "drama3"]);
+    expect([...rootNode.querySelectorAll('[role="alert"]')].map(alert => alert.textContent))
+      .toEqual([t("speech.engineNeedsLibraryVoice")]);
+    await ui.click(ui.button(t("r34blind.voice", { n: 1 })));
+    expect(document.activeElement).toBe(rootNode.querySelector('[role="combobox"]'));
+    const make = ui.button(t("ab.make"));
+    expect(make.disabled).toBe(true);
+    await ui.click(make);
+    expect(ui.calls).toHaveLength(0);
+  } finally { await ui.close(); }
+});
+
+it("offers a different engine when the inherited and only preset are identical", async () => {
+  const ui = await openDialog("en", { catalog: [{ ...engines[0], clone: "none" },
+    { ...engines[1], clone: "none", presets: [{ id: "Host", name: "Host", gender: "male" }] }],
+    settings: { voice: "Guest" }, block: { own_ref: null } });
+  try {
+    const { rootNode, t } = ui;
+    const second = rootNode.querySelectorAll("select")[1];
+    await act(async () => {
+      second.value = "first";
+      second.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const alert = rootNode.querySelector('[role="alert"]')!;
+    expect(alert.textContent).toBe(t("ab.same"));
+    expect(second.getAttribute("aria-describedby")).toBe(alert.id);
+    await ui.click(ui.button(t("r34blind.engine", { n: 2 })));
+    expect(document.activeElement).toBe(second);
+    await act(async () => {
+      second.value = "drama3";
+      second.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(ui.button(t("ab.make")).disabled).toBe(false);
+    expect(ui.calls).toHaveLength(0);
+  } finally { await ui.close(); }
+});
+
+it("links a required profile conflict to the editable language, not the route", async () => {
+  const { api } = await import("../src/lib/api");
+  const routes = await import("../src/lib/modelRoutes");
+  const { Renderer } = await import("../src/components/profiles/neutts");
+  const route_id = "draft";
+  const rules = { session: {}, request: { language: { type: "string", enum: ["en", "fr"] },
+    voice_id: { type: "string", enum: ["Reader"] } } } as const;
+  vi.spyOn(routes, "neuDraft").mockReturnValue({ Renderer, stage: "tts", route_id, release_id: null,
+    rules: structuredClone(rules) } as unknown as import("../src/lib/modelRoutes").DraftBinding);
+  vi.spyOn(api, "setupStatus").mockResolvedValue({ engine_capabilities: { schema: 1, routes: [
+    { route_id, model: "draft", engine: "audio.cpp", task: "tts", profile_stage: "tts", mode: "offline",
+      packages: [], languages: ["en", "fr"], selectable: false },
+  ] } } as unknown as import("../src/lib/api").SetupStatus);
+  const params = { model_profile: { route_id, session: {}, request: { language: "fr" } } } as unknown as SpeechProject["settings"]["params"];
+  const ui = await openDialog("en", { catalog: [{ ...engines[1], id: "audio8" }, engines[0]],
+    settings: { one_voice: false, engine: "audio8", params } });
+  try {
+    const { rootNode, t } = ui;
+    const language = [...rootNode.querySelectorAll("select")].find(select => select.value === "fr")!;
+    expect(language.disabled).toBe(false);
+    const alert = rootNode.querySelector('[role="alert"]')!;
+    expect(alert.textContent).toBe(t("engineLanguage.conflict"));
+    await vi.waitFor(() => expect(language.getAttribute("aria-describedby")).toBe(alert.id));
+    await ui.click(ui.button(t("r34blind.profile", { n: 1 })));
+    expect(document.activeElement).toBe(language);
+    await act(async () => {
+      language.value = "en";
+      language.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(language.hasAttribute("aria-describedby")).toBe(false);
+    expect(rootNode.querySelector('[role="alert"]')?.textContent).toBe(t("appleSetup.choose"));
+    expect(ui.calls).toHaveLength(0);
+  } finally { await ui.close(); }
+});
+
 it("shows one actionable recording requirement, not two invalid copies", async () => {
   const ui = await openDialog("en", { catalog: [engines[1]], settings: { engine: "drama3", voice: null },
     block: { own_ref: null } });
