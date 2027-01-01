@@ -163,7 +163,7 @@ function NewsTab({ lang, news: NEWS, onLeave }: { lang: string; news: NewsItem[]
             </div>
           )}
           {n.settings === "models:ffmpeg" && (
-            <button type="button" onClick={() => openSettings("models:ffmpeg")}
+            <button type="button" onClick={() => { onLeave(); openSettings("models:ffmpeg"); }}
               className="mr-4 mt-3 inline-flex min-h-9 items-center gap-2 rounded-lg bg-[var(--color-accent)] px-3 text-[13px] font-medium text-[var(--color-on-accent)]">
               <Boxes size={15} />{t("prefs.sections.models")} → {n.settingsLabel}
             </button>

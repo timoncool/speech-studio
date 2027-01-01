@@ -6,6 +6,8 @@ import { LINKS } from "../src/lib/links";
 import { appVersion } from "../src/lib/appVersion";
 import AboutSection from "../src/components/settings/AboutSection";
 import WhatsNew from "../src/components/WhatsNew";
+import news from "../src/data/news.json";
+import { OPEN_SETTINGS_EVENT } from "../src/lib/settingsNav";
 
 const feed = vi.hoisted(() => vi.fn());
 vi.hoisted(() => vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 }))));
@@ -29,6 +31,26 @@ beforeEach(() => {
   feed.mockReturnValue({ items: [] });
 });
 afterEach(() => { vi.unstubAllGlobals(); });
+
+it("leaves the news dialog when opening FFmpeg settings", async () => {
+  news.push({ id: "ffmpeg-help", title: { ru: "FFmpeg" }, body: { ru: "Установка" },
+    date: "", settings: "models:ffmpeg", settingsLabel: "FFmpeg" } as (typeof news)[number]);
+  const open = vi.fn();
+  window.addEventListener(OPEN_SETTINGS_EVENT, open);
+  try {
+    const { container } = await mount(<WhatsNew />);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="news.title"]')!.click());
+    const link = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+      .find(button => button.textContent?.includes("FFmpeg"));
+    expect(link).toBeDefined();
+    await act(async () => link!.click());
+    expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: "models:ffmpeg" }));
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  } finally {
+    window.removeEventListener(OPEN_SETTINGS_EVENT, open);
+    news.pop();
+  }
+});
 
 it("shows the runtime version and eligible localized notes before the author, with a separate technical disclosure", async () => {
   const item = { kind: "news", eligible: true, content: { ru: { title: "Новость", body: "**Описание**" } } };
