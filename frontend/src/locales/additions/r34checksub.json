@@ -1,0 +1,58 @@
+{
+  "en": {
+    "r34checksub": {
+      "title": "Check subtitle timing",
+      "choose": "Choose subtitle file",
+      "replace": "Replace",
+      "format": "SRT or ASS · UTF-8"
+    }
+  },
+  "ru": {
+    "r34checksub": {
+      "title": "Сверить время субтитров",
+      "choose": "Выбрать файл субтитров",
+      "replace": "Заменить",
+      "format": "SRT или ASS · UTF-8"
+    }
+  },
+  "zh": {
+    "r34checksub": {
+      "title": "核对字幕时间",
+      "choose": "选择字幕文件",
+      "replace": "替换",
+      "format": "SRT 或 ASS · UTF-8"
+    }
+  },
+  "es": {
+    "r34checksub": {
+      "title": "Comprobar los tiempos de los subtítulos",
+      "choose": "Elegir archivo de subtítulos",
+      "replace": "Reemplazar",
+      "format": "SRT o ASS · UTF-8"
+    }
+  },
+  "pt": {
+    "r34checksub": {
+      "title": "Conferir os tempos das legendas",
+      "choose": "Escolher arquivo de legendas",
+      "replace": "Substituir",
+      "format": "SRT ou ASS · UTF-8"
+    }
+  },
+  "fr": {
+    "r34checksub": {
+      "title": "Vérifier le minutage des sous-titres",
+      "choose": "Choisir un fichier de sous-titres",
+      "replace": "Remplacer",
+      "format": "SRT ou ASS · UTF-8"
+    }
+  },
+  "tr": {
+    "r34checksub": {
+      "title": "Altyazı zamanlamasını kontrol et",
+      "choose": "Altyazı dosyası seç",
+      "replace": "Değiştir",
+      "format": "SRT veya ASS · UTF-8"
+    }
+  }
+}

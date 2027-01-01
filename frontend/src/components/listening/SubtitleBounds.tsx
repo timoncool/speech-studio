@@ -20,8 +20,10 @@ function BoundsDialog({ pid, editor, onClose }: Props) {
   const { t, i18n } = useTranslation();
   useEscapeLayer(onClose);
   const dialog = useRef<HTMLDialogElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const audio = useRef<HTMLAudioElement>(null);
   const serial = useRef(0);
+  const [selection, setSelection] = useState<Pick<File, "name" | "size">>();
   const [file, setFile] = useState<OpenFile>();
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<{ ticket: number; source: string; created: number; generation: number }>();
@@ -38,6 +40,7 @@ function BoundsDialog({ pid, editor, onClose }: Props) {
     const previous = document.activeElement;
     const player = audio.current!;
     panel.showModal();
+    picker.current!.focus();
     return () => {
       serial.current++;
       player.pause();
@@ -73,6 +76,7 @@ function BoundsDialog({ pid, editor, onClose }: Props) {
 
   async function open(input: File) {
     reset();
+    setSelection({ name: input.name, size: input.size });
     setFile(undefined);
     const ticket = serial.current;
     try {
@@ -176,22 +180,39 @@ function BoundsDialog({ pid, editor, onClose }: Props) {
 
   const number = new Intl.NumberFormat(i18n.language, { minimumFractionDigits: file?.scale === 100 ? 2 : 3 });
   const range = (start: number, end: number) => number.format(start) + " – " + number.format(end);
-  const button = "rounded-lg border border-[var(--color-border)] px-3 py-1.5 hover:border-[var(--color-accent)] disabled:opacity-40";
+  const button = "rounded-lg border border-[var(--color-border)] px-3 py-1.5 hover:border-[var(--color-accent)] disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]";
+  const problem = error || editor.error || (editor.conflict && t("idea08.stale"));
   return (
-    <dialog ref={dialog} aria-labelledby="bounds-title" onCancel={e => { e.preventDefault(); onClose(); }}
+    <dialog ref={dialog} aria-labelledby="bounds-title" onCancel={event => {
+      if (event.target !== event.currentTarget) return;
+      event.preventDefault();
+      onClose();
+    }}
       className="m-auto w-[min(94vw,760px)] max-h-[90dvh] overflow-auto glass-panel rounded-xl p-4 text-[13px] text-[var(--color-text)] backdrop:bg-[var(--scrim)]">
       <div className="flex items-center justify-between gap-2">
-        <h2 id="bounds-title" className="font-semibold">{t("idea08.title")}</h2>
+        <h2 id="bounds-title" className="font-semibold">{t("r34checksub.title")}</h2>
         <button onClick={onClose} aria-label={t("a11y.close")}><X size={16} /></button>
       </div>
       <div className="flex flex-wrap items-center gap-2 my-3">
-        <label className="min-w-0">{t("idea08.file")}
-          <input type="file" accept=".srt,.ass" className="block max-w-full" onChange={event => {
-            const input = event.target.files?.[0];
-            if (input) void open(input);
+        <label className="inline-flex cursor-pointer">
+          <input ref={picker} type="file" accept=".srt,.ass" className="peer sr-only"
+            aria-describedby="bounds-file" onChange={event => {
+            const input = event.currentTarget.files?.[0];
+            if (!input) return;
+            void open(input);
           }} />
+          <span className={button + " peer-focus-visible:outline-2 peer-focus-visible:outline-[var(--color-accent)]"}>
+            {selection ? t("r34checksub.replace") : t("r34checksub.choose")}
+          </span>
         </label>
-        <button className={button} disabled={!file || busy || !!editor.conflict || !!editor.error} onClick={() => void analyze()}>
+        <div id="bounds-file" role="status" className="min-w-0 break-words">
+          {t("r34checksub.format")}
+          {selection && <p><bdi>{selection.name}</bdi> · {selection.size.toLocaleString(i18n.language, { style: "unit", unit: "byte" })}</p>}
+        </div>
+      </div>
+      {problem && <p ref={alert} tabIndex={-1} role="alert" className="break-words text-[var(--color-warn)]">{problem}</p>}
+      <div className="flex flex-wrap items-center gap-2 my-3">
+        <button className={button} aria-busy={busy} disabled={!file || busy || !!editor.conflict || !!editor.error} onClick={() => void analyze()}>
           {busy ? t("idea08.wait") : t("idea08.analyze")}
         </button>
         {rows && <>
@@ -202,7 +223,6 @@ function BoundsDialog({ pid, editor, onClose }: Props) {
       <audio ref={audio} src={listenApi.audioUrl(pid)} preload="metadata" onTimeUpdate={e => {
         if (stop !== undefined && e.currentTarget.currentTime >= stop) e.currentTarget.pause();
       }} />
-      {(error || editor.error) && <p ref={alert} tabIndex={-1} role="alert" className="break-words text-[var(--color-warn)]">{error || editor.error}</p>}
       {rows && file && <>
         <p className="mb-2 break-words">{t("uxreference.bounds", { file: file.name })}</p>
         <nav className="flex flex-wrap gap-2" aria-label={t("idea08.review")}>
