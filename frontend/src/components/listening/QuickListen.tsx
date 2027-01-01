@@ -25,7 +25,8 @@ export default function QuickListen({ start, onOpen, onClose }: { start: Start; 
   const close = useRef<HTMLButtonElement>(null);
   useEscapeLayer(() => { if (!busy) onClose(); }, true, true, dialog);
   useLayoutEffect(() => {
-    close.current?.focus();
+    // Let StrictMode replay the dialog source registration before moving focus.
+    queueMicrotask(() => close.current?.focus());
   }, []);
   const run = async (f: File) => {
     if (busy || routes.invalid || routes.unsupportedLanguage) return;
@@ -57,7 +58,7 @@ export default function QuickListen({ start, onOpen, onClose }: { start: Start; 
           <StartProfile value={config} routes={routes} onChange={setConfig} disabled={busy} />
         </div>
         <div className="flex items-center gap-2">
-          <button aria-describedby="quick-output" onClick={() => input.current?.click()} disabled={busy || routes.invalid || routes.unsupportedLanguage} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+          <button aria-label={`${t("listen.quickPick")} — ${t("r34quickasr.text")}`} aria-describedby="quick-output" onClick={() => input.current?.click()} disabled={busy || routes.invalid || routes.unsupportedLanguage} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
             {busy ? <Loader2 size={14} className="animate-spin" /> : <FileAudio size={14} />}{t("listen.quickPick")}
           </button>
           <input ref={input} type="file" accept={MEDIA} hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void run(f); }} />

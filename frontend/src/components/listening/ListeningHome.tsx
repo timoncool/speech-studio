@@ -168,9 +168,9 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
             <h1 id="listen-new" className="text-xl font-bold tracking-tight flex items-center gap-2"><Ear size={20} className="text-[var(--color-accent)]" />{t("listen.newTitle")}</h1>
             <div className="ml-auto flex flex-wrap items-center gap-2 text-[12px]">
               <span id="quick-result" className="text-[var(--color-muted)]">{t("r34quickasr.text")}</span>
-              <button disabled={micActive || busy || batchRunning} aria-haspopup="dialog" aria-describedby="quick-result"
+              <button disabled={micActive || busy || batchRunning} aria-haspopup="dialog" aria-labelledby="quick-action quick-result"
                 onClick={() => setQuick(true)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-accent)] disabled:opacity-40">
-                <Sparkles size={13} className="text-[var(--color-accent)]" />{t("listen.quickTitle")}
+                <Sparkles size={13} className="text-[var(--color-accent)]" /><span id="quick-action">{t("listen.quickTitle")}</span>
               </button>
             </div>
           </div>
@@ -207,7 +207,9 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
               {busy ? <Loader2 size={22} className="animate-spin text-[var(--color-accent)]" /> : <FileAudio size={22} className="text-[var(--color-accent)]" />}
               <p className="text-[13px]">{busy ? t("listen.uploading") : t("listen.drop")}</p>
               <p id="file-result" className="text-[13px] font-medium">{t("r34quickasr.project")}</p>
-              <button aria-describedby="file-result" onClick={() => file.current?.click()} disabled={blocked} className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">{t("listen.pickFile")}</button>
+              <button aria-labelledby="file-action file-result" onClick={() => file.current?.click()} disabled={blocked} className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+                <span id="file-action">{t("listen.pickFile")}</span>
+              </button>
               <input ref={file} type="file" accept={MEDIA} multiple hidden onChange={(e) => { const all = [...(e.target.files ?? [])]; e.target.value = ""; void upload(all); }} />
               <p className="text-[11px] text-[var(--color-muted)]">{t("listen.formats")}</p>
             </div>

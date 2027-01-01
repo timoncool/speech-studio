@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import "./support/initialLanguage";
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mount } from "./support/mounted";
 import ListeningHome from "../src/components/listening/ListeningHome";
@@ -68,11 +68,15 @@ async function click(element: HTMLElement) {
   await act(async () => element.click());
 }
 
+function labelParts(control: HTMLButtonElement) {
+  return control.getAttribute("aria-labelledby")!.split(" ").map(id => document.getElementById(id)?.textContent);
+}
+
 it.each(["quick", "editor"])("shows the %s outcome and submits a single file once", async mode => {
   const open = vi.fn();
   const { container } = await mount(<ListeningHome onOpen={open} />);
   const quick = button(container, i18n.t("listen.quickTitle"));
-  expect(document.getElementById(quick.getAttribute("aria-describedby")!)?.textContent).toBe(i18n.t("r34quickasr.text"));
+  expect(labelParts(quick)).toEqual([i18n.t("listen.quickTitle"), i18n.t("r34quickasr.text")]);
   if (mode === "quick") {
     await click(quick);
     const outside = [...container.querySelectorAll("button")].filter(item => !item.closest('[role="dialog"]'));
@@ -82,8 +86,12 @@ it.each(["quick", "editor"])("shows the %s outcome and submits a single file onc
     expect(button(container.querySelector('[role="dialog"]')!, i18n.t("listen.quickPick")).disabled).toBe(false);
   }
   const pick = button(container, i18n.t(mode === "quick" ? "listen.quickPick" : "listen.pickFile"));
-  expect(document.getElementById(pick.getAttribute("aria-describedby")!)?.textContent)
-    .toBe(i18n.t(mode === "quick" ? "r34quickasr.output" : "r34quickasr.project"));
+  if (mode === "quick") {
+    expect(pick.getAttribute("aria-label")).toBe(`${i18n.t("listen.quickPick")} — ${i18n.t("r34quickasr.text")}`);
+    expect(document.getElementById(pick.getAttribute("aria-describedby")!)?.textContent).toBe(i18n.t("r34quickasr.output"));
+  } else {
+    expect(labelParts(pick)).toEqual([i18n.t("listen.pickFile"), i18n.t("r34quickasr.project")]);
+  }
   expect(pick.disabled).toBe(false);
   const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
   const file = new File(["sample"], "sample.wav", { type: "audio/wav" });
@@ -104,11 +112,12 @@ it.each(["quick", "editor"])("shows the %s outcome and submits a single file onc
   expect(open).toHaveBeenCalledExactlyOnceWith("sample");
 });
 
-it("cancels quick selection and returns focus without saving the draft language or submitting", async () => {
+it.each([false, true])("cancels quick selection and returns focus without saving the draft language or submitting (StrictMode: %s)", async strict => {
   const saved = JSON.stringify({ ...settings, lang: "fr" });
   localStorage.setItem("listen.start", saved);
   const open = vi.fn();
-  const { container } = await mount(<ListeningHome onOpen={open} />);
+  const home = <ListeningHome onOpen={open} />;
+  const { container } = await mount(strict ? <StrictMode>{home}</StrictMode> : home);
   const quick = button(container, i18n.t("listen.quickTitle"));
   quick.focus();
   await click(quick);
