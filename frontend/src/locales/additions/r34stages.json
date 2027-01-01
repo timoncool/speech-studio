@@ -1,0 +1,51 @@
+{
+  "en": {
+    "r34stages": {
+      "tools": "Editor tools",
+      "filtered": "This line is outside the current results.",
+      "return": "Back to the list"
+    }
+  },
+  "ru": {
+    "r34stages": {
+      "tools": "Инструменты редактора",
+      "filtered": "Эта реплика не входит в текущую выборку.",
+      "return": "Вернуться к списку"
+    }
+  },
+  "zh": {
+    "r34stages": {
+      "tools": "编辑工具",
+      "filtered": "当前结果中没有这句台词。",
+      "return": "返回列表"
+    }
+  },
+  "es": {
+    "r34stages": {
+      "tools": "Herramientas del editor",
+      "filtered": "Esta línea no aparece en los resultados actuales.",
+      "return": "Volver a la lista"
+    }
+  },
+  "pt": {
+    "r34stages": {
+      "tools": "Ferramentas do editor",
+      "filtered": "Esta fala não aparece nos resultados atuais.",
+      "return": "Voltar à lista"
+    }
+  },
+  "fr": {
+    "r34stages": {
+      "tools": "Outils de l’éditeur",
+      "filtered": "Cette réplique ne figure pas dans les résultats actuels.",
+      "return": "Revenir à la liste"
+    }
+  },
+  "tr": {
+    "r34stages": {
+      "tools": "Düzenleme araçları",
+      "filtered": "Bu replik mevcut sonuçlarda yer almıyor.",
+      "return": "Listeye dön"
+    }
+  }
+}

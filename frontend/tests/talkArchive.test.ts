@@ -62,6 +62,98 @@ const click = async (root: HTMLElement, text: string) => {
 };
 const t = i18n.t.bind(i18n);
 
+it("distinguishes initial failure, retry and empty success independently of policy errors", async () => {
+  let resolve!: (response: Response) => void;
+  intercept = c => {
+    if (c.path.endsWith("/policy")) return failure("policy_failed");
+    if (c.path === "/projects?scope=live") return new Promise<Response>(done => { resolve = done; });
+  };
+  const { container } = await panel();
+  const status = () => container.querySelector('[role="status"]')?.textContent;
+  const alert = () => Array.from(container.querySelectorAll('[role="alert"]'))
+    .find(message => !message.closest("details"))?.textContent;
+  const reload = Array.from(container.querySelectorAll("button")).find(button => !button.closest("details"))!;
+  expect(container.querySelector('details [role="alert"]')?.textContent).toContain("policy_failed");
+  expect(alert()).toBeUndefined();
+  expect(reload.textContent).toBe(t("talkArchive.reload"));
+  expect(reload.tabIndex).toBe(0);
+  reload.focus();
+  expect(status()).toBe(t("r34archive.loading"));
+  expect(container.textContent).not.toContain(t("talkArchive.empty"));
+  await act(async () => resolve(failure("archive_failed")));
+  expect(alert()).toBe(t("r34archive.failed", { detail: "archive_failed" }));
+  expect(status()).toBeUndefined();
+  expect(container.textContent).not.toContain(t("talkArchive.empty"));
+  await act(async () => reload.click());
+  expect(alert()).toBeUndefined();
+  expect(status()).toBe(t("r34archive.loading"));
+  await act(async () => resolve(Response.json({ projects: [] })));
+  expect(status()).toBe(t("talkArchive.empty"));
+  expect(alert()).toBeUndefined();
+  expect(document.activeElement).toBe(reload);
+  expect(container.querySelector('details [role="alert"]')?.textContent).toContain("policy_failed");
+  expect(calls.map(c => c.path).sort()).toEqual([
+    "/projects?scope=live", "/projects?scope=live", "/speech/live/archive/policy",
+  ]);
+});
+
+it("keeps the focused conversation and preview on failed refresh until recovery removes it", async () => {
+  const { container } = await panel();
+  expect(calls.some(c => c.op === "acquire" || c.path.startsWith("/history"))).toBe(false);
+  const card = container.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!;
+  expect(card.textContent).toContain("alpha");
+  await click(container, "alpha");
+  await click(container, "alpha phrase");
+  card.focus();
+  intercept = c => c.path === "/projects?scope=live" ? failure("refresh_failed") : undefined;
+  await act(async () => { window.dispatchEvent(new CustomEvent(PROJECTS_CHANGED)); });
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(t("r34archive.stale", { detail: "refresh_failed" }));
+  expect(document.activeElement).toBe(card);
+  expect(card.getAttribute("aria-expanded")).toBe("true");
+  expect(container.textContent).toContain("alpha phrase");
+  expect(container.textContent).toContain("beta");
+  expect(releases()).toEqual([]);
+  expect(pause).not.toHaveBeenCalled();
+  expect(Array.from(container.querySelectorAll("button")).filter(b => b.textContent === t("talkArchive.reload"))).toHaveLength(1);
+  projects = [cards[1]];
+  intercept = () => undefined;
+  await click(container, t("talkArchive.reload"));
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.textContent).not.toContain("alpha");
+  expect(container.textContent).toContain("beta");
+  expect(container.querySelector('button[aria-expanded="true"]')).toBeNull();
+  expect(pause).toHaveBeenCalledOnce();
+  expect(releases().sort()).toEqual(["token1", "token2"]);
+  expect(calls.filter(c => c.path.startsWith("/history"))).toHaveLength(1);
+});
+
+it("announces pending takes, releases a failed reader and shows empty history only after success", async () => {
+  const { container, unmount } = await panel();
+  let resolve!: (response: Response) => void;
+  intercept = c => c.path === "/history?pid=alpha" ? new Promise<Response>(done => { resolve = done; }) : undefined;
+  const card = container.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!;
+  card.focus();
+  await act(async () => card.click());
+  expect(card.parentElement?.querySelector('[role="status"]')?.textContent).toBe(t("r34archive.loadingTakes"));
+  expect(container.textContent).not.toContain(t("history.empty"));
+  expect(container.textContent).not.toContain(t("talkArchive.promote"));
+  await act(async () => resolve(failure("history_failed")));
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("history_failed");
+  expect(container.querySelector('[role="status"]')).toBeNull();
+  expect(card.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(card);
+  expect(releases()).toEqual(["token1"]);
+  await act(async () => card.click());
+  await act(async () => resolve(Response.json({ takes: [] })));
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(t("history.empty"));
+  expect(container.textContent).not.toContain(t("talkArchive.empty"));
+  expect(document.activeElement).toBe(card);
+  await unmount();
+  expect(releases()).toEqual(["token1", "token2"]);
+  expect(calls.some(c => c.kind === "player")).toBe(false);
+});
+
 it("refreshes an empty archive and ignores stale reads without merging turns or deleting expired cards", async () => {
   projects = [];
   const { container, unmount } = await panel();

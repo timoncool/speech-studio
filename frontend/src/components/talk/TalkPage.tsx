@@ -1,10 +1,10 @@
-import { useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AppWindow, Archive, Copy, History, X } from "lucide-react";
+import { AppWindow, Archive, ChevronDown, Copy, History, X } from "lucide-react";
 import { useEscapeLayer } from "../../lib/escape";
 import TalkArchive from "./TalkArchive";
 import { named } from "../../lib/a11y";
-import { api } from "../../lib/api";
+import { api, type McpStatus } from "../../lib/api";
 import { claudeCommand, profileUrl } from "../../lib/mcpProfiles";
 import { setTalkPrefs, useTalkPrefs } from "../../lib/talkPrefs";
 import Hint, { Tip } from "../Hint";
@@ -13,6 +13,55 @@ import TalkControls from "./TalkControls";
 import TalkVisual from "./TalkVisual";
 import { useTalk } from "./useTalk";
 import { TALK_STYLES, type TalkStyle } from "./visual";
+
+function AgentStatus({ agent }: { agent: McpStatus | null }) {
+  const { t } = useTranslation();
+  const [checking, setChecking] = useState(!agent);
+  if (checking && agent) setChecking(false);
+  useEffect(() => {
+    if (!checking) return;
+    // useTalk returns null both before the first response and on failed polls.
+    const timeout = window.setTimeout(() => setChecking(false), 3000);
+    return () => window.clearTimeout(timeout);
+  }, [checking]);
+
+  const label = !agent ? t(checking ? "r34live.checking" : "r34live.unavailable")
+    : !agent.agent_connected ? t("talk.agentOff")
+    : agent.agent_name ? t("talk.agentNamed", { name: agent.agent_name }) : t("talk.agentOn");
+  return (
+    <>
+      <span aria-live="polite" className={`ms-auto inline-flex min-w-0 items-center gap-1.5 text-[12px] ${agent?.agent_connected ? "text-[var(--color-good)]" : !agent && !checking ? "text-[var(--color-warn)]" : "text-[var(--color-muted)]"}`}>
+        <span className="w-2 h-2 shrink-0 rounded-full bg-current" aria-hidden />
+        {label}
+      </span>
+      {agent && !agent.agent_connected && <ConnectionGuide />}
+    </>
+  );
+}
+
+function ConnectionGuide() {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  useEscapeLayer(() => {
+    setOpen(false);
+    trigger.current?.focus();
+  }, open, false);
+  const address = open ? api.mcpUrl() : null;
+  return (
+    <>
+      <button type="button" ref={trigger} aria-expanded={open} aria-controls={open ? id : undefined}
+        onClick={() => setOpen(value => !value)}
+        className="inline-flex items-center gap-1 rounded-md border border-[var(--color-border)] px-3 py-2 text-[13px] hover:border-[var(--color-accent)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]">
+        {t("r34live.connect")}<ChevronDown size={14} aria-hidden className={open ? "rotate-180" : ""} />
+      </button>
+      {address !== null && <div id={id} className="order-last w-full flex justify-center">
+        <ConnectAgent key={address} address={address} />
+      </div>}
+    </>
+  );
+}
 
 function ConnectAgent({ address }: { address: string }) {
   const { t } = useTranslation();
@@ -82,7 +131,6 @@ export default function TalkPage() {
   const talk = useTalk({ fed: false });
   const { state, running, heard, partial, saying, turns, evidence, lastPerson, lastAgent, agent, error, fetching, voiceLoading, loudness } = talk;
   const lastConfirmed = evidence.findLast((item) => item?.prefix)?.prefix;
-  const address = api.mcpUrl();
   const side = "grid place-items-center w-11 h-11 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-accent)]";
 
   return (
@@ -106,10 +154,7 @@ export default function TalkPage() {
                 </button>
               ))}
             </div>
-            <span className={`ms-auto inline-flex min-w-0 items-center gap-1.5 text-[12px] ${agent?.agent_connected ? "text-[var(--color-good)]" : "text-[var(--color-muted)]"}`}>
-              <span className="w-2 h-2 shrink-0 rounded-full" style={{ background: agent?.agent_connected ? "var(--color-good)" : "var(--color-muted)" }} aria-hidden />
-              {agent?.agent_connected ? (agent.agent_name ? t("talk.agentNamed", { name: agent.agent_name }) : t("talk.agentOn")) : t("talk.agentOff")}
-            </span>
+            <AgentStatus agent={agent} />
           </header>
 
           <div className="shrink-0 my-auto w-full max-w-3xl flex flex-col items-center gap-4">
@@ -119,8 +164,7 @@ export default function TalkPage() {
               {(saying || lastAgent) && <p className="text-[11px] text-[var(--color-muted)]">{t("idea13.written")}</p>}
               <p className="text-[18px] md:text-[20px] leading-snug">{saying ?? lastAgent?.text ?? ""}</p>
             </div>
-            {!agent?.agent_connected ? <ConnectAgent key={address} address={address} /> :
-              !running && !error && <p className="text-[13px]">{t("talkConnect.start", { action: t("talk.micOn") })}</p>}
+            {agent?.agent_connected && !running && !error && <p className="text-[13px]">{t("talkConnect.start", { action: t("talk.micOn") })}</p>}
             {copyError && <p role="alert" className="text-[13px] text-[var(--color-warn)] text-center">{t("idea13.copyError")}</p>}
           </div>
         </div>

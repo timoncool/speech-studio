@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import FieldDictation from "../FieldDictation";
 import { AudioLines, Captions, Files, FlaskConical, FolderDown, FolderOpen, Library, Loader2, Mic2, MoreHorizontal, SquarePen, Trash2, Type } from "lucide-react";
@@ -103,15 +103,16 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const area = useRef<HTMLTextAreaElement>(null);
   const [split, setSplit] = useState<"paragraphs" | "lines" | "blank" | "markers">("paragraphs");
   const [textLimit, setTextLimit] = useState(() => readBlockLimit("text"));
-  const textOptions = blockOptions(textLimit, split);
+  const textOptions = useMemo(() => blockOptions(textLimit, split), [textLimit, split]);
   // the files panel cuts each file into blocks, so it offers no chapter-mark mode; its own state keeps the text panel's
   // choice from deciding how an imported file is cut
   const [filesSplit, setFilesSplit] = useState<"paragraphs" | "lines" | "blank">("paragraphs");
   const [limit, setLimit] = useState(() => readBlockLimit("files"));
-  const options = blockOptions(limit, filesSplit);
+  const options = useMemo(() => blockOptions(limit, filesSplit), [limit, filesSplit]);
   const importing = useRef(false);
   const txtFiles = useRef<HTMLInputElement>(null);
   const batchFiles = useRef<HTMLInputElement>(null);
+  const chaptersDescription = useId();
   const batchDescription = useId();
   const [batch, setBatch] = useState<BatchItem[] | null>(null);
   const [batchRunning, setBatchRunning] = useState(false);
@@ -427,7 +428,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           <div role="tablist" aria-label={t("speech.ways")} className="flex flex-wrap gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
             {WAYS.map(({ id, icon: Icon }) => (
               <button key={id} role="tab" id={`speech-way-${id}`} aria-selected={way === id} aria-controls="speech-way-panel" disabled={batchSaving || quickBusy || (way === "subs" && busy)} onClick={() => pickWay(id)}
-                className={`flex-1 min-w-[5.5rem] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors ${way === id ? "bg-[var(--color-accent)] text-[var(--color-on-accent)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"}`}>
+                className={`flex-1 min-w-[5.5rem] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)] ${way === id ? "bg-[var(--color-accent)] text-[var(--color-on-accent)] underline underline-offset-4" : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"}`}>
                 <Icon size={14} />{t(`speech.way_${id}`)}
               </button>
             ))}
@@ -510,13 +511,19 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                   ? <FileBlockField source="files" limit={limit} onChange={setLimit} />
                   : <p className="text-[11px] text-[var(--color-muted)]">{filesSplit === "lines" ? t("speech.blockWholeLines") : t("speech.blockWholeBlank")}</p>}
                 <div className="grid gap-2 sm:grid-cols-2">
-                  <button onClick={() => txtFiles.current?.click()} disabled={blocked || !options || busy || batchRunning || batchSaving} className={start}><Files size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span className="text-[13px] font-medium">{t("uxbatch.chapters")}<span className="block text-[11px] text-[var(--color-muted)]">{t("uxbatch.chooseTxt")}</span></span></button>
+                  <button onClick={() => txtFiles.current?.click()} disabled={blocked || !options || busy || batchRunning || batchSaving}
+                    aria-label={t("r34import.chapters")} aria-describedby={chaptersDescription} className={start}>
+                    <Files size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />
+                    <span className="text-[13px] font-medium">{t("r34import.chapters")}
+                      <span id={chaptersDescription} className="block text-[11px] text-[var(--color-muted)]">{t("r34import.editor")}</span>
+                    </span>
+                  </button>
                   <button onClick={() => batchFiles.current?.click()} disabled={blocked || !options || busy || batchRunning || batchSaving}
-                    aria-label={t("uxbatch.separate")} aria-describedby={batchDescription} className={start}>
+                    aria-label={t("r34import.separate")} aria-describedby={batchDescription} className={start}>
                     <FolderDown size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />
-                    <span className="text-[13px] font-medium">{t("uxbatch.separate")}
+                    <span className="text-[13px] font-medium">{t("r34import.separate")}
                       <span id={batchDescription} className="block text-[11px] text-[var(--color-muted)]">
-                        <span className="sr-only">{t("batch.speechOpen")}: </span>{t("uxbatch.voiceFiles")}
+                        <span className="sr-only">{t("batch.speechOpen")}: </span>{t("r34import.queue")}
                       </span>
                     </span>
                   </button>
@@ -551,10 +558,10 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
               </button>
             </div>}
             {way === "more" && (
-              <div className="grid gap-2 sm:grid-cols-2">
+              <div className="grid gap-5">
                 <button onClick={() => packFile.current?.click()} disabled={busy || corpusBusy} className={start}><FolderOpen size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.openPack")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("fk017.importHint")}</span></span></button>
                 <fieldset className="col-span-full mt-2 min-w-0 space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-[12px] leading-relaxed break-words">
-                  <legend className="px-1 text-[13px] font-semibold">{t("uxsources.practice")}</legend>
+                  <legend className="px-1 text-[13px] font-semibold">{t("uxsources.practice")} · {t("r34import.optional")}</legend>
                   <label className="block space-y-1">
                     <span className="block text-[13px] font-medium">{t("speech.corpusSet")}</span>
                     <select className={pick} value={corpusSet} disabled={busy || corpusBusy} aria-describedby={corpusHintId}

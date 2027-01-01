@@ -12,9 +12,9 @@ import { named } from "../../lib/a11y";
 import i18n from "../../lib/i18n";
 import { LAYER_OPENED } from "../../lib/escape";
 import { AGENT_ACTION, bridgeError, SECRET } from "../../lib/mcpBridge";
-import { matches } from "../../lib/shortcuts";
+import { matches, typingIn, unclaimedDelete } from "../../lib/shortcuts";
 import { useStore } from "../../store";
-import { BOOK_STAGES, STAGE_FACTS, STATUS_FILTERS, type BookStage, type BookStageFact, type StatusFilter } from "../../lib/blockFilter";
+import { blockPasses, BOOK_STAGES, STAGE_FACTS, STATUS_FILTERS, type BookStage, type BookStageFact, type StatusFilter } from "../../lib/blockFilter";
 import { blockSeed, chapterVoiceEngine, clearUnsupportedSeeds, patchReviewedBlock } from "../../lib/blockEdits";
 import { runCovers } from "../../lib/playbackQueue";
 import EditorMore from "../EditorMore";
@@ -322,7 +322,7 @@ export function renderEditor(model: EditorModel) {
     note, setNote, notes, stressMissing, setStressMissing, stressing, stressBlocks,
     canSpell, spelling, spellSelection,
     selected, setSelected, shownState, setShownState, shownReview, setShownReview, filterQuery, setFilterQuery,
-    matchAt, setMatchAt, jumpMatch, countOf, countText, shownBlocks, shownIds, keptIds, revealBlock,
+    matchAt, setMatchAt, countOf, countText, shownBlocks, shownIds, keptIds, revealBlock,
     bookStages, stageView, stageResultIndex, openBookStage, focusStageFact, stepStageResult, returnSelection, returnToSelection, revealKeep,
     sensors, neighbors, onDragPending, onDragStart, onDragOver, onDragEnd, clearDrag, announcements, chapterItemIds,
     actions, panel, wide, side, setSide, touchBlock,
@@ -374,7 +374,36 @@ export function renderEditor(model: EditorModel) {
     clearUnsupportedSeeds(next, engines);
     return next;
   });
-  const menuTarget = menu ? blocks.find((b) => b.id === menu.id) ?? null : null;
+  // Text search respects retained editors in shownIds; status and review filters override retention.
+  const panelIndex = panel ? blockIndex.get(panel) : undefined;
+  const panelBlock = panelIndex === undefined ? undefined : blocks[panelIndex];
+  const outsideList = panel !== null && (!panelBlock || !shownIds.has(panel)
+    || !blockPasses(panelBlock, stateOf(panelBlock), shownState, shownReview, ""));
+  const visibleRows = outsideList ? shownBlocks.filter(b => b.id !== panel) : shownBlocks;
+  const jumpMatch = (step: 1 | -1) => {
+    if (visibleRows === shownBlocks) return model.jumpMatch(step);
+    const count = visibleRows.length;
+    const next = (Math.min(matchAt, count - 1) + step + count) % count;
+    setMatchAt(next);
+    revealBlock(visibleRows[next].id);
+  };
+  const suspended = outsideList && selected.some(id => id === panel || !shownIds.has(id));
+  const resetFilters = () => {
+    setShownState("all");
+    setShownReview("all");
+    setFilterQuery("");
+    setMatchAt(0);
+  };
+  const filterInput = createRef<HTMLInputElement>();
+  const returnToBlock = () => {
+    if (!panelBlock) {
+      filterInput.current?.focus();
+      return;
+    }
+    resetFilters();
+    revealBlock(panelBlock.id, { focus: true });
+  };
+  const menuTarget = menu && !suspended && !(outsideList && menu.id === panel) ? blocks.find((b) => b.id === menu.id) ?? null : null;
   const noteBlock = selected.length === 1 ? blocks.find(b => b.id === selected[0]) : undefined;
   const menuPresent = menuIds().filter((id) => blockIndex.has(id));
   const zoom = menu ? currentUiZoom() : 1;
@@ -434,6 +463,16 @@ export function renderEditor(model: EditorModel) {
       subscribe={model.diagnosticActivity.subscribe} editorBack={editorBack}>
     <MannerHost pid={pid} project={project}>
     <main inert={!!currentBook?.preview || !!model.storyDialog}
+      ref={suspended ? node => {
+        if (!node) return;
+        const guardDelete = (event: KeyboardEvent) => {
+          if (event.key === "Delete" && !typingIn(event.target) && unclaimedDelete(event)
+            && (event.target === document.body || event.target === window || event.target === document
+              || (event.target instanceof Node && node.contains(event.target)))) event.preventDefault();
+        };
+        window.addEventListener("keydown", guardDelete, true);
+        return () => window.removeEventListener("keydown", guardDelete, true);
+      } : undefined}
       onChangeCapture={guardEditorInput}
       onClickCapture={guardEditorInput}
       className="flex-1 min-h-0 min-w-0 flex flex-col" data-mcp-page={`Speech: ${project.name}`}>
@@ -488,12 +527,14 @@ export function renderEditor(model: EditorModel) {
         </div>
         <div className="hidden md:flex shrink-0 items-center gap-1.5 ml-auto">
           <button onClick={() => setSettings(true)} className={bar} {...named(t("speech.projectSettings"))}><Settings2 size={13} /><span className="hidden min-[1700px]:inline">{t("speech.projectSettings")}</span></button>
-          <button onClick={() => setSearching((v) => !v)} aria-pressed={searching} className={bar} {...named(t("search.title", { keys: keys.search }))}><Search size={13} /><span className="hidden min-[1700px]:inline">{t("search.open")}</span></button>
-          {!simple && <>
-          <button onClick={() => setTimelineOpen((v) => !v)} aria-pressed={timelineOpen} className={bar} {...named(t("timeline.hint"))}><ChartGantt size={13} /><span className="hidden min-[1700px]:inline">{t("timeline.open")}</span></button>
-          <button onClick={() => setDictionary(true)} className={bar} {...named(t("speech.dictionaryHint"))}><BookOpen size={13} /><span className="hidden min-[1700px]:inline">{t("speech.dictionary")}</span></button>
-          <button onClick={() => void castCharacters()} disabled={casting} className={bar} {...named(t("speech.castCharactersHint"))}>{casting ? <Loader2 size={13} className="animate-spin" /> : <Drama size={13} />}<span className="hidden min-[1700px]:inline">{t("speech.castCharacters")}</span></button>
-          </>}
+          <div role="group" aria-label={t("r34stages.tools")} className="flex items-center gap-1.5">
+            <button onClick={() => setSearching((v) => !v)} aria-pressed={searching} className={bar} {...named(t("search.title", { keys: keys.search }))}><Search size={13} /><span className="hidden min-[1440px]:inline">{t("search.open")}</span></button>
+            {!simple && <>
+              <button onClick={() => setTimelineOpen((v) => !v)} aria-pressed={timelineOpen} className={bar} {...named(t("timeline.hint"))}><ChartGantt size={13} /><span className="hidden min-[1440px]:inline">{t("timeline.open")}</span></button>
+              <button onClick={() => setDictionary(true)} className={bar} {...named(t("speech.dictionaryHint"))}><BookOpen size={13} /><span className="hidden min-[1440px]:inline">{t("speech.dictionary")}</span></button>
+            </>}
+          </div>
+          {!simple && <button onClick={() => void castCharacters()} disabled={casting} className={bar} {...named(t("speech.castCharactersHint"))}>{casting ? <Loader2 size={13} className="animate-spin" /> : <Drama size={13} />}<span className="hidden min-[1700px]:inline">{t("speech.castCharacters")}</span></button>}
         </div>
         <div data-story-menu="" className="ml-auto md:ml-0">
         <EditorMore items={[
@@ -507,11 +548,11 @@ export function renderEditor(model: EditorModel) {
           { icon: Users, label: t("speech.cast"), act: () => setCastOpen((v) => !v), belowLarge: true },
           { icon: ListChecks, label: t("lint.open"), act: () => void afterSave("lint", () => setLinting(true)) },
           { icon: History, label: t("history.open"), act: () => setHistory(true) },
-          { icon: Wand2, label: selected.length ? t("enrich.runSelected", { n: selected.length }) : t("enrich.run"), act: () => void enrich(selected.length ? selected : null), disabled: enriching },
-          { icon: Wand2, label: selected.length ? t("enrich.punctSelected", { n: selected.length }) : t("enrich.punct"), act: () => void enrich(selected.length ? selected : null, "punctuation"), disabled: enriching },
+          { icon: Wand2, label: selected.length ? t("enrich.runSelected", { n: selected.length }) : t("enrich.run"), act: () => void enrich(selected.length ? selected : null), disabled: enriching || suspended },
+          { icon: Wand2, label: selected.length ? t("enrich.punctSelected", { n: selected.length }) : t("enrich.punct"), act: () => void enrich(selected.length ? selected : null, "punctuation"), disabled: enriching || suspended },
           { icon: PenLine, label: t("enrich.extend"), act: () => setAsking({ mode: "extend", error: null }), disabled: enriching || !blocks.some(b => !b.hidden && b.text.trim()) },
-          ...(selected.length ? [{ icon: PenLine, label: t("enrich.rewriteSelected", { n: selected.length }), act: () => setAsking({ mode: "rewrite" as const, error: null }), disabled: enriching }] : []),
-          { icon: MessagesSquare, label: selected.length ? t("speech.splitSpeechSelected", { n: selected.length }) : t("speech.splitSpeech"), act: () => void splitSpeech(selected.length ? selected : null), disabled: splitting || !blocks.length },
+          ...(selected.length ? [{ icon: PenLine, label: t("enrich.rewriteSelected", { n: selected.length }), act: () => setAsking({ mode: "rewrite" as const, error: null }), disabled: enriching || suspended }] : []),
+          { icon: MessagesSquare, label: selected.length ? t("speech.splitSpeechSelected", { n: selected.length }) : t("speech.splitSpeech"), act: () => void splitSpeech(selected.length ? selected : null), disabled: splitting || !blocks.length || suspended },
           ...(project.book ? [{ icon: BookUp, label: t("book.rebuildOpen"), act: () => bookFile.current?.click() }] : []),
           { icon: SpellCheck, label: t("speech.stressAll"), act: () => void stressBlocks(null), disabled: !!stressing || !blocks.length },
           { icon: Sparkles, label: t("speech.voiceAll"), act: () => void runSynth({ force: true }), disabled: !!job },
@@ -598,7 +639,7 @@ export function renderEditor(model: EditorModel) {
         </div>
       )}
 
-      {selected.length > 0 && (
+      {selected.length > 0 && !suspended && (
           <SelectionToolbar key={pid} count={countText(selected.length)} emotions={emotions} setEmotion={setEmotion}
             onApprove={() => markReview(selected, "approved")}
             onVoice={() => void runSynth({ ids: selected, force: true })} busy={!!job || !selected.every(model.canAssign)}
@@ -708,23 +749,23 @@ export function renderEditor(model: EditorModel) {
               <button onClick={() => { setStressMissing(false); openSettings("models"); }} className="px-2 py-1 rounded-md border border-[var(--color-warn)]/60 hover:bg-[var(--color-warn)]/10">{t("speech.openModels")}</button>
             </div>
           )}
-          {(blocks.length >= 20 || shownState !== "all" || filterQuery.trim() !== "") && (
+          {(blocks.length >= 20 || shownState !== "all" || shownReview !== "all" || filterQuery.trim() !== "" || outsideList) && (
             <div className="max-w-4xl mx-auto mb-2 flex flex-wrap items-center gap-2 text-[12px]">
               <label className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">{t("speech.filterStatus")}
                 <select value={shownState} onChange={(e) => { setShownState(e.target.value as StatusFilter); setMatchAt(0); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px]">
                   {STATUS_FILTERS.map((f) => <option key={f} value={f}>{t(`speech.filter_${f}`, { n: countText(countOf(f)) })}</option>)}
                 </select>
               </label>
-              <input value={filterQuery} onChange={(e) => { setFilterQuery(e.target.value); setMatchAt(0); }} placeholder={t("speech.filterSearch")}
+              <input ref={filterInput} autoFocus={outsideList && !panelBlock} value={filterQuery} onChange={(e) => { setFilterQuery(e.target.value); setMatchAt(0); }} placeholder={t("speech.filterSearch")}
                 aria-label={t("speech.filterSearch")} className="flex-1 min-w-[140px] max-w-xs bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
-              {shownBlocks.length > 0 ? (
+              {visibleRows.length > 0 ? (
                 <div className="inline-flex items-center gap-1">
                   <button onClick={() => jumpMatch(-1)} aria-label={t("speech.filterPrev")} className="px-1.5 py-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]">‹</button>
-                  <span className="tabnum text-[var(--color-muted)]">{Math.min(matchAt + 1, shownBlocks.length).toLocaleString(i18n.language)} / {shownBlocks.length.toLocaleString(i18n.language)}</span>
+                  <span className="tabnum text-[var(--color-muted)]">{Math.min(matchAt + 1, visibleRows.length).toLocaleString(i18n.language)} / {visibleRows.length.toLocaleString(i18n.language)}</span>
                   <button onClick={() => jumpMatch(1)} aria-label={t("speech.filterNext")} className="px-1.5 py-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]">›</button>
                 </div>
               ) : (
-                <button onClick={() => { setShownState("all"); setShownReview("all"); setFilterQuery(""); setMatchAt(0); }} className="px-2 py-1 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-accent)]">{t("speech.filterReset")}</button>
+                <button onClick={outsideList ? returnToBlock : resetFilters} className="px-2 py-1 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-accent)]">{t("speech.filterReset")}</button>
               )}
             </div>
           )}
@@ -745,7 +786,7 @@ export function renderEditor(model: EditorModel) {
             onDragOver={onDragOver} onDragEnd={onDragEnd} onDragCancel={clearDrag}
             accessibility={{ announcements, screenReaderInstructions: { draggable: t("speech.dragInstructions") } }}>
           {project.chapters.map((c) => {
-            const shown = c.blocks.filter((b) => shownIds.has(b.id));
+            const shown = c.blocks.filter((b) => shownIds.has(b.id) && !(outsideList && b.id === panel));
             if (!shown.length) return null;
             const chapterVoice = chapterVoiceEngine(project, c);
             return (
@@ -794,7 +835,14 @@ export function renderEditor(model: EditorModel) {
           })}
           </DndContext>
         </div>
-        <aside ref={setSide} aria-label={t("speech.blockPanel")} className={`${wide && panel ? "block" : "hidden"} w-80 shrink-0 border-l border-[var(--color-border)] bg-[var(--color-surface)]/60 overflow-y-auto`} />
+        <aside ref={setSide} aria-label={t("speech.blockPanel")} className={`${wide && panel ? "block" : "hidden"} w-80 shrink-0 border-l border-[var(--color-border)] bg-[var(--color-surface)]/60 overflow-y-auto`}>
+          {outsideList && (
+            <div className="space-y-3 p-4 text-[12px]">
+              <p role="status" className="text-[var(--color-muted)]">{t("r34stages.filtered")}</p>
+              <button type="button" onClick={returnToBlock} className={bar}><ArrowLeft aria-hidden="true" size={13} />{t("r34stages.return")}</button>
+            </div>
+          )}
+        </aside>
       </div>
       {timelineOpen && (
         <TimelineDecisionReload.Provider value={reload}>

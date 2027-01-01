@@ -5,7 +5,9 @@ import { mount } from "./support/mounted";
 vi.mock("../src/lib/livePlayback", () => ({ livePlaybackEnabled: () => false }));
 vi.mock("../src/lib/voiceGate", () => ({ voiceGateApi: { get: async () => ({ autostart: false }) } }));
 vi.mock("../src/components/settings/ActingModeSetting", () => ({ default: () => null }));
-vi.mock("../src/components/settings/QualitySection", () => ({ default: () => null }));
+const api = vi.hoisted(() => ({ capabilities: vi.fn(), setSelection: vi.fn() }));
+vi.mock("../src/lib/api", () => ({ api }));
+vi.mock("../src/components/settings/DiagnosticsPanel", () => ({ default: () => null }));
 vi.mock("../src/components/settings/VoiceGateSection", () => ({ default: () => null }));
 vi.mock("../src/components/settings/AboutSection", () => ({ default: () => null }));
 vi.mock("../src/components/settings/PrivacySection", () => ({ default: () => null, HubPrivacyChoices: () => null }));
@@ -39,13 +41,81 @@ it("refocuses a direct setting and keeps focus on desktop navigation when replac
   expect(shortcuts.getAttribute("aria-current")).toBe("page");
   expect(pane.scrollTop).toBe(0);
   expect(pane.querySelector("li:last-child button")).not.toBeNull();
-  expect(pane.nextElementSibling?.querySelector("button")?.textContent).toBe(i18n.t("prefs.done"));
+  expect(pane.nextElementSibling?.querySelector("button")?.textContent).toBe(i18n.t("r34prefs.close"));
   await rerender(view(2));
   expect(document.activeElement).toBe(container.querySelectorAll("input[type=range]")[1]);
   await rerender(<SettingsModal panes={panes} target="shortcuts" request={3} onClose={onClose} />);
   expect(document.activeElement).toBe(dialog.querySelector("h3"));
   expect(document.activeElement?.textContent).toBe(i18n.t("prefs.sections.shortcuts"));
   expect(onClose).not.toHaveBeenCalled();
+});
+
+it("opens memory and diagnostics via quality and reflects only saved retention changes", async () => {
+  const selection = { tts_idle_unload_min: "15", tts_keep_loaded: "0", bench: "1" };
+  api.capabilities.mockResolvedValue({ selection });
+  api.setSelection.mockReset()
+    .mockRejectedValueOnce(new Error("write denied"))
+    .mockResolvedValueOnce({ ...selection, tts_keep_loaded: "1" })
+    .mockResolvedValueOnce(selection);
+  const onClose = vi.fn();
+  const { container } = await mount(<SettingsModal panes={panes} target="quality" request={1} onClose={onClose} />);
+  const dialog = container.querySelector('[role="dialog"]')!;
+  expect(document.getElementById(dialog.getAttribute("aria-labelledby")!)?.textContent).toBe(i18n.t("r34prefs.title"));
+  expect(document.getElementById(dialog.getAttribute("aria-describedby")!)?.textContent).toBe(i18n.t("r34prefs.hint"));
+  expect(dialog.querySelector('nav [aria-current="page"]')?.textContent).toBe(i18n.t("r34prefs.title"));
+  expect(dialog.textContent).toContain(i18n.t("prefs.diagnostics"));
+  const status = dialog.querySelector('[role="status"]')!;
+  expect(status.textContent).toContain(i18n.t("uxresources.auto"));
+  expect(status.textContent).not.toContain(i18n.t("r34prefs.retention"));
+  const details = dialog.querySelector("details")!;
+  expect(details.open).toBe(false);
+  expect(details.querySelector("summary")?.textContent).toBe(i18n.t("uxresources.manual"));
+  details.open = true;
+  expect(details.open).toBe(true);
+  expect(api.setSelection).not.toHaveBeenCalled();
+  const keep = details.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  expect(document.getElementById(keep.getAttribute("aria-labelledby")!)?.textContent).toBe(i18n.t("prefs.keepTts"));
+  await act(async () => keep.click());
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("write denied");
+  expect(keep.getAttribute("aria-checked")).toBe("false");
+  expect(status.textContent).toContain(i18n.t("uxresources.auto"));
+  await act(async () => keep.click());
+  expect(dialog.querySelector('[role="alert"]')).toBeNull();
+  expect(keep.getAttribute("aria-checked")).toBe("true");
+  expect(status.textContent).toContain(i18n.t("uxresources.manual"));
+  details.open = false;
+  expect(details.open).toBe(false);
+  expect(status.textContent).toContain(i18n.t("r34prefs.retention"));
+  const auto = Array.from(dialog.querySelectorAll("button")).find(button => button.textContent === i18n.t("uxresources.useAuto"))!;
+  await act(async () => auto.click());
+  expect(status.textContent).toContain(i18n.t("uxresources.auto"));
+  expect(status.textContent).not.toContain(i18n.t("r34prefs.retention"));
+  expect(api.setSelection.mock.calls).toEqual([
+    ["tts_keep_loaded", "1"], ["tts_keep_loaded", "1"], ["tts_keep_loaded", "0"],
+  ]);
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it("focuses the cloud key and requests closure without submitting or changing settings", async () => {
+  api.setSelection.mockClear();
+  const onClose = vi.fn();
+  const verify = vi.fn();
+  const cloud = <form data-settings-part="key" onSubmit={event => { event.preventDefault(); verify(); }}>
+    <input defaultValue="draft" /><button type="submit" onClick={verify} />
+  </form>;
+  const { container } = await mount(<SettingsModal panes={{ ...panes, cloud }} target="cloud:key" request={1} onClose={onClose} />);
+  const input = container.querySelector("input")!;
+  expect(document.activeElement).toBe(input);
+  const close = input.closest(".overflow-y-auto")!.nextElementSibling!.querySelector("button")!;
+  expect(close.textContent).toBe(i18n.t("r34prefs.close"));
+  expect(close.type).toBe("button");
+  await act(async () => { close.focus(); close.click(); });
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(input.value).toBe("draft");
+  act(() => { close.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  expect(onClose).toHaveBeenCalledTimes(2);
+  expect(verify).not.toHaveBeenCalled();
+  expect(api.setSelection).not.toHaveBeenCalled();
 });
 
 it("targets a specific binding and consumes only the first Escape while recording", async () => {

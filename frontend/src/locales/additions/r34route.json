@@ -1,0 +1,65 @@
+{
+  "en": {
+    "r34route": {
+      "task": "Task",
+      "engine": "Engine",
+      "queue": "Download queue unavailable",
+      "same": "Also installed",
+      "wait": "Wait for the operation to finish."
+    }
+  },
+  "ru": {
+    "r34route": {
+      "task": "Задача",
+      "engine": "Движок",
+      "queue": "Очередь загрузки недоступна",
+      "same": "Эта же версия установлена",
+      "wait": "Дождитесь завершения операции."
+    }
+  },
+  "zh": {
+    "r34route": {
+      "task": "任务",
+      "engine": "引擎",
+      "queue": "下载队列不可用",
+      "same": "已安装此版本",
+      "wait": "请等待操作完成。"
+    }
+  },
+  "es": {
+    "r34route": {
+      "task": "Tarea",
+      "engine": "Motor",
+      "queue": "Cola de descargas no disponible",
+      "same": "Esta versión está instalada",
+      "wait": "Espera a que termine la operación."
+    }
+  },
+  "pt": {
+    "r34route": {
+      "task": "Tarefa",
+      "engine": "Motor",
+      "queue": "Fila de downloads indisponível",
+      "same": "Esta versão está instalada",
+      "wait": "Aguarde o fim da operação."
+    }
+  },
+  "fr": {
+    "r34route": {
+      "task": "Tâche",
+      "engine": "Moteur",
+      "queue": "File de téléchargement indisponible",
+      "same": "Cette version est installée",
+      "wait": "Attendez la fin de l’opération."
+    }
+  },
+  "tr": {
+    "r34route": {
+      "task": "Görev",
+      "engine": "Motor",
+      "queue": "İndirme kuyruğu kullanılamıyor",
+      "same": "Bu sürüm yüklü",
+      "wait": "İşlemin tamamlanmasını bekleyin."
+    }
+  }
+}

@@ -139,7 +139,7 @@ describe("general settings in a zoomed window", () => {
     const column = body.parentElement!;
     expectClasses(column, "overflow-y-auto", "min-h-0", "min-w-0", "overscroll-contain");
     expect(column.firstElementChild!.contains(close)).toBe(true);
-    expect(body.nextElementSibling!.querySelector("button")!.textContent).toBe(i18n.t("prefs.done"));
+    expect(body.nextElementSibling!.querySelector("button")!.textContent).toBe(i18n.t("r34prefs.close"));
     expectClasses(body.nextElementSibling!, "shrink-0");
     expect(body.querySelector("li[data-mcp-row]")).toBeNull();
   });
@@ -202,7 +202,7 @@ describe("general settings in a zoomed window", () => {
       expect(navigation.getAttribute("aria-label")).toBe(i18n.t("prefs.title"));
       expect(i18n.t("prefs.sections.shortcuts")).toBe(i18n.t("hotkeys.title"));
       expect(Array.from(navigation.querySelectorAll("button"), button => button.textContent)).toEqual(
-        (["interface", "shortcuts", "quality", "models", "voicegate", "cloud", "network", "api", "privacy", "about"] as const).map(id => i18n.t(`prefs.sections.${id}`)));
+        (["interface", "shortcuts", "quality", "models", "voicegate", "cloud", "network", "api", "privacy", "about"] as const).map(id => i18n.t(id === "quality" ? "r34prefs.title" : `prefs.sections.${id}`)));
       expect(document.activeElement?.textContent).toBe(i18n.t("prefs.sections.interface"));
       act(() => back.click());
       expect(document.activeElement).toBe(back);
@@ -279,7 +279,7 @@ describe("general settings in a zoomed window", () => {
     await act(async () => back.click());
     const list = dialog.querySelectorAll("nav")[1];
     expect(Array.from(list.querySelectorAll("button"), button => button.textContent)).toEqual(
-      (["interface", "shortcuts", "quality", "models", "voicegate", "cloud", "network", "api", "privacy", "about"] as const).map(id => i18n.t(`prefs.sections.${id}`)));
+      (["interface", "shortcuts", "quality", "models", "voicegate", "cloud", "network", "api", "privacy", "about"] as const).map(id => i18n.t(id === "quality" ? "r34prefs.title" : `prefs.sections.${id}`)));
     expect(document.activeElement?.textContent).toBe(i18n.t("prefs.sections.interface"));
     expect(slider.closest('[inert]')).toBeTruthy();
     expect(slider.closest('[aria-hidden="true"]')).toBeTruthy();
@@ -343,12 +343,12 @@ describe("general settings in a zoomed window", () => {
     }
   });
 
-  it("closes on X, Done, Escape or backdrop, but not an inside click", () => {
+  it("closes on X, Close, Escape or backdrop, but not an inside click", () => {
     dialog.querySelector("h3")!.click();
     expect(onClose).not.toHaveBeenCalled();
     dialog.querySelector<HTMLButtonElement>(`[aria-label="${i18n.t("prefs.close")}"]`)!.click();
     expect(onClose).toHaveBeenCalledTimes(1);
-    Array.from(dialog.querySelectorAll("button")).find((button) => button.textContent === i18n.t("prefs.done"))!.click();
+    Array.from(dialog.querySelectorAll("button")).find((button) => button.textContent === i18n.t("r34prefs.close"))!.click();
     expect(onClose).toHaveBeenCalledTimes(2);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(onClose).toHaveBeenCalledTimes(3);

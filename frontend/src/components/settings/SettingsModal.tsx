@@ -34,7 +34,7 @@ const LABEL = {
   models: ["prefs.sections.models", "prefs.sections.modelsHint"],
   cloud: ["prefs.sections.cloud", "prefs.sections.cloudHint"],
   shortcuts: ["prefs.sections.shortcuts", "hotkeys.setHint"],
-  quality: ["prefs.sections.quality", "prefs.sections.qualityHint"],
+  quality: ["r34prefs.title", "r34prefs.hint"],
   network: ["prefs.sections.network", "prefs.sections.networkHint"],
   interface: ["prefs.sections.interface", "prefs.sections.interfaceHint"],
   voicegate: ["prefs.sections.voicegate", "prefs.sections.voicegateHint"],
@@ -224,7 +224,7 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
           <div className={`${listOpen ? "hidden @[680px]:flex" : "flex"} shrink-0 justify-end border-t border-[var(--color-muted)]/25 px-3 py-2 @[420px]:px-5 @[420px]:py-3 [@container(max-height:360px)]:py-1.5`}>
             <button type="button" onClick={onClose}
               className="px-5 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold hover:brightness-105 transition">
-              {t("prefs.done")}
+              {t("r34prefs.close")}
             </button>
           </div>
         </div>

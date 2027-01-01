@@ -1,0 +1,44 @@
+{
+  "en": {
+    "r34export": {
+      "editable": "Save an editable project without audio",
+      "defaults": "By default: text and settings. Personal materials are only available in a personal copy."
+    }
+  },
+  "ru": {
+    "r34export": {
+      "editable": "Сохранить редактируемый проект без звука",
+      "defaults": "По умолчанию — текст и настройки. Личные материалы можно добавить только в личную копию."
+    }
+  },
+  "zh": {
+    "r34export": {
+      "editable": "保存不含音频的可编辑项目",
+      "defaults": "默认包含文本和设置。只有个人副本才能包含私人资料。"
+    }
+  },
+  "es": {
+    "r34export": {
+      "editable": "Guardar un proyecto editable sin audio",
+      "defaults": "Por defecto se incluyen el texto y los ajustes. Solo la copia personal permite añadir material privado."
+    }
+  },
+  "pt": {
+    "r34export": {
+      "editable": "Salvar um projeto editável sem áudio",
+      "defaults": "Por padrão, o projeto inclui texto e configurações. Só é possível adicionar materiais privados à cópia pessoal."
+    }
+  },
+  "fr": {
+    "r34export": {
+      "editable": "Enregistrer un projet modifiable sans audio",
+      "defaults": "Par défaut : texte et réglages. Seule la copie personnelle peut inclure des éléments privés."
+    }
+  },
+  "tr": {
+    "r34export": {
+      "editable": "Düzenlenebilir projeyi ses olmadan kaydet",
+      "defaults": "Varsayılan olarak metin ve ayarlar dahil edilir. Özel içerikler yalnızca kişisel kopyaya eklenebilir."
+    }
+  }
+}

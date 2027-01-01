@@ -449,7 +449,7 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
     }
   };
   const shown: BlockState | "rendering" = rendering ? "rendering" : state;
-  const icon = "p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-30";
+  const icon = "p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] disabled:opacity-30";
   // Focusing the row can move an open side panel here before click. Keep the focused button mounted.
   const [insertFocused, setInsertFocused] = useState(false);
   const insertInPanel = open && side !== null && !insertFocused;
@@ -470,13 +470,19 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
   const panel = open && (
     <div ref={panelRef} data-block-id={block.id} data-role-id={roleId}
       data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 @xl/row:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
-      {side && (
-        <div className="flex items-center gap-2 pb-1 border-b border-[var(--color-border)]">
-          <span className="text-[12px] tabnum text-[var(--color-muted)]">{t("speech.blockN", { n: index + 1 })}</span>
-          <span className="text-[12px] font-semibold truncate" style={{ color: tint }}>{block.speaker}</span>
-          <button onClick={() => a.panel(false)} className={`${icon} ml-auto`} {...named(t("a11y.close"))}><X size={14} /></button>
-        </div>
-      )}
+      <div className="flex items-center gap-2 pb-1 border-b border-[var(--color-border)]">
+        <h3 className="min-w-0 wrap-anywhere text-[12px] font-semibold">
+          {t("r34row.line", { n: index + 1 })}
+          {block.speaker && <span style={{ color: tint }}> · {block.speaker}</span>}
+        </h3>
+        {side && <button type="button" onClick={() => a.panel(false)} className={`${icon} ml-auto`} {...named(t("a11y.close"))}><X size={14} /></button>}
+      </div>
+      {!simple && <details open={howRead} onToggle={(e) => setHowRead(e.currentTarget.open)} className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
+        <summary className="cursor-pointer text-[12px] focus-visible:outline-2">{t("speech.howRead")} <Hint text={t("hint.howRead")} /></summary>
+        {howRead && <div className="mt-2"><PrepareView pid={pid} block={block.id} text={block.text} engine={engine} ipa={ipa}
+          trial={dramaMode === undefined ? undefined : { mode: dramaMode, revision: dramaRevision, take,
+            start: block.start, end: block.end, pause_ms: block.pause_ms, cut_previous: block.cut_previous }} /></div>}
+      </details>}
       <div className="grid gap-2 @md:grid-cols-2 @2xl:grid-cols-4">
         <VoicePicker engine={engine} value={block.voice} onChange={(v) => a.patch({ voice: v })} inherit={t("speech.voiceAsCast")} label={t("speech.blockVoice")}
           block={{ voice, lang, ownRef: block.own_ref, matchPrevious: !!block.match_previous, variants }}
@@ -575,12 +581,6 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
           </div>
         </details>
       )}
-      <details open={howRead} onToggle={(e) => setHowRead(e.currentTarget.open)} className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
-        <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{t("speech.howRead")} <Hint text={t("hint.howRead")} /></summary>
-        {howRead && <div className="mt-2"><PrepareView pid={pid} block={block.id} text={block.text} engine={engine} ipa={ipa}
-          trial={dramaMode === undefined ? undefined : { mode: dramaMode, revision: dramaRevision, take,
-            start: block.start, end: block.end, pause_ms: block.pause_ms, cut_previous: block.cut_previous }} /></div>}
-      </details>
       </>}
       <div className="flex flex-wrap gap-1">
         <button onClick={() => a.split(text.current?.selectionStart ?? block.text.length)} className={icon + " inline-flex items-center gap-1 text-[11px]"}><Scissors size={12} />{t("speech.split")}</button>
@@ -666,11 +666,12 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
       data-mcp-row={`block ${index + 1} ${block.speaker || "-"} ${shown}${take ? ` ${take.duration.toFixed(1)}s` : ""}${block.hidden ? " hidden" : ""}: ${block.text.slice(0, 60)}`} style={{ transform: CSS.Transform.toString(transform), transition }}
       className={`group @container/row rounded-xl border transition-colors ${playing ? "border-[var(--color-accent)]" : selected ? "border-[var(--color-accent)]/60 bg-[color-mix(in_oklab,var(--color-accent)_6%,transparent)]" : "border-transparent hover:border-[var(--color-border)]"} ${block.hidden ? "opacity-50" : ""} ${isDragging ? "relative z-10 bg-[var(--color-surface)] shadow-lg" : ""}`}>
       <div className="relative grid grid-cols-[auto_minmax(0,1fr)] @sm/row:grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-2 py-2 @xl/row:flex @xl/row:gap-3">
-        <div className="flex flex-col items-center gap-1 pt-1 -mr-1">
+        <div className="flex w-6 flex-col items-center gap-1 pt-1 -mr-1">
           <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners} aria-label={t("speech.drag")} title={t("speech.drag")}
             className="cursor-grab touch-none rounded text-[var(--color-muted)] pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus-visible:opacity-100"><GripVertical size={13} /></button>
           <input type="checkbox" checked={selected} onChange={() => undefined} onClick={(e) => a.select(e.shiftKey, true)} {...named(t("speech.selectBlock"))}
             className={`w-3.5 h-3.5 accent-[var(--color-accent)] ${selecting || selected ? "" : "pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus-visible:opacity-100"}`} />
+          {!insertInPanel && insertAfter}
         </div>
         <div className="min-w-0 pt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 @xl/row:block @xl/row:w-40 @xl/row:shrink-0 @xl/row:space-y-1 @3xl/row:w-48">
           <div className="flex items-end gap-1.5 min-w-0">
@@ -687,7 +688,7 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
                 </select>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 @xl/row:pl-[2.125rem] text-[10px] text-[var(--color-muted)]">
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 @xl/row:pl-[2.125rem] text-[12px] wrap-anywhere text-[var(--color-muted)]">
             <span className={`w-2 h-2 rounded-full shrink-0 ${STATE_DOT[shown]}`} title={t(`speech.state_${shown}`)} />
             <span>{t(`speech.state_${shown}`)}</span>
             {block.review && <span className={`px-1 rounded ${block.review === "approved" ? "text-[var(--color-accent)]" : "text-[var(--color-warn)]"}`} title={t(`review.${block.review}Hint`)}>{t(`review.${block.review}`)}</span>}
@@ -756,7 +757,6 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
           {languageError && <p role="alert" className="text-xs wrap-anywhere text-warn">{languageError}</p>}
         </div>
         <div className="col-span-full @sm/row:col-span-1 flex flex-wrap justify-end items-start gap-0.5 shrink-0 max-w-full justify-self-end @sm/row:w-36">
-          <DictateButton pid={pid} block={block} area={text} panel={panelRef} />
           <button type="button" onClick={a.play} disabled={!take} className={icon} {...named(playing ? t("speech.stopPlaying") : t("speech.play"))}>{playing ? <Pause size={16} /> : <Play size={16} />}</button>
           <button type="button" onClick={() => void trial()} disabled={!rendering && (a.locked || state === "skipped" || !!languageError)}
             className={`p-1.5 rounded-md bg-[var(--color-surface-2)] hover:outline disabled:opacity-30 ${rendering ? "text-[var(--color-warn)]" : "text-[var(--color-accent)]"}`}
@@ -764,13 +764,21 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
             {rendering ? <Square size={16} /> : state === "ready" ? <RefreshCw size={16} /> : <AudioLines size={16} />}
           </button>
           <button type="button" ref={panelToggle} onClick={() => a.panel(!open)} aria-expanded={open} className={icon} {...named(t("speech.blockPanel"))}>{open ? <ChevronDown size={14} className="rotate-180" /> : <SlidersHorizontal size={14} />}</button>
-          {(canFragment || restart) && <details className="w-7">
+          <div className={`flex items-start ${open || selected || playing || rendering ? "" : "pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 group-focus-within:opacity-100 has-[details[open]]:opacity-100"}`}>
+          <DictateButton pid={pid} block={block} area={text} panel={panelRef} />
+          {(canFragment || restart) && <details className="w-7" onKeyDown={event => {
+            if (event.key !== "Escape" || !event.currentTarget.open) return;
+            event.preventDefault();
+            event.stopPropagation();
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector("summary")!.focus();
+          }}>
             <summary className={icon + " cursor-pointer list-none"} {...named(t("speech.blockMenu"))}><Ellipsis size={16} /></summary>
             {canFragment && <button type="button" onClick={a.fragment} disabled={a.locked || rendering || !!a.recording} className={icon} {...named(t("speech.fragmentRevoice"))}><AudioLines size={14} /></button>}
             {restart && <button type="button" onClick={restart} disabled={a.locked} className={icon} {...named(t("pr036edit.restart"))}><RefreshCw size={14} /></button>}
           </details>}
+          </div>
         </div>
-        {!insertInPanel && <div className="order-last col-span-full flex justify-center @xl/row:absolute @xl/row:left-8 @xl/row:bottom-0">{insertAfter}</div>}
       </div>
       {open && !side && panel}
       {open && side && createPortal(panel, side)}
@@ -848,7 +856,7 @@ export function OwnRefField({ pid, block, a }: { pid: string; block: Block; a: P
   const field = "mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]";
   return (
     <fieldset disabled={busy} aria-busy={busy} className="rounded-md border border-[var(--color-border)] px-2 py-1.5 space-y-1.5">
-      <legend className="px-1 text-[11px] text-[var(--color-muted)]">{t("speech.ownRef")} <Hint text={t("speech.ownRefHint")} /></legend>
+      <legend className="px-1 text-[12px] font-semibold">{t("r34row.sample")} <Hint text={t("speech.ownRefHint")} /></legend>
       <p className="text-[12px] text-[var(--color-muted)]">{t("recordedEdit.steps")}</p>
       {recording && <p role="status" className="text-[12px] tabnum">
         {t("recordedEdit.active", { take: recording.n, from: clock(recording.cut?.[0] ?? 0), to: clock(recording.cut?.[1] ?? recording.duration) })}
@@ -880,13 +888,14 @@ export function OwnRefField({ pid, block, a }: { pid: string; block: Block; a: P
           {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}{t("speech.ownRefUpload")}
         </button>
         <label className="flex items-center gap-1.5 text-[11px]">
-          <input type="checkbox" disabled={a.locked} checked={keep} onChange={(e) => setKeep(e.target.checked)} className="accent-[var(--color-accent)]" />{t("speech.ownRefKeep")} <Hint text={t("hint.ownRefKeepHint")} />
+          <input type="checkbox" aria-describedby={dictationId + "-keep"} disabled={a.locked} checked={keep} onChange={(e) => setKeep(e.target.checked)} className="accent-[var(--color-accent)]" />{t("speech.ownRefKeep")} <Hint text={t("hint.ownRefKeepHint")} />
         </label>
         <label className="flex items-center gap-1.5 text-[11px]">
           <input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} className="accent-[var(--color-accent)]" />{t("speech.ownRefWhole")} <Hint text={t("hint.ownRefWhole")} />
         </label>
         <input ref={input} type="file" accept="audio/*,video/*" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void upload(f); }} />
       </div>
+      <p id={dictationId + "-keep"} className="text-[12px] text-[var(--color-muted)]">{t(keep ? "r34row.take" : "r34row.sampleOnly")}</p>
       {error && <p role="alert" className="text-[11px] text-[var(--color-warn)] break-words">{error}</p>}
     </fieldset>
   );

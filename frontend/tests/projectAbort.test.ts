@@ -6,7 +6,10 @@ import { BASE, WINDOW_ID } from "../src/lib/api";
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key }, DUB_LANGS: [] }));
 vi.mock("../src/lib/engines", () => ({ useEngines: () => [], isCloudEngine: () => false }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "ru" } }),
+  useTranslation: () => ({
+    t: (key: string, values?: { detail?: string }) => values?.detail ? key + ": " + values.detail : key,
+    i18n: { language: "ru" },
+  }),
 }));
 vi.mock("../src/components/speech/VoicePicker", () => ({ default: () => null }));
 vi.mock("../src/components/speech/QuickSpeak", () => ({ default: () => null, SpeechEngineSelect: () => null }));

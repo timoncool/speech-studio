@@ -119,13 +119,17 @@ export default function VoiceCatalog({ have, active, onBusy, onGot }: {
     return applyVoiceFilter(all ?? [], facts, filter);
   }, [all, filter, t, genderLabel]);
 
+  const filteredNames = new Set(filtered.map((v) => v.name));
+  const filteredDownloads = [...filteredNames].filter((n) => !owned(n));
+  const pickedDownloads = [...picked].filter((n) => !owned(n));
+  const hidden = pickedDownloads.filter((n) => !filteredNames.has(n)).length;
+  const pickedCount = pickedDownloads.length.toLocaleString(i18n?.language);
+
   const toggle = (n: string) => setPicked((p) => { const s = new Set(p); if (s.has(n)) s.delete(n); else s.add(n); return s; });
 
-  const download = async (names: string[]) => {
-    if (!catalog || getting) return;
+  const download = async (todo: string[]) => {
+    if (!catalog || getting || !todo.length) return;
     const { revision, voices } = catalog;
-    const todo = names.filter((n) => !owned(n));
-    if (!todo.length) return;
     setProblems([]);
     stopRef.current = false;
     const failed: string[] = [];
@@ -221,11 +225,16 @@ export default function VoiceCatalog({ have, active, onBusy, onGot }: {
             </>
           ) : (
             <>
-              <span className="text-[12px] text-[var(--color-muted)] flex-1">{t("voices.pickedN", { n: picked.size.toLocaleString(i18n?.language) })}</span>
-              <button onClick={() => download(filtered.map((v) => v.name))} disabled={!filtered.length}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Download size={13} />{t("voices.downloadAllShown")}</button>
-              <button onClick={() => download([...picked])} disabled={!picked.size}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40"><Download size={13} />{t("voices.downloadPicked", { n: picked.size.toLocaleString(i18n?.language) })}</button>
+              <div className="flex-auto text-[12px] text-[var(--color-muted)]">
+                {t("voices.pickedN", { n: pickedCount })}
+                {hidden > 0 && <div id="catalog-hidden" role="status" className="text-[var(--color-warn)]">{t("r34cloudset.hidden", { n: hidden.toLocaleString(i18n?.language) })}</div>}
+              </div>
+              <button type="button" aria-disabled={!picked.size} onClick={() => { if (picked.size) setPicked(new Set()); }}
+                className="px-2 py-1.5 rounded-lg text-[12px] text-[var(--color-accent)] hover:underline aria-disabled:opacity-40 focus-visible:outline-2">{t("r34cloudset.clear")}</button>
+              <button type="button" onClick={() => download(filteredDownloads)} disabled={!filteredDownloads.length}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Download size={13} />{t("r34cloudset.filtered", { n: filteredDownloads.length.toLocaleString(i18n?.language) })}</button>
+              <button type="button" onClick={() => download(pickedDownloads)} disabled={!pickedDownloads.length} aria-describedby={hidden ? "catalog-hidden" : undefined}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40"><Download size={13} />{t("voices.downloadPicked", { n: pickedCount })}</button>
             </>
           )}
         </div>

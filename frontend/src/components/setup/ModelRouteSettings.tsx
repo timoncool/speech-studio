@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { SELECTION_CHANGED, type SetupStatus } from "../../lib/api";
 import { checks, packagesFor, submitPackage, updateCode, validCandidate, type Release } from "../../lib/componentUpdates";
@@ -110,6 +110,7 @@ export default function ModelRouteSettings(props: Props) {
         }}>{t("modelSettings.back")}</button>
       </div>;
     })}
+    {route && <p>{t("r34route.task")}: {route.task} · {t("r34route.engine")}: {route.engine}</p>}
     <select ref={selector} className={field + " w-full"} aria-label={t("modelSettings.title")} value={route?.route_id || ""}
       onChange={e => { setReturning(false); setChoice({ ...filter, pick: e.target.value }); }}>
       <option value="">{t(visible.length ? "modelSettings.choose" : "modelSettings.empty")}</option>
@@ -198,6 +199,7 @@ function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey
   route: ModelRoute; pkg: Package; row: Release; transferKey: string;
 }) {
   const { t, i18n } = useTranslation();
+  const reasonId = useId();
   const [values, setValues] = useState<ProfileSelection>(() => ({
     route_id: route.route_id, session: pkg.session ?? {}, request: pkg.request ?? {},
   }));
@@ -294,7 +296,29 @@ function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey
     rollback: row.held, hold: false, unhold: false,
   };
 
+  const active = pkg.selected && route.running === true && !route.identity_reason && !route.runningReason
+    && (route.runningReleaseId ?? route.release_id) === row.releaseId
+    && (!row.runningReleaseId || row.runningReleaseId === row.releaseId);
+  const sameRelease = row.selectedReleaseId && row.selectedReleaseId === row.installedReleaseId;
+  const held = row.held && (selectRelease || (!selectRelease && blocked.profile && row.selectedReleaseId !== row.releaseId)
+    || actions.includes("rollback"));
+  const reasons = [];
+  if (busy) reasons.push(t("up08.busy"), t("r34route.wait"));
+  if (problem) reasons.push(problem);
+  if (held) {
+    reasons.push(t("up08.held"));
+    if (!busy && actions.includes("unhold")) reasons.push(t("up08.unhold"));
+  }
+  if (actions.includes("install") && !status.queue) reasons.push(t("r34route.queue"));
+  if (!pkg.installed) {
+    reasons.push(t("up08.missing"));
+    if (!busy && actions.includes("install") && !blocked.install) reasons.push(t("up08.install"));
+  } else if (!selectRelease && blocked.profile && !problem && !held) {
+    reasons.push(invalid ? t("modelSettings.invalid") : route.selection_reason || route.packageReason
+      || route.identity_reason || route.reason || t("up08.blocked"));
+  }
   const actionButton = (action: Action) => <button type="button" key={action} className={button} disabled={busy || blocked[action]}
+    aria-describedby={reasons.length && (busy || blocked[action]) ? reasonId : undefined}
     onClick={e => {
       opener.current = e.currentTarget;
       setError("");
@@ -304,23 +328,23 @@ function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey
     }}>{actionLabel(action)}</button>;
   return <div ref={root} tabIndex={-1} className="space-y-2 border-t border-border pt-2">
     <div className="flex flex-wrap items-center gap-2">
-      <span>{row.label[i18n.language] || row.label.en} · {row.variant} · {pkg.installed ? t("modelSettings.verified") : size}
-        {pkg.selected && " · " + t("modelSettings.active")}</span>
+      <span>{row.label[i18n.language] || row.label.en} · {row.version} · {row.variant} · {pkg.installed ? t("modelSettings.verified") : size}</span>
       {actions.includes("install") && actionButton("install")}
     </div>
+    <p>
+      {t("up08.selected")}: {row.selectedReleaseId || t("queue84.unknown")}
+      {" · "}{sameRelease ? t("r34route.same") : t("up08.installed") + ": " + (row.installedReleaseId || t("queue84.unknown"))}
+      {active && " · " + t("modelSettings.active") + ": " + row.releaseId}
+      {row.runningReleaseId && " · " + t("up08.running") + ": " + row.runningReleaseId}
+      {row.held && !held && " · " + t("up08.held")}
+      {row.restartRequired && " · " + t("up08.restart")}
+    </p>
+    {reasons.length > 0 && <p id={reasonId} className="text-warn">{reasons.join(" · ")}</p>}
     <details className="space-y-2">
     <summary className="cursor-pointer">{t("modelSettings.title")} · {t("up08.versions")}</summary>
     <p className="font-medium">{name}</p>
     {row.dependencies.length > 0 && <p>{t("up08.deps")}: {row.dependencies.map(d => [d.unitId, d.releaseId, d.variant].join(" · ")).join(", ")}</p>}
-    <p>{size} · {row.installedReleaseId ? t("up08.installed") : t("up08.missing")}
-      {pkg.installed && " · " + t("modelSettings.verified")}
-      {row.selectedReleaseId && " · " + t("up08.selected") + ": " + row.selectedReleaseId}
-      {pkg.selected && " · " + t("modelSettings.active")}
-      {row.runningReleaseId && " · " + t("up08.model") + " · " + t("up08.running") + ": " + row.runningReleaseId}
-      {row.held && " · " + t("up08.held")}
-      {row.restartRequired && " · " + t("up08.restart")}
-    </p>
-    {(problem || row.busy || pkg.busy || invalid) && <p className="text-warn">{problem || t(invalid ? "modelSettings.invalid" : "up08.busy")}</p>}
+    <p>{size}</p>
     {route.profile_slug === "tcpp_vocab" || canProbe ? null : binding !== undefined ? <ProfileSlot binding={invalid ? null : binding} values={values}
       allowed={!busy && !blocked.profile && !selectRelease && !review} onChange={setValues} />
       : rules && scopes.map(scope => {

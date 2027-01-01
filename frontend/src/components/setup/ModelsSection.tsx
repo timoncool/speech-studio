@@ -585,14 +585,35 @@ export default function ModelsSection({ part = "models", focus: explicitFocus, k
   tabs.set("storage", t("engineTable.storage"));
   const navigation = <div role="tablist" aria-label={t("engineTable.pageTitle")} className="mb-3 flex flex-wrap gap-1">
     {[...tabs].map(([id, label]) => <button type="button" key={id} role="tab" aria-selected={tab === id}
-      onClick={() => setTab(id)}
+      onClick={() => {
+        if (id !== tab) scrolledFor.current = focusId;
+        setTab(id);
+      }}
       className="min-w-0 max-w-full flex-auto rounded-md border border-border px-2 py-1.5 text-xs font-medium wrap-anywhere text-muted hover:text-text focus-visible:outline-accent aria-selected:border-accent aria-selected:bg-accent/10 aria-selected:text-text">
       {label}
     </button>)}
   </div>;
-  if (!status || !audio) return <>{navigation}{statusErr ? <div role="alert">{t("setup.catalogError")}{" "}
-    <button type="button" onClick={() => refreshStatus().catch(setupErr)}>{t("url.retry")}</button>
-  </div> : <div role="status" className="text-xs text-muted">{t("engineTable.loading")}</div>}</>;
+  if (!status || !audio) {
+    const section = tabs.get(tab);
+    const label = section && (status || (focusId && tab === sectionFor(focusId)))
+      ? t(status ? "r34wait.audio" : "r34wait.models", { section })
+      : t("engineTable.loading");
+    return (
+      <>
+        {navigation}
+        {statusErr !== null ? (
+          <p role="alert">{t("setup.catalogError")}{" "}
+            <button type="button" onClick={() => refreshStatus().catch(setupErr)}>{t("url.retry")}</button>
+          </p>
+        ) : (
+          <p role="status" aria-label={label}
+            className="rounded-lg border border-border bg-surface-2 p-4 text-sm font-medium wrap-anywhere">
+            {label}
+          </p>
+        )}
+      </>
+    );
+  }
   const byId = Object.fromEntries(status.components.map((c) => [c.id, c]));
   const get = (id: string) => byId[id] as SetupComponent | undefined;
 
@@ -791,8 +812,9 @@ export default function ModelsSection({ part = "models", focus: explicitFocus, k
     disabled: requirementsDisabled || !!capError || !cap || !!asking };
 
   return (
-    <div ref={settingsPanel}>
+    <>
       {navigation}
+    <div ref={settingsPanel}>
       {confirmDownload()}
       <div ref={queuePanel}>
         <DownloadQueuePanel status={status} refresh={refreshStatus} onResume={startDownload} onResumeRequirement={startDownload} />
@@ -1054,5 +1076,6 @@ export default function ModelsSection({ part = "models", focus: explicitFocus, k
         </div>
       )}
     </div>
+    </>
   );
 }

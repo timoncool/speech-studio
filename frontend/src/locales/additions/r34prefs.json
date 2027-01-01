@@ -1,0 +1,58 @@
+{
+  "en": {
+    "r34prefs": {
+      "title": "Memory and diagnostics",
+      "hint": "Speech engine unloading, performance measurements and diagnostic checks.",
+      "retention": "Keeping the speech engine loaded avoids reloading it for the next request but leaves less memory for other tasks.",
+      "close": "Close"
+    }
+  },
+  "ru": {
+    "r34prefs": {
+      "title": "Память и диагностика",
+      "hint": "Выгрузка движка синтеза речи, замеры скорости и диагностические проверки.",
+      "retention": "Если оставить движок в памяти, при следующем синтезе не придётся загружать его заново, но для других задач останется меньше памяти.",
+      "close": "Закрыть"
+    }
+  },
+  "zh": {
+    "r34prefs": {
+      "title": "内存与诊断",
+      "hint": "语音合成引擎卸载、性能测量和诊断检查。",
+      "retention": "让语音合成引擎常驻内存可避免下次合成时重新加载，但会减少其他任务可用的内存。",
+      "close": "关闭"
+    }
+  },
+  "es": {
+    "r34prefs": {
+      "title": "Memoria y diagnóstico",
+      "hint": "Liberación de la memoria del motor de síntesis de voz, mediciones de rendimiento y pruebas de diagnóstico.",
+      "retention": "Mantener el motor en memoria evita volver a cargarlo en la siguiente síntesis, pero deja menos memoria para otras tareas.",
+      "close": "Cerrar"
+    }
+  },
+  "pt": {
+    "r34prefs": {
+      "title": "Memória e diagnóstico",
+      "hint": "Liberação da memória do mecanismo de síntese de voz, medições de desempenho e testes de diagnóstico.",
+      "retention": "Manter o mecanismo na memória evita recarregá-lo na próxima síntese, mas deixa menos memória para outras tarefas.",
+      "close": "Fechar"
+    }
+  },
+  "fr": {
+    "r34prefs": {
+      "title": "Mémoire et diagnostic",
+      "hint": "Déchargement du moteur de synthèse vocale, mesures de performances et tests de diagnostic.",
+      "retention": "Garder le moteur en mémoire évite de le recharger à la prochaine synthèse, mais laisse moins de mémoire pour les autres tâches.",
+      "close": "Fermer"
+    }
+  },
+  "tr": {
+    "r34prefs": {
+      "title": "Bellek ve tanılama",
+      "hint": "Konuşma sentezi motorunun bellekten kaldırılması, performans ölçümleri ve tanılama testleri.",
+      "retention": "Motoru bellekte tutmak bir sonraki sentezde yeniden yüklemeyi önler ancak diğer işler için daha az bellek kalır.",
+      "close": "Kapat"
+    }
+  }
+}

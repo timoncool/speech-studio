@@ -1,0 +1,9 @@
+{
+  "en": { "r34live": { "connect": "Connect an agent", "checking": "Checking agent connection…", "unavailable": "Agent status unavailable" } },
+  "ru": { "r34live": { "connect": "Подключить агента", "checking": "Проверяем подключение агента…", "unavailable": "Статус агента недоступен" } },
+  "zh": { "r34live": { "connect": "连接智能体", "checking": "正在检查智能体连接…", "unavailable": "无法获取智能体状态" } },
+  "es": { "r34live": { "connect": "Conectar un agente", "checking": "Comprobando la conexión del agente…", "unavailable": "Estado del agente no disponible" } },
+  "pt": { "r34live": { "connect": "Conectar um agente", "checking": "Verificando a conexão do agente…", "unavailable": "Status do agente indisponível" } },
+  "fr": { "r34live": { "connect": "Connecter un agent", "checking": "Vérification de la connexion de l’agent…", "unavailable": "État de l’agent indisponible" } },
+  "tr": { "r34live": { "connect": "Ajan bağla", "checking": "Ajan bağlantısı kontrol ediliyor…", "unavailable": "Ajan durumuna erişilemiyor" } }
+}

@@ -1,0 +1,58 @@
+{
+  "en": {
+    "r34archive": {
+      "loading": "Loading conversations…",
+      "failed": "Could not load the archive: {{detail}}",
+      "stale": "The conversation list could not be refreshed: {{detail}}",
+      "loadingTakes": "Loading takes…"
+    }
+  },
+  "ru": {
+    "r34archive": {
+      "loading": "Загружаем разговоры…",
+      "failed": "Не удалось загрузить архив: {{detail}}",
+      "stale": "Не удалось обновить список разговоров: {{detail}}",
+      "loadingTakes": "Загружаем дубли…"
+    }
+  },
+  "zh": {
+    "r34archive": {
+      "loading": "正在加载对话…",
+      "failed": "无法加载存档：{{detail}}",
+      "stale": "未能刷新对话列表：{{detail}}",
+      "loadingTakes": "正在加载录音片段…"
+    }
+  },
+  "es": {
+    "r34archive": {
+      "loading": "Cargando conversaciones…",
+      "failed": "No se pudo cargar el archivo: {{detail}}",
+      "stale": "No se pudo actualizar la lista de conversaciones: {{detail}}",
+      "loadingTakes": "Cargando tomas…"
+    }
+  },
+  "pt": {
+    "r34archive": {
+      "loading": "Carregando conversas…",
+      "failed": "Não foi possível carregar o arquivo: {{detail}}",
+      "stale": "Não foi possível atualizar a lista de conversas: {{detail}}",
+      "loadingTakes": "Carregando tomadas…"
+    }
+  },
+  "fr": {
+    "r34archive": {
+      "loading": "Chargement des conversations…",
+      "failed": "Impossible de charger les archives : {{detail}}",
+      "stale": "Impossible d’actualiser la liste des conversations : {{detail}}",
+      "loadingTakes": "Chargement des prises…"
+    }
+  },
+  "tr": {
+    "r34archive": {
+      "loading": "Konuşmalar yükleniyor…",
+      "failed": "Arşiv yüklenemedi: {{detail}}",
+      "stale": "Konuşma listesi yenilenemedi: {{detail}}",
+      "loadingTakes": "Ses kayıtları yükleniyor…"
+    }
+  }
+}

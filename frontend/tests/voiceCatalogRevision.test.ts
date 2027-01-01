@@ -43,7 +43,7 @@ const button = (key: string) => Array.from(container.querySelectorAll("button"))
 const boxes = () => container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
 const alertText = () => container.querySelector('[role="alert"]')?.textContent;
 const click = async (element: HTMLElement) => { await act(async () => element.click()); };
-const downloadAll = () => click(button("voices.downloadAllShown"));
+const downloadAll = () => click(button("r34cloudset.filtered"));
 const changed = { ok: false, error: "refresh_catalog" };
 
 it("reads the snapshot and posts the exact revision or only name for legacy", async () => {
@@ -67,7 +67,7 @@ it.each(["", "a".repeat(39), "a".repeat(41), "z".repeat(40), " " + revision, rev
     const get = vi.spyOn(api, "voicesGet").mockResolvedValue({ ok: true });
     await render();
     expect(alertText()).toContain("voice.catalogFailed");
-    for (const key of ["voices.downloadPicked", "voices.downloadAllShown"]) {
+    for (const key of ["voices.downloadPicked", "r34cloudset.filtered"]) {
       expect(button(key).disabled).toBe(true);
       await click(button(key));
     }
@@ -156,7 +156,7 @@ it("keeps invalid_revision and refresh errors and ignores stale preview events",
   expect(alertText()).toContain("voice.catalogFailed:offline");
   expect(alertText()).not.toContain("stale");
   expect(get).toHaveBeenCalledTimes(2);
-  expect(button("voices.downloadAllShown").disabled).toBe(true);
+  expect(button("r34cloudset.filtered").disabled).toBe(true);
 });
 
 it("ignores an older pending catalog and stops preview and pending work on unmount", async () => {

@@ -1,0 +1,44 @@
+{
+  "en": {
+    "r34download": {
+      "retry": "You can try downloading again.",
+      "noRetry": "You can’t retry this download from this window."
+    }
+  },
+  "ru": {
+    "r34download": {
+      "retry": "Можно повторить загрузку.",
+      "noRetry": "В этом окне нельзя повторить загрузку."
+    }
+  },
+  "zh": {
+    "r34download": {
+      "retry": "可以重新尝试下载。",
+      "noRetry": "无法在此窗口中重试下载。"
+    }
+  },
+  "es": {
+    "r34download": {
+      "retry": "Puedes volver a intentar la descarga.",
+      "noRetry": "No puedes reintentar la descarga desde esta ventana."
+    }
+  },
+  "pt": {
+    "r34download": {
+      "retry": "Você pode tentar baixar novamente.",
+      "noRetry": "Não é possível repetir o download nesta janela."
+    }
+  },
+  "fr": {
+    "r34download": {
+      "retry": "Vous pouvez relancer le téléchargement.",
+      "noRetry": "Vous ne pouvez pas relancer le téléchargement depuis cette fenêtre."
+    }
+  },
+  "tr": {
+    "r34download": {
+      "retry": "İndirmeyi yeniden deneyebilirsiniz.",
+      "noRetry": "Bu pencereden indirmeyi yeniden deneyemezsiniz."
+    }
+  }
+}

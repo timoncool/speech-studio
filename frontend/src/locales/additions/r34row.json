@@ -1,0 +1,58 @@
+{
+  "en": {
+    "r34row": {
+      "line": "Line #{{n}}",
+      "sample": "Voice sample",
+      "sampleOnly": "The recording guides the voice but is not a take.",
+      "take": "The recording also becomes a take for this line."
+    }
+  },
+  "ru": {
+    "r34row": {
+      "line": "Реплика №{{n}}",
+      "sample": "Образец голоса",
+      "sampleOnly": "Запись задаёт голос, но не становится дублем.",
+      "take": "Запись также станет дублем этой реплики."
+    }
+  },
+  "zh": {
+    "r34row": {
+      "line": "第 {{n}} 句",
+      "sample": "声音样本",
+      "sampleOnly": "录音仅用于参考音色，不作为本句的配音版本。",
+      "take": "录音也将作为本句的一个配音版本。"
+    }
+  },
+  "es": {
+    "r34row": {
+      "line": "Réplica n.º {{n}}",
+      "sample": "Muestra de voz",
+      "sampleOnly": "La grabación sirve de referencia de voz, no de toma.",
+      "take": "La grabación también será una toma de esta réplica."
+    }
+  },
+  "pt": {
+    "r34row": {
+      "line": "Fala nº {{n}}",
+      "sample": "Amostra de voz",
+      "sampleOnly": "A gravação serve de referência de voz, mas não vira uma tomada.",
+      "take": "A gravação também será uma tomada desta fala."
+    }
+  },
+  "fr": {
+    "r34row": {
+      "line": "Réplique n° {{n}}",
+      "sample": "Échantillon de voix",
+      "sampleOnly": "L’enregistrement sert de référence vocale, sans devenir une prise.",
+      "take": "L’enregistrement devient aussi une prise de cette réplique."
+    }
+  },
+  "tr": {
+    "r34row": {
+      "line": "Replik {{n}}",
+      "sample": "Ses örneği",
+      "sampleOnly": "Kayıt yalnızca ses örneği olarak kullanılır, çekim olmaz.",
+      "take": "Kayıt bu replik için çekim olarak da kullanılır."
+    }
+  }
+}

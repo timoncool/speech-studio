@@ -1,0 +1,65 @@
+{
+  "en": {
+    "r34import": {
+      "chapters": "One project with chapters",
+      "separate": "One project per file",
+      "editor": "TXT files open as chapters in the editor. No automatic synthesis.",
+      "queue": "TXT and MD files are voiced in a queue below.",
+      "optional": "Optional engine check"
+    }
+  },
+  "ru": {
+    "r34import": {
+      "chapters": "Один проект с главами",
+      "separate": "Отдельный проект на каждый файл",
+      "editor": "Файлы TXT откроются как главы в редакторе без автоматической озвучки.",
+      "queue": "Файлы TXT и MD будут озвучены по очереди. Очередь появится ниже.",
+      "optional": "Необязательная проверка движка"
+    }
+  },
+  "zh": {
+    "r34import": {
+      "chapters": "一个项目，多个章节",
+      "separate": "每个文件单独创建一个项目",
+      "editor": "TXT 文件将在编辑器中作为章节打开，不会自动配音。",
+      "queue": "TXT 和 MD 文件将加入下方的配音队列，依次配音。",
+      "optional": "可选的引擎检查"
+    }
+  },
+  "es": {
+    "r34import": {
+      "chapters": "Un proyecto con capítulos",
+      "separate": "Un proyecto por archivo",
+      "editor": "Los archivos TXT se abren como capítulos en el editor, sin narración automática.",
+      "queue": "Los archivos TXT y MD se narran en la cola que aparece debajo.",
+      "optional": "Prueba opcional del motor"
+    }
+  },
+  "pt": {
+    "r34import": {
+      "chapters": "Um projeto com capítulos",
+      "separate": "Um projeto por arquivo",
+      "editor": "Os arquivos TXT são abertos como capítulos no editor, sem narração automática.",
+      "queue": "Os arquivos TXT e MD serão narrados na ordem da fila abaixo.",
+      "optional": "Teste opcional do mecanismo"
+    }
+  },
+  "fr": {
+    "r34import": {
+      "chapters": "Un projet avec des chapitres",
+      "separate": "Un projet par fichier",
+      "editor": "Les fichiers TXT s’ouvrent comme chapitres dans l’éditeur, sans synthèse automatique.",
+      "queue": "Les fichiers TXT et MD sont lus à voix haute dans l’ordre de la file d’attente ci-dessous.",
+      "optional": "Test facultatif du moteur"
+    }
+  },
+  "tr": {
+    "r34import": {
+      "chapters": "Bölümlerden oluşan tek proje",
+      "separate": "Her dosya için ayrı proje",
+      "editor": "TXT dosyaları düzenleyicide bölüm olarak açılır. Seslendirme otomatik başlamaz.",
+      "queue": "TXT ve MD dosyaları aşağıdaki kuyruğa eklenip sırayla seslendirilir.",
+      "optional": "İsteğe bağlı motor testi"
+    }
+  }
+}

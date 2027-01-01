@@ -97,6 +97,8 @@ export default function DownloadQueuePanel({ status, refresh, onResume, onResume
     const shared = subscribers !== undefined && subscribers > 1;
     const ownOnly = shared && subscription === "joined";
     const readOnly = subscription === "cancelled" || (subscription === "other" && shared);
+    const failed = job.status === "failed";
+    const needsRequirement = !queued && job.requirement != null && !onResumeRequirement;
     return <li key={JSON.stringify([job.id, queued?.attempt])} data-job-id={job.id} className="min-w-0 space-y-1">
       <div className="truncate font-medium" title={name}>{name}</div>
       {others.length > 0 && <details>
@@ -121,14 +123,18 @@ export default function DownloadQueuePanel({ status, refresh, onResume, onResume
           {!readOnly && subscription !== "paused" && button("cancel", ownOnly ? t("packageSubscribers.cancel") : t("queue84.remove"))}
         </div>
       ) : <DownloadProgress job={{ ...job, error: null }} name={name} actions={<>
-        {!readOnly && (subscription === "paused" ? button("resume", t("packageSubscribers.resume"))
+        {failed && (readOnly || ownOnly) ? <span>{t("r34download.noRetry")}</span>
+        : !readOnly && (subscription === "paused" ? button("resume", t("packageSubscribers.resume"))
         : job.status === "downloading" ? <>
           {button("pause", ownOnly ? t("packageSubscribers.pause") : t("downloads.pause"))}
           {queued && button("cancel", ownOnly ? t("packageSubscribers.cancel") : t("queue84.stop"))}
-        </> : !queued && job.requirement != null && !onResumeRequirement ? <span>{t("synthesisSetup.resume")}</span>
-        : job.status === "failed" ? button("retry", t("url.retry")) : button("resume", t("downloads.resume")))}
+        </> : needsRequirement ? <span>{t("synthesisSetup.resume")}</span>
+        : failed ? <>
+          {!refreshError && !pending && <span>{t("r34download.retry")}</span>}
+          {button("retry", t("url.retry"))}
+        </> : button("resume", t("downloads.resume")))}
       </>} />}
-      {job.status === "failed" && <details>
+      {failed && <details>
         <summary className="cursor-pointer text-[var(--color-muted)]">{t("uxdownloads.diagnostics")}</summary>
         {queued && <div>{t("queue84.attempt", { n: queued.attempt.toLocaleString(i18n.language) })}</div>}
         <div className="mono">{job.errorCode}</div>

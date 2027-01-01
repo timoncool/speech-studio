@@ -212,9 +212,12 @@ export default function TalkArchive() {
         <Policy />
       </details>
       <button className={button} onClick={() => void load()}>{t("talkArchive.reload")}</button>
-      {loadError && <p role="alert">{loadError}</p>}
+      {loadError !== null ? (
+        <p role="alert">{t(projects === null ? "r34archive.failed" : "r34archive.stale", { detail: loadError })}</p>
+      ) : projects === null ? (
+        <p role="status">{t("r34archive.loading")}</p>
+      ) : projects.length === 0 && <p role="status">{t("talkArchive.empty")}</p>}
       {error && <p role="alert">{error}</p>}
-      {projects?.length === 0 && <p>{t("talkArchive.empty")}</p>}
       {projects?.map((card) => (
         <fieldset key={card.pid} disabled={busy} className="min-w-0 space-y-2">
           <button className={`${button} w-full text-left`} aria-expanded={selected === card.pid}
@@ -225,8 +228,9 @@ export default function TalkArchive() {
             {card.live.expires_at !== null && <span className="block">{t("talkArchive.expires", { date: date(card.live.expires_at) })}</span>}
             {card.live.busy && <span className="block">{t("talkArchive.busy")}</span>}
           </button>
+          {selected === card.pid && takes === null && <p role="status">{t("r34archive.loadingTakes")}</p>}
           {selected === card.pid && takes && <>
-            {takes.length === 0 && <p>{t("history.empty")}</p>}
+            {takes.length === 0 && <p role="status">{t("history.empty")}</p>}
             {takes.map((take) => (
               <button key={JSON.stringify([take.block, take.n])} className={`${button} w-full text-left`} onClick={() => void play(take)}>
                 {playing === take ? t("speech.stopPlaying") : t("speech.play")} · {take.text}

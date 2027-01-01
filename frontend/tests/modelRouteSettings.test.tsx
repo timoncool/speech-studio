@@ -83,6 +83,56 @@ it("keeps legacy settings for an unknown schema", async () => {
   expect(view.container.querySelector('[role="tablist"]')).not.toBeNull();
 });
 
+it("shows the selected and installed IDs without inferring activation or starting work", async () => {
+  const { row, pkg, status, posts } = fixture();
+  const next = "future-release-742";
+  row.selectedReleaseId = next;
+  const view = await open();
+  const selector = view.choose();
+  selector.focus();
+  await change(selector, "gpu-route");
+  await change(selector, "cpu-route");
+  expect(document.activeElement).toBe(selector);
+  expect(selector.getAttribute("aria-label")).toBe(i18n.t("modelSettings.title"));
+  expect(selector.previousElementSibling?.textContent).toContain(i18n.t("r34route.task") + ": tts");
+  expect(selector.previousElementSibling?.textContent).toContain(i18n.t("r34route.engine") + ": audio.cpp");
+  const summary = () => [...view.panel().querySelectorAll("p")].find(p =>
+    !p.closest("details") && p.textContent?.includes(i18n.t("up08.selected") + ":"))!.textContent!;
+  expect(summary()).toContain(i18n.t("up08.selected") + ": " + next);
+  expect(summary()).toContain(i18n.t("up08.installed") + ": one");
+  expect(summary()).not.toContain(i18n.t("modelSettings.active"));
+  row.releaseId = pkg.release_id = next;
+  row.installedReleaseId = next;
+  pkg.selected = true;
+  await refresh();
+  expect(summary().split(next)).toHaveLength(2);
+  expect(summary()).toContain(i18n.t("r34route.same"));
+  expect(summary()).not.toContain(i18n.t("modelSettings.active"));
+  Object.assign(status.engine_capabilities.routes[0], { running: true, runningReleaseId: next });
+  await refresh();
+  expect(summary()).toContain(i18n.t("modelSettings.active") + ": " + next);
+  expect(posts).toEqual([]);
+});
+
+it("describes busy and held selection without bypassing the release lock", async () => {
+  const { row, posts } = fixture();
+  Object.assign(row, { selectedReleaseId: "future-912", busy: true, actions: ["select"] });
+  const view = await open();
+  await change(view.choose(), "gpu-route");
+  const select = () => view.button(i18n.t("up08.select"));
+  const description = () => document.getElementById(select().getAttribute("aria-describedby")!)!.textContent;
+  expect(select().disabled).toBe(true);
+  expect(description()).toContain(i18n.t("up08.busy"));
+  expect(description()).toContain(i18n.t("r34route.wait"));
+  Object.assign(row, { busy: false, held: true, actions: ["select", "unhold"] });
+  await refresh();
+  expect(select().disabled).toBe(true);
+  expect(description()).toContain(i18n.t("up08.held"));
+  expect(description()).toContain(i18n.t("up08.unhold"));
+  expect(view.button(i18n.t("up08.unhold")).disabled).toBe(false);
+  expect(posts).toEqual([]);
+});
+
 it("filters the same model and reopens both typed scopes without targets", async () => {
   const { posts } = fixture();
   const view = await open();
@@ -153,6 +203,8 @@ it("requires explicit confirmation to activate a verified cold IndexTTS2 and ref
   const view = await open();
   await change(view.choose(), "gpu-route");
   expect(posts).toEqual([]);
+  expect(view.panel().textContent).not.toContain(i18n.t("modelSettings.active"));
+  expect(view.apply().hasAttribute("aria-describedby")).toBe(false);
   await click(view.apply());
   expect(posts[0]).toMatchObject({ mode: "plan", targetId: "opaque-B", session: {}, request: {} });
   await view.confirm();
@@ -325,6 +377,9 @@ it("requires a verified receipt after completion and keeps profile activation ex
   };
   const view = await open();
   await change(view.choose(), "cpu-route");
+  expect(view.panel().textContent).toContain(i18n.t("up08.selected") + ": " + i18n.t("queue84.unknown"));
+  expect(view.panel().textContent).toContain(i18n.t("up08.installed") + ": " + i18n.t("queue84.unknown"));
+  expect(view.panel().textContent).not.toContain(i18n.t("r34route.same"));
   await click(view.button(i18n.t("up08.install")));
   await view.confirm();
   expect(view.panel().textContent).toContain(i18n.t("downloads.completed"));

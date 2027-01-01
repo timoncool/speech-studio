@@ -13,7 +13,10 @@ vi.mock("../src/lib/engines", async original => ({
   useEngines: () => [{ id: "higgs", name: "Higgs" }],
 }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }) }));
-vi.mock("../src/components/speech/VoicePicker", () => ({ default: () => null }));
+vi.mock("../src/components/speech/VoicePicker", () => ({
+  default: ({ value, onChange }: { value: string | null; onChange: (voice: string) => void }) =>
+    <button onClick={() => onChange("reader")}>{value || "choose"}</button>,
+}));
 vi.mock("../src/lib/api", async original => ({
   ...await original<typeof import("../src/lib/api")>(),
   useSpeechChoice: () => ({ engine: "higgs", blocked: false, data: {}, supported: () => true }),
@@ -23,7 +26,7 @@ beforeEach(() => {
   localStorage.setItem("speech.start.way", "files");
   vi.spyOn(speechApi, "list").mockResolvedValue({ projects: [] });
   vi.spyOn(speechApi, "create").mockImplementation(async body => ({
-    project_id: String(body.name), project: {} as Awaited<ReturnType<typeof speechApi.create>>["project"],
+    project_id: "files" in body ? "book" : String(body.name), project: {} as Awaited<ReturnType<typeof speechApi.create>>["project"],
   }));
   vi.spyOn(speechApi, "synth").mockImplementation(async pid => ({ job_id: pid }));
   vi.spyOn(api, "watchJob").mockImplementation(async job => job === "export" ? { file: "render.mp3" } : { failed: [] });
@@ -38,29 +41,119 @@ afterEach(() => {
 });
 
 async function home() {
-  const { container } = await mount(<ProjectsHome onOpen={vi.fn()} />);
+  const onOpen = vi.fn();
+  const { container } = await mount(<ProjectsHome onOpen={onOpen} />);
   const button = (key: string) => [...container.querySelectorAll("button")].find(b => b.textContent?.startsWith(key))!;
   const click = async (key: string) => act(async () => { button(key).click(); });
-  const select = async (...names: string[]) => {
-    const input = container.querySelector<HTMLInputElement>('input[accept=".txt,.md"]')!;
-    Object.defineProperty(input, "files", { value: names.map(name => new File(["test"], name)) });
+  const chooseFiles = async (accept: string, ...names: string[]) => {
+    const input = container.querySelector<HTMLInputElement>(`input[accept="${accept}"]`)!;
+    Object.defineProperty(input, "files", { configurable: true, value: names.map(name => new File([name], name)) });
     await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
   };
-  return { container, button, click, select };
+  const select = (...names: string[]) => chooseFiles(".txt,.md", ...names);
+  const change = async (value: string) => {
+    const field = container.querySelector(`option[value="${value}"]`)!.closest("select")!;
+    await act(async () => {
+      field.value = value;
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  };
+  return { container, button, click, select, chooseFiles, onOpen, change };
 }
 
 it("opens the correct picker for each project layout only in Files", async () => {
-  const { container, click, button } = await home();
-  for (const [key, accept] of [["uxbatch.chapters", ".txt"], ["uxbatch.separate", ".txt,.md"]]) {
+  const { container, click, button, chooseFiles, onOpen } = await home();
+  const pickers = [...container.querySelectorAll<HTMLInputElement>('input[accept^=".txt"]')];
+  const opens = pickers.map(input => vi.spyOn(input, "click").mockImplementation(() => {}));
+  for (const [key, accept, hint] of [["r34import.chapters", ".txt", "r34import.editor"], ["r34import.separate", ".txt,.md", "r34import.queue"]]) {
     const picker = container.querySelector<HTMLInputElement>(`input[accept="${accept}"]`)!;
-    const open = vi.spyOn(picker, "click").mockImplementation(() => {});
+    const action = button(key);
+    action.focus();
+    expect(document.activeElement).toBe(action);
+    expect(action.getAttribute("aria-label")).toBe(key);
+    expect(document.getElementById(action.getAttribute("aria-describedby")!)?.textContent).toContain(hint);
     await click(key);
     expect(picker.multiple).toBe(true);
-    expect(open).toHaveBeenCalledTimes(1);
+    expect(picker.click).toHaveBeenCalledTimes(1);
+    for (const [index, open] of opens.entries()) {
+      expect(open).toHaveBeenCalledTimes(pickers[index] === picker ? 1 : 0);
+      open.mockClear();
+    }
+    await chooseFiles(accept);
+    expect(speechApi.create).not.toHaveBeenCalled();
+    expect(speechApi.synth).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
   }
   await click("speech.way_text");
-  expect(button("uxbatch.chapters")).toBeUndefined();
-  expect(button("uxbatch.separate")).toBeUndefined();
+  expect(button("r34import.chapters")).toBeUndefined();
+  expect(button("r34import.separate")).toBeUndefined();
+});
+
+it("opens two ordered chapters once, but voices separate projects in the home queue", async () => {
+  const { click, change, chooseFiles, select, onOpen, container } = await home();
+  await click("speech.way_text");
+  await click("choose");
+  await change("ru");
+  await change("lines");
+  await click("speech.way_files");
+  await change("blank");
+  const settings = { voice: "reader", lang: "ru", split: "blank" };
+  await click("r34import.chapters");
+  await chooseFiles(".txt", "z.txt", "a.txt");
+  expect(speechApi.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    ...settings, text: "", files: [{ name: "z.txt", text: "z.txt" }, { name: "a.txt", text: "a.txt" }],
+  }));
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith("book");
+  expect(speechApi.synth).not.toHaveBeenCalled();
+  expect(container.textContent).not.toContain("batch.speechTitle");
+  await click("r34import.separate");
+  await select("z.txt", "a.md");
+  expect(speechApi.create).toHaveBeenCalledTimes(3);
+  for (const [body] of vi.mocked(speechApi.create).mock.calls.slice(1)) {
+    expect(body).toMatchObject(settings);
+    expect(body).not.toHaveProperty("files");
+  }
+  expect(vi.mocked(speechApi.synth).mock.calls.map(([pid]) => pid)).toEqual(["z", "a"]);
+  expect(container.textContent).toContain("batch.speechTitle");
+  expect(onOpen).toHaveBeenCalledTimes(1);
+});
+
+it("preserves a dialogue across Files and More and creates the full last edit immediately", async () => {
+  const { container, click, change, button } = await home();
+  await click("speech.way_text");
+  await change("lines");
+  await click("choose");
+  const edit = (text: string) => act(() => {
+    const area = container.querySelector("textarea")!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const dialogue = "A: Hello\nB: Hi\n".repeat(2250);
+  edit(dialogue);
+  for (const way of ["files", "more", "text"]) {
+    const tab = button(`speech.way_${way}`);
+    tab.focus();
+    await click(`speech.way_${way}`);
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    if (way === "more") {
+      expect(container.querySelector("legend")?.textContent).toContain("r34import.optional");
+      expect(button("speech.openPack")).toBeDefined();
+      expect(container.querySelector("legend")?.parentElement?.contains(button("speech.openPack"))).toBe(false);
+    }
+  }
+  const area = container.querySelector("textarea")!;
+  expect(document.activeElement).toBe(area);
+  expect(area.value).toBe(dialogue);
+  expect(button("reader")).toBeDefined();
+  expect(speechApi.create).not.toHaveBeenCalled();
+  const final = dialogue + "A: До встречи!  ";
+  edit(final);
+  expect(area.value).toBe(final);
+  const editor = container.querySelector<HTMLButtonElement>('button[aria-label="uxhome.editor"]')!;
+  expect(editor.textContent).toContain("uxhome.editor");
+  await act(async () => editor.click());
+  expect(speechApi.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: final, split: "lines", voice: "reader" }));
+  expect(speechApi.synth).not.toHaveBeenCalled();
 });
 
 it("groups identical engine failures with a model link but keeps local failures and exports in order", async () => {

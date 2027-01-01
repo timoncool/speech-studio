@@ -79,8 +79,9 @@ export default function QualitySection() {
         <h4 className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] mb-2">{t("prefs.vram")}</h4>
         <div className="flex flex-wrap items-center gap-2 mb-2 text-[12px]">
           <span role="status" className="flex-1 min-w-40">
-            {sel ? t(auto ? "uxresources.auto" : "uxresources.manual") : !error && t("uxresources.loading")}
-            {sel && <> · {t("prefs.idleUnload")}: {duration(idle)}{keep === "1" && <> · {t("prefs.keepTts")}</>}</>}
+            {sel ? <strong className="block font-semibold">{t(auto ? "uxresources.auto" : "uxresources.manual")}</strong> : !error && t("uxresources.loading")}
+            {sel && <>{t("prefs.idleUnload")}: {duration(idle)}{keep === "1" && <> · {t("prefs.keepTts")}</>}</>}
+            {sel && (keep === "1" || idle === "0") && <span className="block mt-1">{t("r34prefs.retention")}</span>}
           </span>
           {sel && (!auto || manual) && (
             <button type="button" disabled={saving !== null} className="rounded-md border border-[var(--color-border)] px-2 py-1 disabled:opacity-50"

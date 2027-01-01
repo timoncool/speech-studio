@@ -1,0 +1,51 @@
+{
+  "en": {
+    "r34cloudset": {
+      "filtered": "Download by filter ({{n}})",
+      "hidden": "Included in selection but hidden by filters: {{n}}",
+      "clear": "Clear selection"
+    }
+  },
+  "ru": {
+    "r34cloudset": {
+      "filtered": "Скачать по фильтру ({{n}})",
+      "hidden": "Выбрано, но скрыто фильтрами: {{n}}",
+      "clear": "Сбросить выбор"
+    }
+  },
+  "zh": {
+    "r34cloudset": {
+      "filtered": "按筛选条件下载（{{n}}）",
+      "hidden": "已选但被筛选条件隐藏的声音：{{n}}",
+      "clear": "清除选择"
+    }
+  },
+  "es": {
+    "r34cloudset": {
+      "filtered": "Descargar según el filtro ({{n}})",
+      "hidden": "Voces seleccionadas que ocultan los filtros: {{n}}",
+      "clear": "Borrar selección"
+    }
+  },
+  "pt": {
+    "r34cloudset": {
+      "filtered": "Baixar por filtro ({{n}})",
+      "hidden": "Vozes selecionadas ocultas pelos filtros: {{n}}",
+      "clear": "Limpar seleção"
+    }
+  },
+  "fr": {
+    "r34cloudset": {
+      "filtered": "Télécharger selon le filtre ({{n}})",
+      "hidden": "Voix sélectionnées masquées par les filtres : {{n}}",
+      "clear": "Effacer la sélection"
+    }
+  },
+  "tr": {
+    "r34cloudset": {
+      "filtered": "Filtreye göre indir ({{n}})",
+      "hidden": "Seçilen ancak filtrelerin gizlediği sesler: {{n}}",
+      "clear": "Seçimi temizle"
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "en": { "r34wait": {
+    "models": "{{section}}: Loading model data…",
+    "audio": "{{section}}: Preparing audio engine data…"
+  } },
+  "ru": { "r34wait": {
+    "models": "{{section}}: получаем данные о моделях…",
+    "audio": "{{section}}: готовим данные об аудиодвижках…"
+  } },
+  "zh": { "r34wait": {
+    "models": "{{section}}：正在加载模型信息…",
+    "audio": "{{section}}：正在准备音频引擎信息…"
+  } },
+  "es": { "r34wait": {
+    "models": "{{section}}: cargando datos de los modelos…",
+    "audio": "{{section}}: preparando datos de los motores de audio…"
+  } },
+  "pt": { "r34wait": {
+    "models": "{{section}}: carregando dados dos modelos…",
+    "audio": "{{section}}: preparando dados dos mecanismos de áudio…"
+  } },
+  "fr": { "r34wait": {
+    "models": "{{section}} : chargement des données des modèles…",
+    "audio": "{{section}} : préparation des données des moteurs audio…"
+  } },
+  "tr": { "r34wait": {
+    "models": "{{section}}: Model verileri yükleniyor…",
+    "audio": "{{section}}: Ses motoru verileri hazırlanıyor…"
+  } }
+}

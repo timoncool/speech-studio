@@ -248,6 +248,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   };
   useEscapeLayer(() => { if (!busy) onClose(); });
   const closeButton = useRef<HTMLButtonElement>(null);
+  const projectButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const close = closeButton.current!;
     const dialog = close.closest<HTMLElement>('[role="dialog"]')!;
@@ -351,6 +352,10 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     }
   }
   const tooLong = counts.duration > 0;
+  const outputFormat = epub ? "EPUB" : format.toUpperCase();
+  const readiness = problems && <p role="status" className="text-[13px] font-semibold">{t("uxexport.ready", {
+    n: voiced.toLocaleString(i18n.language), total: scoped.length.toLocaleString(i18n.language),
+  })}</p>;
   const stop = async () => {
     if (!activeJob || activeJob.stopping) return;
     const owner = generation.current;
@@ -541,7 +546,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
         </div>
         <div role="group" aria-label={t("speech.epubModeGroup")} className="flex flex-wrap gap-2">
           {(["audio", "epub", "pack"] as const).map(kind => kind === "epub" && !isBook ? null : (
-            <button key={kind} type="button" disabled={busy || packing}
+            <button key={kind} ref={kind === "pack" ? projectButton : undefined} type="button" disabled={busy || packing}
               aria-pressed={kind === (transfer ? "pack" : epub ? "epub" : "audio")}
               className={`${pickClass} grow font-semibold aria-pressed:border-[var(--color-accent)] aria-pressed:text-[var(--color-accent)] disabled:opacity-50`}
               onClick={() => {
@@ -610,21 +615,25 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
               <button className={pickClass} disabled={busy} onClick={() => setRetry((n) => n + 1)}>{t("speech.exportCheckAgain")}</button>
             </>
           ) : <Loader2 size={16} className="animate-spin text-[var(--color-muted)]" />)}
-        {problems && <p role="status" className="text-[13px] font-semibold">{t("uxexport.ready", {
-          n: voiced.toLocaleString(i18n.language), total: scoped.length.toLocaleString(i18n.language),
-        })}</p>}
-        {currentCheck?.check && !result && !busy && <ExportSources sources={currentCheck.check.sources} changed={currentCheck.sourcesChanged} />}
+        {problems?.length === 0 && readiness}
         {problems && problems.length > 0 && (
           <div role="alert" className="rounded-lg border border-[var(--color-warn)]/40 bg-[color-mix(in_oklab,var(--color-warn)_8%,transparent)] p-3 space-y-2">
-            <p className="text-[13px]">{blocking ? t("speech.exportBlocked", { n: blocking.toLocaleString(i18n.language) }) : !epub && allowUnvoiced ? t("speech.allowUnvoiced", { n: unvoiced.size.toLocaleString(i18n.language) }) : t("speech.exportDurationAllowed")}</p>
+            {readiness}
+            {blocking > 0 && (allowUnvoiced || blocking > unvoiced.size) && <p className="text-[13px]">{t("speech.exportBlocked", { n: blocking.toLocaleString(i18n.language) })}</p>}
+            {!blocking && tooLong && <p className="text-[13px]">{t("speech.exportDurationAllowed")}</p>}
             <ul className="text-[12px] text-[var(--color-muted)] space-y-0.5">
-              {Object.entries(counts).map(([state, n]) => <li key={state}>{t(`speech.state_${state as ExportProblem["state"]}`)}: {n}</li>)}
+              {Object.entries(counts).map(([state, n]) => <li key={state}>{t(`speech.state_${state as ExportProblem["state"]}`)}: {n.toLocaleString(i18n.language)}</li>)}
             </ul>
             {problems.length === 1 && (
               <p className="text-[12px] break-words">{blocks.find(b => b.id === problems[0].block)?.label ?? problems[0].block}</p>
             )}
             {epub && unvoiced.size > 0 && <p className="text-[12px] text-[var(--color-muted)]">{t("speech.epubNeedsVoiced")}</p>}
             {repair.length > 0 && <button disabled={busy} onClick={() => onVoiceMissing(repair)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold"><Sparkles size={13} />{t("speech.voiceTheMissing")}</button>}
+            {voiced === 0 && <button type="button" disabled={busy || packing} className={`${pickClass} block font-semibold`}
+              onClick={() => {
+                projectButton.current!.focus();
+                setOutputKind("pack");
+              }}>{t("r34export.editable")}</button>}
             {counts.failed > 0 && <p className="text-[12px] text-[var(--color-muted)]">{t("speech.exportApproveHint")}</p>}
             {tooLong && (
               <label className="flex items-center gap-2 text-[12px] cursor-pointer">
@@ -638,6 +647,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
             )}
           </div>
         )}
+        {currentCheck?.check && !result && !busy && <ExportSources sources={currentCheck.check.sources} changed={currentCheck.sourcesChanged} />}
         {problems && voiced > 0 && !epub && (
           <>
             <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label={t("speech.format")}>
@@ -791,7 +801,10 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
               </div>
             )}
             {!joined && !book && !plan && (
-              <button onClick={() => void run()} disabled={busy || invalidFolder} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+              <button onClick={() => void run()} disabled={busy || invalidFolder}
+                aria-label={t("speech.exportRun") + " · " + outputFormat}
+                data-format={outputFormat}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40 after:content-[attr(data-format)]">
                 {busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}{t("speech.exportRun")}
               </button>
             )}
@@ -808,6 +821,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
               onClick={() => setPersonal(true)}>{t("personalCopy.title")}</button>
           </div>
           {personal ? <PersonalArchive key={pid} pid={pid} project={project} flush={flush} /> : <>
+          <p className="text-[12px] font-semibold">{t("r34export.defaults")}</p>
           <p className="text-[12px] text-[var(--color-muted)]">{t("publicPack.contents")}</p>
           <label className="flex items-center gap-2 text-[12px] cursor-pointer">
             <input type="checkbox" name="publicAudio" disabled={packing} checked={withAudio} onChange={(e) => { setAudioChoice({ project, enabled: e.target.checked }); setPack(null); }} className="w-4 h-4 accent-[var(--color-accent)]" />{t("publicPack.audio")}
@@ -819,9 +833,9 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
               {packing ? <Loader2 size={13} className="animate-spin" /> : <Package size={13} />}{t("speech.packRun")}
             </button>
           )}
+          {shown("pack")}
           </>}
         </div>
-        {shown("pack")}
         <details key={JSON.stringify([pid, chapter])} onToggle={(e) => {
           const details = e.currentTarget;
           const ticket = ++fileListGeneration.current;
