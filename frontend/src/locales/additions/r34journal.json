@@ -11,7 +11,7 @@
   },
   "ru": {
     "r34journal": {
-      "total": "×{{total}}",
+      "total": "Всего: {{total}}",
       "show": "Показать время записей (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
       "hide": "Скрыть время предыдущих записей (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
       "error": "Ошибка",
