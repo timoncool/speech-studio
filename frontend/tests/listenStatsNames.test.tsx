@@ -134,6 +134,35 @@ it("ignores the second click even if the retry already failed, then allows anoth
   expect(fields()).toHaveLength(2);
 });
 
+it("preserves a draft when the second physical click lands on the pending dialog", async () => {
+  const { request, ui, rerender, fields, retry, container, onRename, onPreview, onClose } = await openStats();
+  const input = fields()[0];
+  await typeName(input, "Draft");
+  request.mockRejectedValueOnce(new Error("offline"));
+  await rerender(ui(2, "Alex"));
+  let finish!: (result: SpeakerStats) => void;
+  request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  vi.spyOn(Date, "now").mockReturnValue(1000);
+  const mouse = { bubbles: true, cancelable: true, clientX: 320, clientY: 250 };
+  async function clickAtRetry(target: HTMLElement) {
+    await act(async () => {
+      if (target.dispatchEvent(new MouseEvent("mousedown", mouse))) input.blur();
+      target.dispatchEvent(new MouseEvent("click", mouse));
+    });
+  }
+  await clickAtRetry(retry()!);
+  expect(retry()).toBeUndefined();
+  await clickAtRetry(container.querySelector<HTMLElement>('[role="status"]')!);
+  await clickAtRetry(container.querySelector<HTMLElement>('[role="dialog"]')!);
+  expect(document.activeElement).toBe(input);
+  await act(async () => finish(stats));
+  expect(fields()[0].value).toBe("Draft");
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(onRename).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(onPreview).not.toHaveBeenCalled();
+});
+
 it("lets the user inspect the error without committing the draft or triggering player shortcuts", async () => {
   const { request, ui, rerender, fields, container, onRename, onPreview } = await openStats();
   const input = fields()[0];
@@ -151,8 +180,18 @@ it("lets the user inspect the error without committing the draft or triggering p
   expect(input.value).toBe("Unfinished");
   expect(onRename).not.toHaveBeenCalled();
   await press(input, "Escape");
-  details.open = true;
+  async function toggle(open: boolean) {
+    await act(async () => {
+      details.open = open;
+      details.dispatchEvent(new Event("toggle"));
+    });
+  }
+  await toggle(false);
   summary.focus();
+  await press(summary, "Tab");
+  expect(document.activeElement).toBe(input);
+  await toggle(true);
+  await act(async () => summary.focus());
   const player = vi.fn();
   window.addEventListener("keydown", player);
   try {
@@ -169,6 +208,10 @@ it("lets the user inspect the error without committing the draft or triggering p
   } finally {
     window.removeEventListener("keydown", player);
   }
+  await toggle(false);
+  summary.focus();
+  await press(summary, "Tab");
+  expect(document.activeElement).toBe(input);
   expect(onRename).not.toHaveBeenCalled();
   expect(onPreview).not.toHaveBeenCalled();
 });

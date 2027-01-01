@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, Pencil, Play, Square, X } from "lucide-react";
 import { clock, listenApi, type ListenLine, type SpeakerStats } from "../../lib/listen";
@@ -58,6 +58,18 @@ type ListenStatsProps = {
   previewSpeaker: string | null; onPreview: (line: ListenLine) => void; audioError: boolean;
 };
 
+function ErrorDetails({ error }: { error: string }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <details className="mt-1 text-muted" onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary tabIndex={0} className="cursor-pointer focus-visible:outline-accent">{t("r34stats.details")}</summary>
+      <p tabIndex={expanded ? 0 : undefined} role="region" aria-label={t("r34stats.details")}
+        className="max-h-28 overflow-auto break-words focus-visible:outline-accent">{error}</p>
+    </details>
+  );
+}
+
 export default function ListenStats(props: ListenStatsProps) {
   return <StatsDialog key={props.pid} {...props} />;
 }
@@ -69,28 +81,38 @@ function StatsDialog({ pid, refresh, speakers, onRename, saveError, onClose,
   const close = useRef<HTMLButtonElement>(null);
   useEscapeLayer(onClose, true, true, dialog);
   const [stats, setStats] = useState<SpeakerStats | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const retryAfter = useRef(0);
-  const [loading, setLoading] = useState(true);
+  const lastRetry = useRef<{ until: number; x: number; y: number } | null>(null);
+  const request = useMemo(() => ({ refresh, attempt }), [refresh, attempt]);
+  const [settled, setSettled] = useState<{ request: typeof request; error: string | null } | null>(null);
+  const loading = !settled || (refresh !== undefined && settled.request !== request);
+  const error = loading ? null : settled.error;
   useEffect(() => {
-    if (refresh === undefined) return;
+    if (request.refresh === undefined) return;
     let alive = true;
-    setLoading(true);
-    setError(null);
     listenApi.stats(pid).then((result) => {
       if (!alive) return;
       setStats(result);
-      setLoading(false);
+      setSettled({ request, error: null });
     }, (cause: unknown) => {
       if (!alive) return;
-      setError(errorText(cause));
-      setLoading(false);
+      setSettled({ request, error: errorText(cause) });
     });
     return () => { alive = false; };
-  }, [pid, refresh, attempt]);
+  }, [pid, request]);
+
+  // A double click can land on a different control after Retry disappears.
+  function guardRetryClick(event: MouseEvent) {
+    const retry = lastRetry.current;
+    if (!retry || Date.now() >= retry.until || !(document.activeElement instanceof HTMLInputElement)) return;
+    if (Math.abs(event.clientX - retry.x) > 5 || Math.abs(event.clientY - retry.y) > 5) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
   return (
-    <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={onClose}>
+    <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={onClose}
+      onMouseDownCapture={guardRetryClick} onClickCapture={guardRetryClick}>
       <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="ls-title" className="w-[min(94vw,720px)] max-h-[90vh] flex flex-col rounded-xl glass-panel anim-pop p-5 gap-3" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 id="ls-title" className="font-semibold">{t("listen.statsTitle")}</h2>
@@ -110,19 +132,15 @@ function StatsDialog({ pid, refresh, speakers, onRename, saveError, onClose,
                 className="rounded-md border border-[var(--color-border)] px-2 py-1 hover:text-accent focus-visible:outline-accent disabled:opacity-50"
                 onClick={event => {
                   const now = Date.now();
-                  if (now < retryAfter.current) return;
-                  retryAfter.current = now + RETRY_INTERVAL_MS;
+                  if (lastRetry.current && now < lastRetry.current.until) return;
+                  lastRetry.current = { until: now + RETRY_INTERVAL_MS, x: event.clientX, y: event.clientY };
                   if (document.activeElement === event.currentTarget) close.current?.focus();
                   setAttempt(attempt + 1);
                 }}>
                 {t("r34stats.retry")}
               </button>
             </div>
-            {error && <details className="mt-1 text-muted">
-              <summary tabIndex={0} className="cursor-pointer focus-visible:outline-accent">{t("r34stats.details")}</summary>
-              <p tabIndex={0} role="region" aria-label={t("r34stats.details")}
-                className="max-h-28 overflow-auto break-words focus-visible:outline-accent">{error}</p>
-            </details>}
+            {error && <ErrorDetails error={error} />}
           </div>
         )}
         {loading && <p role="status" className="flex items-center gap-2 text-xs text-muted">
