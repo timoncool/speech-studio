@@ -2,7 +2,7 @@
   "en": {
     "r34timing": {
       "estimate": "About {{seconds}} s",
-      "duration": "{{seconds}} s",
+      "duration": "{{seconds}} sec",
       "over": "Over by {{seconds}} s",
       "details": "How durations are estimated"
     }

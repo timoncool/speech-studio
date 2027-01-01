@@ -1,7 +1,7 @@
 {
   "en": {
     "r34journal": {
-      "total": "×{{total}}",
+      "total": "{{total}}×",
       "show": "Show timestamps (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
       "hide": "Hide earlier timestamps (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
       "error": "Error",
@@ -34,7 +34,7 @@
       "total": "×{{total}}",
       "show": "Mostrar las horas (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
       "hide": "Ocultar las horas anteriores (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
-      "error": "Error",
+      "error": "Fallo",
       "done": "Completado",
       "work": "En curso"
     }
