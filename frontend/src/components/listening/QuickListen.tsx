@@ -54,7 +54,7 @@ export default function QuickListen({ start, onOpen, onClose }: { start: Start; 
           <button ref={close} onClick={onClose} disabled={busy} className="text-[var(--color-muted)] hover:text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-30" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
         <p id="quick-output" className="text-[12px] text-[var(--color-muted)]">{t("r34quickasr.output")}</p>
-        <div className="[&_fieldset>fieldset:has([role=alert])]:block!">
+        <div className="[&_fieldset>fieldset:has([role=alert],[role=status].text-warn)]:block!">
           <StartProfile value={config} routes={routes} onChange={setConfig} disabled={busy} />
         </div>
         <div className="flex items-center gap-2">

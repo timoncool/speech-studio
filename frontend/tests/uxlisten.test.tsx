@@ -10,6 +10,8 @@ import * as person from "../src/lib/person";
 vi.mock("../src/lib/followJob", () => ({ followJob: vi.fn().mockResolvedValue(undefined) }));
 
 const language = i18n.language;
+const requests: string[] = [];
+let uploadResponse: Promise<Response>;
 const writes: { path: string; body: unknown }[] = [];
 const unexpected: string[] = [];
 const folder = "D:/media/" + "long-name-".repeat(12);
@@ -18,11 +20,14 @@ const watch = { config: { ...settings, folder: "", keep: false }, items: [], on:
 
 beforeEach(() => {
   localStorage.clear();
+  requests.length = 0;
+  uploadResponse = Promise.resolve(Response.json({ pid: "sample", project: { settings } }));
   writes.length = 0;
   unexpected.length = 0;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
     const path = new URL(url, "http://localhost").pathname;
+    requests.push(`${init.method ?? "GET"} ${path}`);
     if (init.method && init.method !== "GET") {
       writes.push({ path, body: typeof init.body === "string" ? JSON.parse(init.body) : init.body });
     }
@@ -37,7 +42,7 @@ beforeEach(() => {
       case "/setup/catalogue": return Response.json({});
       case "/listen/subtitle-rules": return Response.json({ rules: [] });
       case "/listen/watch": return Response.json(watch);
-      case "/listen/upload": return Response.json({ pid: "sample", project: { settings } });
+      case "/listen/upload": return uploadResponse;
       case "/listen/sample/transcribe": return Response.json({ job_id: "job" });
       case "/listen/sample/export": return Response.json({ file: "sample.txt", text: "Local transcript" });
       case "/pick-folder": return Response.json({ dir: folder });
@@ -94,12 +99,26 @@ it.each(["quick", "editor"])("shows the %s outcome and submits a single file onc
   }
   expect(pick.disabled).toBe(false);
   const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const activate = vi.spyOn(input, "click");
+  const settled = requests.slice();
+  pick.focus();
+  await click(pick);
+  expect(activate).toHaveBeenCalledTimes(1);
+  expect(requests).toEqual(settled);
+  expect(open).not.toHaveBeenCalled();
+  let finishUpload!: (response: Response) => void;
+  uploadResponse = new Promise(resolve => { finishUpload = resolve; });
   const file = new File(["sample"], "sample.wav", { type: "audio/wav" });
   await act(async () => {
     Object.defineProperty(input, "files", { value: [file] });
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
+  expect(pick.disabled).toBe(true);
+  await click(pick);
+  expect(activate).toHaveBeenCalledTimes(1);
+  expect(writes.map(call => call.path)).toEqual(["/listen/upload"]);
   expect((writes[0].body as FormData).get("file")).toMatchObject({ name: file.name });
+  await act(async () => finishUpload(Response.json({ pid: "sample", project: { settings } })));
   if (mode === "quick") {
     expect(writes.map(call => call.path)).toEqual(["/listen/upload", "/listen/sample/transcribe", "/listen/sample/export"]);
     expect(writes[2].body).toEqual({ format: "txt", speakers: true, times: true });
@@ -110,6 +129,27 @@ it.each(["quick", "editor"])("shows the %s outcome and submits a single file onc
     expect(writes.map(call => call.path)).toEqual(["/listen/upload"]);
   }
   expect(open).toHaveBeenCalledExactlyOnceWith("sample");
+});
+
+it.each(["quick", "editor"])("cancels the %s picker without requests when both labels are identical", async mode => {
+  await i18n.changeLanguage("ru");
+  expect(i18n.t("listen.quickPick")).toBe(i18n.t("listen.pickFile"));
+  const open = vi.fn();
+  const { container } = await mount(<ListeningHome onOpen={open} />);
+  if (mode === "quick") await click(button(container, i18n.t("listen.quickTitle")));
+  const scope = container.querySelector(mode === "quick" ? '[role="dialog"]' : '[role="tabpanel"]')!;
+  const pick = button(scope, i18n.t("listen.pickFile"));
+  const input = scope.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const activate = vi.spyOn(input, "click");
+  const settled = requests.slice();
+  pick.focus();
+  await click(pick);
+  expect(activate).toHaveBeenCalledTimes(1);
+  await act(async () => { input.dispatchEvent(new Event("cancel", { bubbles: true })); });
+  expect(document.activeElement).toBe(pick);
+  expect(pick.disabled).toBe(false);
+  expect(requests).toEqual(settled);
+  expect(open).not.toHaveBeenCalled();
 });
 
 it.each([false, true])("cancels quick selection and returns focus without saving the draft language or submitting (StrictMode: %s)", async strict => {
@@ -132,6 +172,16 @@ it.each([false, true])("cancels quick selection and returns focus without saving
     language.dispatchEvent(new Event("change", { bubbles: true }));
   });
   expect(language.value).toBe("ru");
+  const pick = button(dialog, i18n.t("listen.quickPick"));
+  const input = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const activate = vi.spyOn(input, "click");
+  const settled = requests.slice();
+  pick.focus();
+  await click(pick);
+  expect(activate).toHaveBeenCalledTimes(1);
+  await act(async () => { input.dispatchEvent(new Event("cancel", { bubbles: true })); });
+  expect(document.activeElement).toBe(pick);
+  expect(requests).toEqual(settled);
   await act(async () => {
     dialog.querySelector('input[type="file"]')!.dispatchEvent(new Event("change", { bubbles: true }));
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -170,11 +220,16 @@ it("keeps the URL and language through four tabs without probing, recording or c
   await click(tabs[2]);
   await click(button(container, i18n.t("listen.micStart")));
   await click(tabs[3]);
+  const initialized = requests.slice();
   await click(tabs[1]);
   expect(container.querySelector<HTMLInputElement>("form input")!.value).toBe("https://example.invalid/test");
   expect(button(container, i18n.t("url.check")).disabled).toBe(false);
   await click(tabs[0]);
   expect(lang.value).toBe("fr");
+  await click(tabs[2]);
+  await click(tabs[3]);
+  await click(tabs[0]);
+  expect(requests).toEqual(initialized);
   expect(writes).toEqual(languageWrites);
 });
 
