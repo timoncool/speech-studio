@@ -1,27 +1,25 @@
 [
   {
-    "id": "speech-studio-0-7-1",
-    "settings": "models:ffmpeg",
-    "settingsLabel": "FFmpeg",
+    "id": "speech-studio-0-7-2",
     "date": "2027-01-01",
-    "release": "https://github.com/timoncool/speech-studio/releases/tag/v0.7.1",
+    "release": "https://github.com/timoncool/speech-studio/releases/tag/v0.7.2",
     "title": {
-      "ru": "Speech Studio 0.7.1 — Озвучка и образцы голоса",
-      "en": "Speech Studio 0.7.1 — Speech generation and voice samples",
-      "tr": "Speech Studio 0.7.1 — Seslendirme ve ses örnekleri",
-      "zh": "Speech Studio 0.7.1 — 语音合成与声音样本",
-      "es": "Speech Studio 0.7.1 — Síntesis y muestras de voz",
-      "fr": "Speech Studio 0.7.1 — Synthèse et échantillons de voix",
-      "pt": "Speech Studio 0.7.1 — Síntese e amostras de voz"
+      "ru": "Speech Studio 0.7.2 — Быстрая расшифровка и редактор",
+      "en": "Speech Studio 0.7.2 — Quick transcription and editing",
+      "tr": "Speech Studio 0.7.2 — Hızlı deşifre ve düzenleme",
+      "es": "Speech Studio 0.7.2 — Transcripción rápida y edición",
+      "fr": "Speech Studio 0.7.2 — Transcription rapide et montage",
+      "pt": "Speech Studio 0.7.2 — Transcrição rápida e edição",
+      "zh": "Speech Studio 0.7.2 — 快速转写与编辑"
     },
     "body": {
-      "ru": "Если после обновления не запускалась озвучка, откройте «Модели» и установите предложенный FFmpeg. При очистке образца без текста студия теперь может выбрать установленную модель распознавания для вашего языка, даже если пакета TinyASR нет.",
-      "en": "If synthesis stopped after an update, open Models and install FFmpeg when offered. When cleaning a sample without a transcript, Speech can now use an installed recognizer for your language even without a TinyASR pack.",
-      "tr": "Güncellemeden sonra seslendirme çalışmıyorsa Modeller bölümünde önerilen FFmpeg paketini kurun. Metni olmayan bir ses örneğini temizlerken stüdyo artık TinyASR paketi olmasa da diliniz için kurulu bir konuşma tanıma modeli kullanabilir.",
-      "zh": "如果更新后无法合成语音，请打开“模型”，按提示安装 FFmpeg。清理没有转写文本的声音样本时，即使没有 TinyASR 语言包，也能使用已安装且支持该语言的语音识别模型。",
-      "es": "Si la síntesis dejó de funcionar tras una actualización, abre Modelos e instala FFmpeg si se ofrece. Al limpiar una muestra sin transcripción, el estudio puede usar un modelo de reconocimiento instalado para tu idioma aunque falte el paquete de TinyASR.",
-      "fr": "Si la synthèse ne fonctionne plus après une mise à jour, ouvrez Modèles et installez FFmpeg si proposé. Pour nettoyer un échantillon sans transcription, le studio peut utiliser un modèle de reconnaissance installé pour votre langue même sans le module TinyASR.",
-      "pt": "Se a síntese parou após uma atualização, abra Modelos e instale o FFmpeg se ele for oferecido. Ao limpar uma amostra sem transcrição, o estúdio pode usar um modelo de reconhecimento instalado para seu idioma mesmo sem o pacote do TinyASR."
+      "ru": "Скопируйте расшифровку или скачайте TXT без создания проекта. Чтобы продолжить правку, откройте результат в редакторе. В библиотеке разделены выбор голоса и управление записями. На шкале видно, где время рассчитано примерно, а где уже есть звук.",
+      "en": "Copy a transcript or download a TXT file without creating a project. Open the result in the editor to keep working. Picking a voice is now separate from managing recordings. The timeline distinguishes estimated lengths from recorded audio.",
+      "tr": "Proje oluşturmadan metni kopyalayın veya TXT olarak indirin. Düzenlemek için sonucu editörde açın. Ses seçimi ve kayıt yönetimi ayrıldı. Zaman çizelgesi tahmini ve gerçek süreleri ayırt ediyor.",
+      "es": "Copia el texto o descarga un TXT sin crear un proyecto. Abre el resultado en el editor para seguir trabajando. Elegir una voz y gestionar las grabaciones son acciones separadas. La línea de tiempo distingue las duraciones estimadas de las reales.",
+      "fr": "Copiez le texte ou téléchargez un fichier TXT sans créer de projet. Ouvrez le résultat dans l’éditeur pour le modifier. Le choix de la voix est distinct de la gestion des enregistrements. La chronologie distingue les durées estimées et réelles.",
+      "pt": "Copie o texto ou baixe um TXT sem criar um projeto. Abra o resultado no editor para continuar. A escolha da voz agora fica separada do gerenciamento de gravações. A linha do tempo distingue a duração estimada da real.",
+      "zh": "无需创建项目即可复制转写文本或下载 TXT 文件。要继续修改，请在编辑器中打开结果。选择声音和管理录音已分开，时间轴也会区分预估时长与实际录音时长。"
     }
   },
   {
@@ -44,6 +42,31 @@
       "fr": "La version standard est destinée à Windows 10/11 x64. Les versions pour macOS 13 ou ultérieur sur puce Apple et Linux x86-64 sont expérimentales. Le profil actif détermine les outils MCP visibles. Vous seul pouvez activer le microphone.",
       "pt": "A versão padrão é para Windows 10/11 x64. As versões para macOS 13 ou posterior com Apple silicon e Linux x86-64 são experimentais. O perfil ativo determina quais ferramentas MCP aparecem. Só você pode ativar o microfone.",
       "zh": "标准版适用于 Windows 10/11 x64。搭载 Apple 芯片的 macOS 13 及更高版本和 Linux x86-64 使用的是实验版。当前配置决定了可见的 MCP 工具。只有你可以开启麦克风。"
+    }
+  },
+  {
+    "id": "speech-studio-0-7-1",
+    "settings": "models:ffmpeg",
+    "settingsLabel": "FFmpeg",
+    "date": "2027-01-01",
+    "release": "https://github.com/timoncool/speech-studio/releases/tag/v0.7.1",
+    "title": {
+      "ru": "Speech Studio 0.7.1 — Озвучка и образцы голоса",
+      "en": "Speech Studio 0.7.1 — Speech generation and voice samples",
+      "tr": "Speech Studio 0.7.1 — Seslendirme ve ses örnekleri",
+      "zh": "Speech Studio 0.7.1 — 语音合成与声音样本",
+      "es": "Speech Studio 0.7.1 — Síntesis y muestras de voz",
+      "fr": "Speech Studio 0.7.1 — Synthèse et échantillons de voix",
+      "pt": "Speech Studio 0.7.1 — Síntese e amostras de voz"
+    },
+    "body": {
+      "ru": "Если после обновления не запускалась озвучка, откройте «Модели» и установите предложенный FFmpeg. При очистке образца без текста студия теперь может выбрать установленную модель распознавания для вашего языка, даже если пакета TinyASR нет.",
+      "en": "If synthesis stopped after an update, open Models and install FFmpeg when offered. When cleaning a sample without a transcript, Speech can now use an installed recognizer for your language even without a TinyASR pack.",
+      "tr": "Güncellemeden sonra seslendirme çalışmıyorsa Modeller bölümünde önerilen FFmpeg paketini kurun. Metni olmayan bir ses örneğini temizlerken stüdyo artık TinyASR paketi olmasa da diliniz için kurulu bir konuşma tanıma modeli kullanabilir.",
+      "zh": "如果更新后无法合成语音，请打开“模型”，按提示安装 FFmpeg。清理没有转写文本的声音样本时，即使没有 TinyASR 语言包，也能使用已安装且支持该语言的语音识别模型。",
+      "es": "Si la síntesis dejó de funcionar tras una actualización, abre Modelos e instala FFmpeg si se ofrece. Al limpiar una muestra sin transcripción, el estudio puede usar un modelo de reconocimiento instalado para tu idioma aunque falte el paquete de TinyASR.",
+      "fr": "Si la synthèse ne fonctionne plus après une mise à jour, ouvrez Modèles et installez FFmpeg si proposé. Pour nettoyer un échantillon sans transcription, le studio peut utiliser un modèle de reconnaissance installé pour votre langue même sans le module TinyASR.",
+      "pt": "Se a síntese parou após uma atualização, abra Modelos e instale o FFmpeg se ele for oferecido. Ao limpar uma amostra sem transcrição, o estúdio pode usar um modelo de reconhecimento instalado para seu idioma mesmo sem o pacote do TinyASR."
     }
   },
   {

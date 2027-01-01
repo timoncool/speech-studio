@@ -4,6 +4,22 @@ What changed, newest first. Dates are release dates; the app is versioned by its
 build. Every change a user can see is written here in the commit that makes it, and the
 release notes on GitHub are taken from the release's section.
 
+## 0.7.2 — 2027-01-01
+
+### Changed
+
+- **Quick transcription.** Copy the text or download a TXT file without adding a project to the library. Choose Open in editor to keep the recording and the transcript as one editable passage without running recognition again.
+- **Projects and export.** Choose chapters or separate projects before selecting files. Save an editable project even when the audio is not ready. The editor shows where a line gets its voice and distinguishes estimated durations from recorded takes.
+- **Voices.** Picking a voice and managing the library now have separate controls. Downloads warn about selections hidden by filters. Blind comparison points to the engine, language or voice that needs attention.
+- **Listening and Live.** Folder transcription distinguishes the source and output folders. Subtitle timing checks show which file to select. Live separates a loading archive from an empty or unavailable one and shows agent connection instructions on demand.
+- **Navigation and models.** News, help and settings open separately. Model settings distinguish installed versions from selected ones, show when data is loading and explain interrupted downloads. The activity log groups consecutive repeats and keeps their timestamps.
+- **Local models.** Haru accepts a local GGUF file. Engine profiles use the selected catalogue revision.
+
+### Fixed
+
+- **Qwen3-TTS on Windows.** Speech no longer keeps the destination WAV open while FFmpeg replaces it during voice sample conversion.
+- **Editing.** Switching to an empty stage no longer leaves a hidden line editable. Retrying speaker statistics keeps unfinished name edits. Closing the music dialog restores keyboard focus to the timeline.
+
 ## 0.7.1 — 2027-01-01
 
 ### Fixed

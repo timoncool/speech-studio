@@ -47,10 +47,25 @@ pub fn write_with(
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    std::fs::rename(&tmp, path).map_err(|e| {
+    publish(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("rename {} -> {}: {e}", tmp.display(), path.display())
     })
+}
+
+fn publish(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    // A scanner can briefly hold either file. Retry only the final rename, never the producer.
+    #[cfg(windows)]
+    for ms in [10, 25, 50, 100, 200, 400] {
+        match std::fs::rename(tmp, path) {
+            Err(e) if matches!(e.raw_os_error(), Some(32 | 33))
+                || (e.raw_os_error() == Some(5) && path.is_file() && !path.metadata()?.permissions().readonly()) => {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+            result => return result,
+        }
+    }
+    std::fs::rename(tmp, path)
 }
 
 /// Записать байты атомарно.
@@ -131,6 +146,35 @@ mod tests {
         assert!(r.is_err());
         assert!(!target.exists());
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn publishes_once_after_a_temporary_windows_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tmp_dir("wav_lock");
+        let target = d.join("запись.wav");
+        std::fs::write(&target, b"old").unwrap();
+        let guard = std::fs::File::options().read(true).share_mode(1).open(&target).unwrap();
+        let probe = d.join("probe.wav");
+        std::fs::write(&probe, b"new").unwrap();
+        assert!(matches!(std::fs::rename(&probe, &target).unwrap_err().raw_os_error(), Some(5 | 32)));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(guard);
+        });
+        write(&target, b"new").unwrap();
+        release.join().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        let guard = std::fs::File::options().read(true).share_mode(1).open(&probe).unwrap();
+        assert_eq!(std::fs::rename(&probe, &target).unwrap_err().raw_os_error(), Some(32));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(guard);
+        });
+        publish(&probe, &target).unwrap();
+        release.join().unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 

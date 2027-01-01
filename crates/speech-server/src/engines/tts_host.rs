@@ -2452,16 +2452,13 @@ fn qwen_reference_with(
 }
 
 fn decode_qwen_reference(source: &[u8]) -> Result<Vec<f32>, String> {
-    use std::io::Write;
-
-    let input = tempfile::Builder::new().suffix(".wav").tempfile().map_err(|e| e.to_string())?;
-    let mut input_file = input.as_file();
-    input_file.write_all(source).map_err(|e| e.to_string())?;
-    input_file.flush().map_err(|e| e.to_string())?;
-    drop(input_file);
-    let output = tempfile::Builder::new().suffix(".wav").tempfile().map_err(|e| e.to_string())?;
-    crate::audio::media::extract_audio(input.path(), output.path(), crate::engines::qwen_tts::SAMPLE_RATE, 1)?;
-    let (audio, sr) = crate::audio::wavio::read_mono_f32(output.path())?;
+    // FFmpeg publishes the result by rename. Do not hold a Windows handle to its destination.
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let input = dir.path().join("source.wav");
+    let output = dir.path().join("decoded.wav");
+    std::fs::write(&input, source).map_err(|e| e.to_string())?;
+    crate::audio::media::extract_audio(&input, &output, crate::engines::qwen_tts::SAMPLE_RATE, 1)?;
+    let (audio, sr) = crate::audio::wavio::read_mono_f32(&output)?;
     if sr != crate::engines::qwen_tts::SAMPLE_RATE {
         return Err(format!("qwen3-tts: decoded reference has sample rate {sr}, not {}", crate::engines::qwen_tts::SAMPLE_RATE));
     }
@@ -4147,6 +4144,16 @@ pub(crate) mod tests {
         assert_eq!(second.digest, blake3::hash(&after).to_hex().to_string());
         let after_audio = qwen_reference_decoded(&after);
         assert_eq!(second.audio.as_slice(), after_audio.as_slice());
+    }
+
+    #[test]
+    fn qwen_reference_decodes_a_real_wav_through_atomic_ffmpeg_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("sample.wav");
+        crate::audio::wavio::write_mono_f32(&wav, &vec![0.2; 16000], 16000).unwrap();
+        let audio = decode_qwen_reference(&std::fs::read(wav).unwrap()).unwrap();
+        assert_eq!(audio.len(), crate::engines::qwen_tts::SAMPLE_RATE as usize);
+        assert!(audio.iter().any(|s| s.abs() > 0.1));
     }
 
     #[test]
