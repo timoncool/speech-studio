@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FileAudio, FolderOpen, Minus, Music, Play, Plus, SlidersHorizontal, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { activeTake, FLAT_MIX, MIX_GAIN_DB, speechApi, type Mix, type SpeechProject, type TimelineBlock, type Track, type TrackClip } from "../../lib/speech";
@@ -6,6 +6,7 @@ import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import Hint, { Tip } from "../Hint";
 import { pageZoom } from "../../lib/uiScale";
+import { useEscapeLayer } from "../../lib/escape";
 import DirectorReviewPanel from "./DirectorReviewPanel";
 
 export type OverlapChoice = "cut" | "join" | "keep";
@@ -37,6 +38,42 @@ export type ClipChange = { start?: number; cut?: [number, number] | null; mix?: 
 const trackLane = (id: string) => `\u0000track:${id}`;
 const TRACK_TINT = "var(--color-accent-2)";
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+function MusicButton({ onMusic }: { onMusic: () => void }) {
+  const { t } = useTranslation();
+  const [show, setShow] = useState(false);
+  const tipId = useId();
+  const dismissed = useRef(false);
+  useEscapeLayer(() => setShow(false), show, false);
+  return (
+    <span className="relative inline-flex">
+      <button type="button" aria-describedby={show ? tipId : undefined}
+        onFocus={() => { if (!dismissed.current) setShow(true); }}
+        onKeyDown={event => { if (event.key === "Tab") dismissed.current = false; }}
+        onBlur={() => setShow(false)}
+        onMouseEnter={() => { if (!dismissed.current) setShow(true); }}
+        onMouseMove={() => {
+          if (dismissed.current) {
+            dismissed.current = false;
+            setShow(true);
+          }
+        }}
+        onMouseLeave={() => setShow(false)}
+        onClick={event => {
+          event.currentTarget.focus();
+          dismissed.current = true;
+          setShow(false);
+          onMusic();
+        }}
+        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)] focus-visible:outline focus-visible:outline-[var(--color-accent)]">
+        <Music size={12} />{t("tracks.music")}
+      </button>
+      {show && <span id={tipId} role="tooltip" className="absolute top-full right-0 z-10 mt-1 w-56 rounded-lg border border-[var(--color-border)] bg-[var(--color-overlay)] px-2.5 py-1.5 text-[12px] shadow-xl">
+        {t("tracks.musicHint")}
+      </span>}
+    </span>
+  );
+}
 
 function Ruler({ scroller, viewport, pps, total }: {
   scroller: React.RefObject<HTMLDivElement | null>; viewport: number; pps: number; total: number;
@@ -161,6 +198,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
   const [open, setOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [forecastDetails, setForecastDetails] = useState(false);
   const [markers, setMarkers] = useState<HTMLDivElement | null>(null);
   const [peaks, setPeaks] = useState(() => new Map<string, PeakResult>());
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -175,6 +213,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
     if (saved.pid !== pid) {
       setManualPps(null);
       setReviewOpen(false);
+      setForecastDetails(false);
       setLayout(null);
       setLive(null);
       setDrag(null);
@@ -274,6 +313,11 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
   const lane = editing ? LANE_EDIT : LANE;
   const overlaps = (rows ?? []).filter((r) => r.overlap);
   const chosen = rows?.find((r) => r.block === open);
+  const currentLayout = refresh !== undefined && Object.is(saved.refresh, refresh) && saved.pid === pid && layout?.saved === saved;
+  const number = useMemo(() => new Intl.NumberFormat(i18n.resolvedLanguage, { maximumFractionDigits: 2 }).format, [i18n.resolvedLanguage]);
+  const approximate = useMemo(() => new Intl.NumberFormat(i18n.resolvedLanguage, {
+    maximumFractionDigits: 1, maximumSignificantDigits: 1, roundingPriority: "morePrecision",
+  }).format, [i18n.resolvedLanguage]);
 
   const valueOf = (r: Row): Live => live?.block === r.block ? live.value : { start: r.start, cut: r.cut ?? [0, r.take_secs ?? r.end - r.start], mix: r.mix ?? FLAT_MIX };
   const commit = (r: Row, v: Live, kind: Drag["kind"]) => {
@@ -429,7 +473,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
             <>
               <Tip text={t("tracks.addFilesHint")}><button onClick={() => pick(false, null)} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)]"><FileAudio size={12} />{t("tracks.addFiles")}</button></Tip>
               <Tip text={t("tracks.addFolderHint")}><button onClick={() => pick(true, null)} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)]"><FolderOpen size={12} />{t("tracks.addFolder")}</button></Tip>
-              <Tip text={t("tracks.musicHint")}><button onClick={onMusic} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)]"><Music size={12} />{t("tracks.music")}</button></Tip>
+              <MusicButton onMusic={onMusic} />
               <input ref={filesInput} type="file" multiple accept="audio/*" hidden onChange={(e) => { picked(e.target.files); e.target.value = ""; }} />
               <input ref={folderInput} type="file" multiple hidden {...{ webkitdirectory: "" }} onChange={(e) => { picked(e.target.files); e.target.value = ""; }} />
             </>
@@ -453,18 +497,26 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
       {reviewOpen && <DirectorReviewPanel key={pid} pid={pid} refresh={refresh} textOf={textOf}
         onJump={onJump} onClose={() => setReviewOpen(false)} markers={markers} pps={pps} />}
       {peakError && <p role="alert" className="text-[12px] text-[var(--color-warn)]">{peakError}</p>}
-      {refresh !== undefined && Object.is(saved.refresh, refresh) && saved.pid === pid && layout?.saved === saved && rows?.some(r => !r.voiced && r.forecast) && (
+      {currentLayout && rows?.some(r => !r.voiced && r.forecast) && (
+        <>
+        <button type="button" aria-expanded={forecastDetails} onClick={() => setForecastDetails(!forecastDetails)}
+          className="text-[11px] underline focus-visible:outline focus-visible:outline-[var(--color-accent)]">{t("r34timing.details")}</button>
         <div className="flex flex-wrap gap-2" aria-label={t("idea03.title")} role="group">
           {rows.filter(r => !r.voiced && r.forecast).map(r => {
             const forecast = r.forecast!;
-            const number = (value: number) => new Intl.NumberFormat(i18n.resolvedLanguage, { maximumFractionDigits: 2 }).format(value);
-            return <button key={r.block} onClick={() => onJump(r.block)} className="max-w-full rounded border border-[var(--color-border)] px-2 py-1 text-left text-[11px] hover:border-[var(--color-accent)] focus-visible:outline focus-visible:outline-[var(--color-accent)]">
-              <span className="block break-words">{textOf(r.block)}</span>
-              <span className="block">{t("idea03.forecast", { seconds: number(forecast.seconds), source: t(forecast.source === "voice" ? "idea03.voice" : "idea03.table"), samples: number(forecast.samples) })}</span>
-              <span className="block">{forecast.available === undefined ? t("idea03.unknownWindow") : t("idea03.window", { seconds: number(forecast.available) })}{forecast.overflow === true ? ` · ${t("idea03.overflow")}` : ""}{forecast.spread === undefined ? "" : ` · ${t("idea03.spread", { seconds: number(forecast.spread) })}`}</span>
+            const excess = forecast.overflow && forecast.available !== undefined ? forecast.seconds - forecast.available : 0;
+            return <button key={r.block} onClick={() => onJump(r.block)} className="max-w-full rounded border border-dashed border-[var(--color-border)] px-2 py-1 text-left text-[11px] hover:border-[var(--color-accent)] focus-visible:outline focus-visible:outline-[var(--color-accent)]">
+              <span className="block max-w-64 truncate">{textOf(r.block)}</span>
+              <strong>{t("r34timing.estimate", { seconds: approximate(forecast.seconds) })}</strong>
+              {excess > 0 && <span className="ml-2 text-[var(--color-warn)]">{t("r34timing.over", { seconds: approximate(excess) })}</span>}
+              <span hidden={!forecastDetails}>
+                <span className="block">{t("idea03.forecast", { seconds: number(forecast.seconds), source: t(forecast.source === "voice" ? "idea03.voice" : "idea03.table"), samples: number(forecast.samples) })}</span>
+                <span className="block">{forecast.available === undefined ? t("idea03.unknownWindow") : t("idea03.window", { seconds: number(forecast.available) })}{forecast.overflow === true ? ` · ${t("idea03.overflow")}` : ""}{forecast.spread === undefined ? "" : ` · ${t("idea03.spread", { seconds: number(forecast.spread) })}`}</span>
+              </span>
             </button>;
           })}
         </div>
+        </>
       )}
       {rows && (
         <div className="flex">
@@ -504,10 +556,12 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
                 const wave = key && layout?.saved === saved ? peaks.get(key)?.wave : undefined;
                 const owner = r.track ? tracks.find((tr) => tr.id === r.track) : undefined;
                 const who = owner ? owner.name : r.speaker;
+                const duration = r.voiced ? t("r34timing.duration", { seconds: number(length) })
+                  : currentLayout && r.forecast ? t("r34timing.estimate", { seconds: approximate(r.forecast.seconds) }) : "";
                 return (
                   <div key={r.block}>
                     {editing && r.voiced ? (
-                      <div role="group" aria-label={t("timeline.block", { speaker: who, at: clock(v.start) })}
+                      <div role="group" aria-label={`${t("timeline.block", { speaker: who, at: clock(v.start) })} · ${duration}`}
                         onPointerDown={(e) => begin(e, r, "move")} onPointerMove={(e) => move(e, r)} onPointerUp={(e) => end(e, r)}
                         className={`absolute rounded-[4px] border overflow-hidden select-none touch-none ${owner?.muted ? "opacity-40" : ""} ${drag?.block === r.block && drag.kind === "move" ? "cursor-grabbing z-10" : "cursor-grab"}`}
                         style={{ left, width, top, height, borderColor: tint, background: `color-mix(in oklab, ${tint} 22%, transparent)` }}>
@@ -516,7 +570,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
                           {v.mix.fade_in > 0 && <path d={`M0 0 L${(v.mix.fade_in / length) * 1000} 0 L0 100 Z`} fill="rgba(0,0,0,0.5)" />}
                           {v.mix.fade_out > 0 && <path d={`M${1000 - (v.mix.fade_out / length) * 1000} 0 L1000 0 L1000 100 Z`} fill="rgba(0,0,0,0.5)" />}
                         </svg>
-                        <span aria-hidden className="absolute left-2.5 right-2.5 top-2 text-[10px] leading-[14px] text-[var(--color-text)] truncate pointer-events-none">{r.track ? r.label : textOf(r.block)}</span>
+                        <span aria-hidden className="absolute left-2.5 right-2.5 top-2 text-[10px] leading-[14px] text-[var(--color-text)] truncate pointer-events-none">{duration} · {r.track ? r.label : textOf(r.block)}</span>
                         <button onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); if (r.track && r.file) onPlayMedia(r.file, v.cut); else onPlay(r.block); }}
                           className="absolute left-2.5 bottom-1 p-0.5 rounded bg-[var(--color-accent)] text-[var(--color-on-accent)]" {...named(t("timeline.listen"))}><Play size={9} /></button>
                         <div onPointerDown={(e) => begin(e, r, "gain")} onPointerMove={(e) => move(e, r)} onPointerUp={(e) => end(e, r)}
@@ -544,8 +598,8 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
                       <button onClick={() => { if (!r.track) onJump(r.block); }} title={`${who} · ${clock(r.start)}–${clock(r.end)}${r.voiced ? "" : ` · ${t("timeline.estimate")}`}`}
                         className={`absolute rounded-[4px] border ${r.voiced ? "" : "border-dashed"} ${owner?.muted ? "opacity-40" : ""} hover:brightness-125`}
                         style={{ left, width, top, height, borderColor: tint, background: r.voiced ? `color-mix(in oklab, ${tint} 35%, transparent)` : "transparent" }}
-                        aria-label={`${t("timeline.block", { speaker: who, at: clock(r.start) })}${r.voiced ? "" : ` · ${t("timeline.estimate")} · ${textOf(r.block)}`}`}>
-                        <span aria-hidden className="block px-1 text-[10px] leading-[20px] text-left text-[var(--color-text)] truncate pointer-events-none">{r.track ? r.label : textOf(r.block)}</span>
+                        aria-label={`${t("timeline.block", { speaker: who, at: clock(r.start) })}${duration ? ` · ${duration}` : ""}${r.voiced ? "" : ` · ${t("timeline.estimate")} · ${textOf(r.block)}`}`}>
+                        <span aria-hidden className="block px-1 text-[10px] leading-[20px] text-left text-[var(--color-text)] truncate pointer-events-none">{duration && `${duration} · `}{r.track ? r.label : textOf(r.block)}</span>
                       </button>
                     )}
                     {r.overlap && !editing && (

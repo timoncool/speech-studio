@@ -3,10 +3,18 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ProjectTimeline from "../src/components/speech/ProjectTimeline";
 import { FLAT_MIX, speechApi, type TimelineBlock } from "../src/lib/speech";
 import { mount } from "./support/mounted";
+import timing from "../src/locales/additions/r34timing.json";
 
 vi.mock("react-i18next", async original => ({
   ...await original<typeof import("react-i18next")>(),
-  useTranslation: () => ({ t: (key: string) => key, i18n: { resolvedLanguage: "en" } }),
+  useTranslation: () => ({
+    t: (key: string, values?: { seconds: string }) => {
+      if (!key.startsWith("r34timing.")) return key;
+      const name = key.split(".")[1] as keyof typeof timing.ru.r34timing;
+      return timing.ru.r34timing[name].replace("{{seconds}}", () => values!.seconds);
+    },
+    i18n: { resolvedLanguage: "ru" },
+  }),
 }));
 
 const row = (block: string, start: number, end: number): TimelineBlock => ({
@@ -16,10 +24,12 @@ const row = (block: string, start: number, end: number): TimelineBlock => ({
 });
 const jump = vi.fn();
 const change = vi.fn();
+const music = vi.fn();
+const play = vi.fn();
 function timeline(refresh = 1, pid = "p") {
   return <ProjectTimeline pid={pid} refresh={refresh} tracks={[]} speakers={["Ann"]} cueTimed
     tintOf={() => "blue"} textOf={id => id} onChoose={vi.fn()} onJump={jump} onMontage={change}
-    onPlay={vi.fn()} onTrackClip={vi.fn()} onTrack={vi.fn()} onAddFiles={vi.fn()} onMusic={vi.fn()}
+    onPlay={play} onTrackClip={vi.fn()} onTrack={vi.fn()} onAddFiles={vi.fn()} onMusic={music}
     onPlayMedia={vi.fn()} onClose={vi.fn()} />;
 }
 
@@ -51,6 +61,80 @@ afterEach(() => {
 
 const clip = (id: string) => viewport.querySelector<HTMLButtonElement>(`button[aria-label$="${id}"]`)!;
 const click = (button: HTMLButtonElement) => act(async () => button.click());
+
+it("separates approximate, zero, missing and recorded durations and discloses the basis on request", async () => {
+  vi.mocked(speechApi.timeline).mockResolvedValue({ blocks: [
+    { ...row("long", 0, 3.34), forecast: { source: "table", seconds: 3.34, samples: 0, available: 2, overflow: true } },
+    row("zero", 4, 4),
+    { ...row("missing", 5, 6), forecast: undefined },
+    { ...row("ready", 6, 7.25), voiced: true, take: "ready.wav", take_secs: 1.25 },
+  ] });
+  const { container } = await mount(timeline());
+  await resize(840);
+  const cards = container.querySelectorAll<HTMLButtonElement>('[aria-label="idea03.title"] button');
+  expect(cards).toHaveLength(2);
+  const visible = (card: HTMLElement) => Array.from(card.children)
+    .filter(child => !child.hasAttribute("hidden")).map(child => child.textContent).join(" ");
+  expect(visible(cards[0])).toBe("long Примерно 3,3 с Дольше на 1,3 с");
+  expect(visible(cards[1])).toBe("zero Примерно 0 с");
+  expect(clip("zero").getAttribute("aria-label")).toContain("Примерно 0 с");
+  expect(clip("missing").textContent).not.toContain("Примерно");
+  const ready = viewport.querySelector<HTMLButtonElement>('button[aria-label$="1,25 с"]')!;
+  expect(ready.textContent).toContain("1,25 с");
+  expect(ready.classList.contains("border-dashed")).toBe(false);
+  const details = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Как рассчитана длительность")!;
+  await click(details);
+  expect(details.getAttribute("aria-expanded")).toBe("true");
+  expect(visible(cards[1])).toContain("idea03.unknownWindow");
+  await click(details);
+  expect(visible(cards[1])).not.toContain("idea03.unknownWindow");
+  expect(jump).not.toHaveBeenCalled();
+  await click(cards[1]);
+  expect(jump).toHaveBeenCalledExactlyOnceWith("zero");
+  expect(change).not.toHaveBeenCalled();
+  expect(play).not.toHaveBeenCalled();
+});
+
+it.each(["mouse", "Enter"])("dismisses the music hint on %s activation and keeps it closed on focus restoration", async method => {
+  const { container } = await mount(timeline());
+  await resize(840);
+  const button = (name: string) => Array.from(container.querySelectorAll("button")).find(item => item.textContent === name)!;
+  await click(button("timeline.montage"));
+  await click(container.querySelector<HTMLButtonElement>('[aria-label="timeline.zoomIn"]')!);
+  viewport.scrollLeft = 120;
+  const width = clip("one").style.width;
+  const launch = button("tracks.music");
+  const tooltip = () => document.querySelector('[role="tooltip"]');
+  await act(async () => {
+    if (method === "mouse") launch.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    else launch.focus();
+  });
+  expect(tooltip()?.textContent).toBe("tracks.musicHint");
+  expect(launch.getAttribute("aria-describedby")).toBe(tooltip()?.id);
+  expect(music).not.toHaveBeenCalled();
+  await act(async () => {
+    // jsdom does not synthesize the native button click for Enter.
+    if (method === "mouse" || launch.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))) launch.click();
+  });
+  expect(music).toHaveBeenCalledOnce();
+  expect(tooltip()).toBeNull();
+  expect(document.activeElement).toBe(launch);
+  await act(async () => { launch.blur(); launch.focus(); });
+  expect(tooltip()).toBeNull();
+  expect(launch.hasAttribute("aria-describedby")).toBe(false);
+  await act(async () => { launch.dispatchEvent(new MouseEvent("mousemove", { bubbles: true })); });
+  expect(tooltip()?.textContent).toBe("tracks.musicHint");
+  await act(async () => { launch.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  expect(tooltip()).toBeNull();
+  expect(document.activeElement).toBe(launch);
+  expect(button("timeline.montage").getAttribute("aria-pressed")).toBe("true");
+  expect(viewport.scrollLeft).toBe(120);
+  expect(clip("one").style.width).toBe(width);
+  expect(music).toHaveBeenCalledOnce();
+  expect(change).not.toHaveBeenCalled();
+  expect(play).not.toHaveBeenCalled();
+  expect(jump).not.toHaveBeenCalled();
+});
 
 it("fits two replies, keeps manual scale, focus and scroll across resizes and saves, and resets on demand or project change", async () => {
   const { container, rerender } = await mount(timeline());

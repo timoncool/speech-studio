@@ -1,0 +1,58 @@
+{
+  "en": {
+    "r34timing": {
+      "estimate": "About {{seconds}} s",
+      "duration": "{{seconds}} s",
+      "over": "Over by {{seconds}} s",
+      "details": "How durations are estimated"
+    }
+  },
+  "ru": {
+    "r34timing": {
+      "estimate": "Примерно {{seconds}} с",
+      "duration": "{{seconds}} с",
+      "over": "Дольше на {{seconds}} с",
+      "details": "Как рассчитана длительность"
+    }
+  },
+  "zh": {
+    "r34timing": {
+      "estimate": "约 {{seconds}} 秒",
+      "duration": "{{seconds}} 秒",
+      "over": "超出 {{seconds}} 秒",
+      "details": "时长估算方式"
+    }
+  },
+  "es": {
+    "r34timing": {
+      "estimate": "Unos {{seconds}} s",
+      "duration": "{{seconds}} s",
+      "over": "Se excede en {{seconds}} s",
+      "details": "Cómo se calcula la duración"
+    }
+  },
+  "pt": {
+    "r34timing": {
+      "estimate": "Cerca de {{seconds}} s",
+      "duration": "{{seconds}} s",
+      "over": "Excede em {{seconds}} s",
+      "details": "Como a duração é estimada"
+    }
+  },
+  "fr": {
+    "r34timing": {
+      "estimate": "Environ {{seconds}} s",
+      "duration": "{{seconds}} s",
+      "over": "Dépassement de {{seconds}} s",
+      "details": "Calcul de la durée estimée"
+    }
+  },
+  "tr": {
+    "r34timing": {
+      "estimate": "Yaklaşık {{seconds}} sn",
+      "duration": "{{seconds}} sn",
+      "over": "{{seconds}} sn aşıyor",
+      "details": "Süre nasıl tahmin edilir?"
+    }
+  }
+}
