@@ -306,7 +306,7 @@ fn report(st: &AppState) -> Value {
     let components: Vec<Value> = setup.components.iter().map(|c| json!({ "id": c.id, "installed": c.installed, "size": c.size, "on_disk": c.bytes_on_disk })).collect();
     #[cfg(windows)]
     // ffmpeg found on PATH counts as installed (setup's rule), so its own files are not checked
-    let installed: Vec<&str> = setup.components.iter().filter(|c| c.installed && !(c.id == "ffmpeg" && crate::setup::ffmpeg_on_path() && c.bytes_on_disk == 0)).map(|c| c.id.as_str()).collect();
+    let installed: Vec<&str> = setup.components.iter().filter(|c| c.installed && !(c.id == "ffmpeg" && crate::setup::external_ffmpeg_on_path(root) && c.bytes_on_disk == 0)).map(|c| c.id.as_str()).collect();
     #[cfg(windows)]
     let dll = match crate::setup::dll_imports::check_components(root, &|id| installed.contains(&id), &mut |_, _| {}) {
         Ok(missing) => json!(missing),
@@ -318,7 +318,7 @@ fn report(st: &AppState) -> Value {
         "os": format!("{} ({})", sysinfo::System::long_os_version().or_else(|_| sysinfo::System::name()).unwrap_or_else(|_| std::env::consts::OS.to_string()), std::env::consts::ARCH),
         "gpu": gpu,
         "memory": { "vram_total": hw.total_vram, "vram_free": hw.free_vram, "ram_total": hw.total_ram, "ram_used": hw.used_ram },
-        "ffmpeg_on_path": crate::setup::ffmpeg_on_path(),
+        "ffmpeg_on_path": crate::setup::external_ffmpeg_on_path(root),
         "models_dir": setup.models_dir,
         "free_bytes": setup.free_bytes,
         "ready": setup.ready,

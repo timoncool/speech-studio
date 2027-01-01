@@ -154,8 +154,7 @@ pub(crate) fn status_in(roots: &Roots, c: &Component, system: Option<&Path>) -> 
             let gpu = speech_sys::hw::gpu_report();
             (gpu.cuda13_ok, gpu.summary())
         }
-        _ if c.id == "ffmpeg" && !missing.is_empty() && ffmpeg_on_path() => {
-            // ffmpeg из PATH годится пайплайну (Command::new("ffmpeg") его найдёт) — закачку не навязываем.
+        _ if c.id == "ffmpeg" && !missing.is_empty() && external_ffmpeg_on_path(&roots.data) => {
             missing.clear();
             space_needed = 0;
             (true, Some("PATH".to_string()))

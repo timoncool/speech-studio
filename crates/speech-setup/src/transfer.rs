@@ -524,13 +524,43 @@ fn write_record_of(roots: &Roots, f: &FileSpec, sha256: &str, written: &[PathBuf
     std::fs::rename(&tmp, &path).map_err(|e| DlError::new("io", t!("common-write", what = path.display().to_string(), error = e.to_string())))
 }
 
-/// ffmpeg и ffprobe доступны в системном PATH? Студия зовёт оба по имени, а ffmpeg без ffprobe рядом
-/// валит анализ на первом же замере длительности.
+/// Both tools must come from one directory, just as in the media pipeline.
 pub fn ffmpeg_on_path() -> bool {
-    let names: &[&str] = if cfg!(windows) { &["ffmpeg.exe", "ffprobe.exe"] } else { &["ffmpeg", "ffprobe"] };
-    let Some(paths) = std::env::var_os("PATH") else { return false };
-    let dirs: Vec<PathBuf> = std::env::split_paths(&paths).collect();
-    names.iter().all(|name| dirs.iter().any(|dir| dir.join(name).is_file()))
+    std::env::var_os("PATH").is_some_and(|paths| ffmpeg_pair_on_path(&paths, None))
+}
+
+/// The launcher may prepend tools/ffmpeg. Its own files still need a valid archive receipt.
+pub fn external_ffmpeg_on_path(root: &Path) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| ffmpeg_pair_on_path(&paths, Some(root)))
+}
+
+fn ffmpeg_pair_on_path(paths: &std::ffi::OsStr, root: Option<&Path>) -> bool {
+    let names = if cfg!(windows) { ["ffmpeg.exe", "ffprobe.exe"] } else { ["ffmpeg", "ffprobe"] };
+    let own = root.and_then(|r| r.join("tools/ffmpeg").canonicalize().ok());
+    std::env::split_paths(paths).any(|dir| {
+        dir.is_absolute() && names.iter().all(|name| dir.join(name).is_file())
+            && dir.canonicalize().is_ok_and(|path| Some(&path) != own.as_ref())
+    })
+}
+
+#[test]
+fn ffmpeg_path_requires_one_external_pair() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let own = root.join("tools/ffmpeg");
+    let external = root.join("bin");
+    let other = root.join("other");
+    let paths = std::env::join_paths([&own, &external, &other]).unwrap();
+    for dir in [&own, &external, &other] { std::fs::create_dir_all(dir).unwrap(); }
+    let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    for name in ["ffmpeg", "ffprobe"] { std::fs::write(own.join(exe(name)), b"local").unwrap(); }
+    assert!(ffmpeg_pair_on_path(&paths, None));
+    assert!(!ffmpeg_pair_on_path(&paths, Some(root)));
+    std::fs::write(external.join(exe("ffmpeg")), b"external").unwrap();
+    std::fs::write(other.join(exe("ffprobe")), b"external").unwrap();
+    assert!(!ffmpeg_pair_on_path(&paths, Some(root)));
+    std::fs::write(external.join(exe("ffprobe")), b"external").unwrap();
+    assert!(ffmpeg_pair_on_path(&paths, Some(root)));
 }
 
 // ── Импорт готовых моделей из выбранной папки ────────────────────────────────

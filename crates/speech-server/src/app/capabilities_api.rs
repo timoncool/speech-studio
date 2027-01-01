@@ -222,9 +222,6 @@ pub(super) async fn which_ffmpeg(st: &AppState) -> bool {
         use crate::audio::media::smoke;
         return smoke::ffmpeg_dir(&st.repo_root, &[path], smoke::matching_version).is_ok();
     }
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return setup::ffmpeg_on_path();
-    }
     let root = st.repo_root.clone();
     let result = tokio::task::spawn_blocking(move || {
         let snapshot = crate::audio::media::tool_snapshot(&root)?;

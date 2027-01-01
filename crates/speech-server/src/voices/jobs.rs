@@ -47,22 +47,22 @@ fn recognise_reference(p: &VoicePaths, audio: &Path, card_lang: &str, hint: &str
     let selected = selection()?;
     let tiny = crate::app::recognition::tinyasr_requested(&selected, "");
     if !tiny {
-        // The native CPU recognizer needs neither the separator's CUDA stack
-        // nor a server chosen from the global ASR device setting.
         crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, progress)?;
     }
     let lang = reference_language(p, audio, card_lang, hint, &selected, progress)?;
-    let choice = crate::app::recognition::choice_of(&p.repo_root, &p.models_root, &lang, name, "")?;
-    if tiny != matches!(choice, crate::engines::models::AsrChoice::TinyAsr(_)) {
-        return Err("route_changed".into());
+    if tiny {
+        // Synthesis must use the same installed reference models as the voice editor.
+        // A fresh profile prefers TinyASR; it does not require a missing language pack.
+        if selection()? != selected { return Err("route_changed".into()); }
+        let (heard, _) = crate::app::recognition::transcribe_reference(
+            &p.repo_root, &p.models_root, audio, &lang, name, None,
+        )?;
+        if selection()? != selected { return Err("route_changed".into()); }
+        return Ok(heard);
     }
+    let choice = crate::app::recognition::choice_of(&p.repo_root, &p.models_root, &lang, name, "")?;
     let engine = match &choice {
-        crate::engines::models::AsrChoice::TinyAsr(_) => {
-            if selection()? != selected { return Err("route_changed".into()); }
-            let heard = crate::app::recognition::run(&choice, audio, &lang)?;
-            if selection()? != selected { return Err("route_changed".into()); }
-            return Ok(heard);
-        }
+        crate::engines::models::AsrChoice::TinyAsr(_) => return Err("route_changed".into()),
         crate::engines::models::AsrChoice::CrisperWhisper { .. } => "whisper",
         crate::engines::models::AsrChoice::Server { .. } => "",
     };
@@ -626,6 +626,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = VoicePaths { repo_root: dir.path().into(), models_root: dir.path().join("models"), voices_dir: dir.path().join("voices") };
         assert_eq!(reference_language(&p, &dir.path().join("ref.wav"), "en", "ru", &json!({}), &|_| {}).unwrap(), "en");
+    }
+
+    #[test]
+    fn synth_reference_on_fresh_profile_does_not_pin_a_missing_russian_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = VoicePaths { repo_root: dir.path().into(), models_root: dir.path().join("models"), voices_dir: dir.path().join("voices") };
+        std::fs::create_dir(&p.models_root).unwrap();
+        let active = p.models_root.join("active.json");
+        let recognize = || recognise_reference(&p, &dir.path().join("unused.wav"), "ru", "ru", "A",
+            &|_| panic!("no implicit downloads")).err().unwrap();
+        if crate::app::component_sessions::tinyasr::supported_host() {
+            std::fs::write(&active, r#"{"asr_backend":"cpu","tinyasr_pack":"auto"}"#).unwrap();
+            assert_eq!(recognize(), t!("voice-reference-asr-missing", name = "A".to_string(), lang = "ru".to_string()));
+            std::fs::write(&active, r#"{"asr_backend":"cpu","tinyasr_pack":"tinyasr-en-ru-uk"}"#).unwrap();
+            assert_eq!(recognize(), t!("voice-reference-asr-override", engine = "tinyasr".to_string(), lang = "ru".to_string()));
+        }
     }
 
     #[test]

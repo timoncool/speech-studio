@@ -505,7 +505,11 @@ pub(crate) mod smoke {
     ) -> Result<PathBuf, String> {
         let own = root.map(|root| root.join("tools/ffmpeg"));
         let mut rejected = Vec::new();
-        for dir in own.iter().chain(paths) {
+        let local = own.as_ref().and_then(|dir| dir.canonicalize().ok());
+        let external = paths.iter().filter(|dir| {
+            local.as_ref().is_none_or(|own| dir.canonicalize().as_ref().is_ok_and(|path| path != own))
+        });
+        for dir in own.iter().chain(external) {
             let pair = [dir.join(FFMPEG), dir.join(FFPROBE)];
             if let Some(missing) = pair.iter().find(|path| !path.is_file()) {
                 rejected.push(format!("missing {}", missing.display()));
@@ -662,8 +666,9 @@ pub(crate) mod smoke {
     fn names_alone_do_not_prove_pin_availability_or_build() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        installed_pair(root, false);
-        let error = ffmpeg_dir(root, &[], |_| panic!("unverified archive")).unwrap_err();
+        let local = installed_pair(root, false);
+        let error = ffmpeg_dir(root, &[local.clone(), local.join(".")], |_| panic!("unverified archive")).unwrap_err();
+        assert_eq!(error.matches("unverified ffmpeg installation").count(), 1);
         assert!(error.contains("unverified ffmpeg installation"));
         let own = installed_pair(root, true);
         for name in [FFMPEG, FFPROBE] {

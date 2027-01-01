@@ -167,6 +167,26 @@ fn overlaps(scope: Option<&[String]>, ids: &[String]) -> bool {
 }
 
 impl Downloads {
+    pub(in crate::app) fn import_at_startup(&self) {
+        // Import and setup both take the non-blocking transaction writer. Let a
+        // download requested during discovery wait in the normal FIFO instead.
+        let _turn = self.inner.starting.enter();
+        if !lock(&self.inner.pending).jobs.is_empty() || !lock(&self.inner.mutations).is_empty() {
+            return;
+        }
+        let root = self.inner.repo_root.clone();
+        let _permit = match crate::model_storage::writer(&root) {
+            Ok(permit) => permit,
+            Err(e) => {
+                tracing::warn!("startup import: {e}");
+                return;
+            }
+        };
+        for (id, app) in setup::import_from_neighbors(&root, &crate::app::hub::neighbors(), false) {
+            tracing::info!("model {id} taken from {app}, not downloaded");
+        }
+    }
+
     pub(super) fn readable(&self) -> Result<(), DlError> {
         if let Some(error) = lock(&self.inner.load_error).as_ref() {
             return Err(DlError::new("io", format!("Download state: {error}")));
