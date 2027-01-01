@@ -109,6 +109,9 @@ it("shows the cause only in details and coalesces rapid retries while keeping fo
   expect(container.querySelector('[role="status"]')?.textContent).toBe(i18n.t("r34stats.loading"));
   expect(retry()).toBeUndefined();
   expect(document.activeElement?.getAttribute("aria-label")).toBe(i18n.t("a11y.close"));
+  const heldEnter = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+  expect(document.activeElement!.dispatchEvent(heldEnter)).toBe(false);
+  expect(heldEnter.defaultPrevented).toBe(true);
   await act(async () => finish(stats));
   expect(container.querySelector('[role="alert"], [role="status"], details')).toBeNull();
   expect(fields()).toHaveLength(2);
@@ -132,6 +135,66 @@ it("ignores the second click even if the retry already failed, then allows anoth
   await act(async () => retry()!.click());
   expect(request).toHaveBeenCalledTimes(3);
   expect(fields()).toHaveLength(2);
+});
+
+it("ignores a second click on the exposed scrim after retry shrinks the dialog", async () => {
+  const { request, container, retry, onClose, onPreview } =
+    await openStats(async () => { throw new Error("offline ".repeat(200)); });
+  const details = container.querySelector("details")!;
+  await act(async () => { details.open = true; });
+  const scrim = container.querySelector('[role="dialog"]')!.parentElement!;
+  const time = vi.spyOn(Date, "now").mockReturnValue(1000);
+  let finish!: (result: SpeakerStats) => void;
+  request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const mouse = { bubbles: true, cancelable: true, clientX: 620, clientY: 270 };
+  await act(async () => {
+    const button = retry()!;
+    button.focus();
+    button.dispatchEvent(new MouseEvent("click", { ...mouse, detail: 1 }));
+  });
+  expect(details.isConnected).toBe(false);
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(i18n.t("r34stats.loading"));
+  time.mockReturnValue(1100);
+  await act(async () => {
+    scrim.dispatchEvent(new MouseEvent("mousedown", mouse));
+    scrim.dispatchEvent(new MouseEvent("click", { ...mouse, detail: 2 }));
+  });
+  expect(onClose).not.toHaveBeenCalled();
+  expect(onPreview).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledTimes(2);
+  await act(async () => finish(stats));
+  time.mockReturnValue(2000);
+  await act(async () => { scrim.dispatchEvent(new MouseEvent("click", mouse)); });
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("keeps focus and player shortcuts inside when refresh removes the focused disclosure", async () => {
+  const { request, ui, rerender, fields, container, onRename, onPreview, onClose } = await openStats();
+  request.mockRejectedValueOnce(new Error("offline"));
+  await rerender(ui(2, "Alex"));
+  await typeName(fields()[0], "Sam");
+  const summary = container.querySelector("summary")!;
+  await act(async () => summary.focus());
+  expect(document.activeElement).toBe(summary);
+  expect(onRename.mock.calls).toEqual([["7", "Sam"]]);
+  let finish!: (result: SpeakerStats) => void;
+  request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await rerender(ui(3, "Alex"));
+  expect(summary.isConnected).toBe(false);
+  const close = document.activeElement!;
+  expect(close.getAttribute("aria-label")).toBe(i18n.t("a11y.close"));
+  const player = vi.fn();
+  window.addEventListener("keydown", player);
+  try {
+    await press(close, " ");
+    expect(player).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", player);
+  }
+  await act(async () => finish(stats));
+  expect(document.activeElement).toBe(close);
+  expect(onPreview).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
 });
 
 it("preserves a draft when the second physical click lands on the pending dialog", async () => {

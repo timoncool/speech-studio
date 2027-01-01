@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, Pencil, Play, Square, X } from "lucide-react";
 import { clock, listenApi, type ListenLine, type SpeakerStats } from "../../lib/listen";
@@ -87,6 +87,13 @@ function StatsDialog({ pid, refresh, speakers, onRename, saveError, onClose,
   const [settled, setSettled] = useState<{ request: typeof request; error: string | null } | null>(null);
   const loading = !settled || (refresh !== undefined && settled.request !== request);
   const error = loading ? null : settled.error;
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (active === document.body || (dialog.current?.contains(active) && active?.matches(":disabled"))) {
+      close.current?.focus();
+    }
+  }, [request, settled]);
+
   useEffect(() => {
     if (request.refresh === undefined) return;
     let alive = true;
@@ -104,7 +111,8 @@ function StatsDialog({ pid, refresh, speakers, onRename, saveError, onClose,
   // A double click can land on a different control after Retry disappears.
   function guardRetryClick(event: MouseEvent) {
     const retry = lastRetry.current;
-    if (!retry || Date.now() >= retry.until || !(document.activeElement instanceof HTMLInputElement)) return;
+    if (!retry || Date.now() >= retry.until) return;
+    if (event.type === "click" && event.detail === 0 && event.target === close.current) return;
     if (Math.abs(event.clientX - retry.x) > 5 || Math.abs(event.clientY - retry.y) > 5) return;
     event.preventDefault();
     event.stopPropagation();
@@ -113,10 +121,15 @@ function StatsDialog({ pid, refresh, speakers, onRename, saveError, onClose,
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={onClose}
       onMouseDownCapture={guardRetryClick} onClickCapture={guardRetryClick}>
-      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="ls-title" className="w-[min(94vw,720px)] max-h-[90vh] flex flex-col rounded-xl glass-panel anim-pop p-5 gap-3" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="ls-title" className="w-[min(94vw,720px)] max-h-[90vh] flex flex-col rounded-xl glass-panel anim-pop p-5 gap-3" onClick={(e) => e.stopPropagation()}
+        onKeyDown={event => event.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 id="ls-title" className="font-semibold">{t("listen.statsTitle")}</h2>
-          <button ref={close} onClick={onClose} className="text-[var(--color-muted)] hover:text-[var(--color-text)] focus-visible:outline-accent" {...named(t("a11y.close"))}><X size={16} /></button>
+          <button ref={close} onClick={onClose}
+            onKeyDown={event => {
+              if (event.repeat && event.key === "Enter") event.preventDefault();
+            }}
+            className="text-[var(--color-muted)] hover:text-[var(--color-text)] focus-visible:outline-accent" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
         {saveError && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{saveError}</p>}
         {audioError && <p role="alert" className="text-xs text-warn">{t("listenProcess.audioError")}</p>}
@@ -124,8 +137,7 @@ function StatsDialog({ pid, refresh, speakers, onRename, saveError, onClose,
           <div className="text-xs"
             onMouseDown={event => {
               if (document.activeElement instanceof HTMLInputElement) event.preventDefault();
-            }}
-            onKeyDown={event => event.stopPropagation()}>
+            }}>
             <div className="flex flex-wrap items-center gap-2">
               <p role="alert" className="text-warn">{t("r34stats.failed")}</p>
               <button type="button" disabled={refresh === undefined}
