@@ -84,7 +84,10 @@ it("opens from Help, releases the file preview, restores focus and resumes manua
   vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:preview");
   const close = vi.fn();
   act(() => root.render(createElement(Help, { onClose: close })));
-  expect(host.textContent).toContain("ses klonlamayı");
+  expect(host.textContent).not.toContain("ses klonlamayı");
+  const engineTab = host.querySelectorAll<HTMLButtonElement>("nav button")[1];
+  await click(engineTab);
+  expect(engineTab.getAttribute("aria-current")).toBe("page");
   const trigger = button(labels.title);
   await click(trigger);
   const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;

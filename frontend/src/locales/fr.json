@@ -279,7 +279,7 @@
     "concurrencyHint": "morceaux sur N connexions — ASR/TTS dans le cloud plus rapides (1 = un à la fois)"
   },
   "help": {
-    "title": "À propos de Speech Studio",
+    "title": "Aide",
     "intro": "Speech Studio donne une voix aux textes et reconnaît la parole sur votre ordinateur : les modèles tournent sur votre carte graphique, et le cloud n'est utilisé que là où vous l'activez.",
     "howTitle": "Comment ça marche",
     "how": [
@@ -290,14 +290,14 @@
     ],
     "featuresTitle": "Fonctions",
     "features": [
-      "Clonage de voix à partir de quelques secondes d'enregistrement",
+      "Voix à partir d’un court enregistrement",
       "Votre propre bibliothèque de voix avec photos et étiquettes",
       "Higgs Audio v3 en local, Drama 3 sur les cartes à partir de 6 Go",
       "Reconnaissance Parakeet et CrisperWhisper",
       "Locuteurs distingués dans un enregistrement",
       "Voix et reconnaissance dans le cloud via OpenRouter et Google",
       "Un agent (MCP) pilote le studio sous vos yeux",
-      "Six langues d'interface"
+      "Choix de la langue de l’interface"
     ],
     "sectionsTitle": "Sections",
     "sections": [

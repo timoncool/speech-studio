@@ -21,6 +21,8 @@ export default function HiggsModel({ capabilities, loadError, onReload, onConfir
   const [draft, setDraft] = useState<string | null>(null);
   const value = draft ?? saved;
   const [error, setError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<boolean | null>(null);
+  const visible = !!(problem || error || loadError) || (expanded ?? !!(saved || draft));
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const mounted = useRef(false);
@@ -59,6 +61,7 @@ export default function HiggsModel({ capabilities, loadError, onReload, onConfir
       refreshEngines();
       if (!mounted.current) return;
       onConfirmed(selection);
+      setExpanded(null);
       setDraft(null);
     } catch (e) {
       if (!mounted.current) return;
@@ -74,6 +77,18 @@ export default function HiggsModel({ capabilities, loadError, onReload, onConfir
   return (
     <div data-settings-part="higgs_model" aria-busy={busy}
       className="px-2.5 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] space-y-1.5 text-[12px]">
+      <button type="button" className="flex min-h-9 w-full items-center gap-2 text-left"
+        aria-expanded={visible} aria-controls={inputId + "-local"} disabled={busy}
+        onClick={() => {
+          setExpanded(!visible);
+        }}>
+        <FolderOpen size={15} className="shrink-0 text-[var(--color-accent)]" />
+        <span className="font-medium">{t("settings.higgsModel")}</span>
+        {capabilities && <span className="ml-auto truncate text-[var(--color-muted)]" title={saved}>
+          {saved ? t("liveChoice.computer") + " · " + saved.split(/[\\/]/).filter(Boolean).at(-1) : t("liveChoice.catalog")}
+        </span>}
+      </button>
+      <div id={inputId + "-local"} hidden={!visible} className="space-y-1.5">
       <label htmlFor={inputId} className="font-medium">{t("settings.higgsModel")}</label>
       <p id={`${inputId}-hint`} className="text-[11px] text-[var(--color-muted)]">{t("settings.higgsModelHint")}</p>
       {capabilities ? (
@@ -105,6 +120,7 @@ export default function HiggsModel({ capabilities, loadError, onReload, onConfir
         {busy && <LoaderCircle size={14} className="animate-spin" />}
       </div>
       {error && <div role="alert" className="text-[11px] text-[var(--color-bad)] wrap-anywhere">{error}</div>}
+      </div>
     </div>
   );
 }

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Sparkles, X, ExternalLink } from "lucide-react";
+import { openSettings } from "../lib/settingsNav";
+import { Newspaper, X, ExternalLink, Boxes } from "lucide-react";
 import newsData from "../data/news.json";
 import { HUB_GRADIENTS, HUB_TEXT, hubMediaUrl, hubText, onOpenNews, openHubTarget, reportHubLink, reportNotice, useHubState, type HubButton, type HubState } from "../lib/studioHub";
 import { useStore } from "../store";
@@ -13,6 +14,8 @@ interface NewsItem {
   id: string;
   date: string;
   release?: string;
+  settings?: "models:ffmpeg";
+  settingsLabel?: string;
   title: Localized;
   body: Localized;
   /** A hub item's: its picture, its buttons in the window's language and its ad label. */
@@ -124,6 +127,8 @@ function NewsTab({ lang, news: NEWS, onLeave }: { lang: string; news: NewsItem[]
     for (const id of hubIds ? hubIds.split(",") : []) reportNotice(id, "shown").catch((e: Error) => console.warn("[hub] news shown not recorded:", e.message));
   }, [hubIds]);
   if (NEWS.length === 0) return <p className="text-[13px] text-[var(--color-muted)] py-6 text-center">{t("news.empty")}</p>;
+  const current = NEWS.filter(n => n.id.startsWith("hub:") || n === BUNDLED[0]);
+  const archive = NEWS.filter(n => !current.includes(n));
   const press = (n: NewsItem, button: HubButton, index: number) => {
     const id = n.id.slice(4);
     reportNotice(id, button.action === "dismiss" ? "dismissed" : "clicked", button.action === "dismiss" ? undefined : `b${index}`)
@@ -134,9 +139,7 @@ function NewsTab({ lang, news: NEWS, onLeave }: { lang: string; news: NewsItem[]
       openHubTarget(button.target);
     }
   };
-  return (
-    <div className="space-y-3">
-      {NEWS.map((n) => (
+  const article = (n: NewsItem) => (
         <article key={n.id} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3.5"
           onClickCapture={(e) => {
             if (n.id.startsWith("hub:")) reportHubLink(n.id.slice(4), e.target);
@@ -159,13 +162,28 @@ function NewsTab({ lang, news: NEWS, onLeave }: { lang: string; news: NewsItem[]
               ))}
             </div>
           )}
+          {n.settings === "models:ffmpeg" && (
+            <button type="button" onClick={() => openSettings("models:ffmpeg")}
+              className="mr-4 mt-3 inline-flex min-h-9 items-center gap-2 rounded-lg bg-[var(--color-accent)] px-3 text-[13px] font-medium text-[var(--color-on-accent)]">
+              <Boxes size={15} />{t("prefs.sections.models")} → {n.settingsLabel}
+            </button>
+          )}
           {n.release && (
             <a href={n.release} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-1 text-[12px] text-[var(--color-accent)] hover:underline">
               {t("news.releaseNotes")}<ExternalLink size={11} />
             </a>
           )}
         </article>
-      ))}
+  );
+  return (
+    <div className="space-y-3">
+      {current.map(article)}
+      {archive.length > 0 && <details>
+        <summary className="cursor-pointer py-2 text-sm font-medium text-[var(--color-muted)] hover:text-[var(--color-text)]">
+          {t("uxnews.more")} · {archive.length}
+        </summary>
+        <div className="space-y-3">{archive.map(article)}</div>
+      </details>}
     </div>
   );
 }
@@ -251,22 +269,26 @@ type Tab = "news" | "changelog";
 function WhatsNewModal({ onClose, news }: { onClose: () => void; news: NewsItem[] }) {
   const { t, i18n } = useTranslation();
   const [tab, setTab] = useState<Tab>("news");
-  useEscapeLayer(onClose);
+  const dialog = useRef<HTMLDivElement>(null);
+  useEscapeLayer(onClose, true, true, dialog);
+  useLayoutEffect(() => { dialog.current?.querySelector("button")?.focus(); }, []);
   const tabCls = (on: boolean) =>
-    `px-3 py-1.5 rounded-md text-[13px] transition-colors ${on ? "bg-[var(--color-surface-2)] text-[var(--color-text)] border border-[var(--color-border)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)] border border-transparent"}`;
+    `px-3 py-1.5 rounded-md text-[13px] transition-colors ${on ? "font-semibold shadow-[inset_0_-2px_var(--color-accent)] bg-[var(--color-surface-2)] text-[var(--color-text)] border border-[var(--color-border)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)] border border-transparent"}`;
   return (
     <div className="fixed inset-0 z-50 grid place-items-center glass-scrim anim-fade" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-label={t("news.title")}
-        className="w-[min(92vw,680px)] max-h-[86vh] overflow-y-auto rounded-xl glass-panel anim-pop p-5" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialog} role="dialog" aria-modal="true" aria-label={t("news.title")}
+        className="flex w-[min(92vw,760px)] max-h-[86vh] flex-col overflow-hidden rounded-xl glass-panel anim-pop p-5" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-3">
-          <span className="flex items-center gap-2 font-semibold"><Sparkles size={17} className="text-[var(--color-accent)]" />{t("news.title")}</span>
-          <button onClick={onClose} aria-label={t("news.close")} className="text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
+          <span className="flex items-center gap-2 font-semibold"><Newspaper size={17} className="text-[var(--color-accent)]" />{t("news.title")}</span>
+          <button onClick={onClose} aria-label={t("news.close")} className="grid size-9 place-items-center rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
         </div>
         <div className="flex gap-1.5 mb-4">
-          <button onClick={() => setTab("news")} className={tabCls(tab === "news")}>{t("news.tabNews")}</button>
-          <button onClick={() => setTab("changelog")} className={tabCls(tab === "changelog")}>{t("news.tabChangelog")}</button>
+          <button aria-pressed={tab === "news"} onClick={() => setTab("news")} className={tabCls(tab === "news")}>{t("news.tabNews")}</button>
+          <button aria-pressed={tab === "changelog"} onClick={() => setTab("changelog")} className={tabCls(tab === "changelog")}>{t("news.tabChangelog")}</button>
         </div>
-        {tab === "news" ? <NewsTab lang={i18n.language} news={news} onLeave={onClose} /> : <ChangelogTab />}
+        <div key={tab} tabIndex={0} className="min-h-0 overflow-y-auto overscroll-contain pr-2 wrap-anywhere">
+          {tab === "news" ? <NewsTab lang={i18n.language} news={news} onLeave={onClose} /> : <ChangelogTab />}
+        </div>
       </div>
     </div>
   );
@@ -304,7 +326,7 @@ export default function WhatsNew() {
     <>
       <button onClick={show} title={t("news.title")} aria-label={t("news.title")}
         className="relative p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] transition-colors">
-        <Sparkles size={16} />
+        <Newspaper size={16} />
         {unseen && <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[var(--color-accent)]" />}
       </button>
       {open && <WhatsNewModal onClose={() => setOpen(false)} news={NEWS} />}

@@ -279,7 +279,7 @@
     "concurrencyHint": "chunks over N connections — faster cloud ASR/TTS (1 = one at a time)"
   },
   "help": {
-    "title": "About Speech Studio",
+    "title": "Help",
     "intro": "Speech Studio voices text and recognises speech on your computer: the models run on your graphics card, and the cloud is used only where you turn it on.",
     "howTitle": "How it works",
     "how": [
@@ -290,14 +290,14 @@
     ],
     "featuresTitle": "Features",
     "features": [
-      "Voice cloning from a few seconds of a recording",
+      "A voice from a short reference recording",
       "Your own library of voices with photos and tags",
       "Higgs Audio v3 locally, Drama 3 on cards from 6 GB",
       "Parakeet and CrisperWhisper recognition",
       "Speakers told apart in a recording",
       "Cloud voices and recognition through OpenRouter and Google",
       "An agent (MCP) drives the studio while you watch",
-      "Six interface languages"
+      "Interface language selection"
     ],
     "sectionsTitle": "Sections",
     "sections": [

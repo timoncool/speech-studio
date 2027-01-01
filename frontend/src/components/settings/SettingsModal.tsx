@@ -156,7 +156,8 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
         .find(element => element.dataset.settingsPart === focus.part);
       if (!el) return false;
       el.scrollIntoView({ block: "center" });
-      el.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
+      if (el.matches("[data-model]")) el.focus({ preventScroll: true });
+      else el.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
       return true;
     };
     if (reveal()) return;
@@ -169,7 +170,7 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
   const [label, hint] = LABEL[section];
   const navigation = (compact: boolean) => available.map(({ id, icon: Icon }) => (
     <button key={id} type="button" onClick={event => { if (!compact) event.currentTarget.focus(); choose(id, compact); }} aria-current={section === id ? "page" : undefined}
-      className={`flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] leading-5 font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--color-accent)] ${section === id ? "bg-[var(--color-surface-2)] text-[var(--color-text)] shadow-[inset_2px_0_0_var(--color-accent)]" : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]/60 hover:text-[var(--color-text)]"}`}>
+      className={`${["models", "network", "about"].includes(id) ? "mt-3" : ""} flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] leading-5 font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--color-accent)] ${section === id ? "bg-[var(--color-surface-2)] text-[var(--color-text)] shadow-[inset_2px_0_0_var(--color-accent)]" : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]/60 hover:text-[var(--color-text)]"}`}>
       <Icon size={15} className={`shrink-0 ${section === id ? "text-[var(--color-accent)]" : ""}`} />
       <span className="min-w-0 wrap-anywhere">{t(LABEL[id][0])}</span>
     </button>

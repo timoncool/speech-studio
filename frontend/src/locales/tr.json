@@ -279,7 +279,7 @@
     "concurrencyHint": "Parçalar N bağlantıyla gönderilir, bulutta ASR/TTS hızlanır (1 = sırayla)"
   },
   "help": {
-    "title": "Speech Studio hakkında",
+    "title": "Yardım",
     "intro": "Speech Studio bilgisayarınızda metin seslendirir ve konuşmayı tanır. Modeller ekran kartınızda çalışır, bulut yalnızca etkinleştirdiğiniz yerlerde kullanılır.",
     "howTitle": "Nasıl çalışır?",
     "how": [
@@ -290,14 +290,14 @@
     ],
     "featuresTitle": "Özellikler",
     "features": [
-      "Birkaç saniyelik kayıttan ses klonlama",
+      "Kısa bir ses örneğinden ses oluşturma",
       "Fotoğraflı ve etiketli kişisel ses kitaplığı",
       "Yerel Higgs Audio v3, 6 GB ve üzeri kartlarda Drama 3",
       "Parakeet ve CrisperWhisper ile tanıma",
       "Kayıttaki konuşmacıları ayırt etme",
       "OpenRouter ve Google üzerinden bulutta seslendirme ve tanıma",
       "Siz izlerken stüdyoyu yöneten ajan (MCP)",
-      "Altı arayüz dili"
+      "Arayüz dili seçimi"
     ],
     "sectionsTitle": "Bölümler",
     "sections": [

@@ -35,10 +35,10 @@ export default function AboutBlocks({ prefix = "" }: { prefix?: string } = {}) {
         </div>
       </section>
 
-      <section aria-labelledby={prefix + "about-news"} className={block}>
+      {prefix !== "help-" && <section aria-labelledby={prefix + "about-news"} className={block}>
         <h4 id={prefix + "about-news"} className={heading}>{t("news.title")}</h4>
         <AboutNews />
-      </section>
+      </section>}
 
       <section aria-labelledby={prefix + "about-author"} className={block}>
         <h4 id={prefix + "about-author"} className={heading}>

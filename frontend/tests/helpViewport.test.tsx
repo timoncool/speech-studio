@@ -121,7 +121,7 @@ function key(key: string, shiftKey = false) {
     if (!allowed) return;
     if (key === "Tab") {
       const order = Array.from(document.querySelectorAll<HTMLElement>('button, select, a[href], [tabindex="0"]'))
-        .filter((el) => !el.closest("[inert], [disabled]"));
+        .filter((el) => !el.closest("[inert], [disabled], [hidden]"));
       order[order.indexOf(target) + (shiftKey ? -1 : 1)].focus();
     }
     if ((key === "Enter" || key === " ") && target instanceof HTMLButtonElement) target.click();
@@ -191,6 +191,12 @@ describe("HelpModal", () => {
     expect(document.activeElement).toBe(button(`${i18n.t("help.title")} (${binding("help")})`));
     await key(" ");
     const { dialog, scrim, body, scroll, table } = help();
+    const [guideTab, engineTab, aboutTab] = dialog.querySelectorAll<HTMLButtonElement>("nav button");
+    expect(guideTab.getAttribute("aria-current")).toBe("page");
+    for (const tab of [guideTab, engineTab, aboutTab]) {
+      await key("Tab");
+      expect(document.activeElement).toBe(tab);
+    }
     await key("Tab");
     expect(document.activeElement).toBe(body);
     const guide = body.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
@@ -223,6 +229,13 @@ describe("HelpModal", () => {
     expect(dialog.isConnected).toBe(true);
     expect(dialog.hasAttribute("inert")).toBe(false);
     expect(document.activeElement).toBe(guide);
+    expect(table.closest("[hidden]")).not.toBeNull();
+    engineTab.focus();
+    await key("Enter");
+    expect(table.closest("[hidden]")).toBeNull();
+    expect(body.querySelector('p[lang="tr"]')?.textContent).toBe(language === "tr" ? i18n.t("cloneGuide.tr") : undefined);
+    expect(engineTab.getAttribute("aria-current")).toBe("page");
+    body.focus();
     const clone = Array.from(body.querySelectorAll("button")).find(
       (control) => control.textContent === i18n.t("uxvoices.sample"),
     );
@@ -240,7 +253,7 @@ describe("HelpModal", () => {
     await key("Tab", true);
     expect(document.activeElement).toBe(clone);
     await key("Tab", true);
-    expect(document.activeElement).toBe(guide);
+    expect(document.activeElement).toBe(body);
     await key("Tab");
     expect(document.activeElement).toBe(clone);
     await key("Tab");
@@ -257,6 +270,11 @@ describe("HelpModal", () => {
     expect(layer.isConnected).toBe(false);
     expect(dialog.isConnected).toBe(true);
     expect(document.activeElement).toBe(download);
+    aboutTab.focus();
+    await key("Enter");
+    expect(aboutTab.getAttribute("aria-current")).toBe("page");
+    await key("Tab");
+    expect(document.activeElement).toBe(body);
     await key("Tab");
     const releases = dialog.querySelector(`a[href="${LINKS.releases}"]`);
     expect(document.activeElement).toBe(releases);
@@ -280,7 +298,7 @@ describe("HelpModal", () => {
     await key("Tab", true);
     expect(document.activeElement).toBe(releases);
     await key("Tab", true);
-    expect(document.activeElement).toBe(download);
+    expect(document.activeElement).toBe(body);
     await key("Escape");
     expect(dialog.isConnected).toBe(false);
     expect(document.activeElement).toBe(more);
@@ -309,6 +327,8 @@ describe("HelpModal", () => {
     const trigger = button(`${i18n.t("help.title")} (${binding("help")})`);
     await click(trigger, "mouse");
     const { dialog, close, body, last, table } = help();
+    await click(dialog.querySelectorAll<HTMLButtonElement>("nav button")[2], "mouse");
+    close.focus();
     const original = i18n.getResource("fr", "t", "help.title");
     i18n.addResource("fr", "t", "help.title", original.repeat(20));
     try {

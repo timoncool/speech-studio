@@ -1,6 +1,8 @@
 [
   {
     "id": "speech-studio-0-7-1",
+    "settings": "models:ffmpeg",
+    "settingsLabel": "FFmpeg",
     "date": "2027-01-01",
     "release": "https://github.com/timoncool/speech-studio/releases/tag/v0.7.1",
     "title": {

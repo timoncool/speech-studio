@@ -279,7 +279,7 @@
     "concurrencyHint": "分块通过 N 个连接 — 云端 ASR/TTS 更快（1 = 逐个）"
   },
   "help": {
-    "title": "关于 Speech Studio",
+    "title": "帮助",
     "intro": "Speech Studio 在你的电脑上为文本配音并识别语音：模型在你的显卡上运行，只有在你开启的地方才会使用云端。",
     "howTitle": "工作原理",
     "how": [
@@ -290,14 +290,14 @@
     ],
     "featuresTitle": "功能",
     "features": [
-      "用几秒钟的录音克隆声音",
+      "使用简短录音作为声音参考",
       "带照片和标签的个人声音库",
       "本地运行 Higgs Audio v3，6 GB 及以上显卡可用 Drama 3",
       "Parakeet 和 CrisperWhisper 语音识别",
       "区分录音中的说话人",
       "通过 OpenRouter 和 Google 使用云端声音与识别",
       "智能体（MCP）在你眼前操作工作室",
-      "六种界面语言"
+      "可选择界面语言"
     ],
     "sectionsTitle": "区域",
     "sections": [
