@@ -373,6 +373,7 @@
   "setup": {
     "inventoryTimeout": "组件检查超时。已安装的文件仍在原位。",
     "retryInventory": "重新检查",
+    "inventoryNext": "正在查找已安装的模型和引擎，随后将列出需要下载的组件。",
     "checkingInventory": "正在检查组件…",
     "takenFrom": "已从 {{app}} 获取，无需下载",
     "takenFromOwn": "已从另一个 {{app}} 安装获取，无需下载",

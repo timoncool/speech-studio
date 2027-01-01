@@ -373,6 +373,7 @@
   "setup": {
     "inventoryTimeout": "Checking components took too long. Your installed files are still in place.",
     "retryInventory": "Check again",
+    "inventoryNext": "Looking for installed models and engines. You’ll see which downloads you need next.",
     "checkingInventory": "Checking components…",
     "takenFrom": "taken from {{app}} instead of downloading",
     "takenFromOwn": "taken from another install of {{app}} instead of downloading",

@@ -55,6 +55,21 @@ function button(label: string) {
   return [...document.querySelectorAll("button")].find(node => node.textContent?.trim() === label)!;
 }
 
+it("shows an automatic inventory check, not a folder prompt, until the first result", async () => {
+  let finish!: (value: SetupStatus) => void;
+  vi.mocked(api.setupStatus).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const { container } = await mount(<FirstRun />);
+  expect(container.querySelector('[role="status"]')?.textContent).toContain(i18n.t("setup.checkingInventory"));
+  expect(container.textContent).toContain(i18n.t("setup.inventoryNext"));
+  expect(container.querySelector('[role="timer"]')).not.toBeNull();
+  expect(button(i18n.t("settings.browseFolder"))).toBeUndefined();
+  expect(api.setupDownload).not.toHaveBeenCalled();
+  await act(async () => { finish(status); });
+  expect(container.querySelector('[role="timer"]')).toBeNull();
+  expect(button(i18n.t("settings.browseFolder"))).toBeDefined();
+  expect(button(i18n.t("setup.download"))).toBeDefined();
+});
+
 it("keeps the current preset and exposes the net download and folder before advanced choices", async () => {
   const { container } = await mount(<FirstRun />);
   expect(container.textContent).toContain("Test GPU");

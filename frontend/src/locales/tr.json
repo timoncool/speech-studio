@@ -373,6 +373,7 @@
   "setup": {
     "inventoryTimeout": "Bileşen kontrolü çok uzun sürdü. Yüklü dosyalar yerinde duruyor.",
     "retryInventory": "Tekrar kontrol et",
+    "inventoryNext": "Yüklü modeller ve motorlar aranıyor. Ardından indirmeniz gerekenler gösterilecek.",
     "checkingInventory": "Bileşenler kontrol ediliyor…",
     "takenFrom": "indirmek yerine {{app}} uygulamasından alındı",
     "takenFromOwn": "indirmek yerine başka bir {{app}} kurulumundan alındı",

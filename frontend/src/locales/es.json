@@ -373,6 +373,7 @@
   "setup": {
     "inventoryTimeout": "La comprobación tardó demasiado. Los archivos instalados siguen en su sitio.",
     "retryInventory": "Volver a comprobar",
+    "inventoryNext": "Buscando modelos y motores instalados. Después verás qué necesitas descargar.",
     "checkingInventory": "Comprobando componentes…",
     "takenFrom": "tomado de {{app}} sin descargarlo",
     "takenFromOwn": "tomado de otra instalación de {{app}} sin descargarlo",

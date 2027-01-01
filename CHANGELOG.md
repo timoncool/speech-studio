@@ -10,7 +10,7 @@ release notes on GitHub are taken from the release's section.
 
 - **FFmpeg after upgrading** ([#106](https://github.com/timoncool/speech-studio/issues/106)). Speech no longer counts its own unverified FFmpeg folder as a system installation. Setup can offer a replacement instead of reporting that everything is ready and then failing to voice the first line. FFmpeg and FFprobe must come from the same directory.
 - **Voice samples without a transcript** ([#107](https://github.com/timoncool/speech-studio/issues/107)). When cleaning a voice or preparing it for synthesis, automatic recognition can use a compatible installed model if the TinyASR language pack is missing. An explicit model or language pack choice is still respected.
-- **First launch.** Downloads requested while Speech is importing models from other studios now wait for the import rather than failing with an operating system lock error.
+- **First launch.** While Speech checks installed models and engines, it shows what it is doing and how long the check has been running. The folder picker appears with the results. Downloads requested while Speech is importing models from other studios now wait for the import rather than failing with an operating system lock error.
 
 ## 0.7.0 — 2026-12-31
 

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "motion/react";
 import { Check, Download, ExternalLink, FolderDown, Loader2, X } from "lucide-react";
@@ -20,7 +20,30 @@ import PresetsSection from "./PresetsSection";
 import { ASR_VARIANT_I18N, audioBuild, audioSetup, retiredEngine } from "../../lib/modelVariants";
 import { takenFromLabel } from "../../lib/programs";
 
-const EASE = [0.22, 1, 0.36, 1] as const;
+function InventoryCheck() {
+  const { t } = useTranslation();
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <div className="flex flex-1 items-center justify-center p-6">
+      <div className="flex w-full max-w-md items-start gap-4 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6 shadow-sm">
+        <Loader2 aria-hidden="true" size={24} className="mt-0.5 shrink-0 text-[var(--color-accent)] motion-safe:animate-spin" />
+        <div className="min-w-0 flex-1" role="status">
+          <h1 className="text-lg font-semibold leading-6">{t("setup.checkingInventory")}</h1>
+          <p className="mt-1.5 text-sm leading-5 text-[var(--color-muted)]">{t("setup.inventoryNext")}</p>
+        </div>
+        <span role="timer" aria-live="off" className="mt-1 text-xs tabular-nums text-[var(--color-muted)]">
+          {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 
 // Семейства квантов: разные варианты ОДНОЙ модели (выбор одного, «ИЛИ»). Явная карта по id — надёжнее
 // префикса (higgs — квант TTS, higgs-engine — движок, это РАЗНЫЕ вещи). Остальные компоненты — одиночные.
@@ -193,9 +216,11 @@ export default function FirstRun() {
     return [{ kind: "group", group: g, members: comps.filter((x) => QUANT_GROUP[x.id] === g) }];
   });
 
+  if (!status && (!statusErr || retrying)) return <InventoryCheck />;
+
   return (
     <div className="flex min-w-0 min-h-0 flex-1 flex-col overflow-y-auto px-3 sm:px-6 py-10">
-      <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease: EASE }}
+      <motion.div initial={false} animate={{ opacity: 1 }}
         className="m-auto w-full max-w-2xl shrink-0 [overflow-wrap:anywhere]">
         <h1 className="text-2xl lg:text-[28px] leading-tight font-extrabold tracking-tight">{t(updating ? "setup.updateTitle" : "setup.title")}</h1>
         {status && !updating && !status.ready && <div className="mt-3 text-sm">

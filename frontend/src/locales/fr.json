@@ -373,6 +373,7 @@
   "setup": {
     "inventoryTimeout": "La vérification a pris trop de temps. Les fichiers installés sont toujours en place.",
     "retryInventory": "Vérifier à nouveau",
+    "inventoryNext": "Recherche des modèles et moteurs installés. Les téléchargements nécessaires s’afficheront ensuite.",
     "checkingInventory": "Vérification des composants…",
     "takenFrom": "repris de {{app}} sans téléchargement",
     "takenFromOwn": "repris d’une autre installation de {{app}} sans téléchargement",

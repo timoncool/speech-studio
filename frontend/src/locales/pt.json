@@ -373,6 +373,7 @@
   "setup": {
     "inventoryTimeout": "A verificação demorou demais. Os arquivos instalados continuam no lugar.",
     "retryInventory": "Verificar novamente",
+    "inventoryNext": "Buscando modelos e mecanismos instalados. Em seguida, você verá o que precisa baixar.",
     "checkingInventory": "Verificando componentes…",
     "takenFrom": "aproveitado de {{app}} sem baixar",
     "takenFromOwn": "aproveitado de outra instalação do {{app}} sem baixar",
