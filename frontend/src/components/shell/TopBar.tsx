@@ -63,11 +63,24 @@ function ModeSwitcher() {
   );
 }
 
-type JournalGroup = { event: Activity; message: string; times: number[]; key: string };
+type JournalGroup = { event: Activity; message: string; times: number[]; key: number };
+type JournalProps = { activities: Activity[]; words: (event: Activity) => string };
+type JournalSnapshot = JournalProps & { groups: JournalGroup[]; nextKey: number };
 
-function journalGroups(activities: Activity[], words: (event: Activity) => string) {
+function journalGroups({ activities, words }: JournalProps, prior?: JournalSnapshot): JournalSnapshot {
   const groups: JournalGroup[] = [];
-  const occurrences = new Map<string, number>();
+  let nextKey = prior?.nextKey ?? 0;
+  // A surviving run retains its former last event, even if both ends moved.
+  const anchors = new Map<string, number[]>();
+  if (prior) {
+    for (const group of prior.groups) {
+      const last = { ...group.event, t: group.times[group.times.length - 1] };
+      const identity = JSON.stringify(last, Object.keys(last).sort());
+      const keys = anchors.get(identity);
+      if (keys) keys.push(group.key);
+      else anchors.set(identity, [group.key]);
+    }
+  }
   activities.forEach(event => {
     const message = words(event);
     const previous = groups.at(-1);
@@ -77,14 +90,31 @@ function journalGroups(activities: Activity[], words: (event: Activity) => strin
         fields.every(field => field === "t" || (Object.hasOwn(previous.event, field) && previous.event[field] === event[field]))) {
       previous.times.push(event.t);
     } else {
-      // Anchor to the first event, not its position in the rolling history.
-      const identity = JSON.stringify(event, fields.sort());
-      const occurrence = (occurrences.get(identity) ?? 0) + 1;
-      occurrences.set(identity, occurrence);
-      groups.push({ event, message, times: [event.t], key: `${identity}:${occurrence}` });
+      groups.push({ event, message, times: [event.t], key: -1 });
     }
   });
-  return groups.reverse();
+  for (const group of groups) {
+    const fields = Object.keys(group.event).sort();
+    for (const t of group.times) {
+      const key = anchors.get(JSON.stringify({ ...group.event, t }, fields))?.shift();
+      if (key !== undefined) {
+        group.key = key;
+        break;
+      }
+    }
+    if (group.key === -1) group.key = nextKey++;
+  }
+  return { activities, words, groups, nextKey };
+}
+
+function JournalRows(props: JournalProps) {
+  const [snapshot, setSnapshot] = useState(() => journalGroups(props));
+  if (snapshot.activities !== props.activities || snapshot.words !== props.words) {
+    setSnapshot(journalGroups(props, snapshot));
+  }
+  return snapshot.groups.map((group, index) => (
+    <JournalRow key={group.key} group={group} position={snapshot.groups.length - index} />
+  )).reverse();
 }
 
 function JournalRow({ group, position }: { group: JournalGroup; position: number }) {
@@ -136,12 +166,12 @@ function StatusBar() {
   }, [loadJournal, t]);
   useEffect(reload, [reload]);
   useChanged(JOURNAL_CHANGED, reload);
-  const words = (a: Activity) => {
+  const words = useCallback((a: Activity) => {
     if (!a.verb) return a.text;
     const verb = a.verb in en.journal.verb ? t(`journal.verb.${a.verb as keyof typeof en.journal.verb}`) : a.verb;
     const kind = a.noun && a.noun in en.journal.kind ? t(`journal.kind.${a.noun as keyof typeof en.journal.kind}`) : (a.noun ?? "");
     return t("journal.line", { verb, kind, target: a.target ? ` ${t("journal.quoted", { name: a.target })}` : "" });
-  };
+  }, [t]);
   const progress = useStore((s) => s.progress);
   const firstRun = useStore((s) => s.stage === "setup");
   const [open, setOpen] = useState(false);
@@ -198,9 +228,7 @@ function StatusBar() {
               }} className="text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)] transition-colors">{t("status.clear")}</button>}
             </div>
             {activities.length === 0 && <div className="text-[11px] text-[var(--color-muted)]/60 py-3 text-center">—</div>}
-            {journalGroups(activities, words).map((group, index) => (
-              <JournalRow key={group.key} group={group} position={index + 1} />
-            ))}
+            <JournalRows activities={activities} words={words} />
           </div>
         </div>
       )}

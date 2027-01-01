@@ -208,6 +208,42 @@ it("keeps the focused run expanded when the oldest of 500 events rolls off", asy
   expect(log.isConnected).toBe(false);
 });
 
+it("keeps the oldest disclosure focused when its first event expires but two remain", async () => {
+  const activities: Activity[] = Array.from({ length: 500 }, (_, index) => ({
+    t: (index + 1) * 1000, kind: "done", text: index < 3 ? "Alpha" : "Beta",
+  }));
+  const { log, times, trigger } = await openJournal(activities);
+  const [newest, oldest] = log.querySelectorAll<HTMLButtonElement>("button[aria-expanded]");
+  oldest.focus();
+  await act(async () => oldest.click());
+  expect(times()).toEqual([500000, 3000, 2000, 1000].map(journalTime));
+  const updated = activities.slice(1).map(event => ({ ...event }));
+  updated.push({ t: 501000, kind: "done", text: "Alpha" });
+  await act(async () => useStore.setState({ activities: updated }));
+  expect(document.activeElement).toBe(oldest);
+  expect(oldest.getAttribute("aria-expanded")).toBe("true");
+  expect(oldest.textContent).toBe(i18n.t("r34journal.total", { total: "2" }));
+  expect(newest.getAttribute("aria-expanded")).toBe("false");
+  expect(times()).toEqual([501000, 500000, 3000, 2000].map(journalTime));
+  await press("Escape");
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("retains expansion when a single run loses and gains events in one refresh", async () => {
+  const activities: Activity[] = [1000, 2000, 3000].map(t => ({ t, kind: "error", text: "Same" }));
+  const { log, times } = await openJournal(activities);
+  const toggle = log.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  toggle.focus();
+  await act(async () => toggle.click());
+  for (const start of [2000, 3000]) {
+    const refreshed = activities.map((event, index) => ({ ...event, t: start + index * 1000 }));
+    await act(async () => useStore.setState({ activities: refreshed }));
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(times()).toEqual([start + 2000, start + 1000, start].map(journalTime));
+  }
+});
+
 it("names equal-sized runs by their localized kind even at identical times", async () => {
   const activities: Activity[] = [];
   for (const kind of ["done", "error", "agent", "done"] as const) {
