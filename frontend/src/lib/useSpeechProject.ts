@@ -572,7 +572,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     error = null;
   }
 
-  function load(retryObsolete = true, expected?: ChangeNotice) {
+  function load(retryObsolete = true, expected?: ChangeNotice): Promise<void> | void {
     if (!active || conflict) return;
     missed = true;
     show();
@@ -580,14 +580,13 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     const started = ++read;
     const before = latest;
     reading = doc.get(pid);
-    reading.then(
+    return reading.then(
       answer => {
         if (started !== read) return;
         reading = null;
         if (stale(answer)) {
           if (retryObsolete) {
-            load(false, expected);
-            return;
+            return load(false, expected);
           }
           error = i18n.t("speech.changedElsewhere");
           show();
@@ -1095,7 +1094,11 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     },
     actions: {
       edit, undo: () => step(past, future), redo: () => step(future, past),
-      reload: () => { if (!doc.boundary || !reading) load(); },
+      reload: () => {
+        // Speech comparisons need the new takes. Listening keeps its non-blocking source refresh.
+        if (!doc.boundary) return load();
+        if (!reading) void load();
+      },
       clearHistory, install: (fresh: T) => install(fresh), replace, flush: () => save(), flushStrict: settle,
     },
   };

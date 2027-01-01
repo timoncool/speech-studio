@@ -89,6 +89,22 @@ async function menu(key: string) {
   await click(key, '[role="menuitem"]');
 }
 
+it("waits for the refreshed project before validating the two comparison takes", async () => {
+  let deliver!: (response: Response) => void;
+  request.mockReturnValueOnce(new Promise<Response>(resolve => { deliver = resolve; }));
+  server.chapters[0].blocks[0].takes.push(take(5), take(6));
+  let done = false;
+  await act(async () => {
+    const refreshed = Promise.resolve(editor.reload()).then(() => { done = true; });
+    await Promise.resolve();
+    expect(done).toBe(false);
+    deliver(Response.json(server, { headers: { "x-project-rev": String(++revision) } }));
+    await refreshed;
+  });
+  expect(done).toBe(true);
+  expect(first().takes.slice(-2)).toEqual([take(5), take(6)]);
+});
+
 it("keeps a row approval through a competing job, reload and undo of a later edit", async () => {
   await click("speech.blockPanel");
   await click("review.approved");

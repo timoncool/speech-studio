@@ -19,7 +19,7 @@ release notes on GitHub are taken from the release's section.
 
 - **Automatic transcription.** When no recognizer or language pack is pinned, file transcription can use a compatible installed local model if TinyASR is missing. Quick text no longer inserts timestamps and speaker names into the editable passage or counts them as spoken words.
 
-- **Qwen3-TTS on Windows.** Speech no longer keeps the destination WAV open while FFmpeg replaces it during voice sample conversion.
+- **Qwen3-TTS and blind comparisons** ([#108](https://github.com/timoncool/speech-studio/issues/108)). On Windows, Speech releases the destination WAV before FFmpeg replaces it. The editor waits for the refreshed project before checking whether both takes are available.
 - **Editing.** Switching to an empty stage no longer leaves a hidden line editable. Retrying speaker statistics keeps unfinished name edits. Closing the music dialog restores keyboard focus to the timeline.
 
 ## 0.7.1 — 2027-01-01

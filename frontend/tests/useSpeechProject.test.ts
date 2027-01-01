@@ -772,8 +772,7 @@ describe("saves of the window", () => {
     // The read of the server starts; the reader types before its answer comes back.
     const answer = deferred<SpeechProject>();
     speech.get.mockImplementationOnce(() => answer.promise);
-    // this studio's reload fires the read rather than handing its promise back: act() above is what flushes it
-    let reading!: void;
+    let reading!: ReturnType<NonNullable<typeof api>["reload"]>;
     await act(async () => { reading = api!.reload(); });
     await act(async () => { api!.edit((p) => ({ ...p, chapters: [{ id: "c", title: "", blocks: [block("a", "two", [take(1)])] }] })); });
     await act(async () => { answer.resolve(project([block("a", "one", [take(1)])])); await reading; });

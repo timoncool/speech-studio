@@ -296,7 +296,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     splitGeneration.current++;
     stepForward();
   }, [stepForward]);
-  const reload = useCallback(() => { splitGeneration.current++; readProject(); }, [readProject]);
+  const reload = useCallback(() => { splitGeneration.current++; return readProject(); }, [readProject]);
   useLayoutEffect(() => () => { roleRequest.current = null; }, [pid]);
   const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean; candidates?: ReadonlySet<string>; submittedAt?: number; completion?: Promise<void> } | null>(null);
   const [groupTarget, setGroupTarget] = useState(job);
