@@ -20,6 +20,10 @@ let EngineAB: typeof import("../src/components/speech/EngineAB").default;
 let store: typeof import("../src/store").useStore;
 let initial: string;
 const htmlLang = document.documentElement.getAttribute("lang");
+vi.mock("../src/components/voices/VoiceRecorder", () => ({
+  default: ({ onRecorded }: { onRecorded: (name: string) => void }) =>
+    createElement("button", { id: "save-recording", onClick: () => onRecorded("Reader") }, "Save"),
+}));
 
 beforeAll(async () => {
   vi.stubGlobal("fetch", request.mockResolvedValue(new Response()));
@@ -79,12 +83,16 @@ const engines = [
   { id: "first", name: "Quartz", presets: [{ id: "Guest", name: "Guest", gender: "female" }] },
   { id: "drama3", name: "Drama", presets: [] },
   { id: "google", name: "Cloud", presets: [] },
-].map(engine => ({ ...engine, languages: ["en"], clone: "audio", needs_voice: true }));
+].map(engine => ({ ...engine, languages: ["en"], clone: "audio", needs_voice: true,
+  continuation: false, ref_text_required: false }));
+const recording = { name: "Reader", audio: "wav", size: 100, transcript: null, card: { kind: "clone" } };
 
 async function openDialog(lang: typeof languages[number], setup?: {
   catalog?: typeof engines;
   settings?: Partial<SpeechProject["settings"]>;
   block?: Partial<Block>;
+  previous?: Block;
+  voices?: (typeof recording)[];
 }) {
   const calls: unknown[] = [];
   const decisions: unknown[] = [];
@@ -101,7 +109,7 @@ async function openDialog(lang: typeof languages[number], setup?: {
     own_ref: { file: "hidden.wav", text: "abc", whole: true }, takes: [],
     ab: [{ picked: 0, sides: [{ engine: "first", voice: null, take: 3 }] }], ...setup?.block } as unknown as Block;
   const render = () => {
-    project.chapters[0].blocks = [block];
+    project.chapters[0].blocks = setup?.previous ? [setup.previous, block] : [block];
     root.render(createElement(EngineAB, { pid: "book", project, block, onPick, onReload, onClose }));
   };
   const input = [{ engine: "first", voice: "Guest" }, { engine: "drama3", voice: null }];
@@ -110,7 +118,7 @@ async function openDialog(lang: typeof languages[number], setup?: {
     const path = new URL(String(url), location.href).pathname;
     if (path === "/settings/ui-lang") return new Response();
     if (path === "/engines") return Response.json({ engines: setup?.catalog ?? engines });
-    if (path === "/voices") return Response.json({ voices: [], broken: [] });
+    if (path === "/voices") return Response.json({ voices: setup?.voices === undefined ? [] : setup.voices, broken: [] });
     if (path === "/projects/book/blocks/line/ab") {
       calls.push(JSON.parse(String(init?.body)));
       const job_id = crypto.randomUUID();
@@ -210,12 +218,85 @@ it("blocks a missing inherited library recording on both clone engines before su
     const { rootNode, t } = ui;
     expect([...rootNode.querySelectorAll("select")].map(select => select.value)).toEqual(["first", "drama3"]);
     expect([...rootNode.querySelectorAll('[role="alert"]')].map(alert => alert.textContent))
-      .toEqual([t("speech.engineNeedsLibraryVoice")]);
+      .toEqual([t("r34blind.missing")]);
     await ui.click(ui.button(t("r34blind.voice", { n: 1 })));
     expect(document.activeElement).toBe(rootNode.querySelector('[role="combobox"]'));
     const make = ui.button(t("ab.make"));
     expect(make.disabled).toBe(true);
     await ui.click(make);
+    expect(ui.calls).toHaveLength(0);
+  } finally { await ui.close(); }
+});
+
+it("lets the server transcribe an unprofiled library recording", async () => {
+  const ui = await openDialog("en", { catalog: engines.slice(0, 2).map(e => ({ ...e, ref_text_required: true })),
+    settings: { voice: "Reader" }, voices: [recording], block: { own_ref: null } });
+  try {
+    expect(ui.rootNode.querySelector('[role="alert"]')).toBeNull();
+    expect(ui.calls).toHaveLength(0);
+    await ui.click(ui.button(ui.t("ab.make")));
+    expect(ui.calls).toEqual([{ sides: [{ engine: "first" }, { engine: "drama3" }] }]);
+  } finally { await ui.close(); }
+});
+
+it.each([0.5, 2])("uses only eligible previous takes before checking library audio: %s seconds", async duration => {
+  const previous = { id: "before", text: "Earlier", active: 1,
+    takes: [{ n: 1, file: "previous.flac", source: "render", duration }] } as unknown as Block;
+  const ui = await openDialog("en", { catalog: engines.slice(0, 2).map(e => ({ ...e, continuation: true, presets: [] })),
+    settings: { voice: "Absent", continuation: true }, previous, block: { own_ref: null } });
+  try {
+    const make = ui.button(ui.t("ab.make"));
+    expect(make.disabled).toBe(duration === 0.5);
+    expect(ui.calls).toHaveLength(0);
+    await ui.click(make);
+    expect(ui.calls).toHaveLength(duration === 0.5 ? 0 : 1);
+  } finally { await ui.close(); }
+});
+
+it("refreshes the comparison's own listing when the picker saves a recording", async () => {
+  const { api } = await import("../src/lib/api");
+  vi.spyOn(api, "capabilities").mockResolvedValue({} as Awaited<ReturnType<typeof api.capabilities>>);
+  const voices: (typeof recording)[] = [];
+  const ui = await openDialog("en", { voices, settings: { voice: null }, block: { own_ref: null } });
+  try {
+    const { rootNode, t } = ui;
+    expect(ui.button(t("ab.make")).disabled).toBe(true);
+    await ui.click(rootNode.querySelectorAll<HTMLElement>('[role="combobox"]')[1]);
+    await ui.click([...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find(option => option.textContent?.includes(t("speech.recordVoice")))!);
+    voices.push(recording);
+    await ui.click(document.querySelector<HTMLElement>("#save-recording")!);
+    expect(rootNode.querySelector('[role="alert"]')).toBeNull();
+    expect(ui.calls).toHaveLength(0);
+    await ui.click(ui.button(t("ab.make")));
+    expect(ui.calls).toEqual([{ sides: [{ engine: "first", voice: "Guest" }, { engine: "drama3", voice: "Reader" }] }]);
+  } finally { await ui.close(); }
+});
+
+it.each([
+  { ready: false, duration: 5, alternative: false },
+  { ready: true, duration: 1, alternative: false },
+  { ready: true, duration: 5, alternative: true },
+])("offers a different generated voice only with CAM and a usable WAV: %o", async ({ ready, duration, alternative }) => {
+  const { MAT3 } = await import("../src/lib/speech");
+  vi.spyOn(await import("../src/lib/engines"), "useMatCam").mockReturnValue({ ready });
+  const sample = { ...recording, card: { ...recording.card, duration_s: duration } };
+  const engine = { ...engines[1], id: MAT3, languages: ["ru"], clone: "timbre", unavailable: null,
+    streaming: true, seed_modes: ["fixed"], needs_voice: false };
+  const ui = await openDialog("en", { catalog: [engine, { ...engines[0], languages: ["ru"] }],
+    settings: { engine: MAT3, lang: "ru", voice: null }, block: { own_ref: null }, voices: [sample] });
+  try {
+    const { rootNode, t } = ui;
+    const second = rootNode.querySelectorAll("select")[1];
+    await act(async () => {
+      second.value = MAT3;
+      second.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(rootNode.querySelector('[role="alert"]')?.textContent).toBe(t("ab.same"));
+    const control = alternative ? rootNode.querySelectorAll('[role="combobox"]')[1] : second;
+    expect(control.getAttribute("aria-describedby")).toBe(rootNode.querySelector('[role="alert"]')?.id);
+    await ui.click(ui.button(t(alternative ? "r34blind.voice" : "r34blind.engine", { n: 2 })));
+    expect(document.activeElement).toBe(control);
     expect(ui.calls).toHaveLength(0);
   } finally { await ui.close(); }
 });
@@ -245,7 +326,8 @@ it("offers a different engine when the inherited and only preset are identical",
   } finally { await ui.close(); }
 });
 
-it("links a required profile conflict to the editable language, not the route", async () => {
+it.each(["editable", "disabled", "missing"])("links a profile conflict to the language if editable, otherwise the engine: %s", async state => {
+  const supported = state === "editable";
   const { api } = await import("../src/lib/api");
   const routes = await import("../src/lib/modelRoutes");
   const { Renderer } = await import("../src/components/profiles/neutts");
@@ -254,9 +336,9 @@ it("links a required profile conflict to the editable language, not the route", 
     voice_id: { type: "string", enum: ["Reader"] } } } as const;
   vi.spyOn(routes, "neuDraft").mockReturnValue({ Renderer, stage: "tts", route_id, release_id: null,
     rules: structuredClone(rules) } as unknown as import("../src/lib/modelRoutes").DraftBinding);
-  vi.spyOn(api, "setupStatus").mockResolvedValue({ engine_capabilities: { schema: 1, routes: [
+  vi.spyOn(api, "setupStatus").mockResolvedValue({ engine_capabilities: { schema: 1, routes: state === "missing" ? [] : [
     { route_id, model: "draft", engine: "audio.cpp", task: "tts", profile_stage: "tts", mode: "offline",
-      packages: [], languages: ["en", "fr"], selectable: false },
+      packages: [], languages: supported ? ["en", "fr"] : ["fr"], selectable: false },
   ] } } as unknown as import("../src/lib/api").SetupStatus);
   const params = { model_profile: { route_id, session: {}, request: { language: "fr" } } } as unknown as SpeechProject["settings"]["params"];
   const ui = await openDialog("en", { catalog: [{ ...engines[1], id: "audio8" }, engines[0]],
@@ -264,9 +346,18 @@ it("links a required profile conflict to the editable language, not the route", 
   try {
     const { rootNode, t } = ui;
     const language = [...rootNode.querySelectorAll("select")].find(select => select.value === "fr")!;
-    expect(language.disabled).toBe(false);
+    if (state === "missing") expect(language).toBeUndefined();
+    else expect(language.disabled).toBe(!supported);
     const alert = rootNode.querySelector('[role="alert"]')!;
     expect(alert.textContent).toBe(t("engineLanguage.conflict"));
+    if (!supported) {
+      const engine = rootNode.querySelector("select")!;
+      expect(engine.getAttribute("aria-describedby")).toBe(alert.id);
+      await ui.click(ui.button(t("r34blind.engine", { n: 1 })));
+      expect(document.activeElement).toBe(engine);
+      expect(ui.calls).toHaveLength(0);
+      return;
+    }
     await vi.waitFor(() => expect(language.getAttribute("aria-describedby")).toBe(alert.id));
     await ui.click(ui.button(t("r34blind.profile", { n: 1 })));
     expect(document.activeElement).toBe(language);
