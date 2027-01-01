@@ -2,50 +2,71 @@
   "en": {
     "r34journal": {
       "total": "×{{total}}",
-      "show": "Show timestamps (×{{total}}): {{message}}",
-      "hide": "Hide earlier timestamps (×{{total}}): {{message}}"
+      "show": "Show timestamps (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
+      "hide": "Hide earlier timestamps (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
+      "error": "Error",
+      "done": "Completed",
+      "work": "In progress"
     }
   },
   "ru": {
     "r34journal": {
       "total": "×{{total}}",
-      "show": "Показать время записей (×{{total}}): {{message}}",
-      "hide": "Скрыть время предыдущих записей (×{{total}}): {{message}}"
+      "show": "Показать время записей (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
+      "hide": "Скрыть время предыдущих записей (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
+      "error": "Ошибка",
+      "done": "Завершено",
+      "work": "В работе"
     }
   },
   "zh": {
     "r34journal": {
       "total": "×{{total}}",
-      "show": "显示记录时间 (×{{total}}): {{message}}",
-      "hide": "隐藏较早的记录时间 (×{{total}}): {{message}}"
+      "show": "显示记录时间 (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
+      "hide": "隐藏较早的记录时间 (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
+      "error": "错误",
+      "done": "已完成",
+      "work": "进行中"
     }
   },
   "es": {
     "r34journal": {
       "total": "×{{total}}",
-      "show": "Mostrar las horas (×{{total}}): {{message}}",
-      "hide": "Ocultar las horas anteriores (×{{total}}): {{message}}"
+      "show": "Mostrar las horas (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
+      "hide": "Ocultar las horas anteriores (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
+      "error": "Error",
+      "done": "Completado",
+      "work": "En curso"
     }
   },
   "pt": {
     "r34journal": {
       "total": "×{{total}}",
-      "show": "Mostrar horários (×{{total}}): {{message}}",
-      "hide": "Ocultar horários anteriores (×{{total}}): {{message}}"
+      "show": "Mostrar horários (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
+      "hide": "Ocultar horários anteriores (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
+      "error": "Erro",
+      "done": "Concluído",
+      "work": "Em andamento"
     }
   },
   "fr": {
     "r34journal": {
       "total": "×{{total}}",
-      "show": "Afficher les horaires (×{{total}}): {{message}}",
-      "hide": "Masquer les horaires précédents (×{{total}}): {{message}}"
+      "show": "Afficher les horaires (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
+      "hide": "Masquer les horaires précédents (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
+      "error": "Erreur",
+      "done": "Terminé",
+      "work": "En cours"
     }
   },
   "tr": {
     "r34journal": {
       "total": "×{{total}}",
-      "show": "Kayıt saatlerini göster (×{{total}}): {{message}}",
-      "hide": "Önceki kayıt saatlerini gizle (×{{total}}): {{message}}"
+      "show": "Kayıt saatlerini göster (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
+      "hide": "Önceki kayıt saatlerini gizle (×{{total}}) · {{position}} · {{latest}} · {{kind}}: {{message}}",
+      "error": "Hata",
+      "done": "Tamamlandı",
+      "work": "Devam ediyor"
     }
   }
 }

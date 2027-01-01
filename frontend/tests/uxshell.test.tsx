@@ -157,7 +157,9 @@ it("folds only adjacent events and keeps an expanded run focused as the journal 
   expect(log.querySelectorAll("button")).toHaveLength(2);
   const toggle = log.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
   expect(toggle.textContent).toBe(i18n.t("r34journal.total", { total: "2" }));
-  expect(toggle.getAttribute("aria-label")).toBe(i18n.t("r34journal.show", { total: "2", message: "Alpha" }));
+  expect(toggle.getAttribute("aria-label")).toBe(i18n.t("r34journal.show", {
+    total: "2", message: "Alpha", latest: journalTime(2000), kind: i18n.t("r34journal.done"), position: "3",
+  }));
   toggle.focus();
   await act(async () => {
     // happy-dom does not perform the native Enter click.
@@ -181,6 +183,44 @@ it("folds only adjacent events and keeps an expanded run focused as the journal 
   expect(document.activeElement).toBe(trigger);
   await act(async () => trigger.click());
   expect(document.querySelector('[role="log"] button[aria-expanded="true"]')).toBeNull();
+});
+
+it("keeps the focused run expanded when the oldest of 500 events rolls off", async () => {
+  const history: Activity[] = Array.from({ length: 495 }, (_, t) => ({ t, kind: "done", text: "Earlier" }));
+  const tail: Activity[] = ["Alpha", "Alpha", "Beta", "Alpha", "Alpha"].map((text, index) => ({
+    t: (index + 1) * 1000, kind: "done", text,
+  }));
+  const activities = [...history, ...tail];
+  const { log, times } = await openJournal(activities);
+  const [recent, older] = log.querySelectorAll<HTMLButtonElement>("button[aria-expanded]");
+  expect(recent.getAttribute("aria-label")).toContain(journalTime(5000));
+  expect(older.getAttribute("aria-label")).toContain(journalTime(2000));
+  expect(recent.getAttribute("aria-label")).not.toBe(older.getAttribute("aria-label"));
+  older.focus();
+  await act(async () => older.click());
+  const updated = activities.slice(1).map(event => ({ ...event }));
+  updated.push({ t: 6000, kind: "error", text: "New" });
+  await act(async () => useStore.setState({ activities: updated }));
+  expect(document.activeElement).toBe(older);
+  expect(older.getAttribute("aria-expanded")).toBe("true");
+  expect(times()).toEqual([6000, 5000, 3000, 2000, 1000, 494].map(journalTime));
+  await press("Escape");
+  expect(log.isConnected).toBe(false);
+});
+
+it("names equal-sized runs by their localized kind even at identical times", async () => {
+  const activities: Activity[] = [];
+  for (const kind of ["done", "error", "agent", "done"] as const) {
+    activities.push({ t: 1000, kind, text: "Same" }, { t: 1000, kind, text: "Same" });
+  }
+  const { log } = await openJournal(activities);
+  const names = [...log.querySelectorAll("button[aria-expanded]")].map(button => button.getAttribute("aria-label"));
+  expect(names).toHaveLength(4);
+  expect(new Set(names).size).toBe(4);
+  expect(names[0]).toContain(i18n.t("r34journal.done"));
+  expect(names[1]).toContain(i18n.t("bridge.agent"));
+  expect(names[2]).toContain(i18n.t("r34journal.error"));
+  expect(names[3]).toContain(i18n.t("r34journal.done"));
 });
 
 it("keeps matching text from different kinds and targets separate and reports failed clearing", async () => {
@@ -218,7 +258,9 @@ it("updates expanded timestamps and disclosure names when the language changes",
     const message = i18n.t("journal.line", { verb: event.verb, kind: "", target: " " + i18n.t("journal.quoted", { name: event.target }) });
     expect(log.textContent).toContain(message);
     expect(toggle.getAttribute("aria-label")).not.toBe(before);
-    expect(toggle.getAttribute("aria-label")).toBe(i18n.t("r34journal.hide", { total: "2", message }));
+    expect(toggle.getAttribute("aria-label")).toBe(i18n.t("r34journal.hide", {
+      total: "2", message, latest: journalTime(2000), kind: i18n.t("bridge.agent"), position: "1",
+    }));
     expect(times()).toEqual([2000, 1000].map(journalTime));
     expect(document.activeElement).toBe(toggle);
   } finally {

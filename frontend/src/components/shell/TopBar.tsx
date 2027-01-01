@@ -63,11 +63,12 @@ function ModeSwitcher() {
   );
 }
 
-type JournalGroup = { event: Activity; message: string; times: number[]; start: number };
+type JournalGroup = { event: Activity; message: string; times: number[]; key: string };
 
 function journalGroups(activities: Activity[], words: (event: Activity) => string) {
   const groups: JournalGroup[] = [];
-  activities.forEach((event, start) => {
+  const occurrences = new Map<string, number>();
+  activities.forEach(event => {
     const message = words(event);
     const previous = groups.at(-1);
     const fields = Object.keys(event) as (keyof Activity)[];
@@ -76,21 +77,28 @@ function journalGroups(activities: Activity[], words: (event: Activity) => strin
         fields.every(field => field === "t" || (Object.hasOwn(previous.event, field) && previous.event[field] === event[field]))) {
       previous.times.push(event.t);
     } else {
-      groups.push({ event, message, times: [event.t], start });
+      // Anchor to the first event, not its position in the rolling history.
+      const identity = JSON.stringify(event, fields.sort());
+      const occurrence = (occurrences.get(identity) ?? 0) + 1;
+      occurrences.set(identity, occurrence);
+      groups.push({ event, message, times: [event.t], key: `${identity}:${occurrence}` });
     }
   });
   return groups.reverse();
 }
 
-function JournalRow({ group }: { group: JournalGroup }) {
+function JournalRow({ group, position }: { group: JournalGroup; position: number }) {
   const { t, i18n } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const { event, message, times } = group;
   const fmt = (ms: number) => new Date(ms).toLocaleTimeString(i18n.language);
   const total = times.length.toLocaleString(i18n.language);
+  const latest = fmt(times[times.length - 1]);
+  const kind = event.kind === "agent" ? t("bridge.agent") : event.kind === "error" ? t("r34journal.error")
+    : event.kind === "done" ? t("r34journal.done") : t("r34journal.work");
   return (
     <div className="flex items-start gap-2 px-2 py-1 text-[12px]">
-      <time className="mono text-[10px] text-[var(--color-muted)]/70 tabnum shrink-0 mt-[3px]">{fmt(times[times.length - 1])}</time>
+      <time className="mono text-[10px] text-[var(--color-muted)]/70 tabnum shrink-0 mt-[3px]">{latest}</time>
       {event.kind === "agent"
         ? <Bot size={12} aria-label={t("bridge.agent")} className="shrink-0 mt-[3px] text-[var(--color-accent)]" />
         : <span className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${event.kind === "error" ? "bg-[var(--color-warn)]" : event.kind === "done" ? "bg-[var(--color-accent)]" : "bg-[var(--color-muted)]"}`} />}
@@ -98,7 +106,9 @@ function JournalRow({ group }: { group: JournalGroup }) {
         <span className={`leading-snug break-words ${event.kind === "error" ? "text-[var(--color-warn)]" : "text-[var(--color-text)]"}`}>{message}</span>
         {times.length > 1 && (
           <button type="button" aria-expanded={expanded}
-            aria-label={t(expanded ? "r34journal.hide" : "r34journal.show", { total, message })}
+            aria-label={t(expanded ? "r34journal.hide" : "r34journal.show", {
+              total, message, latest, kind, position: position.toLocaleString(i18n.language),
+            })}
             onClick={() => setExpanded(!expanded)}
             className="ml-1 inline-flex items-center rounded-md bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[var(--color-text)] hover:text-[var(--color-accent)]">
             {t("r34journal.total", { total })}<ChevronDown size={12} className={expanded ? "rotate-180" : ""} />
@@ -188,8 +198,8 @@ function StatusBar() {
               }} className="text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)] transition-colors">{t("status.clear")}</button>}
             </div>
             {activities.length === 0 && <div className="text-[11px] text-[var(--color-muted)]/60 py-3 text-center">—</div>}
-            {journalGroups(activities, words).map(group => (
-              <JournalRow key={`${group.start}:${group.event.t}`} group={group} />
+            {journalGroups(activities, words).map((group, index) => (
+              <JournalRow key={group.key} group={group} position={index + 1} />
             ))}
           </div>
         </div>
