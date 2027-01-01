@@ -8,6 +8,7 @@ import { useEscapeLayer } from "../../lib/escape";
 import { Tip } from "../Hint";
 
 type Rename = (speaker: string, name: string) => void;
+const RETRY_INTERVAL_MS = 500;
 
 export function SpeakerName({ speaker, name, onRename }: { speaker: string; name: string; onRename: Rename }) {
   const { t } = useTranslation();
@@ -70,6 +71,7 @@ function StatsDialog({ pid, refresh, speakers, onRename, saveError, onClose,
   const [stats, setStats] = useState<SpeakerStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const retryAfter = useRef(0);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     if (refresh === undefined) return;
@@ -97,15 +99,19 @@ function StatsDialog({ pid, refresh, speakers, onRename, saveError, onClose,
         {saveError && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{saveError}</p>}
         {audioError && <p role="alert" className="text-xs text-warn">{t("listenProcess.audioError")}</p>}
         {error !== null && (
-          <div className="text-xs">
+          <div className="text-xs"
+            onMouseDown={event => {
+              if (document.activeElement instanceof HTMLInputElement) event.preventDefault();
+            }}
+            onKeyDown={event => event.stopPropagation()}>
             <div className="flex flex-wrap items-center gap-2">
               <p role="alert" className="text-warn">{t("r34stats.failed")}</p>
               <button type="button" disabled={refresh === undefined}
                 className="rounded-md border border-[var(--color-border)] px-2 py-1 hover:text-accent focus-visible:outline-accent disabled:opacity-50"
-                onMouseDown={event => {
-                  if (document.activeElement instanceof HTMLInputElement) event.preventDefault();
-                }}
                 onClick={event => {
+                  const now = Date.now();
+                  if (now < retryAfter.current) return;
+                  retryAfter.current = now + RETRY_INTERVAL_MS;
                   if (document.activeElement === event.currentTarget) close.current?.focus();
                   setAttempt(attempt + 1);
                 }}>
@@ -113,8 +119,9 @@ function StatsDialog({ pid, refresh, speakers, onRename, saveError, onClose,
               </button>
             </div>
             {error && <details className="mt-1 text-muted">
-              <summary className="cursor-pointer focus-visible:outline-accent">{t("r34stats.details")}</summary>
-              <p className="max-h-28 overflow-auto break-words">{error}</p>
+              <summary tabIndex={0} className="cursor-pointer focus-visible:outline-accent">{t("r34stats.details")}</summary>
+              <p tabIndex={0} role="region" aria-label={t("r34stats.details")}
+                className="max-h-28 overflow-auto break-words focus-visible:outline-accent">{error}</p>
             </details>}
           </div>
         )}

@@ -118,6 +118,61 @@ it("shows the cause only in details and coalesces rapid retries while keeping fo
   expect(onClose).not.toHaveBeenCalled();
 });
 
+it("ignores the second click even if the retry already failed, then allows another attempt", async () => {
+  const { request, retry, fields, container } = await openStats(async () => { throw new Error("offline"); });
+  const time = vi.spyOn(Date, "now").mockReturnValue(1000);
+  request.mockRejectedValueOnce(new Error("offline again"));
+  await act(async () => retry()!.click());
+  expect(container.querySelector("details")?.textContent).toContain("offline again");
+  time.mockReturnValue(1100);
+  await act(async () => retry()!.click());
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(fields()).toHaveLength(0);
+  time.mockReturnValue(2000);
+  await act(async () => retry()!.click());
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(fields()).toHaveLength(2);
+});
+
+it("lets the user inspect the error without committing the draft or triggering player shortcuts", async () => {
+  const { request, ui, rerender, fields, container, onRename, onPreview } = await openStats();
+  const input = fields()[0];
+  await typeName(input, "Unfinished");
+  request.mockRejectedValueOnce(new Error("offline ".repeat(200)));
+  await rerender(ui(2, "Alex"));
+  const details = container.querySelector("details")!;
+  const summary = details.querySelector("summary")!;
+  await act(async () => {
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    if (summary.dispatchEvent(down)) summary.focus();
+    summary.click();
+  });
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe("Unfinished");
+  expect(onRename).not.toHaveBeenCalled();
+  await press(input, "Escape");
+  details.open = true;
+  summary.focus();
+  const player = vi.fn();
+  window.addEventListener("keydown", player);
+  try {
+    const space = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
+    summary.dispatchEvent(space);
+    expect(space.defaultPrevented).toBe(false);
+    await press(summary, "Tab");
+    const region = details.querySelector<HTMLElement>('[role="region"]')!;
+    expect(document.activeElement).toBe(region);
+    expect(region.getAttribute("aria-label")).toBe(i18n.t("r34stats.details"));
+    await press(region, "ArrowDown");
+    await press(region, " ");
+    expect(player).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", player);
+  }
+  expect(onRename).not.toHaveBeenCalled();
+  expect(onPreview).not.toHaveBeenCalled();
+});
+
 it("distinguishes empty success from waiting and ignores late requests after switching or closing", async () => {
   const { request, container, ui, rerender, unmount, fields, retry, onPreview } = await openStats();
   let finish!: (result: SpeakerStats) => void;
