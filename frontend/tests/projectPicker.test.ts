@@ -235,9 +235,9 @@ describe("Russian Drama corpus", () => {
 });
 
 describe("home screens", () => {
-  it("keeps independent reads, kinds, card statistics and open actions", async () => {
+  it.each([true, false])("keeps card statistics and open actions with lines (transcribed=%s)", async (transcribed) => {
     const pending = deferred<{ projects: ProjectCard[] }>();
-    const both = { projects: [speech, listening] };
+    const both = { projects: [speech, { ...listening, transcribed }] };
     const list = vi.spyOn(speechApi, "list").mockReturnValueOnce(pending.promise).mockResolvedValueOnce(both);
     const openSpeech = vi.fn();
     const openListening = vi.fn();

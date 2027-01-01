@@ -270,7 +270,7 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
                   <button onClick={() => onOpen(p.pid)} className="flex-1 min-w-0 text-left px-3 py-2">
                     <span title={p.name} className="block text-[13px] font-medium truncate">{p.name}</span>
                     <span className="block text-[11px] text-[var(--color-muted)] tabnum">
-                      {[clock(p.duration), p.transcribed ? t("listen.cardLines", { n: p.lines, speakers: p.speakers }) : t("listen.cardNew"), when(p.created || p.mtime)].join(" · ")}
+                      {[clock(p.duration), (p.transcribed || p.lines > 0) ? t("listen.cardLines", { n: p.lines, speakers: p.speakers }) : t("listen.cardNew"), when(p.created || p.mtime)].join(" · ")}
                     </span>
                   </button>
                   <button onClick={() => void remove(p)} className="p-2 mr-1 rounded text-[var(--color-muted)] pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus:opacity-100 hover:text-[var(--color-warn)]" {...named(t("listen.remove", { name: p.name }))}><Trash2 size={14} /></button>

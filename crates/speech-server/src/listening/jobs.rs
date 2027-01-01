@@ -646,6 +646,30 @@ fn recognise(p: &ListenPaths, engine: &Engine, wav: &Path, work: &Path, s: &lp::
     Ok(lines)
 }
 
+// The default TinyASR route is a preference, not a saved pin. Resolve only
+// after language detection and never change explicit project or studio choices.
+fn file_engine(p: &ListenPaths, project: &ListenProject, lang: &str, selection: Option<&Value>,
+    progress: &dyn Fn(Value)) -> Result<Engine, String> {
+    let Some(saved) = selection else { return ready_engine(p, project, lang, progress) };
+    if let Some(choice) = crate::app::recognition::automatic_file_choice(
+        &p.repo_root, &p.models_root, saved, &project.settings.engine, lang,
+    ) {
+        use crate::engines::models::AsrChoice;
+        let tag = match &choice {
+            AsrChoice::TinyAsr(_) => return Ok(Engine::Local(choice, "tinyasr", None)),
+            AsrChoice::CrisperWhisper { .. } => "whisper",
+            AsrChoice::Server { model, .. } if model.id.starts_with("gigaam") => "gigaam",
+            AsrChoice::Server { model, .. } if model.id == "nemotron" => "nemotron",
+            AsrChoice::Server { .. } => "parakeet",
+        };
+        let plan = ServerPlan::for_choice(&choice)?.ok_or("missing_contract")?;
+        return Ok(Engine::Local(choice, tag, Some(plan)));
+    }
+    let engine = ready_engine(p, project, lang, progress)?;
+    if !matches!(engine, Engine::Local(_, "tinyasr", _)) { return Err("selection_changed".into()); }
+    Ok(engine)
+}
+
 /// Распознать запись проекта заново (прежний транскрипт заменяется; имена спикеров по ключам сохраняются).
 pub fn transcribe(p: &ListenPaths, pid: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
     let (project, revision) = super::storage::snapshot(&p.workspace, pid)?;
@@ -670,11 +694,13 @@ pub(super) fn recognize(p: &ListenPaths, pid: &str, mut project: ListenProject, 
     let pinned = diar_profile.filter(|_| !custom_diar).map(|profile| model_routes::diar(p, profile)).transpose()?;
     // Auto file language is determined from the recording, not the UI. Don't
     // require the UI-language package before the detected language is known.
-    let native = s.profiles.as_ref().is_none_or(|profiles| profiles.asr.is_none())
-        && crate::app::recognition::tinyasr_requested(&crate::engines::models::try_load_selection(&p.models_root)
-            .map_err(|e| e.to_string())?, &s.engine);
+    let selection = s.profiles.as_ref().is_none_or(|profiles| profiles.asr.is_none())
+        .then(|| crate::engines::models::try_load_selection(&p.models_root))
+        .transpose().map_err(|e| e.to_string())?
+        .filter(|sel| crate::app::recognition::tinyasr_requested(sel, &s.engine));
+    let native = selection.is_some();
     let auto_tiny = native && matches!(s.lang.as_str(), "" | "auto");
-    let prepared = (!auto_tiny).then(|| ready_engine(p, &project, &s.lang, progress)).transpose()?;
+    let prepared = (!auto_tiny).then(|| file_engine(p, &project, &s.lang, selection.as_ref(), progress)).transpose()?;
     crate::engines::tts_host::make_room(&p.models_root);
     let diar = s.speakers != 1;
     let diar_server = (diar && !custom_diar)
@@ -720,9 +746,7 @@ pub(super) fn recognize(p: &ListenPaths, pid: &str, mut project: ListenProject, 
         step(progress, t!("listen-step-langid", lang = lang.to_uppercase()), 7);
         detected_lang = Some(lang.clone());
         s.lang = lang;
-        let engine = ready_engine(p, &project, &s.lang, progress)?;
-        if !matches!(engine, Engine::Local(_, "tinyasr", _)) { return Err("selection_changed".into()); }
-        engine
+        file_engine(p, &project, &s.lang, selection.as_ref(), progress)?
     };
     let studio_model = match &engine {
         Engine::Local(crate::engines::models::AsrChoice::Server { model, .. }, _, _)
@@ -832,7 +856,7 @@ pub(super) fn recognize(p: &ListenPaths, pid: &str, mut project: ListenProject, 
 }
 
 fn quick_result(project: &ListenProject) -> Result<Value, String> {
-    let opts = super::export::Opts { speakers: true, times: true, rules: None, digits: false };
+    let opts = super::export::Opts { speakers: false, times: false, rules: None, digits: false };
     Ok(json!({ "text": super::export::render(project, "txt", &opts)? }))
 }
 
@@ -842,7 +866,7 @@ fn quick_text_returns_only_text() {
     project.lines.push(Line { text: "Hello".into(), end: 1.0, ..Line::default() });
     let result = quick_result(&project).unwrap();
     assert_eq!(result.as_object().unwrap().len(), 1);
-    assert!(result["text"].as_str().unwrap().contains("Hello"));
+    assert_eq!(result["text"], "Hello\n");
 }
 
 pub(super) fn publish(p: &ListenPaths, pid: &str, mut project: ListenProject, revision: u64,

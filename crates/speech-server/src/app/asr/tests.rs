@@ -612,3 +612,22 @@ fn a_language_no_recogniser_knows_gives_way_to_the_likeliest_one_it_does() {
     assert_eq!(recognisable_language(&ranked(&[("gn", 0.7), ("ia", 0.3)])).as_deref(), Some("gn"));
     assert_eq!(recognisable_language(&[]), None);
 }
+
+#[test]
+fn file_auto_uses_an_installed_recognizer_only_without_a_pin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path();
+    let root = selection(repo, json!({"asr_backend":"cpu"}));
+    let available = |_: &Path, _: &Path, c: &AsrChoice| reference_id(c) == "parakeet-v3";
+    let catalog = ReferenceCatalog { installed: &available, ..reference_catalog(repo, &root) };
+    let automatic = json!({"asr_backend":"cpu"});
+    assert_eq!(reference_id(&catalog.automatic_file(&automatic, "", "ru").unwrap()), "parakeet-v3");
+    assert!(catalog.automatic_file(&automatic, "", "auto").is_none());
+    assert!(catalog.automatic_file(&automatic, "tinyasr", "ru").is_none());
+    for pinned in [json!({"asr_engine":"tinyasr"}), json!({"tinyasr_pack":"tinyasr-en-ru-uk"}),
+        json!({"asr":"ultra-int8"}), json!({"or_asr_on":"1"})] {
+        assert!(catalog.automatic_file(&pinned, "", "ru").is_none());
+    }
+    let empty = ReferenceCatalog { installed: &|_,_,_| false, ..catalog };
+    assert!(empty.automatic_file(&automatic, "", "ru").is_none());
+}

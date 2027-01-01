@@ -125,6 +125,16 @@ impl<'a> ReferenceCatalog<'a> {
         choices
     }
 
+    // Only a default inferred from an empty profile may use a different installed model.
+    fn automatic_file(&self, selection: &Value, engine: &str, lang: &str) -> Option<AsrChoice> {
+        if !engine.is_empty() || selection.get("asr_engine").is_some()
+            || selection.get("tinyasr_pack").is_some() || !tinyasr_default(selection, true)
+            || reference_language(lang).is_empty() {
+            return None;
+        }
+        self.choices(lang, None).into_iter().next()
+    }
+
     fn options(&self, lang: &str) -> Value {
         let base = reference_language(lang);
         if base.is_empty() {
@@ -138,6 +148,10 @@ impl<'a> ReferenceCatalog<'a> {
         let models: Vec<_> = choices.iter().map(|c| json!({"id":reference_id(c),"label":(self.label)(c)})).collect();
         json!({"language":lang,"models":models,"preferred":choices.first().map(reference_id)})
     }
+}
+
+pub(crate) fn automatic_file_choice(repo: &Path, root: &Path, selection: &Value, engine: &str, lang: &str) -> Option<AsrChoice> {
+    ReferenceCatalog::local(repo, root).automatic_file(selection, engine, lang)
 }
 
 pub(crate) fn reference_language(raw: &str) -> String {
