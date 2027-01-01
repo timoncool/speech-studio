@@ -244,6 +244,61 @@ it("retains expansion when a single run loses and gains events in one refresh", 
   }
 });
 
+it("keeps a run expanded after deleting its latest event and restores log focus on removal", async () => {
+  const activities: Activity[] = [1000, 2000, 3000].map(t => ({ t, kind: "done", text: "Alpha" }));
+  const { log, times, trigger } = await openJournal(activities);
+  const toggle = log.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  toggle.focus();
+  await act(async () => toggle.click());
+  await act(async () => useStore.setState({ activities: activities.slice(0, 2).map(event => ({ ...event })) }));
+  expect(document.activeElement).toBe(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(times()).toEqual([2000, 1000].map(journalTime));
+  await act(async () => useStore.setState({ activities: [] }));
+  expect(document.activeElement).toBe(log);
+  expect(times()).toHaveLength(0);
+  await press("Escape");
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("returns focus to the journal when rollover leaves a singleton", async () => {
+  const activities: Activity[] = Array.from({ length: 500 }, (_, index) => ({
+    t: (index + 1) * 1000, kind: "done", text: index < 2 ? "Alpha" : "Beta",
+  }));
+  const { log, times, trigger } = await openJournal(activities);
+  const [newest, oldest] = log.querySelectorAll<HTMLButtonElement>("button[aria-expanded]");
+  oldest.focus();
+  await act(async () => oldest.click());
+  const updated = activities.slice(1);
+  updated.push({ t: 501000, kind: "error", text: "New" });
+  await act(async () => useStore.setState({ activities: updated }));
+  expect(document.activeElement).toBe(log);
+  expect(oldest.isConnected).toBe(false);
+  expect(log.querySelectorAll("button[aria-expanded]")).toHaveLength(1);
+  expect(newest.getAttribute("aria-expanded")).toBe("false");
+  expect(log.textContent).toContain("Alpha");
+  expect(times()).toEqual([501000, 500000, 2000].map(journalTime));
+  await press("Escape");
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("matches surviving runs in sequence when an evicted event has the same timestamp", async () => {
+  const activities: Activity[] = Array.from({ length: 500 }, (_, index) => ({
+    t: Math.max(4, index) * 1000, kind: "done", text: ["Alpha", "Beta", "Alpha", "Alpha"][index] ?? "Later",
+  }));
+  const { log, times } = await openJournal(activities);
+  const [later, alpha] = log.querySelectorAll<HTMLButtonElement>("button[aria-expanded]");
+  alpha.focus();
+  await act(async () => alpha.click());
+  const updated = activities.slice(1).map(event => ({ ...event }));
+  updated.push({ t: 500000, kind: "error", text: "New" });
+  await act(async () => useStore.setState({ activities: updated }));
+  expect(document.activeElement).toBe(alpha);
+  expect(alpha.getAttribute("aria-expanded")).toBe("true");
+  expect(later.getAttribute("aria-expanded")).toBe("false");
+  expect(times()).toEqual([500000, 499000, 4000, 4000, 4000].map(journalTime));
+});
+
 it("names equal-sized runs by their localized kind even at identical times", async () => {
   const activities: Activity[] = [];
   for (const kind of ["done", "error", "agent", "done"] as const) {

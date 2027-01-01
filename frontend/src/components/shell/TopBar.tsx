@@ -70,17 +70,7 @@ type JournalSnapshot = JournalProps & { groups: JournalGroup[]; nextKey: number 
 function journalGroups({ activities, words }: JournalProps, prior?: JournalSnapshot): JournalSnapshot {
   const groups: JournalGroup[] = [];
   let nextKey = prior?.nextKey ?? 0;
-  // A surviving run retains its former last event, even if both ends moved.
-  const anchors = new Map<string, number[]>();
-  if (prior) {
-    for (const group of prior.groups) {
-      const last = { ...group.event, t: group.times[group.times.length - 1] };
-      const identity = JSON.stringify(last, Object.keys(last).sort());
-      const keys = anchors.get(identity);
-      if (keys) keys.push(group.key);
-      else anchors.set(identity, [group.key]);
-    }
-  }
+  const rows: JournalGroup[] = [];
   activities.forEach(event => {
     const message = words(event);
     const previous = groups.at(-1);
@@ -89,19 +79,32 @@ function journalGroups({ activities, words }: JournalProps, prior?: JournalSnaps
         fields.length === Object.keys(previous.event).length &&
         fields.every(field => field === "t" || (Object.hasOwn(previous.event, field) && previous.event[field] === event[field]))) {
       previous.times.push(event.t);
+      rows.push(previous);
     } else {
-      groups.push({ event, message, times: [event.t], key: -1 });
+      const group = { event, message, times: [event.t], key: -1 };
+      groups.push(group);
+      rows.push(group);
     }
   });
-  for (const group of groups) {
-    const fields = Object.keys(group.event).sort();
-    for (const t of group.times) {
-      const key = anchors.get(JSON.stringify({ ...group.event, t }, fields))?.shift();
-      if (key !== undefined) {
-        group.key = key;
-        break;
-      }
+  if (prior) {
+    // Deletions preserve order; new entries append. Find the surviving prefix,
+    // then align it backwards so evicted duplicates cannot claim later runs.
+    const identity = (event: Activity) => JSON.stringify(event, Object.keys(event).sort());
+    const before = prior.activities.map(identity);
+    const after = activities.map(identity);
+    const oldRows = prior.groups.flatMap(group => group.times.map(() => group));
+    let surviving = 0;
+    for (const id of before) {
+      if (id === after[surviving]) surviving++;
     }
+    for (let index = before.length - 1; index >= 0 && surviving > 0; index--) {
+      if (before[index] !== after[surviving - 1]) continue;
+      const group = rows[--surviving];
+      const old = oldRows[index];
+      if (group.key === -1 && (group.times.length > 1) === (old.times.length > 1)) group.key = old.key;
+    }
+  }
+  for (const group of groups) {
     if (group.key === -1) group.key = nextKey++;
   }
   return { activities, words, groups, nextKey };
@@ -115,6 +118,13 @@ function JournalRows(props: JournalProps) {
   return snapshot.groups.map((group, index) => (
     <JournalRow key={group.key} group={group} position={snapshot.groups.length - index} />
   )).reverse();
+}
+
+function restoreJournalFocus(button: HTMLButtonElement | null) {
+  if (!button) return;
+  return () => {
+    if (document.activeElement === button) button.closest<HTMLElement>('[role="log"]')?.focus();
+  };
 }
 
 function JournalRow({ group, position }: { group: JournalGroup; position: number }) {
@@ -135,7 +145,7 @@ function JournalRow({ group, position }: { group: JournalGroup; position: number
       <div className="min-w-0">
         <span className={`leading-snug break-words ${event.kind === "error" ? "text-[var(--color-warn)]" : "text-[var(--color-text)]"}`}>{message}</span>
         {times.length > 1 && (
-          <button type="button" aria-expanded={expanded}
+          <button ref={restoreJournalFocus} type="button" aria-expanded={expanded}
             aria-label={t(expanded ? "r34journal.hide" : "r34journal.show", {
               total, message, latest, kind, position: position.toLocaleString(i18n.language),
             })}
