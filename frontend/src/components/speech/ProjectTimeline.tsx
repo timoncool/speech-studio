@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FileAudio, FolderOpen, Minus, Music, Play, Plus, SlidersHorizontal, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { activeTake, FLAT_MIX, MIX_GAIN_DB, speechApi, type Mix, type SpeechProject, type TimelineBlock, type Track, type TrackClip } from "../../lib/speech";
@@ -6,7 +6,7 @@ import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import Hint, { Tip } from "../Hint";
 import { pageZoom } from "../../lib/uiScale";
-import { useEscapeLayer } from "../../lib/escape";
+import { tabInDialog } from "../../lib/dialogFocus";
 import DirectorReviewPanel from "./DirectorReviewPanel";
 
 export type OverlapChoice = "cut" | "join" | "keep";
@@ -41,37 +41,46 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60))
 
 function MusicButton({ onMusic }: { onMusic: () => void }) {
   const { t } = useTranslation();
-  const [show, setShow] = useState(false);
-  const tipId = useId();
-  const dismissed = useRef(false);
-  useEscapeLayer(() => setShow(false), show, false);
+  const [launch, setLaunch] = useState(0);
+  const launcher = useRef<HTMLButtonElement>(null);
+  const restoring = useRef(false);
+  const title = t("tracks.musicTitle");
+  useLayoutEffect(() => {
+    if (!launch) return;
+    // MusicDialog is a sibling mounted in the same commit, without a dialog ref on its Escape layer.
+    const dialog = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'))
+      .find(element => element.getAttribute("aria-label") === title);
+    if (!dialog) return;
+    tabInDialog(dialog, false);
+    function cycle(event: KeyboardEvent) {
+      if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+      event.preventDefault();
+      tabInDialog(event.currentTarget as HTMLElement, event.shiftKey);
+    }
+    dialog.addEventListener("keydown", cycle);
+    const observer = new MutationObserver(() => {
+      if (dialog.isConnected) return;
+      observer.disconnect();
+      dialog.removeEventListener("keydown", cycle);
+      restoring.current = true;
+      launcher.current?.focus({ preventScroll: true });
+      restoring.current = false;
+    });
+    observer.observe(dialog.parentElement!, { childList: true });
+    return () => {
+      observer.disconnect();
+      dialog.removeEventListener("keydown", cycle);
+    };
+  }, [launch, title]);
   return (
-    <span className="relative inline-flex">
-      <button type="button" aria-describedby={show ? tipId : undefined}
-        onFocus={() => { if (!dismissed.current) setShow(true); }}
-        onKeyDown={event => { if (event.key === "Tab") dismissed.current = false; }}
-        onBlur={() => setShow(false)}
-        onMouseEnter={() => { if (!dismissed.current) setShow(true); }}
-        onMouseMove={() => {
-          if (dismissed.current) {
-            dismissed.current = false;
-            setShow(true);
-          }
-        }}
-        onMouseLeave={() => setShow(false)}
-        onClick={event => {
-          event.currentTarget.focus();
-          dismissed.current = true;
-          setShow(false);
-          onMusic();
-        }}
+    <Tip key={launch} text={t("tracks.musicHint")}>
+      <button ref={launcher} type="button" aria-haspopup="dialog"
+        onFocus={event => { if (restoring.current) event.stopPropagation(); }}
+        onClick={() => { setLaunch(value => value + 1); onMusic(); }}
         className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)] focus-visible:outline focus-visible:outline-[var(--color-accent)]">
         <Music size={12} />{t("tracks.music")}
       </button>
-      {show && <span id={tipId} role="tooltip" className="absolute top-full right-0 z-10 mt-1 w-56 rounded-lg border border-[var(--color-border)] bg-[var(--color-overlay)] px-2.5 py-1.5 text-[12px] shadow-xl">
-        {t("tracks.musicHint")}
-      </span>}
-    </span>
+    </Tip>
   );
 }
 
@@ -320,6 +329,8 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
   }).format, [i18n.resolvedLanguage]);
 
   const valueOf = (r: Row): Live => live?.block === r.block ? live.value : { start: r.start, cut: r.cut ?? [0, r.take_secs ?? r.end - r.start], mix: r.mix ?? FLAT_MIX };
+  const clipLength = (r: Row, value: Live) => editing && r.voiced ? value.cut[1] - value.cut[0] : r.end - r.start;
+  const recordings = currentLayout && rows ? rows.filter(row => row.voiced) : null;
   const commit = (r: Row, v: Live, kind: Drag["kind"]) => {
     if (r.track) {
       const whole = r.take_secs ?? v.cut[1];
@@ -518,6 +529,17 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
         </div>
         </>
       )}
+      {!!recordings?.length && (
+        <div className="flex flex-wrap gap-2 max-h-24 overflow-y-auto p-0.5">
+          {recordings.map(row => (
+            <button key={row.block} type="button" onClick={() => onJump(row.block)}
+              className="inline-flex max-w-full items-center gap-2 rounded border border-[var(--color-border)] px-2 py-1 text-[11px] hover:border-[var(--color-accent)] focus-visible:outline focus-visible:outline-[var(--color-accent)]">
+              <span className="max-w-48 truncate">{textOf(row.block)}</span>
+              <strong className="shrink-0 tabnum">{t("r34timing.duration", { seconds: number(clipLength(row, valueOf(row))) })}</strong>
+            </button>
+          ))}
+        </div>
+      )}
       {rows && (
         <div className="flex">
           <div className={`shrink-0 ${editing ? "w-36" : "w-24"}`} style={{ paddingTop: RULER + (reviewOpen ? 20 : 0) }}>
@@ -547,7 +569,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
               {all.map((r) => {
                 const top = RULER + lanes.indexOf(r.speaker) * lane + 4;
                 const v = valueOf(r);
-                const length = editing && r.voiced ? v.cut[1] - v.cut[0] : r.end - r.start;
+                const length = clipLength(r, v);
                 const left = (editing ? v.start : r.start) * pps;
                 const width = Math.max(2, length * pps);
                 const height = lane - 8;
@@ -556,12 +578,12 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
                 const wave = key && layout?.saved === saved ? peaks.get(key)?.wave : undefined;
                 const owner = r.track ? tracks.find((tr) => tr.id === r.track) : undefined;
                 const who = owner ? owner.name : r.speaker;
-                const duration = r.voiced ? t("r34timing.duration", { seconds: number(length) })
+                const duration = r.voiced && (r.track || currentLayout) ? t("r34timing.duration", { seconds: number(length) })
                   : currentLayout && r.forecast ? t("r34timing.estimate", { seconds: approximate(r.forecast.seconds) }) : "";
                 return (
                   <div key={r.block}>
                     {editing && r.voiced ? (
-                      <div role="group" aria-label={`${t("timeline.block", { speaker: who, at: clock(v.start) })} · ${duration}`}
+                      <div role="group" aria-label={`${t("timeline.block", { speaker: who, at: clock(v.start) })}${duration ? ` · ${duration}` : ""}`}
                         onPointerDown={(e) => begin(e, r, "move")} onPointerMove={(e) => move(e, r)} onPointerUp={(e) => end(e, r)}
                         className={`absolute rounded-[4px] border overflow-hidden select-none touch-none ${owner?.muted ? "opacity-40" : ""} ${drag?.block === r.block && drag.kind === "move" ? "cursor-grabbing z-10" : "cursor-grab"}`}
                         style={{ left, width, top, height, borderColor: tint, background: `color-mix(in oklab, ${tint} 22%, transparent)` }}>
@@ -570,7 +592,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
                           {v.mix.fade_in > 0 && <path d={`M0 0 L${(v.mix.fade_in / length) * 1000} 0 L0 100 Z`} fill="rgba(0,0,0,0.5)" />}
                           {v.mix.fade_out > 0 && <path d={`M${1000 - (v.mix.fade_out / length) * 1000} 0 L1000 0 L1000 100 Z`} fill="rgba(0,0,0,0.5)" />}
                         </svg>
-                        <span aria-hidden className="absolute left-2.5 right-2.5 top-2 text-[10px] leading-[14px] text-[var(--color-text)] truncate pointer-events-none">{duration} · {r.track ? r.label : textOf(r.block)}</span>
+                        <span aria-hidden className="absolute left-2.5 right-2.5 top-2 text-[10px] leading-[14px] text-[var(--color-text)] truncate pointer-events-none">{duration && `${duration} · `}{r.track ? r.label : textOf(r.block)}</span>
                         <button onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); if (r.track && r.file) onPlayMedia(r.file, v.cut); else onPlay(r.block); }}
                           className="absolute left-2.5 bottom-1 p-0.5 rounded bg-[var(--color-accent)] text-[var(--color-on-accent)]" {...named(t("timeline.listen"))}><Play size={9} /></button>
                         <div onPointerDown={(e) => begin(e, r, "gain")} onPointerMove={(e) => move(e, r)} onPointerUp={(e) => end(e, r)}

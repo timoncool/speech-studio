@@ -1,9 +1,12 @@
-import { act } from "react";
+import { act, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ProjectTimeline from "../src/components/speech/ProjectTimeline";
+import MusicDialog from "../src/components/speech/MusicDialog";
 import { FLAT_MIX, speechApi, type TimelineBlock } from "../src/lib/speech";
 import { mount } from "./support/mounted";
 import timing from "../src/locales/additions/r34timing.json";
+
+vi.mock("../src/lib/umsDesktop", () => ({ umsDesktop: vi.fn().mockResolvedValue("missing") }));
 
 vi.mock("react-i18next", async original => ({
   ...await original<typeof import("react-i18next")>(),
@@ -26,11 +29,19 @@ const jump = vi.fn();
 const change = vi.fn();
 const music = vi.fn();
 const play = vi.fn();
-function timeline(refresh = 1, pid = "p") {
+function timeline(refresh: number | undefined = 1, pid = "p", onMusic = music as () => void) {
   return <ProjectTimeline pid={pid} refresh={refresh} tracks={[]} speakers={["Ann"]} cueTimed
     tintOf={() => "blue"} textOf={id => id} onChoose={vi.fn()} onJump={jump} onMontage={change}
-    onPlay={play} onTrackClip={vi.fn()} onTrack={vi.fn()} onAddFiles={vi.fn()} onMusic={music}
+    onPlay={play} onTrackClip={vi.fn()} onTrack={vi.fn()} onAddFiles={vi.fn()} onMusic={onMusic}
     onPlayMedia={vi.fn()} onClose={vi.fn()} />;
+}
+
+function MusicTransition() {
+  const [open, setOpen] = useState(false);
+  return <>
+    {timeline(1, "p", () => { music(); setOpen(true); })}
+    {open && <MusicDialog pid="p" tracks={[]} flush={vi.fn()} onDone={change} onClose={() => setOpen(false)} />}
+  </>;
 }
 
 let viewport: HTMLElement;
@@ -40,6 +51,7 @@ beforeEach(() => {
     callback: ResizeObserverCallback;
     constructor(callback: ResizeObserverCallback) { this.callback = callback; }
     observe(element: HTMLElement) {
+      if (!element.classList.contains("overflow-x-auto")) return;
       viewport = element;
       resize = async width => {
         await act(async () => this.callback([{
@@ -95,8 +107,33 @@ it("separates approximate, zero, missing and recorded durations and discloses th
   expect(play).not.toHaveBeenCalled();
 });
 
-it.each(["mouse", "Enter"])("dismisses the music hint on %s activation and keeps it closed on focus restoration", async method => {
-  const { container } = await mount(timeline());
+it("keeps a short recording readable at fit and hides stale durations through a failed refresh", async () => {
+  vi.mocked(speechApi.timeline).mockResolvedValue({ blocks: [
+    { ...row("short", 0, 1.25), voiced: true, take: "short.wav", take_secs: 1.25 },
+    row("long", 2, 60),
+  ] });
+  vi.spyOn(speechApi, "takePeaks").mockResolvedValue({ secs: 1.25, per_second: 1, peaks: [0.5] });
+  const { container, rerender } = await mount(timeline());
+  await resize(840);
+  const summary = () => Array.from(container.querySelectorAll("button")).find(item =>
+    !viewport.contains(item) && item.textContent?.includes("short") && item.textContent.includes("1,25 с"));
+  expect(summary()).toBeDefined();
+  await click(Array.from(container.querySelectorAll("button")).find(item => item.textContent === "timeline.montage")!);
+  expect(summary()).toBeDefined();
+  expect(viewport.querySelector('[aria-label$="1,25 с"]')).not.toBeNull();
+  await rerender(<ProjectTimeline {...timeline().props} refresh={undefined} />);
+  expect(container.textContent).not.toContain("1,25 с");
+  expect(viewport.querySelector('[aria-label$="1,25 с"]')).toBeNull();
+  vi.mocked(speechApi.timeline).mockRejectedValueOnce(new Error("refresh failed"));
+  await rerender(timeline(2));
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("refresh failed");
+  expect(container.textContent).not.toContain("1,25 с");
+  expect(viewport.querySelector('[aria-label$="1,25 с"]')).toBeNull();
+});
+
+it.each(["mouse", "Enter"])("dismisses the music hint on %s activation and restores montage focus after dialog Escape", async method => {
+  vi.spyOn(speechApi, "musicStudios").mockResolvedValue({ studios: [] });
+  const { container } = await mount(<MusicTransition />);
   await resize(840);
   const button = (name: string) => Array.from(container.querySelectorAll("button")).find(item => item.textContent === name)!;
   await click(button("timeline.montage"));
@@ -105,12 +142,19 @@ it.each(["mouse", "Enter"])("dismisses the music hint on %s activation and keeps
   const width = clip("one").style.width;
   const launch = button("tracks.music");
   const tooltip = () => document.querySelector('[role="tooltip"]');
+  await act(async () => { button("timeline.montage").focus(); });
+  expect(tooltip()?.textContent).toBe("timeline.montageHint");
   await act(async () => {
     if (method === "mouse") launch.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
     else launch.focus();
   });
   expect(tooltip()?.textContent).toBe("tracks.musicHint");
-  expect(launch.getAttribute("aria-describedby")).toBe(tooltip()?.id);
+  expect(document.querySelectorAll('[role="tooltip"]')).toHaveLength(1);
+  expect(launch.closest("[aria-describedby]")?.getAttribute("aria-describedby")).toBe(tooltip()?.id);
+  if (method === "mouse") {
+    await act(async () => { launch.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: tooltip() })); });
+    expect(tooltip()?.textContent).toBe("tracks.musicHint");
+  }
   expect(music).not.toHaveBeenCalled();
   await act(async () => {
     // jsdom does not synthesize the native button click for Enter.
@@ -118,15 +162,24 @@ it.each(["mouse", "Enter"])("dismisses the music hint on %s activation and keeps
   });
   expect(music).toHaveBeenCalledOnce();
   expect(tooltip()).toBeNull();
-  expect(document.activeElement).toBe(launch);
-  await act(async () => { launch.blur(); launch.focus(); });
+  const dialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="tracks.musicTitle"]')!;
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  const first = document.activeElement;
+  await act(async () => { first!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })); });
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement).not.toBe(first);
+  await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  const restored = button("tracks.music");
+  expect(document.activeElement).toBe(restored);
   expect(tooltip()).toBeNull();
-  expect(launch.hasAttribute("aria-describedby")).toBe(false);
-  await act(async () => { launch.dispatchEvent(new MouseEvent("mousemove", { bubbles: true })); });
+  expect(restored.closest("[aria-describedby]")).toBeNull();
+  await act(async () => { button("tracks.addFolder").focus(); });
+  await act(async () => { restored.focus(); });
   expect(tooltip()?.textContent).toBe("tracks.musicHint");
-  await act(async () => { launch.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await act(async () => { restored.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
   expect(tooltip()).toBeNull();
-  expect(document.activeElement).toBe(launch);
+  expect(document.activeElement).toBe(restored);
   expect(button("timeline.montage").getAttribute("aria-pressed")).toBe("true");
   expect(viewport.scrollLeft).toBe(120);
   expect(clip("one").style.width).toBe(width);
