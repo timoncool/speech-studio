@@ -48,6 +48,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const [toolsOpen, setToolsOpen] = useState(false);
   const filterButton = useRef<HTMLButtonElement>(null);
   const toolsButton = useRef<HTMLButtonElement>(null);
+  const lastOpened = useRef<"filters" | "tools">("filters");
   const [copyBase, setCopyBase] = useState({ listing, filter, generation: 0 });
   const [refreshing, setRefreshing] = useState(false);
   const [copyWarning, setCopyWarning] = useState<string | null>(null);
@@ -123,7 +124,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
     if (mode !== "library") navigate("library");
     else if (cleanBlocked) setCleanBlocked(null);
     else if (closeCopies.current) closeCopies.current.click();
-    else if (toolsOpen) {
+    else if (toolsOpen && (!filtersOpen || lastOpened.current === "tools")) {
       setToolsOpen(false);
       toolsButton.current?.focus();
     } else if (filtersOpen) {
@@ -297,16 +298,13 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
         <div hidden={mode !== "library"} id="voices-library" role="tabpanel" aria-labelledby="tab-library"
           className="flex flex-col min-h-0 flex-1 overflow-y-auto">
         <div className="flex flex-wrap items-center gap-2 px-3 py-2.5 border-b border-[var(--color-border)]">
-          {filtersOpen ? (
-            <div id="library-filters" className="w-full">
-              <VoiceFilterBar filter={filter} onChange={changeFilter} languages={langs} langLabel={langName} sources={sources} sourceLabel={sourceLabel} transcripts locale={i18n.language}
-                favorites shown={shown.length} total={voices.length} t={t} />
-            </div>
-          ) : (
+          <div id="library-filters" onFocus={() => { if (filtersOpen) lastOpened.current = "filters"; }}
+            className={filtersOpen ? "w-full" : "min-w-40 flex-1 [&_[role=group]]:hidden [&>div>div:last-child]:hidden [&>div>div:first-child]:mb-0"}>
+            <VoiceFilterBar filter={filter} onChange={changeFilter} languages={langs} langLabel={langName} sources={sources} sourceLabel={sourceLabel} transcripts locale={i18n.language}
+              favorites shown={shown.length} total={voices.length} t={t} />
+          </div>
+          {!filtersOpen && (
             <>
-              <input type="search" aria-label={t("voices.searchAll")} placeholder={t("voices.searchAll")}
-                value={filter.q} onChange={event => changeFilter({ ...filter, q: event.target.value })}
-                className="min-w-40 flex-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2.5 py-1.5 text-[13px] focus:border-[var(--color-accent)]" />
               <span aria-live="polite" className="mono text-xs text-[var(--color-muted)]">{count(shown.length)}/{count(voices.length)}</span>
               {activeFilters.length > 0 && <span className="text-xs">{activeFilters.join(" · ")}</span>}
               {(activeFilters.length > 0 || filter.q) && (
@@ -314,14 +312,15 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
               )}
             </>
           )}
-          <button ref={filterButton} type="button" className={tool} aria-expanded={filtersOpen}
-            onClick={() => setFiltersOpen(!filtersOpen)}>{t("r34library.filters")}</button>
+          <button ref={filterButton} type="button" className={tool} aria-expanded={filtersOpen} aria-controls="library-filters"
+            onClick={() => { lastOpened.current = "filters"; setFiltersOpen(!filtersOpen); }}>{t("r34library.filters")}</button>
           <button onClick={() => setRecording(true)} className={tool}><Mic size={13} />{t("voices.record")}</button>
           <button onClick={() => fileInput.current?.click()} disabled={!!busy} className={tool}>{busy === "import" ? <Loader2 size={13} className="animate-spin" /> : <FileAudio size={13} />}{t("voices.importFiles")}</button>
           <button ref={toolsButton} type="button" className={tool} aria-expanded={toolsOpen} aria-controls="library-tools"
-            onClick={() => setToolsOpen(!toolsOpen)}>{t("r34library.tools")}</button>
-          <div id="library-tools" hidden={!toolsOpen} className="w-full flex flex-wrap items-center gap-2">
-            <VoiceSavedViews filter={filter} onApply={changeFilter} />
+            onClick={() => { lastOpened.current = "tools"; setToolsOpen(!toolsOpen); }}>{t("r34library.tools")}</button>
+          <div id="library-tools" hidden={!toolsOpen} onFocus={() => { lastOpened.current = "tools"; }}
+            className="w-full flex flex-wrap items-center gap-2">
+            <VoiceSavedViews key={String(toolsOpen)} filter={filter} onApply={changeFilter} />
             <Tip text={t("hint.voicePack")}><button onClick={pack} disabled={!!busy} className={tool}>{busy === "pack" ? <Loader2 size={13} className="animate-spin" /> : <Package size={13} />}{t("voices.pack")}</button></Tip>
             <Tip text={t("hint.voiceZipIn")}><button onClick={() => zipInput.current?.click()} disabled={!!busy} className={tool}>{busy === "zip" ? <Loader2 size={13} className="animate-spin" /> : <FolderInput size={13} />}{t("voices.importZip")}</button></Tip>
             <Tip text={t("hint.voiceZipOut")}><button onClick={exportZip} disabled={!current.size || !!busy} className={tool}>{busy === "export" ? <Loader2 size={13} className="animate-spin" /> : <Archive size={13} />}{t("voices.exportPicked", { n: count(current.size) })}</button></Tip>
@@ -379,7 +378,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
             </div>
           )}
           {listing && voices.length > 0 && shown.length === 0 && (
-            <div className="text-center py-12 space-y-2">
+            <div role="status" className="text-center py-12 space-y-2">
               <p className="text-[13px] text-[var(--color-muted)]">{t("voices.nothingFound")}</p>
               <button type="button" onClick={resetFilters} className="text-[12px] text-[var(--color-accent)] hover:underline">{t("voices.resetFilters")}</button>
             </div>
@@ -403,7 +402,12 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
                     {v.card.description && <p className="mt-1 text-[11px] text-[var(--color-muted)] line-clamp-2" title={v.card.description}>{v.card.description}</p>}
                   </div>
                   {(!onPick || toolsOpen || current.size > 0) && (
-                    <input type="checkbox" checked={current.has(v.name)} onChange={() => toggle(v.name)} aria-label={t("voices.select", { name: voiceLabel(v) })}
+                    <input type="checkbox" checked={current.has(v.name)} onChange={event => {
+                      if (onPick && !toolsOpen && current.size === 1 && !event.target.checked) {
+                        event.currentTarget.closest("li")?.querySelector<HTMLButtonElement>("[data-voice-pick]")?.focus();
+                      }
+                      toggle(v.name);
+                    }} aria-label={t("voices.select", { name: voiceLabel(v) })}
                       className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)] opacity-60 group-hover:opacity-100 focus:opacity-100" />
                   )}
                 </div>
@@ -425,7 +429,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
                   <button onClick={() => api.voiceSetCard(v.name, { favorite: !v.card.favorite }).then((r) => patch(r.voice), (e: unknown) => setError(errorText(e)))}
                     aria-pressed={v.card.favorite} {...named(t("voices.favorite"))}
                     className={`p-1 rounded-md ${v.card.favorite ? "text-[var(--color-warn)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}><Star size={14} fill={v.card.favorite ? "currentColor" : "none"} /></button>
-                  {onPick && <button type="button" aria-label={`${t("voices.pick")}: ${voiceLabel(v)}`}
+                  {onPick && <button type="button" data-voice-pick aria-label={`${t("voices.pick")}: ${voiceLabel(v)}`}
                     onClick={() => leave(() => onPick(v.name))} className="w-full px-3 py-2 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-xs font-semibold">{t("voices.pick")}</button>}
                 </div>
               </li>

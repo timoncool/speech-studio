@@ -65,7 +65,9 @@ it("manages voices without assigning them and restores the same record after a s
   expect(panel().textContent).toContain(t("voices.nothingFound"));
   expect(panel().textContent).not.toContain(t("voices.emptyTitle"));
   expect(button(voice.card.display)).toBeUndefined();
-  await click(button(t("voices.resetFilters"))!);
+  const reset = panel().querySelector<HTMLButtonElement>('[role="status"] button')!;
+  expect(reset.textContent).toBe(t("voices.resetFilters"));
+  await click(reset);
   expect(document.activeElement).toBe(search);
   expect(search.value).toBe("");
   expect(button(voice.card.display)?.title).toBe(voice.name);
@@ -88,6 +90,43 @@ it("manages voices without assigning them and restores the same record after a s
   expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
 });
 
+it("drops the saved-view editor on collapse and dismisses the focused filters before tools", async () => {
+  const close = vi.fn();
+  await mount(<VoiceLibrary onClose={close} />);
+  const tools = button(t("r34library.tools"))!;
+  const filters = button(t("r34library.filters"))!;
+  await click(tools);
+  await click(filters);
+  expect(document.activeElement?.getAttribute("aria-label")).toBe(t("voices.searchAll"));
+  await key("Escape");
+  expect(document.activeElement).toBe(filters);
+  expect(filters.getAttribute("aria-expanded")).toBe("false");
+  expect(tools.getAttribute("aria-expanded")).toBe("true");
+  await click(button(t("voiceviews.create"))!);
+  expect(document.activeElement?.getAttribute("aria-label")).toBe(t("voiceviews.name"));
+  await click(tools);
+  tools.focus();
+  await key("Escape");
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+it("moves focus to the pick action when the last batch checkbox disappears", async () => {
+  const pick = vi.fn();
+  await mount(<VoiceLibrary onClose={vi.fn()} onPick={pick} />);
+  const tools = button(t("r34library.tools"))!;
+  await click(tools);
+  const checkbox = panel().querySelector<HTMLInputElement>('li input[type="checkbox"]')!;
+  await click(checkbox);
+  await click(tools);
+  expect(checkbox.checked).toBe(true);
+  checkbox.focus();
+  await click(checkbox);
+  expect(checkbox.isConnected).toBe(false);
+  expect(document.activeElement).toBe(button(t("voices.pick")));
+  expect(pick).not.toHaveBeenCalled();
+  expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+});
+
 it("shows active filters when collapsed and resets them without reloading", async () => {
   await mount(<VoiceLibrary onClose={vi.fn()} />);
   const filters = button(t("r34library.filters"))!;
@@ -96,9 +135,9 @@ it("shows active filters when collapsed and resets them without reloading", asyn
   await key("Escape");
   expect(document.activeElement).toBe(filters);
   expect(filters.getAttribute("aria-expanded")).toBe("false");
-  expect(panel().textContent).toContain(t("voices.favorites"));
+  expect([...panel().querySelectorAll("span")].some(span => span.textContent === t("voices.favorites"))).toBe(true);
   expect(panel().textContent).toContain(t("voices.nothingFound"));
-  await click(button(t("voices.resetFilters"))!);
+  await click(panel().querySelector<HTMLButtonElement>('[role="status"] button')!);
   expect(button(voice.card.display)).toBeTruthy();
 });
 
@@ -164,6 +203,7 @@ it("waits for explicit cloud actions, keeps picks across filters and returns to 
   await click(tab("cloud"));
   expect(panel().querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe("absent");
   expect(panel().textContent).toContain(t("r34cloudset.hidden", { n: "1" }));
+  expect(panel().textContent).toContain(t("voices.downloadPicked", { n: "1" }));
   await click(button(t("voices.resetFilters"))!);
   expect(panel().textContent).not.toContain(t("r34cloudset.hidden", { n: "1" }));
   expect(panel().querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(true);
