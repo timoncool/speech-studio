@@ -4,7 +4,7 @@
 
 # Speech Studio
 
-**Бесплатная офлайн-студия ИИ-голоса для Windows, macOS (Apple silicon) и Linux — озвучивает любой текст клонированными и встроенными голосами и превращает записи в текст со спикерами. Русский как надо: числа в падежах, ударения, «ё» и омографы. 100% локально, ноль Python: одна нативная программа (Rust + C++ на CUDA, Vulkan или Metal); каждая модель и каждый движок скачиваются кнопкой.**
+**Бесплатная офлайн-студия ИИ-голоса для Windows, macOS (Apple silicon) и Linux — озвучивает любой текст клонированными и встроенными голосами и превращает записи в текст со спикерами. Русский как надо: числа в падежах, ударения, «ё» и омографы. 100% локально, ноль Python: одна нативная программа (Rust + C++ на CUDA, Vulkan или Metal). Компоненты можно скачивать по отдельности.**
 
 [![License](https://img.shields.io/github/license/timoncool/speech-studio?style=flat-square)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/timoncool/speech-studio?style=flat-square)](https://github.com/timoncool/speech-studio/stargazers)
@@ -12,7 +12,7 @@
 [![Downloads](https://img.shields.io/github/downloads/timoncool/speech-studio/total?style=flat-square)](https://github.com/timoncool/speech-studio/releases)
 [![Last commit](https://img.shields.io/github/last-commit/timoncool/speech-studio?style=flat-square)](https://github.com/timoncool/speech-studio/commits)
 
-[English](README.md) · **Русский** · [中文](README.zh.md) · [Español](README.es.md) · [Português](README.pt.md) · [Français](README.fr.md)
+[English](README.md) · **Русский** · [中文](README.zh.md) · [Español](README.es.md) · [Português](README.pt.md) · [Français](README.fr.md) · [Türkçe](README.tr.md)
 
 ![Speech Studio — озвученный диалог, у каждого персонажа свой голос](docs/screenshots/ru-01-speech.webp)
 
@@ -165,6 +165,11 @@ Live — голосовой разговор с ИИ-агентом: что вы
 
 ## Модели и движки
 
+- **Озвучка по образцу** — VoxCPM2 создаёт звук 48 кГц. Для китайского и английского попробуйте IndexTTS2. Для русского с разметкой ударений — Mat-TTS v3.
+- **Расшифровка и диктовка** — TinyASR работает через audio.cpp. Выберите один из 12 пакетов с нужным языком. Для русского подойдёт EN-RU-UK.
+- **Голосовой диалог** — Haru 4B Q8 отвечает голосом в потоке. Режим экспериментальный. SAVA определяет конец реплики.
+- **Обучение** — Для обучения LoRA VoxCPM2 нужны отдельные веса Q8 и voxr под Windows x64 с CUDA 13 и видеокартой SM 89.
+
 Speech Studio загружает компоненты для выбранных функций и устройств. Модели, движки и их зависимости — разные вещи: установка модели не всегда устанавливает общую библиотеку или кодек. Источники, файлы, совместимые сборки и условия использования — в [каталоге моделей и движков](MODELS.ru.md#models-ru).
 
 ## Решение проблем
@@ -237,7 +242,7 @@ cd desktop && npm install && npx tauri build            # 3) оболочка (T
 - **[Supertone](https://huggingface.co/Supertone)** — Supertonic 3; **[askurios8/supertonic-3-int8](https://huggingface.co/askurios8/supertonic-3-int8)** — его экспорт в int8.
 - **[RUAccent](https://huggingface.co/ruaccent)** — ударения, «ё» и омографы.
 - **[NVIDIA](https://huggingface.co/nvidia)** — Parakeet-TDT, Nemotron 3.5 ASR и Nemotron 3 Diarization; ONNX разделения говорящих — из [altunenes/parakeet-rs](https://github.com/altunenes/parakeet-rs).
-- **[handy-computer / transcribe.cpp](https://github.com/handy-computer/transcribe.cpp)** — движок transcribe.cpp и GGUF Parakeet-TDT, Parakeet Ultra, Nemotron 3.5, Silero VAD v6.2 и VoxLingua107.
+- **[handy-computer / transcribe.cpp](https://github.com/handy-computer/transcribe.cpp)** — Прежние версии (GGUF: Parakeet-TDT, Parakeet Ultra, Nemotron 3.5, Silero VAD, VoxLingua107).
 - **[Silero](https://github.com/snakers4/silero-vad)** — Silero VAD v6; **[Ceva-IP / DPDFNet](https://huggingface.co/Ceva-IP/DPDFNet)** — шумоподавление.
 - **[nyra health / CrisperWhisper 2.0 turbo](https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo)** — распознавание Whisper со временем слов; **[0xShug0 / audio.cpp](https://github.com/0xShug0/audio.cpp)** — движок, в котором работают Higgs Audio v3, Audio8 TTS, Supertonic 3, Parakeet-TDT v3, Nemotron 3.5, CrisperWhisper и Nemotron 3 Diarization.
 - **[chenmozhijin / BSRoformer.cpp](https://github.com/chenmozhijin/BSRoformer.cpp)** и **[GaboxR67](https://huggingface.co/GaboxR67)** — отделение голоса.
@@ -269,6 +274,6 @@ cd desktop && npm install && npx tauri build            # 3) оболочка (T
 
 ## Лицензия
 
-Код приложения распространяется по [MIT](LICENSE). У моделей и других компонентов — свои [лиицензии и условия](MODELS.ru.md#models-ru).
+Код приложения распространяется по [MIT](LICENSE). У моделей и других компонентов — свои [лицензии и условия](MODELS.ru.md#models-ru).
 
 <sub>синтез речи · клонирование голоса · русский TTS · ударения · аудиокниги · подкаст · распознавание речи · транскрибация · диаризация · офлайн · локально · open source · Windows · macOS · Linux</sub>

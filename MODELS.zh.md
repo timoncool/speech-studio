@@ -1,7 +1,7 @@
 <a id="models-zh"></a>
 # 模型与引擎
 
-[README](README.zh.md) · [English](MODELS.md#models-en) · [Русский](MODELS.ru.md#models-ru) · [中文](MODELS.zh.md#models-zh) · [Español](MODELS.es.md#models-es) · [Português](MODELS.pt.md#models-pt) · [Français](MODELS.fr.md#models-fr)
+[README](README.zh.md) · [English](MODELS.md#models-en) · [Русский](MODELS.ru.md#models-ru) · [中文](MODELS.zh.md#models-zh) · [Español](MODELS.es.md#models-es) · [Português](MODELS.pt.md#models-pt) · [Français](MODELS.fr.md#models-fr) · [Türkçe](MODELS.tr.md#models-tr)
 
 本目录介绍 Speech Studio 使用的模型、引擎和辅助文件。请在应用中选择功能和设备；可用性取决于已安装组件、平台和所选后端。下方每个已发布组件均列出来源和固定版本；大小与路径以对应构建为准。
 
@@ -12,6 +12,23 @@
 首次运行面板会下载选定的组件。如果无法访问 Hugging Face，请在**设置 → 网络**中配置代理。已有的匹配文件可通过**从文件夹导入**提供；受管理的归档有各自的安装流程。应用会按固定的哈希校验文件。请选择适合操作系统和设备的构建。
 
 模型权重不是运行模型的引擎。有些模型还需要共享文件：例如 Qwen3-TTS 的 Q4 和 Q8 都使用同一个 12 Hz 编解码器。应用可以导入匹配的已有文件；压缩包和受管理组件遵循各自的安装流程。
+
+## 如何选择模型
+
+- **参考音频合成** — VoxCPM2 可生成 48 kHz 音频。中文和英文可试用 IndexTTS2，标注重音的俄语可选 Mat-TTS v3。
+- **转写和听写** — TinyASR 通过 audio.cpp 运行。从 12 个语言包中选择支持目标语言的一个即可。中文请选择 ZH。
+- **语音对话** — Haru 4B Q8 支持实验性流式语音回复。SAVA 可检测说话结束的时间。
+- **训练** — 训练 VoxCPM2 LoRA 需要专用 Q8 权重和 voxr，运行环境为 Windows x64、CUDA 13 和 SM 89 显卡。
+
+**TinyASR · 语言包**
+
+AR · EN-ES-IT-PT · EN-FA · EN-KM · EN-RU-UK · FR-DE · HI-MR-UR · ID-MS · PL-CS-SK · TR-AZ · UZ · ZH
+
+**其他识别模型**
+
+Parakeet TDT v3 · Parakeet Ultra · GigaAM v4 · GigaAM Multilingual v2 · Nemotron 3.5 · Nemotron Labs Unified ASR 0.6B · Cohere Transcribe 2.0 / Nano · CrisperWhisper Turbo
+
+**暂不可安装** — AmphionLive 9B FP8 ([components.json](docs/components/1/components.json), `amphionlive_9b_fp8`, `withdrawn`).
 
 <a id="devices"></a>
 ## 引擎与设备

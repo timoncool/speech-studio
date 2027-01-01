@@ -4,7 +4,7 @@
 
 # Speech Studio
 
-**Studio vocal IA gratuit et hors ligne pour Windows, macOS (Apple silicon) et Linux — fait parler n’importe quel texte avec des voix clonées ou intégrées et transforme les enregistrements en texte avec leurs locuteurs. Le russe comme il faut : nombres au bon cas, accents toniques, « ё » et homographes. 100 % local, zéro Python : une seule application native (Rust + C++ sur CUDA, Vulkan ou Metal) ; chaque modèle et chaque moteur se télécharge d’un clic.**
+**Studio vocal IA gratuit et hors ligne pour Windows, macOS (Apple silicon) et Linux — fait parler n’importe quel texte avec des voix clonées ou intégrées et transforme les enregistrements en texte avec leurs locuteurs. Le russe comme il faut : nombres au bon cas, accents toniques, « ё » et homographes. 100 % local, zéro Python : une seule application native (Rust + C++ sur CUDA, Vulkan ou Metal). Téléchargez les composants selon vos besoins.**
 
 [![License](https://img.shields.io/github/license/timoncool/speech-studio?style=flat-square)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/timoncool/speech-studio?style=flat-square)](https://github.com/timoncool/speech-studio/stargazers)
@@ -12,7 +12,7 @@
 [![Downloads](https://img.shields.io/github/downloads/timoncool/speech-studio/total?style=flat-square)](https://github.com/timoncool/speech-studio/releases)
 [![Last commit](https://img.shields.io/github/last-commit/timoncool/speech-studio?style=flat-square)](https://github.com/timoncool/speech-studio/commits)
 
-[English](README.md) · [Русский](README.ru.md) · [中文](README.zh.md) · [Español](README.es.md) · [Português](README.pt.md) · **Français**
+[English](README.md) · [Русский](README.ru.md) · [中文](README.zh.md) · [Español](README.es.md) · [Português](README.pt.md) · **Français** · [Türkçe](README.tr.md)
 
 ![Speech Studio — un dialogue avec une voix par personnage](docs/screenshots/fr-01-speech.webp)
 
@@ -165,6 +165,11 @@ Ce qui a changé et quand se trouve dans [CHANGELOG.md](CHANGELOG.md), et le bou
 
 ## Modèles et moteurs
 
+- **Voix à partir d’un extrait** — VoxCPM2 produit un son à 48 kHz. Essayez IndexTTS2 pour le chinois et l’anglais, Mat-TTS v3 pour le russe avec accents toniques.
+- **Transcription et dictée** — TinyASR utilise audio.cpp. Choisissez parmi les 12 packs celui qui couvre votre langue. Pour le français, prenez FR-DE.
+- **Conversation vocale** — Haru 4B Q8 répond en continu en mode expérimental. SAVA détecte la fin de chaque prise de parole.
+- **Entraînement** — L’entraînement d’une LoRA VoxCPM2 nécessite des poids Q8 dédiés et voxr sous Windows x64 avec CUDA 13 et un GPU SM 89.
+
 Speech Studio télécharge les composants nécessaires aux fonctions et aux appareils choisis. Modèles, moteurs et dépendances sont distincts : installer un modèle n’installe pas toujours le moteur d’exécution ou le codec partagé. Consultez le [catalogue des modèles et moteurs](MODELS.fr.md#models-fr) pour les sources, fichiers, versions compatibles et conditions d’utilisation.
 
 ## Dépannage
@@ -237,7 +242,7 @@ Les contributeurs sont les bienvenus : corrections des builds **macOS et Linux**
 - **[Supertone](https://huggingface.co/Supertone)** — Supertonic 3 ; **[askurios8/supertonic-3-int8](https://huggingface.co/askurios8/supertonic-3-int8)** — son export int8.
 - **[RUAccent](https://huggingface.co/ruaccent)** — accents toniques, « ё » et homographes.
 - **[NVIDIA](https://huggingface.co/nvidia)** — Parakeet-TDT, Nemotron 3.5 ASR et Nemotron 3 Diarization ; l’ONNX de la diarisation vient de [altunenes/parakeet-rs](https://github.com/altunenes/parakeet-rs).
-- **[handy-computer / transcribe.cpp](https://github.com/handy-computer/transcribe.cpp)** — le moteur transcribe.cpp et les GGUF de Parakeet-TDT, Parakeet Ultra, Nemotron 3.5, Silero VAD v6.2 et VoxLingua107.
+- **[handy-computer / transcribe.cpp](https://github.com/handy-computer/transcribe.cpp)** — Versions précédentes (GGUF: Parakeet-TDT, Parakeet Ultra, Nemotron 3.5, Silero VAD, VoxLingua107).
 - **[Silero](https://github.com/snakers4/silero-vad)** — Silero VAD v6 ; **[Ceva-IP / DPDFNet](https://huggingface.co/Ceva-IP/DPDFNet)** — réduction de bruit.
 - **[nyra health / CrisperWhisper 2.0 turbo](https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo)** — reconnaissance Whisper avec le temps des mots ; **[0xShug0 / audio.cpp](https://github.com/0xShug0/audio.cpp)** — le moteur où tournent Higgs Audio v3, Audio8 TTS, Supertonic 3, Parakeet-TDT v3, Nemotron 3.5, CrisperWhisper et Nemotron 3 Diarization.
 - **[chenmozhijin / BSRoformer.cpp](https://github.com/chenmozhijin/BSRoformer.cpp)** et **[GaboxR67](https://huggingface.co/GaboxR67)** — séparation de la voix.

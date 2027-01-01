@@ -1,7 +1,7 @@
 <a id="models-en"></a>
 # Models and engines
 
-[README](README.md) · [English](MODELS.md#models-en) · [Русский](MODELS.ru.md#models-ru) · [中文](MODELS.zh.md#models-zh) · [Español](MODELS.es.md#models-es) · [Português](MODELS.pt.md#models-pt) · [Français](MODELS.fr.md#models-fr)
+[README](README.md) · [English](MODELS.md#models-en) · [Русский](MODELS.ru.md#models-ru) · [中文](MODELS.zh.md#models-zh) · [Español](MODELS.es.md#models-es) · [Português](MODELS.pt.md#models-pt) · [Français](MODELS.fr.md#models-fr) · [Türkçe](MODELS.tr.md#models-tr)
 
 This catalogue describes the models, engines and supporting files used by Speech Studio. Choose a feature and device in the app; availability depends on the installed component, platform and selected backend. The file lists below identify the source and pinned version of each published component. Sizes and paths apply to the build indicated in each entry.
 
@@ -12,6 +12,23 @@ This catalogue describes the models, engines and supporting files used by Speech
 The first-run panel downloads the selected components. If access to Hugging Face is blocked, configure a proxy in **Settings → Network**. Existing matching files can be supplied with **Import from folder**; managed archives follow their own installation procedure. The app checks files against their pinned hashes. Choose the appropriate build for your operating system and selected device.
 
 A model’s weights are not the engine that runs them. Some models also need shared files. Qwen3-TTS, for example, uses a shared 12 Hz codec for both Q4 and Q8. The app can import matching existing files; archives and managed components follow their own installation paths.
+
+## Choose a model
+
+- **Speech from a voice sample** — VoxCPM2 generates 48 kHz speech. For Chinese or English, try IndexTTS2. For Russian, Mat-TTS v3 supports stress marks.
+- **Transcription and dictation** — TinyASR runs through audio.cpp. Pick one of 12 packs that covers your language. For Russian, choose EN-RU-UK.
+- **Voice conversations** — Haru 4B Q8 is an experimental streaming model. SAVA detects when you finish speaking.
+- **Training** — VoxCPM2 LoRA training uses separate Q8 weights and voxr on Windows x64 with CUDA 13 and an SM 89 GPU.
+
+**TinyASR · Language packs**
+
+AR · EN-ES-IT-PT · EN-FA · EN-KM · EN-RU-UK · FR-DE · HI-MR-UR · ID-MS · PL-CS-SK · TR-AZ · UZ · ZH
+
+**Other recognition models**
+
+Parakeet TDT v3 · Parakeet Ultra · GigaAM v4 · GigaAM Multilingual v2 · Nemotron 3.5 · Nemotron Labs Unified ASR 0.6B · Cohere Transcribe 2.0 / Nano · CrisperWhisper Turbo
+
+**Not available for installation** — AmphionLive 9B FP8 ([components.json](docs/components/1/components.json), `amphionlive_9b_fp8`, `withdrawn`).
 
 <a id="devices"></a>
 ## Engines and devices

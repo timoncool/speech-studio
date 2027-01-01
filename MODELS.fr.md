@@ -1,7 +1,7 @@
 <a id="models-fr"></a>
 # Modèles et moteurs
 
-[README](README.fr.md) · [English](MODELS.md#models-en) · [Русский](MODELS.ru.md#models-ru) · [中文](MODELS.zh.md#models-zh) · [Español](MODELS.es.md#models-es) · [Português](MODELS.pt.md#models-pt) · [Français](MODELS.fr.md#models-fr)
+[README](README.fr.md) · [English](MODELS.md#models-en) · [Русский](MODELS.ru.md#models-ru) · [中文](MODELS.zh.md#models-zh) · [Español](MODELS.es.md#models-es) · [Português](MODELS.pt.md#models-pt) · [Français](MODELS.fr.md#models-fr) · [Türkçe](MODELS.tr.md#models-tr)
 
 Ce catalogue présente les modèles, moteurs et fichiers auxiliaires de Speech Studio. Choisissez la fonction et l’appareil dans l’application : la disponibilité dépend du composant installé, de la plateforme et du backend sélectionné. Chaque composant publié indique sa source et sa version fixée ; les tailles et chemins correspondent à la compilation indiquée.
 
@@ -12,6 +12,23 @@ Ce catalogue présente les modèles, moteurs et fichiers auxiliaires de Speech S
 Le panneau de premier lancement télécharge les composants choisis. Si Hugging Face est bloqué, configurez un proxy dans **Paramètres → Réseau**. Les fichiers compatibles existants peuvent être fournis avec **Importer depuis un dossier** ; les archives gérées suivent leur propre procédure. L’application vérifie les empreintes fixées. Choisissez la version adaptée au système et à l’appareil.
 
 Les poids d’un modèle ne sont pas le moteur qui l’exécute. Certains modèles nécessitent aussi des fichiers partagés : Qwen3-TTS utilise le même codec 12 Hz pour Q4 et Q8. L’application peut importer des fichiers existants correspondants ; les archives et composants gérés suivent leur propre procédure d’installation.
+
+## Quel modèle choisir ?
+
+- **Voix à partir d’un extrait** — VoxCPM2 produit un son à 48 kHz. Essayez IndexTTS2 pour le chinois et l’anglais, Mat-TTS v3 pour le russe avec accents toniques.
+- **Transcription et dictée** — TinyASR utilise audio.cpp. Choisissez parmi les 12 packs celui qui couvre votre langue. Pour le français, prenez FR-DE.
+- **Conversation vocale** — Haru 4B Q8 répond en continu en mode expérimental. SAVA détecte la fin de chaque prise de parole.
+- **Entraînement** — L’entraînement d’une LoRA VoxCPM2 nécessite des poids Q8 dédiés et voxr sous Windows x64 avec CUDA 13 et un GPU SM 89.
+
+**TinyASR · Packs de langues**
+
+AR · EN-ES-IT-PT · EN-FA · EN-KM · EN-RU-UK · FR-DE · HI-MR-UR · ID-MS · PL-CS-SK · TR-AZ · UZ · ZH
+
+**Autres modèles de reconnaissance**
+
+Parakeet TDT v3 · Parakeet Ultra · GigaAM v4 · GigaAM Multilingual v2 · Nemotron 3.5 · Nemotron Labs Unified ASR 0.6B · Cohere Transcribe 2.0 / Nano · CrisperWhisper Turbo
+
+**Installation indisponible** — AmphionLive 9B FP8 ([components.json](docs/components/1/components.json), `amphionlive_9b_fp8`, `withdrawn`).
 
 <a id="devices"></a>
 ## Moteurs et appareils

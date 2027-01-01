@@ -1,7 +1,7 @@
 <a id="models-ru"></a>
 # Модели и движки
 
-[README](README.ru.md) · [English](MODELS.md#models-en) · [Русский](MODELS.ru.md#models-ru) · [中文](MODELS.zh.md#models-zh) · [Español](MODELS.es.md#models-es) · [Português](MODELS.pt.md#models-pt) · [Français](MODELS.fr.md#models-fr)
+[README](README.ru.md) · [English](MODELS.md#models-en) · [Русский](MODELS.ru.md#models-ru) · [中文](MODELS.zh.md#models-zh) · [Español](MODELS.es.md#models-es) · [Português](MODELS.pt.md#models-pt) · [Français](MODELS.fr.md#models-fr) · [Türkçe](MODELS.tr.md#models-tr)
 
 В каталоге собраны модели, движки и вспомогательные файлы Speech Studio. Выберите задачу и устройство в приложении: доступность зависит от установленного компонента, платформы и выбранного режима. Ниже для каждой опубликованной поставки указаны источник и закреплённая версия; размеры и пути относятся к указанной сборке.
 
@@ -12,6 +12,23 @@
 Панель первого запуска скачивает выбранные компоненты. Если Hugging Face недоступен, настройте прокси в **Настройки → Сеть**. Подходящие имеющиеся файлы можно передать через **«Импорт из папки»**; для управляемых архивов действует собственный порядок установки. Программа проверяет файлы по закреплённым хешам. Выбирайте сборку для своей системы и выбранного устройства.
 
 Веса модели — не то же самое, что движок для её запуска. Некоторым моделям нужны общие файлы. Например, Qwen3-TTS использует общий кодек 12 Гц и для Q4, и для Q8. Совпадающие готовые файлы можно импортировать; для архивов и управляемых компонентов действует свой порядок установки.
+
+## Какую модель выбрать
+
+- **Озвучка по образцу** — VoxCPM2 создаёт звук 48 кГц. Для китайского и английского попробуйте IndexTTS2. Для русского с разметкой ударений — Mat-TTS v3.
+- **Расшифровка и диктовка** — TinyASR работает через audio.cpp. Выберите один из 12 пакетов с нужным языком. Для русского подойдёт EN-RU-UK.
+- **Голосовой диалог** — Haru 4B Q8 отвечает голосом в потоке. Режим экспериментальный. SAVA определяет конец реплики.
+- **Обучение** — Для обучения LoRA VoxCPM2 нужны отдельные веса Q8 и voxr под Windows x64 с CUDA 13 и видеокартой SM 89.
+
+**TinyASR · Языковые пакеты**
+
+AR · EN-ES-IT-PT · EN-FA · EN-KM · EN-RU-UK · FR-DE · HI-MR-UR · ID-MS · PL-CS-SK · TR-AZ · UZ · ZH
+
+**Другие модели распознавания**
+
+Parakeet TDT v3 · Parakeet Ultra · GigaAM v4 · GigaAM Multilingual v2 · Nemotron 3.5 · Nemotron Labs Unified ASR 0.6B · Cohere Transcribe 2.0 / Nano · CrisperWhisper Turbo
+
+**Недоступно для установки** — AmphionLive 9B FP8 ([components.json](docs/components/1/components.json), `amphionlive_9b_fp8`, `withdrawn`).
 
 <a id="devices"></a>
 ## Движки и устройства

@@ -4,7 +4,7 @@
 
 # Speech Studio
 
-**免费、离线的 AI 语音工作室，支持 Windows、macOS（Apple silicon）和 Linux——用克隆声音和内置声音为任意文本配音，把录音转成带说话人的文字。俄语处理到位：数字按格变化、重音、«ё» 与同形异音词。100% 本地运行，零 Python：一个原生程序（Rust + C++，运行于 CUDA、Vulkan 或 Metal）；每个模型和引擎一键下载。**
+**免费、离线的 AI 语音工作室，支持 Windows、macOS（Apple silicon）和 Linux——用克隆声音和内置声音为任意文本配音，把录音转成带说话人的文字。俄语处理到位：数字按格变化、重音、«ё» 与同形异音词。100% 本地运行，零 Python：一个原生程序（Rust + C++，运行于 CUDA、Vulkan 或 Metal）。按需下载组件。**
 
 [![License](https://img.shields.io/github/license/timoncool/speech-studio?style=flat-square)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/timoncool/speech-studio?style=flat-square)](https://github.com/timoncool/speech-studio/stargazers)
@@ -12,7 +12,7 @@
 [![Downloads](https://img.shields.io/github/downloads/timoncool/speech-studio/total?style=flat-square)](https://github.com/timoncool/speech-studio/releases)
 [![Last commit](https://img.shields.io/github/last-commit/timoncool/speech-studio?style=flat-square)](https://github.com/timoncool/speech-studio/commits)
 
-[English](README.md) · [Русский](README.ru.md) · **中文** · [Español](README.es.md) · [Português](README.pt.md) · [Français](README.fr.md)
+[English](README.md) · [Русский](README.ru.md) · **中文** · [Español](README.es.md) · [Português](README.pt.md) · [Français](README.fr.md) · [Türkçe](README.tr.md)
 
 ![Speech Studio——配好音的对话，每个角色一个声音](docs/screenshots/zh-01-speech.webp)
 
@@ -165,6 +165,11 @@ Live——与 AI 智能体语音对话：你说了什么、它回答了什么，
 
 ## 模型与引擎
 
+- **参考音频合成** — VoxCPM2 可生成 48 kHz 音频。中文和英文可试用 IndexTTS2，标注重音的俄语可选 Mat-TTS v3。
+- **转写和听写** — TinyASR 通过 audio.cpp 运行。从 12 个语言包中选择支持目标语言的一个即可。中文请选择 ZH。
+- **语音对话** — Haru 4B Q8 支持实验性流式语音回复。SAVA 可检测说话结束的时间。
+- **训练** — 训练 VoxCPM2 LoRA 需要专用 Q8 权重和 voxr，运行环境为 Windows x64、CUDA 13 和 SM 89 显卡。
+
 Speech Studio 会为你选择的功能和设备下载所需组件。模型、引擎和依赖项并不相同：安装模型不一定会同时安装共享运行库或编解码器。来源、文件、兼容构建和使用条款见[模型与引擎目录](MODELS.zh.md#models-zh)。
 
 ## 故障排除
@@ -236,7 +241,7 @@ Linux x86-64 的 .deb 和 AppImage 为**实验性**：同一份代码，配上�
 - **[Supertone](https://huggingface.co/Supertone)**——Supertonic 3；**[askurios8/supertonic-3-int8](https://huggingface.co/askurios8/supertonic-3-int8)**——int8 导出。
 - **[RUAccent](https://huggingface.co/ruaccent)**——重音、«ё» 和同形异音词。
 - **[NVIDIA](https://huggingface.co/nvidia)**——Parakeet-TDT、Nemotron 3.5 ASR 和 Nemotron 3 Diarization；说话人分离的 ONNX 来自 [altunenes/parakeet-rs](https://github.com/altunenes/parakeet-rs)。
-- **[handy-computer / transcribe.cpp](https://github.com/handy-computer/transcribe.cpp)**——transcribe.cpp 引擎以及 Parakeet-TDT、Parakeet Ultra、Nemotron 3.5、Silero VAD v6.2 和 VoxLingua107 的 GGUF。
+- **[handy-computer / transcribe.cpp](https://github.com/handy-computer/transcribe.cpp)** — 旧版本 (GGUF: Parakeet-TDT, Parakeet Ultra, Nemotron 3.5, Silero VAD, VoxLingua107).
 - **[Silero](https://github.com/snakers4/silero-vad)**——Silero VAD v6；**[Ceva-IP / DPDFNet](https://huggingface.co/Ceva-IP/DPDFNet)**——降噪。
 - **[nyra health / CrisperWhisper 2.0 turbo](https://huggingface.co/nyralabs/CrisperWhisper2.0_turbo)**——带词时间的 Whisper 识别；**[0xShug0 / audio.cpp](https://github.com/0xShug0/audio.cpp)**——运行 Higgs Audio v3、Audio8 TTS、Supertonic 3、Parakeet-TDT v3、Nemotron 3.5、CrisperWhisper 和 Nemotron 3 Diarization 的引擎。
 - **[chenmozhijin / BSRoformer.cpp](https://github.com/chenmozhijin/BSRoformer.cpp)** 和 **[GaboxR67](https://huggingface.co/GaboxR67)**——人声分离。
