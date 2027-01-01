@@ -11,7 +11,7 @@ vi.unstubAllGlobals();
 
 const voice = {
   name: "Test", revision: "rev", audio_revision: "a".repeat(64), transcript: "sample", size: 12,
-  card: { display: "Test", tags: [], gender: "", age: "", lang: "", source: "file", kind: "clone", consent: "own" },
+  card: { display: "Studio Reader", tags: [], gender: "", age: "", lang: "", source: "file", kind: "clone", consent: "own" },
 };
 let catalog: Promise<Response>;
 const requests = vi.fn(async (url: string) => {
@@ -27,6 +27,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", requests);
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -37,6 +38,7 @@ afterEach(() => {
 });
 const tab = (mode: string) => document.querySelector<HTMLButtonElement>("#tab-" + mode)!;
 const panel = () => document.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])')!;
+const button = (label: string) => [...panel().querySelectorAll("button")].find(node => node.textContent === label && !node.closest("[hidden]"));
 const click = (element: HTMLElement) => act(async () => element.click());
 const key = (key: string) => act(async () => {
   document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
@@ -47,6 +49,68 @@ function edit(field: HTMLTextAreaElement | HTMLInputElement, value: string) {
     field.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+
+it("manages voices without assigning them and restores the same record after a search miss", async () => {
+  const close = vi.fn();
+  await mount(<VoiceLibrary onClose={close} />);
+  expect(document.getElementById("voices-title")?.textContent).toBe(t("voices.title"));
+  expect(button(t("voices.pick"))).toBeUndefined();
+  expect(button(t("voices.importFiles"))).toBeTruthy();
+  expect(button(t("voices.importZip"))).toBeUndefined();
+  expect(button(t("voices.transfer"))).toBeUndefined();
+  const search = panel().querySelector<HTMLInputElement>('input[type="search"]')!;
+  expect(search.getAttribute("aria-label")).toBe(t("voices.searchAll"));
+  const calls = requests.mock.calls.length;
+  edit(search, "absent");
+  expect(panel().textContent).toContain(t("voices.nothingFound"));
+  expect(panel().textContent).not.toContain(t("voices.emptyTitle"));
+  expect(button(voice.card.display)).toBeUndefined();
+  await click(button(t("voices.resetFilters"))!);
+  expect(document.activeElement).toBe(search);
+  expect(search.value).toBe("");
+  expect(button(voice.card.display)?.title).toBe(voice.name);
+  expect(requests).toHaveBeenCalledTimes(calls);
+  const tools = button(t("r34library.tools"))!;
+  await click(tools);
+  expect(tools.getAttribute("aria-expanded")).toBe("true");
+  expect(button(t("voices.importZip"))).toBeTruthy();
+  expect(button(t("voices.transfer"))).toBeTruthy();
+  await click(button(t("voiceviews.create"))!);
+  expect(document.activeElement?.getAttribute("aria-label")).toBe(t("voiceviews.name"));
+  await key("Escape");
+  expect(document.activeElement).toBe(button(t("voiceviews.create")));
+  await key("Escape");
+  expect(document.activeElement).toBe(tools);
+  expect(tools.getAttribute("aria-expanded")).toBe("false");
+  expect(close).not.toHaveBeenCalled();
+  await key("Escape");
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+});
+
+it("shows active filters when collapsed and resets them without reloading", async () => {
+  await mount(<VoiceLibrary onClose={vi.fn()} />);
+  const filters = button(t("r34library.filters"))!;
+  await click(filters);
+  await click(button(t("voices.favorites"))!);
+  await key("Escape");
+  expect(document.activeElement).toBe(filters);
+  expect(filters.getAttribute("aria-expanded")).toBe("false");
+  expect(panel().textContent).toContain(t("voices.favorites"));
+  expect(panel().textContent).toContain(t("voices.nothingFound"));
+  await click(button(t("voices.resetFilters"))!);
+  expect(button(voice.card.display)).toBeTruthy();
+});
+
+it("offers ways to add a voice instead of reporting a filter miss for an empty library", async () => {
+  vi.stubGlobal("fetch", (url: string) => new URL(url, location.href).pathname === "/voices"
+    ? Promise.resolve(Response.json({ voices: [], broken: [] })) : requests(url));
+  await mount(<VoiceLibrary onClose={vi.fn()} />);
+  expect(panel().textContent).toContain(t("voices.emptyTitle"));
+  expect(panel().textContent).not.toContain(t("voices.nothingFound"));
+  expect(button(t("voices.record"))).toBeTruthy();
+  expect(button(t("voices.pack"))).toBeTruthy();
+});
 
 it("navigates one workspace with the keyboard and preserves both drafts and library selection", async () => {
   const close = vi.fn();
@@ -88,6 +152,7 @@ it("waits for explicit cloud actions, keeps picks across filters and returns to 
   let finish!: (response: Response) => void;
   catalog = new Promise(resolve => { finish = resolve; });
   await mount(<VoiceLibrary onClose={vi.fn()} onPick={pick} />);
+  expect(document.getElementById("voices-title")?.textContent).toBe(t("r34library.choose"));
   await key("End");
   expect(panel().textContent).toContain(t("uxvoices.loading"));
   expect(panel().textContent).not.toContain(t("voices.nothingFound"));
@@ -97,10 +162,20 @@ it("waits for explicit cloud actions, keeps picks across filters and returns to 
   expect(panel().textContent).toContain(t("voices.nothingFound"));
   await click(tab("library"));
   await click(tab("cloud"));
+  expect(panel().querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe("absent");
+  expect(panel().textContent).toContain(t("r34cloudset.hidden", { n: "1" }));
+  await click(button(t("voices.resetFilters"))!);
+  expect(panel().textContent).not.toContain(t("r34cloudset.hidden", { n: "1" }));
+  expect(panel().querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(true);
   expect(panel().textContent).toContain(t("voices.downloadPicked", { n: "1" }));
   expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
   tab("cloud").focus();
   await key("Home");
+  expect(document.activeElement).toBe(tab("library"));
+  expect(pick).not.toHaveBeenCalled();
+  expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+  expect(button(t("voices.pick"))?.getAttribute("aria-label")).toBe(`${t("voices.pick")}: ${voice.card.display}`);
   await click([...panel().querySelectorAll("button")].find(button => button.textContent === t("voices.pick"))!);
+  expect(pick).toHaveBeenCalledTimes(1);
   expect(pick).toHaveBeenCalledWith(voice.name);
 });

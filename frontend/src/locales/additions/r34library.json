@@ -1,0 +1,51 @@
+{
+  "en": {
+    "r34library": {
+      "choose": "Choose a voice for narration",
+      "filters": "Filters",
+      "tools": "Tools & saved views"
+    }
+  },
+  "ru": {
+    "r34library": {
+      "choose": "Выберите голос для озвучки",
+      "filters": "Фильтры",
+      "tools": "Инструменты и подборки"
+    }
+  },
+  "zh": {
+    "r34library": {
+      "choose": "选择配音声音",
+      "filters": "筛选",
+      "tools": "工具和已保存的视图"
+    }
+  },
+  "es": {
+    "r34library": {
+      "choose": "Elige una voz para la narración",
+      "filters": "Filtros",
+      "tools": "Herramientas y vistas guardadas"
+    }
+  },
+  "pt": {
+    "r34library": {
+      "choose": "Escolha uma voz para a narração",
+      "filters": "Filtros",
+      "tools": "Ferramentas e visualizações salvas"
+    }
+  },
+  "fr": {
+    "r34library": {
+      "choose": "Choisissez une voix pour la narration",
+      "filters": "Filtres",
+      "tools": "Outils et vues enregistrées"
+    }
+  },
+  "tr": {
+    "r34library": {
+      "choose": "Seslendirme için bir ses seçin",
+      "filters": "Filtreler",
+      "tools": "Araçlar ve kayıtlı görünümler"
+    }
+  }
+}
