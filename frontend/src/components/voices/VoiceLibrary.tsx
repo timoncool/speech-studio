@@ -324,7 +324,9 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
           {!filtersOpen && (
             <>
               <span aria-live="polite" className="mono text-xs text-[var(--color-muted)]">{count(shown.length)}/{count(voices.length)}</span>
-              {activeFilters.length > 0 && <span className="text-xs">{activeFilters.join(" · ")}</span>}
+              {activeFilters.length > 0 && (
+                <span className="min-w-0 max-w-[min(100%,24rem)] text-xs [overflow-wrap:anywhere]">{activeFilters.join(" · ")}</span>
+              )}
               {(activeFilters.length > 0 || filter.q) && (
                 <button type="button" className={tool} onClick={resetFilters}>{t("voices.resetFilters")}</button>
               )}
@@ -380,9 +382,13 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
 
         {copyWarning && <p role="alert" className="px-3 text-xs text-[var(--color-warn)]">{copyWarning}</p>}
         {loadError ? <button className={tool} onClick={reload}>{t("voicecopies.reload")}</button>
-          : listing && !refreshing && <VoiceCopies key={`${copyBase.generation}:${filterKey}:${previewFailures}`} shown={shown}
-            closeRef={closeCopies} editing={editing} onEdit={setEditing}
-            onStart={() => { activateLayer("copies"); setCopyWarning(null); }} onRefresh={refreshCopies} />}
+          : listing && !refreshing && (
+            <div className="contents" onFocusCapture={() => activateLayer("copies")}>
+              <VoiceCopies key={`${copyBase.generation}:${filterKey}:${previewFailures}`} shown={shown}
+                closeRef={closeCopies} editing={editing} onEdit={setEditing}
+                onStart={() => { activateLayer("copies"); setCopyWarning(null); }} onRefresh={refreshCopies} />
+            </div>
+          )}
         <VoicePairs key={previewFailures} shown={shown} source={source} filterKey={filterKey} onClose={() => setSource("")} />
         <div className="flex-1 min-h-52 overflow-y-auto p-3">
           {listing === null && !loadError && <div className="grid place-items-center py-16"><Loader2 size={20} className="animate-spin text-[var(--color-muted)]" /></div>}

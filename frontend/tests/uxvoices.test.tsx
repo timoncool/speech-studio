@@ -117,7 +117,10 @@ it("collapses disclosures above a copy check before cancelling the check", async
   vi.spyOn(copies, "default").mockImplementation(function CopyCheck({ closeRef, onStart }) {
     const [running, setRunning] = useState(false);
     return running
-      ? <button ref={closeRef} onClick={cancel}>{t("voices.cancel")}</button>
+      ? <>
+          <button ref={closeRef} onClick={() => { cancel(); setRunning(false); }}>{t("voices.cancel")}</button>
+          <button>{t("voices.edit")}</button>
+        </>
       : <button onClick={() => { onStart(); setRunning(true); }}>{t("voicecopies.reload")}</button>;
   });
   const close = vi.fn();
@@ -136,7 +139,36 @@ it("collapses disclosures above a copy check before cancelling the check", async
   expect(cancel).not.toHaveBeenCalled();
   await key("Escape");
   expect(cancel).toHaveBeenCalledTimes(1);
+  await click(button(t("voicecopies.reload"))!);
+  await click(tools);
+  const reportEdit = button(t("voices.edit"))!;
+  reportEdit.focus();
+  expect(document.activeElement).toBe(reportEdit);
+  await key("Escape");
+  expect(cancel).toHaveBeenCalledTimes(2);
+  expect(tools.getAttribute("aria-expanded")).toBe("true");
+  await key("Escape");
+  expect(document.activeElement).toBe(tools);
   expect(close).not.toHaveBeenCalled();
+});
+
+it("keeps a long custom source readable in the collapsed picker summary", async () => {
+  const source = "x".repeat(200);
+  const custom = { ...voice, card: { ...voice.card, source } };
+  vi.stubGlobal("fetch", (url: string) => new URL(url, location.href).pathname === "/voices"
+    ? Promise.resolve(Response.json({ voices: [custom], broken: [] })) : requests(url));
+  await mount(<VoiceLibrary onClose={vi.fn()} onPick={vi.fn()} />);
+  const filters = button(t("r34library.filters"))!;
+  await click(filters);
+  const select = panel().querySelector<HTMLSelectElement>(`select[aria-label="${t("voices.source")}"]`)!;
+  await act(async () => {
+    select.value = source;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await click(filters);
+  expect(filters.getAttribute("aria-expanded")).toBe("false");
+  expect([...panel().querySelectorAll("span")].some(span => span.textContent === source)).toBe(true);
+  expect(button(t("voices.pick"))).toBeTruthy();
 });
 
 it.each(["uncheck", "refresh"])("moves focus to the pick action when the last batch checkbox disappears: %s", async reason => {
