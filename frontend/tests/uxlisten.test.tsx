@@ -6,12 +6,14 @@ import { mount } from "./support/mounted";
 import ListeningHome from "../src/components/listening/ListeningHome";
 import i18n from "../src/lib/i18n";
 import * as person from "../src/lib/person";
+import { followJob } from "../src/lib/followJob";
 
-vi.mock("../src/lib/followJob", () => ({ followJob: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../src/lib/followJob", () => ({ followJob: vi.fn() }));
 
 const language = i18n.language;
 const requests: string[] = [];
 let uploadResponse: Promise<Response>;
+let quickResponse: Promise<Response>;
 const writes: { path: string; body: unknown }[] = [];
 const unexpected: string[] = [];
 const folder = "D:/media/" + "long-name-".repeat(12);
@@ -21,6 +23,8 @@ const watch = { config: { ...settings, folder: "", keep: false }, items: [], on:
 beforeEach(() => {
   localStorage.clear();
   requests.length = 0;
+  vi.mocked(followJob).mockReset().mockResolvedValue({ text: "Local transcript" });
+  quickResponse = Promise.resolve(Response.json({ job_id: "job" }));
   uploadResponse = Promise.resolve(Response.json({ pid: "sample", project: { settings } }));
   writes.length = 0;
   unexpected.length = 0;
@@ -43,8 +47,7 @@ beforeEach(() => {
       case "/listen/subtitle-rules": return Response.json({ rules: [] });
       case "/listen/watch": return Response.json(watch);
       case "/listen/upload": return uploadResponse;
-      case "/listen/sample/transcribe": return Response.json({ job_id: "job" });
-      case "/listen/sample/export": return Response.json({ file: "sample.txt", text: "Local transcript" });
+      case "/listen/quick/text": return quickResponse;
       case "/pick-folder": return Response.json({ dir: folder });
       case "/listen/record/start": return Response.json({ pid: "recording" });
       case "/listen/record/stop": return Response.json({ pid: "recording", project: { settings } });
@@ -107,7 +110,9 @@ it.each(["quick", "editor"])("shows the %s outcome and submits a single file onc
   expect(requests).toEqual(settled);
   expect(open).not.toHaveBeenCalled();
   let finishUpload!: (response: Response) => void;
-  uploadResponse = new Promise(resolve => { finishUpload = resolve; });
+  const pending = new Promise<Response>(resolve => { finishUpload = resolve; });
+  if (mode === "quick") quickResponse = pending;
+  else uploadResponse = pending;
   const file = new File(["sample"], "sample.wav", { type: "audio/wav" });
   await act(async () => {
     Object.defineProperty(input, "files", { value: [file] });
@@ -116,19 +121,79 @@ it.each(["quick", "editor"])("shows the %s outcome and submits a single file onc
   expect(pick.disabled).toBe(true);
   await click(pick);
   expect(activate).toHaveBeenCalledTimes(1);
-  expect(writes.map(call => call.path)).toEqual(["/listen/upload"]);
-  expect((writes[0].body as FormData).get("file")).toMatchObject({ name: file.name });
-  await act(async () => finishUpload(Response.json({ pid: "sample", project: { settings } })));
+  const path = mode === "quick" ? "/listen/quick/text" : "/listen/upload";
+  expect(requests.slice(settled.length)).toEqual([`POST ${path}`]);
+  expect(writes.map(call => call.path)).toEqual([path]);
+  const form = writes[0].body as FormData;
+  expect(form.get("file")).toMatchObject({ name: file.name, type: file.type, size: file.size });
+  expect(await (form.get("file") as File).text()).toBe("sample");
+  const project = { pid: "sample", project: { settings } };
   if (mode === "quick") {
-    expect(writes.map(call => call.path)).toEqual(["/listen/upload", "/listen/sample/transcribe", "/listen/sample/export"]);
-    expect(writes[2].body).toEqual({ format: "txt", speakers: true, times: true });
+    expect([...form.keys()]).toEqual(["settings", "file"]);
+    expect(form.get("settings")).toBe(JSON.stringify(settings));
+    await act(async () => finishUpload(Response.json({ job_id: "job" })));
+    expect(followJob).toHaveBeenCalledExactlyOnceWith("job", "analyze");
     expect(container.querySelector('[role="dialog"]')?.textContent).toContain("Local transcript");
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    await click(button(container, i18n.t("listen.copy")));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("Local transcript");
+    const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:local");
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      await click(button(container, i18n.t("r34quickasr.download")));
+      expect(download).toHaveBeenCalledTimes(1);
+      expect(download.mock.contexts[0]).toMatchObject({ download: "sample.txt", href: "blob:local" });
+      vi.advanceTimersByTime(1000);
+      expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:local");
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await (create.mock.calls[0][0] as Blob).text()).toBe("Local transcript");
+    expect(requests.slice(settled.length)).toEqual(["POST /listen/quick/text"]);
     expect(open).not.toHaveBeenCalled();
-    await click(button(container, i18n.t("listen.quickOpen")));
+    const editor = button(container, i18n.t("listen.quickOpen"));
+    uploadResponse = new Promise(resolve => { finishUpload = resolve; });
+    await click(editor);
+    expect(editor.disabled).toBe(true);
+    await click(editor);
+    await act(async () => finishUpload(Response.json(project)));
+    expect(writes.map(call => call.path)).toEqual(["/listen/quick/text", "/listen/upload"]);
+    expect((writes[1].body as FormData).get("file")).toMatchObject({ name: file.name, size: file.size });
   } else {
+    await act(async () => finishUpload(Response.json(project)));
+    expect(followJob).not.toHaveBeenCalled();
     expect(writes.map(call => call.path)).toEqual(["/listen/upload"]);
   }
   expect(open).toHaveBeenCalledExactlyOnceWith("sample");
+});
+
+it.each(["failure", "malformed"])("creates no project on quick job %s", async reason => {
+  const config = { ...settings, lang: "fr" };
+  localStorage.setItem("listen.start", JSON.stringify(config));
+  if (reason === "failure") vi.mocked(followJob).mockRejectedValueOnce(new Error("recognition failed"));
+  else vi.mocked(followJob).mockResolvedValueOnce({ text: 42 });
+  const open = vi.fn();
+  const { container } = await mount(<ListeningHome onOpen={open} />);
+  await click(button(container, i18n.t("listen.quickTitle")));
+  const dialog = container.querySelector('[role="dialog"]')!;
+  const pick = button(dialog, i18n.t("listen.quickPick"));
+  const input = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const settled = requests.length;
+  await click(pick);
+  await act(async () => {
+    Object.defineProperty(input, "files", { value: [new File(["sample"], "sample.wav")] });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect((writes[0].body as FormData).get("settings")).toBe(JSON.stringify(config));
+  expect(requests.slice(settled)).toEqual(["POST /listen/quick/text"]);
+  expect(followJob).toHaveBeenCalledExactlyOnceWith("job", "analyze");
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(
+    reason === "failure" ? "recognition failed" : i18n.t("r34quickasr.invalid"));
+  expect(dialog.textContent).not.toContain(i18n.t("listen.quickOpen"));
+  expect(pick.disabled).toBe(false);
+  expect(open).not.toHaveBeenCalled();
 });
 
 it.each(["quick", "editor"])("cancels the %s picker without requests when both labels are identical", async mode => {

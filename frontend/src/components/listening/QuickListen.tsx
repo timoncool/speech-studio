@@ -1,17 +1,15 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy, FileAudio, Loader2, Sparkles, X } from "lucide-react";
+import { Copy, Download, FileAudio, Loader2, Sparkles, X } from "lucide-react";
+import { apiFetch, BASE, coded } from "../../lib/api";
 import { listenApi, MEDIA, prepare, type Start } from "../../lib/listen";
 import { followJob } from "../../lib/followJob";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
-import FileActions from "../speech/FileActions";
 import { StartProfile } from "./WatchFolder";
 import { useListeningRoutes } from "./engines";
 
-/** A file recognised at once, without opening the editor: who says what, as text to copy or save; the recording stays
- * a Listening recording to open later, as the agent's transcribe_file keeps it. */
 export default function QuickListen({ start, onOpen, onClose }: { start: Start; onOpen: (pid: string) => void; onClose: () => void }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
@@ -19,7 +17,9 @@ export default function QuickListen({ start, onOpen, onClose }: { start: Start; 
   const routes = useListeningRoutes(config);
   const dialog = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
-  const [made, setMade] = useState<{ pid: string; file: string; text: string } | null>(null);
+  const [made, setMade] = useState<{ file: File; text: string; config: Start } | null>(null);
+  const pending = useRef(false);
+  const uploaded = useRef<Awaited<ReturnType<typeof listenApi.upload>> | null>(null);
   const [copied, setCopied] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -29,18 +29,57 @@ export default function QuickListen({ start, onOpen, onClose }: { start: Start; 
     queueMicrotask(() => close.current?.focus());
   }, []);
   const run = async (f: File) => {
-    if (busy || routes.invalid || routes.unsupportedLanguage) return;
+    if (pending.current || routes.invalid || routes.unsupportedLanguage) return;
+    pending.current = true;
+    uploaded.current = null;
     setBusy(true);
     setError(null);
     setMade(null);
     setCopied(false);
     try {
-      const r = await listenApi.upload(f);
-      await prepare(r.pid, r.project, config);
-      await followJob((await listenApi.transcribe(r.pid)).job_id, "analyze");
-      const out = await listenApi.export(r.pid, "txt", true, true);
-      setMade({ pid: r.pid, file: out.file, text: out.text });
-    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+      const body = new FormData();
+      body.append("settings", JSON.stringify({ engine: config.engine, lang: config.lang, profiles: config.profiles }));
+      body.append("file", f, f.name);
+      const { job_id } = await apiFetch(`${BASE}/listen/quick/text`, { method: "POST", body }).then(coded<{ job_id: string }>);
+      if (typeof job_id !== "string" || !job_id) throw new Error(t("r34quickasr.invalid"));
+      const result = await followJob(job_id, "analyze");
+      if (!result || typeof result !== "object" || !("text" in result) || typeof result.text !== "string") {
+        throw new Error(t("r34quickasr.invalid"));
+      }
+      setMade({ file: f, text: result.text, config });
+    } catch (e) { setError(errorText(e)); } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  };
+  const openEditor = async () => {
+    if (!made || pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      uploaded.current ??= await listenApi.upload(made.file);
+      const { pid, project } = uploaded.current;
+      await prepare(pid, project, made.config);
+      onOpen(pid);
+    } catch (e) { setError(errorText(e)); } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  };
+  const download = () => {
+    if (!made) return;
+    try {
+      const link = document.createElement("a");
+      link.download = made.file.name.replace(/\.[^.]+$/, "") + ".txt";
+      const url = URL.createObjectURL(new Blob([made.text], { type: "text/plain;charset=utf-8" }));
+      try {
+        link.href = url;
+        link.click();
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch (e) { setError(errorText(e)); }
   };
   const copy = async () => {
     if (!made) return;
@@ -62,14 +101,14 @@ export default function QuickListen({ start, onOpen, onClose }: { start: Start; 
             {busy ? <Loader2 size={14} className="animate-spin" /> : <FileAudio size={14} />}{t("listen.quickPick")}
           </button>
           <input ref={input} type="file" accept={MEDIA} hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void run(f); }} />
-          {made && <button onClick={() => onOpen(made.pid)} className="text-[12px] text-[var(--color-muted)] hover:text-[var(--color-text)] underline">{t("listen.quickOpen")}</button>}
+          {made && <button disabled={busy} onClick={() => void openEditor()} className="text-[12px] text-[var(--color-muted)] hover:text-[var(--color-text)] underline disabled:opacity-40">{t("listen.quickOpen")}</button>}
         </div>
         {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
         {made && (
           <>
             <pre className="flex-1 min-h-24 max-h-80 overflow-auto rounded-md bg-[var(--color-surface-2)] border border-[var(--color-border)] p-2 text-[12px] whitespace-pre-wrap">{made.text}</pre>
             <div className="flex flex-wrap items-center gap-2">
-              <FileActions pid={made.pid} file={made.file} primary />
+              <button onClick={download} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold"><Download size={13} />{t("r34quickasr.download")}</button>
               <button onClick={() => void copy()} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]"><Copy size={13} />{copied ? t("listen.copied") : t("listen.copy")}</button>
             </div>
           </>
