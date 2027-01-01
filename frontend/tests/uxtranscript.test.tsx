@@ -7,6 +7,7 @@ import ListenEditor from "../src/components/listening/ListenEditor";
 import { clock, listenApi } from "../src/lib/listen";
 import { mount } from "./support/mounted";
 
+let textOnly = false;
 const flush = vi.fn().mockResolvedValue(undefined);
 const reload = vi.fn();
 const track = vi.fn();
@@ -17,7 +18,7 @@ vi.mock("../src/lib/useSpeechProject", () => ({
   useListenProject() {
     const [project, edit] = useState({
       kind: "listening", name: "Test", duration: 20, settings: { engine: "parakeet" },
-      made: { by: "Test" }, speakers: { a: "Alex", b: "Alex" },
+      made: textOnly ? null : { by: "Test" }, speakers: { a: "Alex", b: "Alex" },
       lines: ["one", "two", "three"].map((text, index) => {
         const start = index * 5;
         return { id: text, text, start, end: start + 2, speaker: index === 1 ? "b" : "a",
@@ -29,6 +30,7 @@ vi.mock("../src/lib/useSpeechProject", () => ({
 }));
 
 afterEach(() => {
+  textOnly = false;
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -112,4 +114,11 @@ it("seeks by original time and skips filtered words without stealing select keys
   expect(audio.currentTime).toBe(0);
   await key(container.querySelector("ol")!, "ArrowRight");
   expect(audio.currentTime).toBe(10);
+});
+
+it("does not call imported quick text untranscribed when it has lines but no analysis metadata", async () => {
+  textOnly = true;
+  const { container, again } = await openEditor();
+  expect(container.querySelector("header")!.textContent).not.toContain(i18n.t("listen.notYet"));
+  expect(again).toBeDefined();
 });

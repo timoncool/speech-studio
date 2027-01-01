@@ -89,6 +89,7 @@ pub struct Aired {
     pub wait_ms: Option<u64>,
 }
 
+#[derive(Default)]
 struct Airing {
     blocks: Vec<Aired>,
     /// Where the sound the window has queued ends.
@@ -102,7 +103,7 @@ const LEVEL_SECS: u64 = 30;
 
 fn airing() -> std::sync::MutexGuard<'static, Airing> {
     static AIR: OnceLock<Mutex<Airing>> = OnceLock::new();
-    AIR.get_or_init(|| Mutex::new(Airing { blocks: Vec::new(), until: None, levels: Default::default() })).lock().unwrap_or_else(|p| p.into_inner())
+    AIR.get_or_init(|| Mutex::new(Airing::default())).lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Root mean square of `samples`, summed in f64 so an hour of sound keeps its precision.
@@ -118,13 +119,20 @@ pub fn rms(samples: &[f32]) -> f32 {
 /// nothing sounded then.
 pub fn playback_level(from: Instant, to: Instant, tail: std::time::Duration) -> Option<f32> {
     let ducked = 10f32.powf(f32::from_bits(DUCKED_DB.load(Ordering::Relaxed)) / 20.0);
-    airing().levels.iter().filter(|(a, z, _, _)| *a <= to && *z + tail >= from).map(|l| l.2 * ducked).reduce(f32::max)
+    playback_level_in(&airing(), from, to, tail, ducked)
+}
+
+fn playback_level_in(air: &Airing, from: Instant, to: Instant, tail: std::time::Duration, ducked: f32) -> Option<f32> {
+    air.levels.iter().filter(|(a, z, _, _)| *a <= to && *z + tail >= from).map(|l| l.2 * ducked).reduce(f32::max)
 }
 
 /// `secs` more of `block`'s sound sent to the window to play now.
 fn aired(project: &str, block: &str, secs: f64, level: f32) {
     let now = Instant::now();
-    let mut air = airing();
+    aired_at(&mut airing(), now, project, block, secs, level);
+}
+
+fn aired_at(air: &mut Airing, now: Instant, project: &str, block: &str, secs: f64, level: f32) {
     let from = air.until.filter(|u| *u > now).unwrap_or(now);
     let to = from + std::time::Duration::from_secs_f64(secs.max(0.0));
     air.until = Some(to);
@@ -838,15 +846,19 @@ mod tests {
 
     #[test]
     fn the_studio_s_sound_is_loud_while_it_plays_and_a_moment_after() {
-        let _air = AIR_TEST.lock().unwrap_or_else(|p| p.into_inner());
-        quiet_window();
-        let p = "p-level";
-        aired(p, "lv-1", 0.3, 0.2);
+        // Other streams can leave a louder echo in the global queue after quiet_window().
+        let mut air = Airing::default();
         let now = Instant::now();
-        let tail = std::time::Duration::from_millis(200);
-        assert_eq!(playback_level(now, now + std::time::Duration::from_millis(100), tail), Some(0.2));
-        assert!(playback_level(now + std::time::Duration::from_millis(450), now + std::time::Duration::from_millis(480), tail).is_some(), "within the tail");
-        assert_eq!(playback_level(now + std::time::Duration::from_millis(700), now + std::time::Duration::from_millis(800), tail), None, "after the tail");
+        let ms = std::time::Duration::from_millis;
+        aired_at(&mut air, now, "p-level", "lv-1", 0.3, 0.2);
+        let level = |a, b| playback_level_in(&air, now + ms(a), now + ms(b), ms(200), 1.0);
+        assert_eq!(level(0, 100), Some(0.2));
+        assert_eq!(level(450, 480), Some(0.2), "within the tail");
+        assert_eq!(level(500, 500), Some(0.2), "last instant of the tail");
+        assert_eq!(level(501, 502), None);
+        assert_eq!(level(700, 800), None, "after the tail");
+        aired_at(&mut air, now + ms(300), "another", "lv-2", 0.4, 0.4);
+        assert_eq!(playback_level_in(&air, now + ms(450), now + ms(480), ms(200), 0.5), Some(0.2));
         assert!((rms(&[0.5, -0.5]) - 0.5).abs() < 1e-6);
     }
 
