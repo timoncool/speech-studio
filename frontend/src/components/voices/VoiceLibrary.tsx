@@ -36,6 +36,7 @@ const tool = "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border b
 const SOURCES = ["pack", "file", "mic", "russia_voices", "speaker", "transfer"] as const;
 const modes = ["library", "sample", "design", "training", "cloud"] as const;
 type Mode = typeof modes[number];
+type LibraryLayer = "filters" | "tools" | "copies";
 
 
 /** The voice library: every voice of the studio as a persona card, with search, filters and every way to add voices. */
@@ -48,7 +49,10 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const [toolsOpen, setToolsOpen] = useState(false);
   const filterButton = useRef<HTMLButtonElement>(null);
   const toolsButton = useRef<HTMLButtonElement>(null);
-  const lastOpened = useRef<"filters" | "tools">("filters");
+  const layerOrder = useRef<LibraryLayer[]>([]);
+  function activateLayer(layer: LibraryLayer) {
+    layerOrder.current = [layer, ...layerOrder.current.filter(item => item !== layer)];
+  }
   const [copyBase, setCopyBase] = useState({ listing, filter, generation: 0 });
   const [refreshing, setRefreshing] = useState(false);
   const [copyWarning, setCopyWarning] = useState<string | null>(null);
@@ -63,6 +67,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
     reload();
   }
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [focusedBatch, setFocusedBatch] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -121,16 +126,21 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
     else finish();
   }
   useEscapeLayer(() => {
+    const active = layerOrder.current.find(layer => {
+      if (layer === "filters") return filtersOpen;
+      if (layer === "tools") return toolsOpen;
+      return closeCopies.current !== null;
+    });
     if (mode !== "library") navigate("library");
     else if (cleanBlocked) setCleanBlocked(null);
-    else if (closeCopies.current) closeCopies.current.click();
-    else if (toolsOpen && (!filtersOpen || lastOpened.current === "tools")) {
+    else if (active === "tools") {
       setToolsOpen(false);
       toolsButton.current?.focus();
-    } else if (filtersOpen) {
+    } else if (active === "filters") {
       setFiltersOpen(false);
       filterButton.current?.focus();
-    } else leave(onClose);
+    } else if (closeCopies.current) closeCopies.current.click();
+    else leave(onClose);
   }, !editing && !recording && !transfer, true, workspace);
   const cleanOn = (slot(sel ?? undefined, "voice_clean") ?? "1") !== "0";
   const setCleanOn = (on: boolean) => { api.setSelection("voice_clean", on ? "1" : "0").then(setSel, (e: unknown) => setError(errorText(e))); };
@@ -171,6 +181,14 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   }
   const filterKey = String(result.generation);
   const current = new Set(shown.filter(v => selected.has(v.name)).map(v => v.name));
+  const showBatch = !onPick || toolsOpen || current.size > 0;
+  if (focusedBatch !== null && !shown.some(v => v.name === focusedBatch)) setFocusedBatch(null);
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (!showBatch && active instanceof HTMLInputElement && active.type === "checkbox" && active.value === focusedBatch) {
+      active.closest("li")?.querySelector<HTMLButtonElement>("[data-voice-pick]")?.focus();
+    }
+  }, [showBatch, focusedBatch]);
   function changeFilter(next: VoiceFilter) {
     setCopyWarning(null);
     setSelected(new Set());
@@ -298,7 +316,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
         <div hidden={mode !== "library"} id="voices-library" role="tabpanel" aria-labelledby="tab-library"
           className="flex flex-col min-h-0 flex-1 overflow-y-auto">
         <div className="flex flex-wrap items-center gap-2 px-3 py-2.5 border-b border-[var(--color-border)]">
-          <div id="library-filters" onFocus={() => { if (filtersOpen) lastOpened.current = "filters"; }}
+          <div id="library-filters" onFocus={() => { if (filtersOpen) activateLayer("filters"); }}
             className={filtersOpen ? "w-full" : "min-w-40 flex-1 [&_[role=group]]:hidden [&>div>div:last-child]:hidden [&>div>div:first-child]:mb-0"}>
             <VoiceFilterBar filter={filter} onChange={changeFilter} languages={langs} langLabel={langName} sources={sources} sourceLabel={sourceLabel} transcripts locale={i18n.language}
               favorites shown={shown.length} total={voices.length} t={t} />
@@ -313,12 +331,12 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
             </>
           )}
           <button ref={filterButton} type="button" className={tool} aria-expanded={filtersOpen} aria-controls="library-filters"
-            onClick={() => { lastOpened.current = "filters"; setFiltersOpen(!filtersOpen); }}>{t("r34library.filters")}</button>
+            onClick={() => { activateLayer("filters"); setFiltersOpen(!filtersOpen); }}>{t("r34library.filters")}</button>
           <button onClick={() => setRecording(true)} className={tool}><Mic size={13} />{t("voices.record")}</button>
           <button onClick={() => fileInput.current?.click()} disabled={!!busy} className={tool}>{busy === "import" ? <Loader2 size={13} className="animate-spin" /> : <FileAudio size={13} />}{t("voices.importFiles")}</button>
           <button ref={toolsButton} type="button" className={tool} aria-expanded={toolsOpen} aria-controls="library-tools"
-            onClick={() => { lastOpened.current = "tools"; setToolsOpen(!toolsOpen); }}>{t("r34library.tools")}</button>
-          <div id="library-tools" hidden={!toolsOpen} onFocus={() => { lastOpened.current = "tools"; }}
+            onClick={() => { activateLayer("tools"); setToolsOpen(!toolsOpen); }}>{t("r34library.tools")}</button>
+          <div id="library-tools" hidden={!toolsOpen} onFocus={() => activateLayer("tools")}
             className="w-full flex flex-wrap items-center gap-2">
             <VoiceSavedViews key={String(toolsOpen)} filter={filter} onApply={changeFilter} />
             <Tip text={t("hint.voicePack")}><button onClick={pack} disabled={!!busy} className={tool}>{busy === "pack" ? <Loader2 size={13} className="animate-spin" /> : <Package size={13} />}{t("voices.pack")}</button></Tip>
@@ -363,7 +381,8 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
         {copyWarning && <p role="alert" className="px-3 text-xs text-[var(--color-warn)]">{copyWarning}</p>}
         {loadError ? <button className={tool} onClick={reload}>{t("voicecopies.reload")}</button>
           : listing && !refreshing && <VoiceCopies key={`${copyBase.generation}:${filterKey}:${previewFailures}`} shown={shown}
-            closeRef={closeCopies} editing={editing} onEdit={setEditing} onStart={() => setCopyWarning(null)} onRefresh={refreshCopies} />}
+            closeRef={closeCopies} editing={editing} onEdit={setEditing}
+            onStart={() => { activateLayer("copies"); setCopyWarning(null); }} onRefresh={refreshCopies} />}
         <VoicePairs key={previewFailures} shown={shown} source={source} filterKey={filterKey} onClose={() => setSource("")} />
         <div className="flex-1 min-h-52 overflow-y-auto p-3">
           {listing === null && !loadError && <div className="grid place-items-center py-16"><Loader2 size={20} className="animate-spin text-[var(--color-muted)]" /></div>}
@@ -401,13 +420,10 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
                     </div>
                     {v.card.description && <p className="mt-1 text-[11px] text-[var(--color-muted)] line-clamp-2" title={v.card.description}>{v.card.description}</p>}
                   </div>
-                  {(!onPick || toolsOpen || current.size > 0) && (
-                    <input type="checkbox" checked={current.has(v.name)} onChange={event => {
-                      if (onPick && !toolsOpen && current.size === 1 && !event.target.checked) {
-                        event.currentTarget.closest("li")?.querySelector<HTMLButtonElement>("[data-voice-pick]")?.focus();
-                      }
-                      toggle(v.name);
-                    }} aria-label={t("voices.select", { name: voiceLabel(v) })}
+                  {(showBatch || focusedBatch === v.name) && (
+                    <input type="checkbox" value={v.name} checked={current.has(v.name)} onChange={() => toggle(v.name)}
+                      onFocus={() => setFocusedBatch(v.name)} onBlur={() => setFocusedBatch(null)}
+                      aria-label={t("voices.select", { name: voiceLabel(v) })}
                       className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)] opacity-60 group-hover:opacity-100 focus:opacity-100" />
                   )}
                 </div>

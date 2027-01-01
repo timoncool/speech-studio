@@ -1,10 +1,12 @@
-import { act } from "react";
+import { act, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mount } from "./support/mounted";
 
 vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response()));
 const { default: i18n } = await import("../src/lib/i18n");
 const { default: VoiceLibrary } = await import("../src/components/voices/VoiceLibrary");
+const { VOICES_CHANGED } = await import("../src/lib/mcpBridge");
+const copies = await import("../src/components/voices/VoiceCopies");
 await i18n.changeLanguage("en");
 const t = i18n.t.bind(i18n);
 vi.unstubAllGlobals();
@@ -110,7 +112,34 @@ it("drops the saved-view editor on collapse and dismisses the focused filters be
   expect(close).toHaveBeenCalledTimes(1);
 });
 
-it("moves focus to the pick action when the last batch checkbox disappears", async () => {
+it("collapses disclosures above a copy check before cancelling the check", async () => {
+  const cancel = vi.fn();
+  vi.spyOn(copies, "default").mockImplementation(function CopyCheck({ closeRef, onStart }) {
+    const [running, setRunning] = useState(false);
+    return running
+      ? <button ref={closeRef} onClick={cancel}>{t("voices.cancel")}</button>
+      : <button onClick={() => { onStart(); setRunning(true); }}>{t("voicecopies.reload")}</button>;
+  });
+  const close = vi.fn();
+  await mount(<VoiceLibrary onClose={close} />);
+  await click(button(t("voicecopies.reload"))!);
+  const filters = button(t("r34library.filters"))!;
+  const tools = button(t("r34library.tools"))!;
+  await click(filters);
+  await click(tools);
+  await key("Escape");
+  expect(document.activeElement).toBe(tools);
+  expect(cancel).not.toHaveBeenCalled();
+  await key("Escape");
+  expect(document.activeElement).toBe(filters);
+  expect(filters.getAttribute("aria-expanded")).toBe("false");
+  expect(cancel).not.toHaveBeenCalled();
+  await key("Escape");
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(close).not.toHaveBeenCalled();
+});
+
+it.each(["uncheck", "refresh"])("moves focus to the pick action when the last batch checkbox disappears: %s", async reason => {
   const pick = vi.fn();
   await mount(<VoiceLibrary onClose={vi.fn()} onPick={pick} />);
   const tools = button(t("r34library.tools"))!;
@@ -119,10 +148,19 @@ it("moves focus to the pick action when the last batch checkbox disappears", asy
   await click(checkbox);
   await click(tools);
   expect(checkbox.checked).toBe(true);
-  checkbox.focus();
-  await click(checkbox);
+  await act(async () => checkbox.focus());
+  const action = button(t("voices.pick"))!;
+  if (reason === "uncheck") {
+    await click(checkbox);
+  } else {
+    const added = { ...voice, name: "Another", card: { ...voice.card, display: "Another Reader" } };
+    vi.stubGlobal("fetch", (url: string) => new URL(url, location.href).pathname === "/voices"
+      ? Promise.resolve(Response.json({ voices: [added, voice], broken: [] })) : requests(url));
+    await act(async () => { window.dispatchEvent(new CustomEvent(VOICES_CHANGED)); });
+    expect(button(added.card.display)).toBeTruthy();
+  }
   expect(checkbox.isConnected).toBe(false);
-  expect(document.activeElement).toBe(button(t("voices.pick")));
+  expect(document.activeElement).toBe(action);
   expect(pick).not.toHaveBeenCalled();
   expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
 });
@@ -204,6 +242,7 @@ it("waits for explicit cloud actions, keeps picks across filters and returns to 
   expect(panel().querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe("absent");
   expect(panel().textContent).toContain(t("r34cloudset.hidden", { n: "1" }));
   expect(panel().textContent).toContain(t("voices.downloadPicked", { n: "1" }));
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
   await click(button(t("voices.resetFilters"))!);
   expect(panel().textContent).not.toContain(t("r34cloudset.hidden", { n: "1" }));
   expect(panel().querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(true);
