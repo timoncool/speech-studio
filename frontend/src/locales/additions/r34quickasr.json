@@ -1,0 +1,51 @@
+{
+  "en": {
+    "r34quickasr": {
+      "text": "Text without opening the editor",
+      "project": "Single file: open a project in the editor",
+      "output": "Choosing a file starts transcription. You can copy the text here or save it as TXT. The recording stays in your projects."
+    }
+  },
+  "ru": {
+    "r34quickasr": {
+      "text": "Текст без открытия редактора",
+      "project": "Один файл — проект в редакторе",
+      "output": "После выбора файла сразу начнётся расшифровка. Здесь можно скопировать текст или сохранить его в TXT. Запись останется в проектах."
+    }
+  },
+  "zh": {
+    "r34quickasr": {
+      "text": "直接获取文本，无需打开编辑器",
+      "project": "单个文件：在编辑器中打开项目",
+      "output": "选择文件后立即开始转写。你可以在这里复制文本或另存为 TXT 文件。录音会保留在项目列表中。"
+    }
+  },
+  "es": {
+    "r34quickasr": {
+      "text": "Texto sin abrir el editor",
+      "project": "Un archivo: abrir un proyecto en el editor",
+      "output": "La transcripción empieza al elegir un archivo. Aquí puedes copiar el texto o guardarlo en TXT. La grabación queda en tus proyectos."
+    }
+  },
+  "pt": {
+    "r34quickasr": {
+      "text": "Texto sem abrir o editor",
+      "project": "Um arquivo: abrir um projeto no editor",
+      "output": "A transcrição começa ao escolher um arquivo. Aqui você pode copiar o texto ou salvá-lo em TXT. A gravação fica nos seus projetos."
+    }
+  },
+  "fr": {
+    "r34quickasr": {
+      "text": "Texte sans ouvrir l’éditeur",
+      "project": "Un seul fichier : ouvrir un projet dans l’éditeur",
+      "output": "La transcription commence dès le choix du fichier. Vous pouvez copier le texte ici ou l’enregistrer au format TXT. L’enregistrement reste dans vos projets."
+    }
+  },
+  "tr": {
+    "r34quickasr": {
+      "text": "Düzenleyiciyi açmadan metin al",
+      "project": "Tek dosya: projeyi düzenleyicide aç",
+      "output": "Dosya seçildiğinde yazıya dökme işlemi başlar. Metni buradan kopyalayabilir veya TXT olarak kaydedebilirsiniz. Kayıt projelerinizde kalır."
+    }
+  }
+}

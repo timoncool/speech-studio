@@ -7,6 +7,8 @@ import ListeningHome from "../src/components/listening/ListeningHome";
 import i18n from "../src/lib/i18n";
 import * as person from "../src/lib/person";
 
+vi.mock("../src/lib/followJob", () => ({ followJob: vi.fn().mockResolvedValue(undefined) }));
+
 const language = i18n.language;
 const writes: { path: string; body: unknown }[] = [];
 const unexpected: string[] = [];
@@ -35,6 +37,9 @@ beforeEach(() => {
       case "/setup/catalogue": return Response.json({});
       case "/listen/subtitle-rules": return Response.json({ rules: [] });
       case "/listen/watch": return Response.json(watch);
+      case "/listen/upload": return Response.json({ pid: "sample", project: { settings } });
+      case "/listen/sample/transcribe": return Response.json({ job_id: "job" });
+      case "/listen/sample/export": return Response.json({ file: "sample.txt", text: "Local transcript" });
       case "/pick-folder": return Response.json({ dir: folder });
       case "/listen/record/start": return Response.json({ pid: "recording" });
       case "/listen/record/stop": return Response.json({ pid: "recording", project: { settings } });
@@ -62,6 +67,67 @@ function button(root: Element, label: string) {
 async function click(element: HTMLElement) {
   await act(async () => element.click());
 }
+
+it.each(["quick", "editor"])("shows the %s outcome and submits a single file once", async mode => {
+  const open = vi.fn();
+  const { container } = await mount(<ListeningHome onOpen={open} />);
+  const quick = button(container, i18n.t("listen.quickTitle"));
+  expect(document.getElementById(quick.getAttribute("aria-describedby")!)?.textContent).toBe(i18n.t("r34quickasr.text"));
+  if (mode === "quick") {
+    await click(quick);
+    expect([...container.querySelectorAll("button")].map(item => item.textContent)).not.toContain(i18n.t("listen.pickFile"));
+  }
+  const pick = button(container, i18n.t(mode === "quick" ? "listen.quickPick" : "listen.pickFile"));
+  expect(document.getElementById(pick.getAttribute("aria-describedby")!)?.textContent)
+    .toBe(i18n.t(mode === "quick" ? "r34quickasr.output" : "r34quickasr.project"));
+  expect(pick.disabled).toBe(false);
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const file = new File(["sample"], "sample.wav", { type: "audio/wav" });
+  await act(async () => {
+    Object.defineProperty(input, "files", { value: [file] });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect((writes[0].body as FormData).get("file")).toMatchObject({ name: file.name });
+  if (mode === "quick") {
+    expect(writes.map(call => call.path)).toEqual(["/listen/upload", "/listen/sample/transcribe", "/listen/sample/export"]);
+    expect(writes[2].body).toEqual({ format: "txt", speakers: true, times: true });
+    expect(container.querySelector('[role="dialog"]')?.textContent).toContain("Local transcript");
+    expect(open).not.toHaveBeenCalled();
+    await click(button(container, i18n.t("listen.quickOpen")));
+  } else {
+    expect(writes.map(call => call.path)).toEqual(["/listen/upload"]);
+  }
+  expect(open).toHaveBeenCalledExactlyOnceWith("sample");
+});
+
+it("cancels quick selection and returns focus without saving the draft language or submitting", async () => {
+  const saved = JSON.stringify({ ...settings, lang: "fr" });
+  localStorage.setItem("listen.start", saved);
+  const open = vi.fn();
+  const { container } = await mount(<ListeningHome onOpen={open} />);
+  const quick = button(container, i18n.t("listen.quickTitle"));
+  quick.focus();
+  await click(quick);
+  const dialog = container.querySelector('[role="dialog"]')!;
+  const selector = 'select[aria-label="' + i18n.t("speech.lang") + '"]';
+  const language = dialog.querySelector<HTMLSelectElement>(selector)!;
+  expect(language.value).toBe("fr");
+  await act(async () => {
+    language.value = "ru";
+    language.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(language.value).toBe("ru");
+  await act(async () => {
+    dialog.querySelector('input[type="file"]')!.dispatchEvent(new Event("change", { bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(quick);
+  expect(container.querySelector<HTMLSelectElement>(selector)!.value).toBe("fr");
+  expect(localStorage.getItem("listen.start")).toBe(saved);
+  expect(writes).toEqual([]);
+  expect(open).not.toHaveBeenCalled();
+});
 
 it("keeps the URL and language through four tabs without probing, recording or choosing a paid engine", async () => {
   await i18n.changeLanguage("fr");
@@ -115,7 +181,10 @@ it("picking a folder does not start watching and the draft survives a source cha
   await click(button(container, i18n.t("listen.source_folder")));
   const start = button(container, i18n.t("listen.watchStart"));
   expect(start.disabled).toBe(true);
-  await click(button(container, i18n.t("listen.watchPick")));
+  const sourceName = i18n.t("r34folder.source", { pick: i18n.t("listen.watchPick") });
+  const source = [...container.querySelectorAll("button")].find(item => item.getAttribute("aria-label") === sourceName);
+  expect(source).toBeTruthy();
+  await click(source!);
   await click(button(container, i18n.t("listen.source_file")));
   await click(button(container, i18n.t("listen.source_folder")));
   expect(container.textContent).toContain(folder);

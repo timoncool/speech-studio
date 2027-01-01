@@ -7,7 +7,7 @@ import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import FileActions from "../speech/FileActions";
-import ListeningProfile from "./ListeningProfile";
+import { StartProfile } from "./WatchFolder";
 import { useListeningRoutes } from "./engines";
 
 /** A file recognised at once, without opening the editor: who says what, as text to copy or save; the recording stays
@@ -48,10 +48,10 @@ export default function QuickListen({ start, onOpen, onClose }: { start: Start; 
           <h2 className="font-semibold flex items-center gap-2"><Sparkles size={16} className="text-[var(--color-accent)]" />{t("listen.quickTitle")}</h2>
           <button onClick={onClose} disabled={busy} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
-        <p className="text-[12px] text-[var(--color-muted)]">{t("listen.quickHint")}</p>
-        <ListeningProfile value={config} routes={routes} onChange={setConfig} disabled={busy} />
+        <p id="quick-output" className="text-[12px] text-[var(--color-muted)]">{t("r34quickasr.output")}</p>
+        <StartProfile value={config} routes={routes} onChange={setConfig} disabled={busy} />
         <div className="flex items-center gap-2">
-          <button onClick={() => input.current?.click()} disabled={busy || routes.invalid || routes.unsupportedLanguage} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+          <button aria-describedby="quick-output" onClick={() => input.current?.click()} disabled={busy || routes.invalid || routes.unsupportedLanguage} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
             {busy ? <Loader2 size={14} className="animate-spin" /> : <FileAudio size={14} />}{t("listen.quickPick")}
           </button>
           <input ref={input} type="file" accept={MEDIA} hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void run(f); }} />

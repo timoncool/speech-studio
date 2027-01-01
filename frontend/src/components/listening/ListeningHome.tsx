@@ -14,7 +14,7 @@ import { errorText } from "../../lib/voices";
 import { useRecentProjects } from "../../lib/useRecentProjects";
 import { named } from "../../lib/a11y";
 import UrlImport from "../UrlImport";
-import Hint, { Tip } from "../Hint";
+import Hint from "../Hint";
 import UndoToast from "../UndoToast";
 import { useAfterDownload } from "../../lib/useAfterDownload";
 
@@ -162,11 +162,17 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
   return (
     <main ref={main} className="flex-1 min-h-0 overflow-y-auto scroll-pt-20">
       {quick && <QuickListen start={start} onClose={() => setQuick(false)} onOpen={(pid) => { setQuick(false); onOpen(pid); }} />}
-      <div className="max-w-5xl mx-auto px-6 py-8 grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <div inert={quick} className="max-w-5xl mx-auto px-6 py-8 grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <section aria-labelledby="listen-new" className="min-w-0 space-y-4 wrap-anywhere">
           <div className="flex flex-wrap items-center gap-2">
             <h1 id="listen-new" className="text-xl font-bold tracking-tight flex items-center gap-2"><Ear size={20} className="text-[var(--color-accent)]" />{t("listen.newTitle")}</h1>
-            <Tip text={t("listen.quickHint")} className="ml-auto inline-flex"><button disabled={micActive} onClick={() => setQuick(true)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Sparkles size={13} className="text-[var(--color-accent)]" />{t("listen.quickTitle")}</button></Tip>
+            <div className="ml-auto flex flex-wrap items-center gap-2 text-[12px]">
+              <span id="quick-result" className="text-[var(--color-muted)]">{t("r34quickasr.text")}</span>
+              <button disabled={micActive || busy || batchRunning} aria-haspopup="dialog" aria-describedby="quick-result"
+                onClick={() => setQuick(true)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-accent)] disabled:opacity-40">
+                <Sparkles size={13} className="text-[var(--color-accent)]" />{t("listen.quickTitle")}
+              </button>
+            </div>
           </div>
           <div role="tablist" aria-label={t("listen.sources")} className="sticky top-0 z-10 flex gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
             {SOURCES.map(({ id, icon: Icon }, index) => (
@@ -191,7 +197,7 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
             <div hidden={source === "folder" || source === "link"}>
               <StartProfile value={start} onChange={pickStart} routes={routes} disabled={busy || batchRunning || micActive} />
             </div>
-            {source === "file" && (
+            {source === "file" && !quick && (
             <div
               onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
               onDragLeave={() => setDrag(false)}
@@ -200,7 +206,8 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
             >
               {busy ? <Loader2 size={22} className="animate-spin text-[var(--color-accent)]" /> : <FileAudio size={22} className="text-[var(--color-accent)]" />}
               <p className="text-[13px]">{busy ? t("listen.uploading") : t("listen.drop")}</p>
-              <button onClick={() => file.current?.click()} disabled={blocked} className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">{t("listen.pickFile")}</button>
+              <p id="file-result" className="text-[13px] font-medium">{t("r34quickasr.project")}</p>
+              <button aria-describedby="file-result" onClick={() => file.current?.click()} disabled={blocked} className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">{t("listen.pickFile")}</button>
               <input ref={file} type="file" accept={MEDIA} multiple hidden onChange={(e) => { const all = [...(e.target.files ?? [])]; e.target.value = ""; void upload(all); }} />
               <p className="text-[11px] text-[var(--color-muted)]">{t("listen.formats")}</p>
             </div>
