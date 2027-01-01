@@ -38,6 +38,7 @@ pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
     ("listen_create_from_file", "create", "listening"),
     ("listen_update", "update", "listening"),
     ("listen_transcribe", "transcribe", "listening"),
+    ("listen_quick_text", "transcribe", "file"),
     ("listen_cut", "cut", "listening"),
     ("listen_process_copy", "create", "listening"),
     ("listen_export", "export", "listening"),

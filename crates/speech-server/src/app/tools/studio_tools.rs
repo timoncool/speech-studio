@@ -374,6 +374,23 @@ pub(super) fn tools() -> Vec<Tool> {
             },
         },
         Tool {
+            name: "listen_quick_text",
+            description: "Transcribe a local audio or video file without saving a Listening project. Returns a job_id; the completed job result contains text.",
+            schema: || object(json!({
+                "path": {"type":"string","description":"Audio or video file on this computer"},
+                "engine": {"type":"string","description":"Recognition engine; omit for the default"},
+                "lang": {"type":"string","description":"Language code or auto"}
+            }), &["path"]),
+            call: |args| {
+                let settings = json!({
+                    "engine": args.get("engine").and_then(Value::as_str).unwrap_or_default(),
+                    "lang": args.get("lang").and_then(Value::as_str).unwrap_or("auto"),
+                });
+                upload("/listen/quick/text", local_file(args, "path")?, "file",
+                    vec![("settings".to_owned(), settings.to_string())])
+            },
+        },
+        Tool {
             name: "listen_upload",
             description: "Make a Listening recording of a sound or video file by uploading a copy of it, as the window does with a dropped file (listen_create_from_file reads it where it lies). Answers the recording's id.",
             schema: || id_only("path", "a sound or video file on this computer"),

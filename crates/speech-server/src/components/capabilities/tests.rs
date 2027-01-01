@@ -26,10 +26,11 @@ fn inventory_matches_the_source_snapshot_not_the_host() {
     let library = root.path().join("models");
     std::fs::create_dir_all(&library).unwrap();
     let caps = collect(root.path(), &library, &json!({}));
-    for (key, count) in [("audio_cpp_families", 192), ("transcribe_cpp_variants", 85)] {
+    for (key, source) in [("audio_cpp_families", AUDIO), ("transcribe_cpp_variants", TRANSCRIBE)] {
         let ids = caps["inventory"][key].as_array().unwrap();
-        assert_eq!(ids.len(), count);
-        assert_eq!(ids.iter().map(|id| id.as_str().unwrap()).collect::<std::collections::BTreeSet<_>>().len(), count);
+        assert!(!source.is_empty());
+        assert_eq!(caps["inventory"][key], json!(source));
+        assert_eq!(ids.iter().map(|id| id.as_str().unwrap()).collect::<std::collections::BTreeSet<_>>().len(), source.len());
     }
     assert!(AUDIO.contains(&"qwen_audio_jev"));
     for family in ["silero_vad", "voxlingua107", "tinyasr", "mat_tts_v3",  "sava"] {
