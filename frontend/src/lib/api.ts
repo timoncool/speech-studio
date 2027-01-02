@@ -423,6 +423,7 @@ export type GpuReport = {
   pciBusId?: string | null; cards: GpuCard[]; chosen?: number | null;
 };
 export type SetupStatus = {
+  listing?: {revision:number;items:Record<string, {section?:string;family?:string;title?:Record<string,string>;purpose?:Record<string,string>;hidden?:boolean}>};
   yoBackups?: { userPath: string; folder: string; count: number | null } | { unavailable: true };
   requirements?: import("./requirements").Requirement[];
   components: SetupComponent[]; ready: boolean;

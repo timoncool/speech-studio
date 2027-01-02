@@ -189,11 +189,13 @@ it("offers Chinese alongside bundled languages and uses the package API without 
     return transport(url,init);
   });
   const {container}=await mount(<FirstRun/>);
-  const select=container.querySelector<HTMLSelectElement>('select[aria-label="'+i18n.t("tinyAsrLanguages.title")+'"]')!;
-  expect(select.options).toHaveLength(2);
-  await act(async()=>{select.value="tinyasr-zh";select.dispatchEvent(new Event("change",{bubbles:true}));});
+  const choices=container.querySelector('[role="group"][aria-label="'+i18n.t("tinyAsrLanguages.title")+'"]')!;
+  expect(choices.querySelectorAll("button")).toHaveLength(2);
+  const chinese=button(new Intl.DisplayNames(i18n.language,{type:"language"}).of("zh")!);
+  await act(async()=>chinese.click());
+  expect(chinese.getAttribute("aria-pressed")).toBe("true");
   expect(requests).toEqual([]);
-  const download=select.parentElement!.querySelector("button")!;
+  const download=choices.parentElement!.querySelector<HTMLButtonElement>(":scope > button")!;
   expect(download.textContent).toContain(fmtBytes(1234));
   await act(async()=>download.click());
   expect(requests).toEqual([{package:{unitId:"tinyasr-zh",releaseId:"r1",variant:"q4_0",digest,action:"install",offline:false}}]);
@@ -297,4 +299,80 @@ it("can keep verified legacy files during a required update",async()=>{
   await act(async()=>button(i18n.t("upgrade.apply")).click());
   expect(retire).not.toHaveBeenCalled();
   expect(done).toHaveBeenCalledTimes(1);
+});
+
+it("uses one revision for titles, groups and host-compatible engine releases, not source order",async()=>{
+  const {setupCatalogue}=await import("../src/lib/setupCatalogue");
+  const entry={unitId:"engine-x",releaseId:"new",kind:"engine",family:"audio",version:"2",variant:"gpu",backend:"cuda12",os:"windows",arch:"x86_64",order:2,label:{en:"Test Engine"},actions:["install"],downloadBytes:100,installedReleaseId:null} as unknown as import("../src/lib/componentUpdates").Release;
+  const groups=new Map([[entry.unitId,[entry,{...entry,order:1,releaseId:"old"}]]]);
+  status.listing={revision:4,items:{[model.id]:{title:{en:"Renamed"},family:"Speech",section:"live"},"engine-x":{family:"Engine"}}};
+  const catalogue=setupCatalogue(status,groups,"en",4);
+  const [speech,engine]=catalogue.components;
+  expect(speech.name).toBe("Renamed");
+  expect(catalogue.category(speech)).toBe("live");
+  expect(catalogue.family(speech)).toBe("Speech");
+  expect(catalogue.category(engine)).toBe("engines");
+  expect(engine.purpose).toContain("Windows x64 · NVIDIA");
+  expect(engine.name).toContain("CUDA 12");
+  expect([...catalogue.releases.values()]).toEqual([entry]);
+  expect(setupCatalogue(status,groups,"en",5).components[0].name).toBe(model.name);
+});
+
+it("downloads one chosen local assistant variant with its runner and never includes them by default",async()=>{
+  const make=(id:string):SetupComponent=>({...model,name:id,id,requirement:"optional"});
+  status.components=[make("gemma"),make("gemma-q5_0"),make("llama")];
+  status.freeBytes=999_999;
+  const {container}=await mount(<FirstRun/>);
+  expect(container.querySelector("aside")!.textContent).not.toContain("llama");
+  await act(async()=>button(i18n.t("startPlan.assistant")).click());
+  expect(container.textContent).toContain("OpenRouter");
+  expect(container.textContent).toContain("llama.cpp");
+  const direct=container.querySelector<HTMLButtonElement>('button[aria-label="'+i18n.t("setup.downloadOne")+': gemma-q5_0"]')!;
+  expect(api.setupDownload).not.toHaveBeenCalled();
+  await act(async()=>direct.click());
+  expect(api.setupDownload).toHaveBeenCalledExactlyOnceWith(["gemma-q5_0","llama"]);
+});
+
+it("keeps two variants in one family and changing device does not start a download", async()=>{
+  const digest="c".repeat(64);
+  const releases=["cpu","cuda13"].map((backend,i)=>({
+    unitId:"runtime-"+backend,releaseId:"v1",kind:"engine",family:"audio",backend,variant:"bundle-"+backend,
+    os:"windows",arch:"x86_64",label:{en:"Example · "+backend},digest,version:"1",selectedReleaseId:null,
+    installedReleaseId:null,previousReleaseId:null,runningReleaseId:null,held:false,busy:false,restartRequired:false,
+    reason:null,dependencies:[],downloadBytes:1000+i*2000,actions:["install"],
+  }));
+  Object.assign(status,{packages:releases});
+  vi.stubGlobal("fetch",async(url:string,init?:RequestInit)=>url.endsWith("/setup/catalogue")?
+    Response.json({digest,revision:1,check_status:"current"}):transport(url,init));
+  const {container}=await mount(<FirstRun/>);
+  await act(async()=>button(i18n.t("engineTable.engines")).click());
+  expect(container.querySelectorAll("[data-setup-model]")).toHaveLength(1);
+  expect(button("CUDA 13").getAttribute("aria-pressed")).toBe("true");
+  await act(async()=>container.querySelector<HTMLInputElement>('input[aria-label="Example"]')!.click());
+  await act(async()=>button("CPU").click());
+  expect(button("CPU").getAttribute("aria-pressed")).toBe("true");
+  expect(container.querySelector("aside")!.textContent).toContain("Example · CPU");
+  expect(container.querySelector("aside")!.textContent).not.toContain("Example · CUDA");
+  expect(api.setupDownload).not.toHaveBeenCalled();
+});
+
+it("counts a bundled plan runtime once while allowing an immediate download from its build card",async()=>{
+  const digest="d".repeat(64);
+  const runtime={...model,id:"higgs-engine",name:"Speech runtime",size:1200,spaceNeeded:1200,bytesOnDisk:0};
+  status.components=[runtime];
+  Object.assign(status,{packages:[{
+    unitId:"timoncool-audiocpp-cuda13",releaseId:"v2",kind:"engine",family:"audio",backend:"cuda13",variant:"bundle-cuda13",
+    os:"windows",arch:"x86_64",label:{en:"audio.cpp · CUDA 13"},digest,version:"2",selectedReleaseId:null,
+    installedReleaseId:null,previousReleaseId:null,runningReleaseId:null,held:false,busy:false,restartRequired:false,
+    reason:null,dependencies:[],downloadBytes:1200,actions:["install"],
+  }]});
+  vi.stubGlobal("fetch",async(url:string,init?:RequestInit)=>url.endsWith("/setup/catalogue")?
+    Response.json({digest,revision:1,check_status:"current"}):transport(url,init));
+  const {container}=await mount(<FirstRun/>);
+  await act(async()=>button(i18n.t("engineTable.engines")).click());
+  expect(container.textContent).toContain(i18n.t("startPlan.included"));
+  expect(container.querySelector("aside")!.textContent).toContain(fmtBytes(1200));
+  const direct=container.querySelector<HTMLButtonElement>('button[aria-label="'+i18n.t("setup.downloadOne")+': audio.cpp"]')!;
+  await act(async()=>direct.click());
+  expect(api.setupDownload).toHaveBeenCalledExactlyOnceWith([runtime.id]);
 });

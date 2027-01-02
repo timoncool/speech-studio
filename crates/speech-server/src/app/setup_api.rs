@@ -131,9 +131,9 @@ async fn read_status(root: std::path::PathBuf, downloads: &super::Downloads, det
     let catalog = downloads.catalog;
     let author = AUTHOR.try_with(|_| ()).is_ok();
     let detail_root = (author || detailed).then(|| root.clone());
-    let (mut status, packages) = tokio::task::spawn_blocking(move || {
+    let (mut status, packages, listing) = tokio::task::spawn_blocking(move || {
         (app::engine_setup::status_for(&root, &app::models_root(&root), &catalog(), detailed),
-            packages::rows(&root))
+            packages::rows(&root), crate::components::listing())
     })
         .await
         .map_err(|e| e.to_string())?;
@@ -157,6 +157,7 @@ async fn read_status(root: std::path::PathBuf, downloads: &super::Downloads, det
         }).await.map_err(|e| e.to_string())?;
         value[key] = details;
     }
+    value["listing"] = listing;
     value["packages"] = Value::Array(packages.map_err(|e| e.to_string())?);
     Ok(value)
 }

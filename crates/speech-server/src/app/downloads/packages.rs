@@ -269,7 +269,8 @@ pub(crate) fn rows(root: &Path) -> anyhow::Result<Vec<Value>> {
         rows.push(json!({
             "unitId":unit.unit_id, "kind":unit.kind, "family":unit.family, "label":unit.label,
             "digest":digest, "releaseId":release.release_id, "version":release.version,
-            "variant":build.variant, "backend":build.backend,
+            "variant":build.variant, "backend":build.backend, "order":release.order,
+            "os":std::env::consts::OS, "arch":std::env::consts::ARCH,
             "installedReleaseId":installed.then_some(&release.release_id), "selectedReleaseId":selected_id,
             "runningReleaseId":running.iter().copied().find(local).map(|target| target.release_id),
             "previousReleaseId":previous.filter(local).map(|target| target.release_id),

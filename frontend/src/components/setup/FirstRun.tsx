@@ -1,12 +1,11 @@
 import { inventoryPlan, rememberPlan, type Upgrade } from "../../lib/upgrade";
-import { modelRoutes } from "../../lib/modelRoutes";
-import { sectionFor } from "../../lib/modelSections";
+import { setupCatalogue } from "../../lib/setupCatalogue";
 import { validCandidate, packagesFor, submitPackage, updateCode } from "../../lib/componentUpdates";
 import packLanguages from "../../lib/tinyAsrPackLanguages.json";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "motion/react";
-import { Check, Download, ExternalLink, FolderDown, Loader2, X } from "lucide-react";
+import { Search, AudioLines, Captions, Radio, Type, Users, WandSparkles, Bot, Cpu, Check, Download, ExternalLink, FolderDown, Loader2, X } from "lucide-react";
 import { api, postCoded, SetupError, type DownloadJob, type SetupComponent, type SetupStatus } from "../../lib/api";
 import { useStore } from "../../store";
 import { playSfx } from "../../lib/sfx";
@@ -94,7 +93,7 @@ function needs(id: string, s: SetupStatus): string[] {
 // ── «Первый запуск»: панель автозакачки компонентов (модели/движки/системные библиотеки) ──
 // По умолчанию отмечено всё недостающее скачиваемое, кроме опциональных квантов (их качают вручную).
 const preselect = (s: SetupStatus) =>
-  new Set(s.components.filter((c) => c.delivery === "download" && !c.installed && c.fitsVram !== false && c.requirement !== "optional").map((c) => c.id));
+  new Set(s.components.filter((c) => c.delivery === "download" && !c.installed && c.fitsVram !== false && c.requirement !== "optional" && !(c.requirement==="recommended" && /^(bsroformer-engine|llama$|qwen3-tts-engine$)/.test(c.id))).map((c) => c.id));
 
 function owedNames(s: SetupStatus): string {
   return s.components.filter((c) => !retiredEngine(c.id) && c.requirement === "required" && !c.installed && c.delivery !== "external").map((c) => c.name).join(", ");
@@ -153,7 +152,9 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
   }
   const audio = inventory && audioSetup(inventory, t, statusErr);
   const status = audio ? audio.status : null;
+  const [devices,setDevices]=useState<Record<string,string>>({});
   const [category, setCategory] = useState("all");
+  const [onlyPicked,setOnlyPicked]=useState(false);
   const [query, setQuery] = useState("");
   const hasChanges = !!status?.updates?.length || !!plan?.show;
   const [wasUpdating, setWasUpdating] = useState(false);
@@ -204,7 +205,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
   }
 
   function resetSelection() {
-    setCategory("all"); setQuery("");
+    setCategory("all"); setOnlyPicked(false); setQuery("");
     setPicked(null);
     void syncStatus();
   }
@@ -253,44 +254,46 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
     const label = codes.filter(code => !code.includes("-")).map(code => names.of(code)).join(" · ");
     return [{ row, label, codes }];
   }).sort((a,b) => a.label.localeCompare(b.label, i18n.language));
-  const tasks = new Map<string,string>();
-  for (const route of inventory && modelRoutes(inventory) || []) {
-    for (const p of route.packages) tasks.set(p.unitId,route.task);
-  }
-  const packageCategory = (id:string) => {
-    const task=tasks.get(id);
-    if(task==="asr" || /^(cohere-transcribe|nemotron-labs-unified-asr)/.test(id)) return "asr";
-    if(task==="diar" || task==="vad" || /^(nemotron_3_diar|tcpp_sava)/.test(id)) return "diar";
-    if(task==="sep") return "sep";
-    return sectionFor(id);
-  };
-  const units = new Set(inventory?.components.map(c=>c.id));
-  const isPart = (id:string) => /(-mmproj$|-codec$|^ruaccent2-(small|medium|large|stress-big|stress-small)-)/.test(id);
-  const additional = [...(groups?.values() ?? [])].flat().filter(row=>
-    row.kind==="model" && !units.has(row.unitId) && !languages.some(p=>p.row.unitId===row.unitId)
-    && !isPart(row.unitId)
-    && (row.installedReleaseId===row.releaseId || row.actions.some(a=>["install","update","repair","select"].includes(a))));
-  const candidates = [...(groups?.values() ?? [])].flatMap(rows=>rows.filter(row=>
-    !row.held && (!row.unitId.startsWith("tinyasr-") || row.actions.includes("update")) && (
-      (row.actions.includes("update") && (!row.selected || row.selected.unitId===row.unitId)) ||
-      (plan?.added.has("pkg:"+row.unitId) && (row.actions.includes("install") || row.actions.includes("select")))
-    )));
-  const offers = candidates.filter(r=>r.actions.includes("update") || (!units.has(r.unitId) && !isPart(r.unitId)));
-  const packages = updating ? offers : additional;
-  const releases = new Map(packages.map(r=>[JSON.stringify([r.unitId,r.releaseId,r.variant]),r]));
-  const remoteModels:SetupComponent[] = Array.from(releases,([id,row])=>{
-    const [name,...description]=(row.label[i18n.language] || row.label.en).split(/\s+·\s+/);
-    const installed=row.installedReleaseId===row.releaseId && !row.actions.includes("select");
-    return {id,name,purpose:description.join(" · "),requirement:"optional",delivery:"download",
-      size:row.downloadBytes,spaceNeeded:row.downloadBytes,bytesOnDisk:0,missing:[],installed};
+  const {engines,descriptions,components:allComponents,releases,category:kind,family}=setupCatalogue(status,groups,i18n.language,catalogue?.revision);
+  const remoteModels=allComponents.filter(c=>{
+    const row=releases.get(c.id);
+    return row && !row.held && (row.actions.includes("update") || plan?.added.has("pkg:"+row.unitId) && !c.installed);
   });
-  const allComponents=[...(status?.components ?? []),...remoteModels];
+  const offers=remoteModels.map(c=>releases.get(c.id)!);
+  const unitOf=(id:string)=>releases.get(id)?.unitId ?? id;
+  const engineOf=(id:string)=>{
+    const unit=unitOf(id);
+    if(unit.startsWith("gemma")) return "llama.cpp";
+    if(unit.startsWith("roformer")) return t("startPlan.separator");
+    if(unit.startsWith("qwen3-tts")) return "Qwen3-TTS";
+    if(unit==="voxcpm2-training-q8") return "voxr";
+    if(/^(higgs|mat-tts|audio8|drama3|supertonic3|voxcpm2|fish-audio|haru|index_tts|cohere|asr-|nemotron|crisperwhisper|parakeet|tcpp_sava|sortformer|smart-turn|wespeaker|dpdfnet)/.test(unit)) return "audio.cpp";
+    return engines.get(unit)??"";
+  };
+  function linked(id:string) {
+    if(!status || releases.get(id)?.kind==="engine") return [];
+    const ids=needs(unitOf(id),status);
+    if(engineOf(id)==="audio.cpp" && !ids.some(x=>audioBuild(x)||x==="higgs-engine")) ids.push("higgs-engine");
+    if(unitOf(id)==="mat-tts-v3") ids.push("mat-tts-v3-campplus");
+    return ids;
+  }
   const toggle = (id: string) => setSel((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   // what Download fetches: the models chosen, what they run on and the service parts this computer needs anyway
+  function pairedService(id:string) {
+    const row=releases.get(id);
+    if(row?.kind!=="engine"||row.actions.includes("update")||row.actions.includes("repair")) return;
+    const unit=row.unitId;
+    const base=unit.startsWith("timoncool-audiocpp-")?"higgs-engine":unit.startsWith("bsroformer-engine")?unit:"";
+    return status?.components.find(c=>c.id===base && c.size===row.downloadBytes);
+  }
   const componentsFor = (sel: Set<string>) => {
     const fetchIds = new Set<string>(sel);
     if (status) for (const id of sel) {
-      if (!waiting(id)) needs(id, status).forEach((x) => fetchIds.add(x));
+      if (!waiting(id)) linked(id).forEach((x) => fetchIds.add(x));
+    }
+    for(const id of sel){
+      const service=pairedService(id);
+      if(service && fetchIds.has(service.id)) fetchIds.delete(id);
     }
     return status ? allComponents.filter((c) => fetchIds.has(c.id) && c.delivery === "download" && !c.installed && !waiting(c.id)) : [];
   };
@@ -318,19 +321,26 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
   };
   const pickOne = (id: string | null, group: string) => setSel((prev) => {   // radio внутри семейства: выбрать этот квант, снять остальные того же семейства
     const n = new Set(prev);
-    Object.entries(QUANT_GROUP).forEach(([cid, g]) => { if (g === group) n.delete(cid); });
+    for(const c of allComponents) if(variantGroup(c)===group) n.delete(c.id);
     if (id) n.add(id);
     return n;
   });
   const comps = allComponents.filter((c) => !isService(c.id) && !(c.delivery === "external" && c.installed));
+  const variantGroup=(c:SetupComponent)=> {
+    const unit=unitOf(c.id);
+    if(releases.get(c.id)?.kind==="engine") return "build:"+family(c);
+    if(unit.startsWith("qwen3-tts-customvoice")) return "custom";
+    if(unit.startsWith("cohere-transcribe-2.0")) return "cohere";
+    return QUANT_GROUP[unit];
+  };
   const gseen = new Set<string>();
   type SetupRow = { kind: "one"; c: SetupComponent } | { kind: "group"; group: string; members: SetupComponent[] };
   const rows: SetupRow[] = comps.flatMap((c): SetupRow[] => {   // одиночные компоненты + по одной группе квантов (на первом её члене)
-    const g = QUANT_GROUP[c.id];
+    const g = variantGroup(c);
     if (!g) return [{ kind: "one", c }];
     if (gseen.has(g)) return [];
     gseen.add(g);
-    return [{ kind: "group", group: g, members: comps.filter((x) => QUANT_GROUP[x.id] === g) }];
+    return [{ kind: "group", group: g, members: comps.filter((x) => variantGroup(x) === g) }];
   });
 
   const selectedModels = selectedComps.filter(c => !isService(c.id));
@@ -338,7 +348,6 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
   const essential = new Set(status?.components.filter(c => recommended.has(c.id) && c.requirement === "required").map(c => c.id));
   const same = (ids: Set<string>) => ids.size === sel.size && [...ids].every(id => sel.has(id));
   const membersOf = (row: SetupRow) => row.kind === "one" ? [row.c] : row.members;
-  const baseRow = (row: SetupRow) => membersOf(row).some(c => c.requirement !== "optional" || sel.has(c.id) || c.delivery === "external");
   const [chosenPack, choosePack] = useState("");
   const starter = languages.find(p => p.row.unitId === "tinyasr-en-ru-uk");
   const pack = languages.find(p => p.row.unitId === chosenPack)
@@ -361,10 +370,9 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
     }
   }
   const kinds = new Map([
-    ["tts",t("startPlan.tts")],["asr",t("startPlan.asr")],["text",t("startPlan.text")],
-    ["diar",t("startPlan.diar")],["sep",t("startPlan.sep")],["mt",t("settings.roleMt")],["engines",t("engineTable.engines")],
+    ["tts",t("startPlan.tts")],["asr",t("startPlan.asr")],["live",t("startPlan.live")],["text",t("startPlan.text")],
+    ["diar",t("startPlan.diar")],["sep",t("startPlan.sep")],["mt",t("startPlan.assistant")],["engines",t("engineTable.engines")],
   ]);
-  const kind = (c: SetupComponent) => releases.has(c.id) ? packageCategory(releases.get(c.id)!.unitId) : /^(wespeaker|voice-gate|wake-word|smart-turn)/.test(c.id) ? "diar" : sectionFor(c.id);
   const scenario = (types: string[], ...helpers: string[]) => {
     const ids = new Set(essential);
     for (const c of status?.components ?? []) {
@@ -381,16 +389,26 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
     ["live", scenario(["tts"], "silero-vad", "smart-turn")],
   ] as const;
   const selectedPlan = plans.find(([,ids])=>same(ids))?.[0];
-  const categories = new Map([["set",t("startPlan.set")],["all",t("startPlan.all")],
-    ...[...kinds].filter(([id])=>comps.some(c=>kind(c)===id) || (id==="asr" && pack))]);
-  const current = category === "set" && !comps.some(c=>c.requirement !== "optional") ? "all" : category;
-  const showAll = current !== "set";
   const search = query.trim().toLocaleLowerCase();
-  const visibleRows = rows.filter(row => !showAll ? baseRow(row) : membersOf(row).some(c =>
-    (current === "all" || current === kind(c)) && (!search || (c.name+" "+c.purpose).toLocaleLowerCase().includes(search))));
-  const showPack = pack && ["set","all","asr"].includes(current) && (!search || languages.some(p => (p.label+" "+p.row.unitId).toLocaleLowerCase().includes(search)));
-
-
+  const visibleRows = rows.filter(row=>membersOf(row).some(c=>
+    (!onlyPicked || sel.has(c.id) || serviceComps.some(item=>pairedService(c.id)?.id===item.id)) && (!search || [c.name,c.purpose,engineOf(c.id),family(c),kinds.get(kind(c))].join(" ").toLocaleLowerCase().includes(search))));
+  const showPack = pack && !onlyPicked && (category==="all" || category==="asr") &&
+    (!search || languages.some(p => (p.label+" "+p.row.unitId).toLocaleLowerCase().includes(search)));
+  function sections<T>(list:T[], first:(item:T)=>SetupComponent, includePack:boolean) {
+    const sections=new Map<string,Map<string,T[]>>();
+    for(const item of list) {
+      const c=first(item), key=kind(c), group=family(c);
+      if(!sections.has(key)) sections.set(key,new Map());
+      const families=sections.get(key)!;
+      if(!families.has(group)) families.set(group,[]);
+      families.get(group)!.push(item);
+    }
+    if(includePack && !sections.has("asr")) sections.set("asr",new Map());
+    return [...kinds].filter(([key])=>sections.has(key)).map(([key,title])=>({
+      key,title,groups:[...sections.get(key)!].sort(([a],[b])=>a.localeCompare(b,i18n.language,{numeric:true}))
+    }));
+  }
+  const byPurpose=sections(visibleRows,row=>membersOf(row)[0],!!showPack).filter(s=>category==="all" ? (s.key!=="engines" || onlyPicked || !!search) : category===s.key);
   const badge = (level:string) => <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide ${level === "required" ? "bg-[color-mix(in_oklab,var(--color-accent)_16%,transparent)] text-[var(--color-accent)]" : "bg-[var(--color-surface-2)] text-[var(--color-muted)]"}`}>{reqLabel(level)}</span>;
   const languagePicker = status && showPack && <div className="space-y-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
@@ -400,10 +418,12 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
                 <span className="ml-auto inline-flex items-center gap-1 text-xs"><Check size={14}/> {starter.codes.join(" / ").toUpperCase()} · {t("setup.installed")}</span>}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <select aria-label={t("tinyAsrLanguages.title")} className="min-w-0 basis-44 flex-1 rounded-md border border-border bg-surface px-2 py-1.5"
-                value={pack.row.unitId} onChange={e => choosePack(e.target.value)}>
-                {languages.map(p => <option key={p.row.unitId} value={p.row.unitId}>{p.label}</option>)}
-              </select>
+              <div className="grid w-full gap-1 grid-cols-[repeat(auto-fit,minmax(min(100%,150px),1fr))]" role="group" aria-label={t("tinyAsrLanguages.title")}>
+                {languages.map(p=><button key={p.row.unitId} type="button" aria-pressed={p===pack}
+                  className="rounded-md border border-border px-2 py-2 text-xs hover:border-accent aria-pressed:border-accent aria-pressed:bg-surface-2"
+                  onClick={()=>choosePack(p.row.unitId)}>{p.row.selectedReleaseId===p.row.releaseId&&!p.row.damaged&&<Check className="mr-1 inline" size={13}/>}{p.label}</button>)}
+              </div>
+              <span className="mr-auto">{pack.label}</span>
               {pack.row.busy || waiting(pack.row.unitId) ? <Loader2 size={16} className="motion-safe:animate-spin" /> :
                 pack.row.selectedReleaseId === pack.row.releaseId && !pack.row.damaged ?
                 <span className="inline-flex items-center gap-1 text-xs"><Check size={14}/>{t("setup.installed")}</span> :
@@ -416,16 +436,35 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
           </div>;
   const updated = new Set(status?.updates?.map(u=>u.id));
   const added = mandatory.filter(c=>!updated.has(c.id));
-  const newModels = comps.filter(c=>!mandatory.some(m=>QUANT_GROUP[c.id] && QUANT_GROUP[m.id]===QUANT_GROUP[c.id]) && plan?.added.has(c.id) && c.delivery==="download" && c.requirement!=="required" && !c.installed && c.fitsVram!==false);
+  const newModels = comps.filter(c=>!releases.has(c.id) && !mandatory.some(m=>QUANT_GROUP[c.id] && QUANT_GROUP[m.id]===QUANT_GROUP[c.id]) && plan?.added.has(c.id) && c.delivery==="download" && c.requirement!=="required" && !c.installed && c.fitsVram!==false);
   function toggleExtra(id:string) {
+    const group=variantGroup(allComponents.find(c=>c.id===id)!);
     setExtras(prev=>prev.includes(id)?prev.filter(item=>item!==id):
-      [...prev.filter(item=>!QUANT_GROUP[id] || QUANT_GROUP[item]!==QUANT_GROUP[id]),id]);
+      [...prev.filter(item=>!group || !allComponents.some(c=>c.id===item && variantGroup(c)===group)),id]);
   }
-  const modelCard = (c:SetupComponent) => {
+  const bundle=(c:SetupComponent)=>componentsFor(new Set([c.id]));
+  function actionFor(c:SetupComponent,label=addLabel){
+    const service=pairedService(c.id);
+    const parts=service && serviceComps.some(p=>p.id===service.id)?[service]:bundle(c);
+    const required=parts.reduce((sum,p)=>sum+p.spaceNeeded,0);
+    return <button type="button" onClick={()=>download(parts.map(p=>p.id))}
+      disabled={!parts.length || releases.get(c.id)?.busy || blocked || parts.some(p=>waiting(p.id)||p.fitsVram===false) || (status?.freeBytes!=null && required>status.freeBytes)}
+      aria-label={label+": "+c.name}
+      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface-2 px-2 py-1.5 text-xs hover:border-accent disabled:opacity-40">
+      <Download size={13}/>{label}</button>;
+  }
+  function linkInfo(c:SetupComponent){
+    const name=engineOf(c.id);
+    if(!name || releases.get(c.id)?.kind==="engine") return null;
+    const parts=bundle(c).filter(item=>item.id!==c.id);
+    return <div className="mt-1 text-xs text-muted">{t("startPlan.engineFor",{name})}{!!parts.length && " · +"+totalSize(parts)}</div>;
+  }
+  const modelCard = (c:SetupComponent,controls?:React.ReactNode) => {
     const remote = releases.get(c.id);
     const label = remote?.actions.includes("update") ? t("up08.update") : remote?.actions.includes("select") ? t("up08.select") : addLabel;
     const pct = partPct(c.id);
-    const canPick = c.delivery === "download" && !c.installed;
+    const included=serviceComps.some(p=>p.id===pairedService(c.id)?.id);
+    const canPick = c.delivery === "download" && !c.installed && !included;
     return (
       <div key={c.id} data-setup-model="" className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2">
         <div className="flex flex-wrap items-center gap-3">
@@ -433,16 +472,17 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
             <input type="checkbox" checked={sel.has(c.id)} onChange={() => updating ? toggleExtra(c.id) : toggle(c.id)} disabled={(updating && c.requirement==="required") || remote?.busy || blocked || waiting(c.id) || c.fitsVram === false} aria-label={c.name}
               className="w-4 h-4 accent-[var(--color-accent)] shrink-0" />
           ) : (
-            <span className={`w-4 h-4 shrink-0 grid place-items-center rounded ${c.installed ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"}`}>
-              {c.installed ? <Check size={16} strokeWidth={3} /> : <X size={14} />}
+            <span className={`w-4 h-4 shrink-0 grid place-items-center rounded ${c.installed || included ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"}`}>
+              {c.installed || included ? <Check size={16} strokeWidth={3} /> : <X size={14} />}
             </span>
           )}
           <div className="min-w-0 grow basis-44">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold text-[14px]">{c.name}</span>
-              {badge(c.requirement)}
+              {included?<span className="text-xs text-accent">{t("startPlan.included")}</span>:badge(c.requirement)}
             </div>
-            <div className="text-[12px] text-[var(--color-muted)] break-words">{c.purpose}</div>
+            <div className="text-[12px] text-[var(--color-muted)] break-words">{descriptions.get(c.id) ?? (unitOf(c.id)==="voxcpm2-training-q8" ? t("startPlan.training"):c.id==="drama3"?t("startPlan.drama"):c.id==="fish-audio"?t("startPlan.fish"):c.purpose)}</div>
+            {linkInfo(c)}
             {canPick && c.fitsVram === false && <div className="text-[11px] text-[var(--color-warn)]">{t("setup.noVram")}</div>}
             {c.delivery === "external" && c.detail && <div className="mono text-[10.5px] text-[var(--color-muted)] break-words">{c.detail}</div>}
             {pct != null && (
@@ -463,17 +503,46 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
             ) : (
               <div className="flex flex-col items-end gap-1">
                 <span className="mono text-[11px] text-[var(--color-muted)]">{totalSize([c])}</span>
-                <button onClick={() => download([c.id])} disabled={remote?.busy || blocked || waiting(c.id) || c.fitsVram === false || (status?.freeBytes != null && c.spaceNeeded > status.freeBytes)} aria-label={`${label}: ${c.name}`}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)] disabled:opacity-40">
-                  <Download size={12} />{label}</button>
+                {actionFor(c,label)}
               </div>
             )}
           </div>
         </div>
+        {controls}
       </div>
     );
   };
-  const packageRows = (updates:boolean) => remoteModels.filter(c=>releases.get(c.id)?.actions.includes("update")===updates).map(modelCard);
+  function engineCard(name:string,items:SetupComponent[]){
+    const build=(c:SetupComponent)=>releases.get(c.id)!.backend;
+    const order=["cpu","cuda12","cuda13","vulkan","metal"];
+    items=[...items].sort((a,b)=>order.indexOf(build(a))-order.indexOf(build(b)));
+    const preferred=status?.gpu?.cuda13Ok?"cuda13":status?.gpu?.nvidia?"cpu":status?.gpu?.name && /AMD|Intel/i.test(status.gpu.name)?"vulkan":items.some(c=>build(c)==="metal")?"metal":"cpu";
+    const suggested=items.find(c=>build(c)===preferred)??items.find(c=>build(c)==="cpu");
+    const current=items.find(c=>sel.has(c.id))??items.find(c=>c.id===devices[name])??items.find(c=>serviceComps.some(item=>pairedService(c.id)?.id===item.id))??items.find(c=>c.installed)??suggested??items[0];
+    const key=build(current);
+    const row=releases.get(current.id)!;
+    const explanation=descriptions.get(current.id) || (name==="llama.cpp"?t("startPlan.local"):row.unitId.startsWith("bsroformer-")?t("startPlan.sepEngine"):name==="Qwen3-TTS"?t("startPlan.qwenEngine"):name==="audio.cpp"?t("startPlan.audio"):current.purpose);
+    const hint=key==="cpu"?t("startPlan.cpu"):key==="cuda13"?t("startPlan.cuda13"):key==="cuda12"?t("startPlan.cuda12"):key==="vulkan"?"AMD · Intel · NVIDIA":key.toUpperCase();
+    const platform=[row.os==="windows"?"Windows":row.os==="macos"?"macOS":row.os,row.arch==="x86_64"?"x64":row.arch].join(" ");
+    return modelCard({...current,name,purpose:explanation},<div className="mt-2 border-t border-border pt-2">
+      <div role="group" aria-label={name} className="flex flex-wrap gap-1">
+        {items.map(item=><button key={item.id} type="button" aria-pressed={item.id===current.id} disabled={blocked}
+          className="grow rounded-md border border-border px-2 py-1.5 text-xs aria-pressed:bg-accent aria-pressed:text-[var(--color-on-accent)]"
+          onClick={()=>{
+            setDevices(prev=>({...prev,[name]:item.id}));
+            if(!sel.has(current.id)) return;
+            if(updating) setExtras(prev=>[...prev.filter(id=>id!==current.id),...item.installed?[]:[item.id]]);
+            else pickOne(item.installed?null:item.id,"build:"+name);
+          }}>{build(item).toUpperCase().replace(/^CUDA(\d+)/,"CUDA $1").replace("VULKAN","Vulkan")}</button>)}
+      </div>
+      <div className="mt-2 text-xs text-muted">{[platform,hint,current===suggested?t("setup.recommended"):""].filter(Boolean).join(" · ")}</div>
+    </div>);
+  }
+  const packageRows = (updates:boolean) => sections([
+    ...(updates?[]:newModels), ...remoteModels.filter(c=>releases.get(c.id)?.actions.includes("update")===updates)
+  ],c=>c,false).map(section=><section key={section.key} className="space-y-2"><h3 className="font-semibold">{section.title}</h3>
+    {section.groups.map(([name,items])=><div key={name} className="space-y-2">{items.length>1 && section.key!=="engines" && <h4 className="text-accent">{name}</h4>}{items.every(c=>releases.get(c.id)?.kind==="engine")?engineCard(name,items):items.map(c=>modelCard(c))}</div>)}
+  </section>);
   if (!status && (!statusErr || retrying)) return <InventoryCheck />;
 
   return (
@@ -497,7 +566,6 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
           </section>}
           {(!!newModels.length || offers.some(row=>!row.actions.includes("update")) || !!languagePicker) && <section className="space-y-2">
             <h2 className="font-semibold">{t("upgrade.features")}</h2>
-            {newModels.map(modelCard)}
             {packageRows(false)}
             {languagePicker}
           </section>}
@@ -545,34 +613,59 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
             {plans.filter(([,ids],i)=>plans.findIndex(([,other])=>ids.size===other.size && [...ids].every(id=>other.has(id)))===i).map(([key,ids]) =>
               <button type="button" key={key} disabled={blocked || !ids.size}
                 aria-pressed={key === selectedPlan}
-                onClick={() => {setPicked(new Set(ids));setCategory("all");setQuery("");}}
+                onClick={() => {setPicked(new Set(ids));setCategory("all");setOnlyPicked(false);setQuery("");}}
                 className="rounded-lg border border-border bg-surface p-2.5 text-left text-sm font-semibold aria-pressed:border-accent aria-pressed:bg-[color-mix(in_oklab,var(--color-accent)_12%,var(--color-surface))] disabled:opacity-50">
                 {t(`startPlan.${key}`)}
                 <span className="block text-xs font-normal text-muted mt-1">{t(`startPlan.${key}Hint`)}</span>
                 <span className="block mt-1 text-xs tabular-nums">{totalSize(componentsFor(ids))}</span>
               </button>)}
           </div>
-          <div className="flex items-center justify-between gap-2 flex-wrap text-sm">
-            <h2 className="font-semibold">{t("startPlan.models")}</h2>
-            <div className="flex flex-wrap gap-1" role="group" aria-label={t("startPlan.models")}>
-              {[...categories].map(([id,label])=><button type="button" key={id} aria-pressed={current===id}
-                onClick={()=>{setCategory(id);setQuery("");}}
-                className="rounded-md border border-border px-2 py-1.5 text-xs text-muted hover:text-text aria-pressed:border-accent aria-pressed:bg-accent/10 aria-pressed:text-text">{label}</button>)}
+          <div className="@container space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-bold">{t("startPlan.models")}</h2>
+              <div className="inline-flex rounded-lg border border-border bg-surface p-1 text-xs" role="group" aria-label={t("startPlan.models")}>
+                {[false,true].map(value=><button key={String(value)} aria-pressed={onlyPicked===value}
+                  onClick={()=>{setOnlyPicked(value);setCategory("all");setQuery("");}}
+                  className="rounded-md px-3 py-1.5 font-medium text-muted aria-pressed:bg-accent aria-pressed:text-[var(--color-on-accent)]">
+                  {t(value?"startPlan.set":"startPlan.all")}</button>)}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <label className="flex min-w-0 flex-1 basis-48 items-center gap-2 rounded-lg border border-border bg-surface px-3 focus-within:border-accent">
+                <Search size={15} className="shrink-0 text-muted"/>
+                <input type="search" className="min-w-0 w-full bg-transparent py-2 text-sm outline-none" value={query}
+                  placeholder={t("startPlan.search")} aria-label={t("startPlan.search")} onChange={e=>setQuery(e.target.value)}/>
+              </label>
+            </div>
+            <div role="group" aria-label={t("startPlan.purpose")} className="grid grid-cols-2 @[435px]:grid-cols-4 gap-1 rounded-xl border border-border bg-surface p-1">
+              {[...kinds].map(([key,label],index)=>{
+                const Icon=[AudioLines,Captions,Radio,Type,Users,WandSparkles,Bot,Cpu][index];
+                if(!comps.some(c=>kind(c)===key)&&!(key==="asr"&&pack)) return null;
+                return <button key={key} type="button" aria-pressed={category===key} onClick={()=>setCategory(category===key?"all":key)}
+                  className="flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs font-medium text-muted hover:bg-surface-2 aria-pressed:bg-accent aria-pressed:text-[var(--color-on-accent)]">
+                  <Icon size={16}/><span className="[overflow-wrap:anywhere]">{label}</span></button>;
+              })}
             </div>
           </div>
-          {showAll && <input type="search" className="w-full mt-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm" value={query}
-            placeholder={t("startPlan.search")} aria-label={t("startPlan.search")} onChange={e=>setQuery(e.target.value)}/>}
-          {!visibleRows.length && !showPack && <p role="status" className="text-muted text-sm py-3">{t("startPlan.empty")}</p>}
-          <div className="mt-2 space-y-2">
-          {languagePicker}
-          {visibleRows.map((row) => {
+          {!byPurpose.length && <p role="status" className="text-muted text-sm py-3">{t("startPlan.empty")}</p>}
+          {byPurpose.map(section=><section key={section.key} aria-label={section.title} className="mt-6 space-y-3 border-t border-border pt-3">
+            <h3 className="flex items-center gap-3 text-base font-bold text-accent">{section.title}<span className="h-px flex-1 bg-border"/></h3>
+            {section.key==="asr" && languagePicker}
+            {section.key==="mt" && <p className="text-sm text-muted">{t("startPlan.local")}</p>}
+            {section.key==="engines" && <p className="text-sm text-muted">{t("startPlan.builds")}</p>}
+            {section.groups.map(([familyName,items])=><div key={familyName} className="space-y-2">
+              {items.length>1 && <h4 className="text-sm font-semibold text-accent">{familyName}</h4>}
+              {items.map(row=>{
             if (row.kind === "group") {
               const { group, members } = row;
+              if(group.startsWith("build:")) return engineCard(familyName,members);
+              const first=members.find(c=>sel.has(c.id))??members[0];
               return (
                 <div key={group} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2">
                   <div className="flex flex-wrap items-center justify-between gap-1 mb-2">
-                    <span className="text-[13px] font-semibold">{GROUP_LABEL[group]} <Hint text={t("setup.quantHint")} /></span>
+                    <span className="text-[13px] font-semibold">{GROUP_LABEL[group] || familyName} <Hint text={t("setup.quantHint")} /></span>
                   </div>
+                  <div className="mb-2 text-xs text-muted">{first.purpose}{linkInfo(first)}</div>
                   <div className="space-y-0.5">
                     {members.every((m) => m.requirement !== "required" && !m.installed) && (
                       <label className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 cursor-pointer hover:bg-[var(--color-surface-2)]">
@@ -586,7 +679,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
                       const checked = sel.has(c.id);
                       const pct = partPct(c.id);
                       return (
-                        <label key={c.id} className={`flex flex-wrap items-center gap-2.5 rounded-lg px-2 py-1.5 ${c.installed ? "" : "cursor-pointer hover:bg-[var(--color-surface-2)]"} ${checked && !c.installed ? "bg-[color-mix(in_oklab,var(--color-accent)_8%,transparent)]" : ""}`}>
+                        <div key={c.id} className="flex flex-wrap items-center gap-1"><label className={`flex grow basis-56 flex-wrap items-center gap-2.5 rounded-lg px-2 py-1.5 ${c.installed ? "" : "cursor-pointer hover:bg-[var(--color-surface-2)]"} ${checked && !c.installed ? "bg-[color-mix(in_oklab,var(--color-accent)_8%,transparent)]" : ""}`}>
                           {c.installed
                             ? <span className="w-4 h-4 shrink-0 grid place-items-center text-[var(--color-accent)]"><Check size={15} strokeWidth={3} /></span>
                             : <input type="radio" name={`grp-${group}`} checked={checked} onChange={() => pickOne(c.id, group)} disabled={blocked || waiting(c.id) || c.delivery !== "download" || c.fitsVram === false} className="w-4 h-4 accent-[var(--color-accent)] shrink-0" />}
@@ -602,7 +695,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
                             {pct != null && <div className="mt-1 h-1 rounded-full bg-[var(--color-surface-2)] overflow-hidden"><div className="h-full bg-[var(--color-accent)]" style={{ width: `${pct}%` }} /></div>}
                           </div>
                           <span className="ml-auto mono text-[11px] text-[var(--color-muted)]">{totalSize([c])}{c.vram ? ` · ${fmtBytes(c.vram)} VRAM` : ""}</span>
-                        </label>
+                        </label>{!c.installed && c.delivery==="download" && actionFor(c)}</div>
                       );
                     })}
                   </div>
@@ -612,7 +705,8 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
             }
             return modelCard(row.c);
           })}
-        </div>
+            </div>)}
+          </section>)}
           <section className="mt-5">
             <h2 className="mb-2 text-sm font-semibold">{t("startPlan.keys")} · {t("setup.optional")}</h2>
             <CloudKeyTabs keysOnly onSaved={() => void syncStatus()} />

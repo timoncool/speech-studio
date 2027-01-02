@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- Setup groups compatible models and engines by task and family, with platform labels, search and a filter for selected items. Download an individual variant with its runtime or add it to the full set. Choose a device build inside one engine card and browse recognition languages without a dropdown. Publishers can update display metadata in the signed catalogue.
+
 - Remote and bundled catalogue entries share the same model cards, selection and download totals. Component updates label mandatory and optional changes, and you can keep old files.
 
 - First run checks the remote catalogue, shows all available models by default and places cloud keys below the model list.

@@ -106,10 +106,29 @@ pub(crate) struct Catalogue {
 
 #[derive(Debug, Deserialize)]
 struct Envelope {
+    // Presentation belongs to the signed revision, never to a second feed.
+    #[serde(default)]
+    listing: BTreeMap<String, Listing>,
+
     #[serde(flatten)]
     catalogue: Catalogue,
     #[serde(default, deserialize_with = "packages::present")]
     packages: Option<speech_setup::package_catalogue::Catalogue>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Default)]
+#[serde(default)]
+struct Listing {
+    section: String,
+    family: String,
+    title: BTreeMap<String, String>,
+    purpose: BTreeMap<String, String>,
+    hidden: bool,
+}
+
+pub(crate) fn listing() -> serde_json::Value {
+    let active = current();
+    json!({"revision":active.catalogue.revision, "items":active.catalogue.listing})
 }
 
 impl std::ops::Deref for Envelope {
@@ -2135,4 +2154,16 @@ mod tests {
   }
 }
 "##;
+}
+
+#[test]
+fn presentation_tracks_the_catalogue_revision() {
+    let original = built_in();
+    let mut doc: serde_json::Value = serde_json::from_slice(&original.json).unwrap();
+    doc["listing"] = json!({"fixture":{"section":"asr","family":"Example","title":{"en":"Name"}}});
+    let parsed = parse(&serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert_eq!(parsed.listing["fixture"].family, "Example");
+    assert_eq!(parsed.listing["fixture"].title["en"], "Name");
+    assert!(!parsed.listing["fixture"].hidden);
+    assert_eq!(parsed.revision, original.catalogue.revision);
 }
