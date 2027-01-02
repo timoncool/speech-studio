@@ -131,9 +131,14 @@ async fn read_status(root: std::path::PathBuf, downloads: &super::Downloads, det
     let catalog = downloads.catalog;
     let author = AUTHOR.try_with(|_| ()).is_ok();
     let detail_root = (author || detailed).then(|| root.clone());
-    let (mut status, packages, listing) = tokio::task::spawn_blocking(move || {
-        (app::engine_setup::status_for(&root, &app::models_root(&root), &catalog(), detailed),
-            packages::rows(&root), crate::components::listing())
+    let (mut status, packages, listing, sources) = tokio::task::spawn_blocking(move || {
+        let manifest = catalog();
+        let sources: std::collections::HashMap<_,_> = manifest.iter().filter_map(|c| {
+            let file = c.files.iter().max_by_key(|f| f.size)?;
+            packages::repository(file.url).map(|url| (c.id, url))
+        }).collect();
+        (app::engine_setup::status_for(&root, &app::models_root(&root), &manifest, detailed),
+            packages::rows(&root), crate::components::listing(), sources)
     })
         .await
         .map_err(|e| e.to_string())?;
@@ -158,6 +163,12 @@ async fn read_status(root: std::path::PathBuf, downloads: &super::Downloads, det
         value[key] = details;
     }
     value["listing"] = listing;
+    for row in value["components"].as_array_mut().into_iter().flatten() {
+        if let Some(source) = row["id"].as_str().and_then(|id| sources.get(id)) {
+            row["source"] = json!(source);
+        }
+    }
+    value["inventory"] = speech_setup::engine_inventory::details();
     value["packages"] = Value::Array(packages.map_err(|e| e.to_string())?);
     Ok(value)
 }

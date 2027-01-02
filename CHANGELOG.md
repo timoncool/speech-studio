@@ -8,7 +8,11 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
-- Setup groups compatible models and engines by task and family, with platform labels, search and a filter for selected items. Download an individual variant with its runtime or add it to the full set. Choose a device build inside one engine card and browse recognition languages without a dropdown. Publishers can update display metadata in the signed catalogue.
+- First run starts with hardware and scenario presets. Browse curated or all models, search languages and compare Drama downloads by engine. Release and Hugging Face publication dates are distinguished when available.
+
+- Compact setup filters and aligned model rows keep download controls visible on narrow windows. Shared audio runtime costs appear once in the plan.
+
+- Setup groups compatible models and engines by task and family, with platform labels, search and a filter for selected items. Download an individual variant with its runtime or add it to the full set. Choose a device build inside one engine card and select several recognition language packs in one checklist. Publishers can update display metadata in the signed catalogue.
 
 - Remote and bundled catalogue entries share the same model cards, selection and download totals. Component updates label mandatory and optional changes, and you can keep old files.
 

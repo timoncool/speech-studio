@@ -987,6 +987,7 @@ pub fn manifest() -> Vec<Component> {
         });
     }
     all.extend(audio_extras::components());
+    engine_inventory::extend(&mut all);
     // a platform without a build of audiocpp_server has nothing to run Higgs, Supertonic and CrisperWhisper on
     if platform::server_parts(build::build()).files.is_empty() {
         all.retain(|c| !SERVER_ONLY.contains(&c.id));
@@ -1162,6 +1163,7 @@ pub fn windows_downloads() -> Vec<Download> {
 
 /// The components only audiocpp_server runs: its program and the models no other engine of the studio reads.
 mod audio_extras;
+pub mod engine_inventory;
 pub use audio_extras::{FISH_AUDIO_FILE, VOXCPM2_FILE};
 
 const SERVER_ONLY: &[&str] = &["higgs-engine", "higgs", "higgs-q6_k", "higgs-q4_k_m", "supertonic3", "audio8", "fish-audio", "voxcpm2", "crisperwhisper-turbo"];

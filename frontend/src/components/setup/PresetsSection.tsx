@@ -66,8 +66,8 @@ export default function PresetsSection({ onApplied }: { onApplied?: () => void }
               <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-[var(--color-accent)]" />
               <span className="min-w-0">{mac ? t("appleSetup.hardware") : hw ? (hw.hasGpu ? t("hwPreset.gpu", { name: hw.gpuName, gb: gb(hw.totalVramGb) }) : t("hwPreset.noGpu")) : t("appleSetup.unknown")}</span>
             </div>
-            <div className="mono mt-1 text-[10px] @[420px]:pl-4">
-              {curP && <span className="block text-[11px] font-medium @[420px]:inline @[420px]:mr-1.5">{curP.title}</span>}
+            <div className="mt-1 text-xs @[420px]:pl-4">
+              {curP && curP.title.length>20 && <span className="block font-medium">{curP.title}</span>}
               <span className="text-[var(--color-muted)]">{mac && curP && /cuda|nvidia/i.test(curP.subtitle) ? null : curP?.subtitle ?? (hw && t("hwPreset.ram", { gb: gb(hw.totalRamGb) }))}</span>
             </div>
           </div>
@@ -75,7 +75,7 @@ export default function PresetsSection({ onApplied }: { onApplied?: () => void }
             setApplyError(null);
             setDraft(e.target.value === cur ? undefined : { from: cur, id: e.target.value });
           }} disabled={busy || loading || !!error}
-            className="min-w-0 w-full max-w-full min-h-10 @[420px]:w-auto @[420px]:max-w-[45%] @[420px]:min-h-8 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[11px] mono focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] disabled:opacity-50">
+            className="min-w-0 w-full max-w-full min-h-8 @[420px]:w-auto @[420px]:max-w-[45%] @[420px]:min-h-8 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[11px] mono focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] disabled:opacity-50">
             {!curP && <option disabled value={cur}>{t("appleSetup.unknown")}</option>}
             {presets?.map((p) => <option key={p.id} disabled={p.disabled} value={p.id}>{p.title}</option>)}
           </select>

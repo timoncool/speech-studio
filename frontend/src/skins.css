@@ -233,3 +233,9 @@
 }
 .studio-tabs > [role=tab]:focus-visible { outline:2px solid var(--color-accent); outline-offset:1px; }
 .studio-tabs > [role=tab] svg { flex-shrink:0; }
+
+.setup-choice[aria-pressed=true], button.setup-primary {
+  color: white;
+  background-color: color-mix(in srgb, var(--color-accent) 70%, black);
+  background-color: oklch(from var(--color-accent) min(l, 0.54) c h);
+}

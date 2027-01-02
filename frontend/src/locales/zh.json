@@ -805,7 +805,7 @@
   },
   "report": {
     "title": "反馈问题",
-    "intro": "确认后，Studio Hub 将在 GitHub 上公开发布反馈。无需账号。",
+    "intro": "确认后，Speech Studio 将在 GitHub 上公开发布反馈。无需账号。",
     "kindLabel": "反馈类型",
     "kind": {
       "bug": "缺陷",
@@ -835,9 +835,9 @@
     "error": {
       "refused": "反馈被拒绝：请检查内容或必填字段。",
       "rateLimited": "反馈太频繁——请 {{minutes}} 分钟后再试。",
-      "hubNotConfigured": "此服务器未配置工作室 hub，无法提交反馈。",
-      "hubBusy": "工作室 hub 正忙，请稍后再试。",
-      "hubUnreachable": "无法连接工作室 hub，请检查网络。",
+      "hubNotConfigured": "此服务器未配置反馈服务，无法提交反馈。",
+      "hubBusy": "反馈服务 正忙，请稍后再试。",
+      "hubUnreachable": "无法连接反馈服务，请检查网络。",
       "unknown": "反馈发送失败（{{code}}）。"
     }
   },

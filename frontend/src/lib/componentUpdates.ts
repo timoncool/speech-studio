@@ -10,7 +10,7 @@ const actions = ["install", "update", "select", "hold", "unhold", "repair", "rol
 export type Action = typeof actions[number];
 type Target = { unitId: string; releaseId: string; variant: string };
 export type Release = Target & {
-  order?: number; os?: string; arch?: string;
+  source?: string | null; order?: number; os?: string; arch?: string;
   kind: typeof kinds[number]; family: string; version: string; backend: string;
   label: Record<string, string>; digest: string;
   installedReleaseId: string | null; selectedReleaseId: string | null;

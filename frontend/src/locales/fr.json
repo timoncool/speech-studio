@@ -805,7 +805,7 @@
   },
   "report": {
     "title": "Signaler un problème",
-    "intro": "Après confirmation, Studio Hub publiera votre message sur GitHub. Il sera visible de tous. Aucun compte requis.",
+    "intro": "Après confirmation, Speech Studio publiera votre message sur GitHub. Il sera visible de tous. Aucun compte requis.",
     "kindLabel": "Type de signalement",
     "kind": {
       "bug": "Bogue",
@@ -835,9 +835,9 @@
     "error": {
       "refused": "Le signalement a été refusé : vérifiez le texte ou les champs obligatoires.",
       "rateLimited": "Trop de signalements — réessayez dans {{minutes}} min.",
-      "hubNotConfigured": "Le hub du studio n'est pas configuré sur ce serveur ; les signalements ne sont pas acceptés.",
-      "hubBusy": "Le hub du studio est occupé ; réessayez dans une minute.",
-      "hubUnreachable": "Impossible de joindre le hub du studio ; vérifiez votre connexion.",
+      "hubNotConfigured": "Le service d’assistance n'est pas configuré sur ce serveur ; les signalements ne sont pas acceptés.",
+      "hubBusy": "Le service d’assistance est occupé ; réessayez dans une minute.",
+      "hubUnreachable": "Impossible de joindre le service d’assistance ; vérifiez votre connexion.",
       "unknown": "Le signalement n'a pas été envoyé ({{code}})."
     }
   },

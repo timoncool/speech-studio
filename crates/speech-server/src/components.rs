@@ -121,6 +121,14 @@ struct Envelope {
 struct Listing {
     section: String,
     family: String,
+    variant_group: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    featured: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    published_at: Option<String>,
+    languages: Vec<String>,
     title: BTreeMap<String, String>,
     purpose: BTreeMap<String, String>,
     hidden: bool,

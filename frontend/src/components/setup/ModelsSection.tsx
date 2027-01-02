@@ -1,3 +1,4 @@
+import FirstRun from "./FirstRun";
 import { engineIds, runtimeIds, sectionFor } from "../../lib/modelSections";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ASR_VARIANT_I18N, GIGAAM_VARIANT_I18N, activeVariantId, audioSetup, retiredEngine, type VariantI18n } from "../../lib/modelVariants";
@@ -297,6 +298,7 @@ export default function ModelsSection({ part = "models", focus: explicitFocus, k
   const [dramaVram, setDramaVram] = useState<string>("0");
   // Сохранения по очереди: при быстрой смене (стрелками) последним на сервер приходит последнее значение.
   const dramaSaves = useRef<Promise<unknown>>(Promise.resolve());
+  const [manage,setManage]=useState(false);
   const [tab, setTab] = useState<string>(() => sectionFor(focus || ""));
   const [routeChoices, setRouteChoices] = useState<Record<string, { language: string; backend: string; pick: string | null }>>({});
   const [focusId, setFocusId] = useState(focus || "");
@@ -602,6 +604,11 @@ export default function ModelsSection({ part = "models", focus: explicitFocus, k
       </>
     );
   }
+  if(status.inventory && !focus && !manage) return <>
+    <button className="text-sm text-accent underline" onClick={()=>setManage(true)}>{t("engineTable.pageTitle")}</button>
+    <DownloadQueuePanel status={status} refresh={refreshStatus} onResume={startDownload} onResumeRequirement={startDownload}/>
+    <FirstRun embedded/>
+  </>;
   const byId = Object.fromEntries(status.components.map((c) => [c.id, c]));
   const get = (id: string) => byId[id] as SetupComponent | undefined;
 
@@ -802,6 +809,7 @@ export default function ModelsSection({ part = "models", focus: explicitFocus, k
   return (
     <>
       {navigation}
+      {manage && <button className="mb-3 text-sm text-accent underline" onClick={()=>setManage(false)}>{t("startPlan.models")}</button>}
     <div ref={settingsPanel}>
       {confirmDownload()}
       <div ref={queuePanel}>

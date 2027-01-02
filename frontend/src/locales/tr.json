@@ -805,7 +805,7 @@
   },
   "report": {
     "title": "Sorun bildir",
-    "intro": "Onayınızdan sonra Studio Hub bildiriminizi GitHub’da herkese açık olarak yayımlar. Hesap gerekmez.",
+    "intro": "Onayınızdan sonra Speech Studio bildiriminizi GitHub’da herkese açık olarak yayımlar. Hesap gerekmez.",
     "kindLabel": "Bildirim türü",
     "kind": {
       "bug": "Hata",
@@ -835,9 +835,9 @@
     "error": {
       "refused": "Bildirim reddedildi. Metni veya zorunlu alanları denetleyin.",
       "rateLimited": "Çok fazla bildirim var. {{minutes}} dk sonra yeniden deneyin.",
-      "hubNotConfigured": "Bu sunucuda stüdyo merkezi yapılandırılmamış. Bildirim gönderilemez.",
-      "hubBusy": "Stüdyo merkezi şu an meşgul. Bir dakika sonra yeniden deneyin.",
-      "hubUnreachable": "Stüdyo merkezine erişilemedi. Bağlantınızı denetleyin.",
+      "hubNotConfigured": "Bu sunucuda destek hizmeti yapılandırılmamış. Bildirim gönderilemez.",
+      "hubBusy": "Destek hizmeti şu an meşgul. Bir dakika sonra yeniden deneyin.",
+      "hubUnreachable": "Destek hizmetine erişilemedi. Bağlantınızı denetleyin.",
       "unknown": "Bildirim başarısız ({{code}})."
     }
   },

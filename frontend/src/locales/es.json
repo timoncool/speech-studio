@@ -805,7 +805,7 @@
   },
   "report": {
     "title": "Reportar un problema",
-    "intro": "Tras tu confirmación, Studio Hub publicará tu informe en GitHub. Será visible para todos. No necesitas una cuenta.",
+    "intro": "Tras tu confirmación, Speech Studio publicará tu informe en GitHub. Será visible para todos. No necesitas una cuenta.",
     "kindLabel": "Tipo de informe",
     "kind": {
       "bug": "Error",
@@ -835,9 +835,9 @@
     "error": {
       "refused": "El informe fue rechazado: revisa el texto o los campos obligatorios.",
       "rateLimited": "Demasiados informes — inténtalo de nuevo en {{minutes}} min.",
-      "hubNotConfigured": "El hub del estudio no está configurado en este servidor; los informes no se aceptan.",
-      "hubBusy": "El hub del estudio está ocupado; inténtalo de nuevo en un minuto.",
-      "hubUnreachable": "No se pudo contactar con el hub del estudio; revisa tu conexión.",
+      "hubNotConfigured": "El servicio de soporte no está configurado en este servidor; los informes no se aceptan.",
+      "hubBusy": "El servicio de soporte está ocupado; inténtalo de nuevo en un minuto.",
+      "hubUnreachable": "No se pudo contactar con el servicio de soporte; revisa tu conexión.",
       "unknown": "El informe no se envió ({{code}})."
     }
   },

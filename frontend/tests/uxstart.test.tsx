@@ -189,13 +189,17 @@ it("offers Chinese alongside bundled languages and uses the package API without 
     return transport(url,init);
   });
   const {container}=await mount(<FirstRun/>);
+  const picker=container.querySelector<HTMLButtonElement>('button[aria-label="'+i18n.t("tinyAsrLanguages.title")+'"]')!;
+  expect(picker.getAttribute("aria-expanded")).toBe("false");
+  await act(async()=>picker.click());
   const choices=container.querySelector('[role="group"][aria-label="'+i18n.t("tinyAsrLanguages.title")+'"]')!;
-  expect(choices.querySelectorAll("button")).toHaveLength(2);
-  const chinese=button(new Intl.DisplayNames(i18n.language,{type:"language"}).of("zh")!);
+  expect(choices.querySelectorAll("input")).toHaveLength(2);
+  const chinese=choices.querySelector<HTMLInputElement>('input[aria-label="'+new Intl.DisplayNames(i18n.language,{type:"language"}).of("zh")+'"]')!;
   await act(async()=>chinese.click());
-  expect(chinese.getAttribute("aria-pressed")).toBe("true");
+  expect(chinese.checked).toBe(true);
+  expect(picker.getAttribute("aria-expanded")).toBe("true");
   expect(requests).toEqual([]);
-  const download=choices.parentElement!.querySelector<HTMLButtonElement>(":scope > button")!;
+  const download=choices.parentElement!.parentElement!.querySelector<HTMLButtonElement>(":scope > button")!;
   expect(download.textContent).toContain(fmtBytes(1234));
   await act(async()=>download.click());
   expect(requests).toEqual([{package:{unitId:"tinyasr-zh",releaseId:"r1",variant:"q4_0",digest,action:"install",offline:false}}]);
@@ -375,4 +379,62 @@ it("counts a bundled plan runtime once while allowing an immediate download from
   const direct=container.querySelector<HTMLButtonElement>('button[aria-label="'+i18n.t("setup.downloadOne")+': audio.cpp"]')!;
   await act(async()=>direct.click());
   expect(api.setupDownload).toHaveBeenCalledExactlyOnceWith([runtime.id]);
+});
+
+it("selects one engine weight variant without submitting its siblings",async()=>{
+  const make=(id:string):SetupComponent=>({...model,name:id,id,requirement:"optional"});
+  status.components=[make("weights-a"),make("weights-b"),make("higgs-engine")];
+  status.freeBytes=999_999;
+  const detail={engine:"audio.cpp",family:"sample",title:"Sample",category:"tts",languages:["fr","en"],source:"https://huggingface.co/team/model"};
+  status.inventory={"weights-a":detail,"weights-b":detail};
+  const {container}=await mount(<FirstRun/>);
+  expect(container.textContent).not.toContain("weights-a");
+  await act(async()=>button(i18n.t("startPlan.all")).click());
+  const radio=(id:string)=>container.querySelector<HTMLInputElement>('input[aria-label="'+id+'"]')!;
+  await act(async()=>radio("weights-a").click());
+  await act(async()=>radio("weights-b").click());
+  expect(radio("weights-a").checked).toBe(false);
+  expect(container.querySelectorAll('a[href="https://huggingface.co/team/model"]')).toHaveLength(3);
+  await act(async()=>container.querySelector<HTMLButtonElement>('button[aria-label$=": weights-b"]')!.click());
+  expect(api.setupDownload).toHaveBeenCalledExactlyOnceWith(["weights-b","higgs-engine"]);
+});
+
+it("starts with hardware and exposes both Drama engines in the editorial card",async()=>{
+  const ids=["drama3","weights-drama_fp8","weights-fish_drama3_q3_experts_q8_backbone","higgs-engine"];
+  status.components=ids.map(id=>({...model,name:id,id,requirement:"optional"}));
+  status.freeBytes=100000;
+  const detail={family:"fish_drama3",title:"Fish Audio Drama 3",category:"tts",languages:["auto"],source:"https://huggingface.co/fishaudio/drama-3"};
+  status.inventory={[ids[1]]:{...detail,engine:"drama-rs"},[ids[2]]:{...detail,engine:"audio.cpp"}};
+  const {container}=await mount(<FirstRun/>);
+  expect(container.textContent!.indexOf(i18n.t("hwPreset.title"))).toBeLessThan(container.textContent!.indexOf(i18n.t("startPlan.scenarios")));
+  expect(container.querySelector("aside select")).toBeNull();
+  const variants=container.querySelector<HTMLInputElement>('input[type=radio][aria-label="drama3"]')!.closest("details")!;
+  expect(variants.open).toBe(false);
+  expect(variants.querySelectorAll("input[type=radio][aria-label]")).toHaveLength(3);
+  expect(variants.textContent).toContain("audio.cpp");
+  expect(variants.textContent).toContain("drama-rs");
+  await act(async()=>variants.querySelector<HTMLButtonElement>('button[aria-label$=": weights-drama_fp8"]')!.click());
+  expect(api.setupDownload).toHaveBeenCalledExactlyOnceWith(ids.slice(0,2));
+});
+
+it("does not label a repository creation date as a model release",async()=>{
+  const {setupCatalogue}=await import("../src/lib/setupCatalogue");
+  status.components=[model,{...model,id:"alt"},{...model,id:"broken"}];
+  status.listing={revision:4,items:{[model.id]:{release_date:"2025-08-14",published_at:"2025-08-04"},alt:{published_at:"2026-01-04"},broken:{release_date:"2026-02-30"}}};
+  const result=setupCatalogue(status,null,"ru",4);
+  expect(result.dates.get(model.id)).toEqual({value:"2025-08-14",release:true});
+  expect(result.dates.get("alt")).toEqual({value:"2026-01-04",release:false});
+  expect(result.dates.has("broken")).toBe(false);
+});
+
+it("shows the combined download, peak, free space and deficit before installation",async()=>{
+  status.components=[{...model,id:"drama3",name:"Q4",requirement:"optional",size:23e9,bytesOnDisk:0,spaceNeeded:46e9},
+    {...model,id:"weights-drama_fp8",name:"FP8",requirement:"optional",size:39e9,bytesOnDisk:0,spaceNeeded:78e9}];
+  status.freeBytes=121e9;
+  status.inventory={"weights-drama_fp8":{family:"fish_drama3",title:"Drama",category:"tts",engine:"drama-rs",languages:[],source:"https://huggingface.co/fishaudio/drama-3"}};
+  const {container}=await mount(<FirstRun/>);
+  const row=container.querySelector<HTMLButtonElement>('button[aria-label$=": FP8"]')!;
+  expect(row.disabled).toBe(true);
+  const text=row.closest("[data-setup-model]")!.querySelector("dl")!.textContent!;
+  for(const size of [62,124,121,3]) expect(text).toContain(fmtBytes(size*1e9));
 });

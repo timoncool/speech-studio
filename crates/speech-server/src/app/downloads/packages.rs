@@ -196,6 +196,24 @@ impl Downloads {
     }
 }
 
+pub(crate) fn repository(url: &str) -> Option<String> {
+    let mut parts = url.strip_prefix("https://")?.split('/');
+    let host = parts.next()?;
+    let owner = parts.next()?;
+    let project = parts.next()?;
+    if !matches!(host, "github.com" | "huggingface.co") ||
+        [owner, project].iter().any(|s| s.is_empty() || matches!(*s, "." | "..") ||
+            !s.bytes().all(|x| x.is_ascii_alphanumeric() || b"._-".contains(&x))) { return None; }
+    Some(format!("https://{host}/{owner}/{project}"))
+}
+
+#[test]
+fn repository_links_never_expose_download_queries() {
+    assert_eq!(repository("https://huggingface.co/team/project/resolve/main/file?download=1").as_deref(), Some("https://huggingface.co/team/project"));
+    assert!(repository("https://github.com.example/team/repo").is_none());
+    assert!(repository("https://github.com/a/..").is_none());
+}
+
 pub(crate) fn rows(root: &Path) -> anyhow::Result<Vec<Value>> {
     let sessions = model_storage::sessions(root);
     let snapshot = sessions.catalogue();
@@ -232,6 +250,10 @@ pub(crate) fn rows(root: &Path) -> anyhow::Result<Vec<Value>> {
         let (_, build) = selection.choices().iter().zip(selection.builds())
             .find(|(choice, _)| choice.unit_id == unit.unit_id)
             .ok_or_else(|| anyhow::anyhow!("missing_unit"))?;
+        let source = selection.files().iter()
+            .filter(|file| build.roles.iter().any(|role| role.file_id == file.file_id))
+            .max_by_key(|file| file.bytes)
+            .and_then(|file| repository(&file.url));
         let name = |key: &Value| key.as_str().and_then(|k| keys.get(k));
         let selected = name(&status["selected"]);
         let previous = name(&status["previous"]);
@@ -269,7 +291,7 @@ pub(crate) fn rows(root: &Path) -> anyhow::Result<Vec<Value>> {
         rows.push(json!({
             "unitId":unit.unit_id, "kind":unit.kind, "family":unit.family, "label":unit.label,
             "digest":digest, "releaseId":release.release_id, "version":release.version,
-            "variant":build.variant, "backend":build.backend, "order":release.order,
+            "variant":build.variant, "backend":build.backend, "order":release.order, "source":source,
             "os":std::env::consts::OS, "arch":std::env::consts::ARCH,
             "installedReleaseId":installed.then_some(&release.release_id), "selectedReleaseId":selected_id,
             "runningReleaseId":running.iter().copied().find(local).map(|target| target.release_id),

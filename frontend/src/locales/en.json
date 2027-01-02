@@ -805,7 +805,7 @@
   },
   "report": {
     "title": "Report a problem",
-    "intro": "After you confirm, Studio Hub will publish your report publicly on GitHub. No account needed.",
+    "intro": "After you confirm, Speech Studio will publish your report publicly on GitHub. No account needed.",
     "kindLabel": "What kind of report",
     "kind": {
       "bug": "Bug",
@@ -835,9 +835,9 @@
     "error": {
       "refused": "The report was refused: check the text or the required fields.",
       "rateLimited": "Too many reports — try again in {{minutes}} min.",
-      "hubNotConfigured": "The studio hub is not configured on this server; reports cannot be filed.",
-      "hubBusy": "The studio hub is busy right now; try again in a minute.",
-      "hubUnreachable": "The studio hub could not be reached; check your connection.",
+      "hubNotConfigured": "The reporting service is not configured on this server; reports cannot be filed.",
+      "hubBusy": "The reporting service is busy right now; try again in a minute.",
+      "hubUnreachable": "The reporting service could not be reached; check your connection.",
       "unknown": "The report failed ({{code}})."
     }
   },

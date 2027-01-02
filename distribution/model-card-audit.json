@@ -1,0 +1,4909 @@
+{
+  "ace_music": {
+    "source": "https://huggingface.co/ACE-Music/ACE-Music-V1-Flash",
+    "languages": [
+      "en",
+      "zh",
+      "ja",
+      "ko",
+      "es",
+      "pt",
+      "fr",
+      "de",
+      "ru",
+      "it",
+      "th",
+      "vi",
+      "id",
+      "sv",
+      "pl",
+      "ms",
+      "uk",
+      "ro",
+      "tl",
+      "hu",
+      "tr",
+      "da",
+      "cs",
+      "hi",
+      "nl",
+      "sr",
+      "af",
+      "bg",
+      "no",
+      "el"
+    ],
+    "purpose": {
+      "ru": "Генерирует или преобразует музыку",
+      "en": "Generates or transforms music"
+    },
+    "tasks": [
+      "music"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "other",
+    "publishedAt": "2026-12-11"
+  },
+  "ace_step": {
+    "source": "https://huggingface.co/ACE-Music/Ace-Step1.5",
+    "languages": [],
+    "purpose": {
+      "ru": "Генерирует или преобразует музыку. Редактирует аудио или музыку по входным условиям",
+      "en": "Generates or transforms music. Edits audio or music from provided conditions"
+    },
+    "tasks": [
+      "music",
+      "edit"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "publishedAt": "2026-01-23"
+  },
+  "apollo": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Преобразует аудио в аудио согласно назначению модели",
+      "en": "Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "s2s"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "ast_audioset": {
+    "source": "https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593",
+    "languages": [],
+    "purpose": {
+      "ru": "Классифицирует аудиозапись или её свойства",
+      "en": "Classifies audio or its properties"
+    },
+    "tasks": [
+      "classify"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "bsd-3-clause",
+    "publishedAt": "2022-11-14"
+  },
+  "audio_flamingo": {
+    "source": "https://huggingface.co/Loie/SpotSound",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/Loie/SpotSound, https://huggingface.co/nvidia/audio-flamingo-3-hf, https://huggingface.co/nvidia/audio-flamingo-next-hf, https://huggingface.co/nvidia/music-flamingo-2601-hf"
+    ],
+    "license": "mit",
+    "publishedAt": "2026-04-03"
+  },
+  "audio8_asr": {
+    "source": "https://huggingface.co/Audio8/Audio8-ASR-0.1B",
+    "languages": [
+      "en",
+      "zh",
+      "fr",
+      "ja",
+      "yue",
+      "de",
+      "ko"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "cc-by-nc-4.0",
+    "limitations": "- The default examples target short-form ASR and truncate audio at 30 seconds. - Hotword boosting can help with near-miss terms but can also over-bias decoding when boost values are too high. - Some Transformers/tokenizers versions emit a Qwen tokenizer regex warning. The staged tokenizer config is kept in the loadable form used by this package; pass explicit tokenizer regex flags only after testing your local Transformers version.",
+    "publishedAt": "2026-07-10"
+  },
+  "audio8_tts": {
+    "source": "https://huggingface.co/Edge0/Audio8-TTS-Realistic-Air",
+    "languages": [
+      "zh",
+      "en",
+      "ja",
+      "ko",
+      "de",
+      "fr",
+      "es",
+      "it",
+      "ru",
+      "ar",
+      "fi",
+      "hi",
+      "id",
+      "ms",
+      "nl",
+      "no",
+      "pl",
+      "pt",
+      "sv",
+      "th",
+      "tr",
+      "vi",
+      "yue"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-10-14"
+  },
+  "audiosr": {
+    "source": "https://huggingface.co/haoheliu/audiosr_basic",
+    "languages": [],
+    "purpose": {
+      "ru": "Преобразует аудио в аудио согласно назначению модели",
+      "en": "Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "s2s"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2024-02-03"
+  },
+  "auk": {
+    "source": "https://huggingface.co/tencent/AuK",
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса. Редактирует аудио или музыку по входным условиям",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice. Edits audio or music from provided conditions"
+    },
+    "tasks": [
+      "tts",
+      "clone",
+      "edit"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/tencent/AuK, https://huggingface.co/tencent/AuK-Flash"
+    ],
+    "license": "mit",
+    "publishedAt": "2026-08-18"
+  },
+  "breeze_tts": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса. Генерирует голос/аудио с управлением характеристиками",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice. Generates voice or audio with controllable attributes"
+    },
+    "tasks": [
+      "tts",
+      "clone",
+      "design"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "bs_roformer": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Разделяет аудиозапись на компоненты или источники",
+      "en": "Separates audio into components or sources"
+    },
+    "tasks": [
+      "sep"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "builtin_audio_utils": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Преобразует аудио в аудио согласно назначению модели",
+      "en": "Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "s2s"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "canary_asr": {
+    "source": "https://huggingface.co/nvidia/canary-180m-flash",
+    "languages": [
+      "en",
+      "de",
+      "es",
+      "fr"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "cc-by-4.0",
+    "publishedAt": "2025-03-11"
+  },
+  "ced": {
+    "source": "https://huggingface.co/k2-fsa/sherpa-onnx-ced-small-audio-tagging-2024-04-19",
+    "languages": [],
+    "purpose": {
+      "ru": "Классифицирует аудиозапись или её свойства",
+      "en": "Classifies audio or its properties"
+    },
+    "tasks": [
+      "classify"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "publishedAt": "2024-04-19"
+  },
+  "chatterbox_turbo": {
+    "source": "https://huggingface.co/ResembleAI/chatterbox-turbo",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/ResembleAI/chatterbox-turbo, https://huggingface.co/cstr/chatterbox-turbo-GGUF"
+    ],
+    "license": "mit",
+    "publishedAt": "2025-12-02"
+  },
+  "chatterbox": {
+    "source": "https://huggingface.co/ResembleAI/chatterbox",
+    "languages": [
+      "ar",
+      "da",
+      "de",
+      "el",
+      "en",
+      "es",
+      "fi",
+      "fr",
+      "he",
+      "hi",
+      "it",
+      "ja",
+      "ko",
+      "ms",
+      "nl",
+      "no",
+      "pl",
+      "pt",
+      "ru",
+      "sv",
+      "sw",
+      "tr",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса. Преобразует голосовую запись в другой голос",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice. Converts a voice recording to another voice"
+    },
+    "tasks": [
+      "tts",
+      "clone",
+      "vc"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "publishedAt": "2025-04-24"
+  },
+  "citrinet_asr": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "cohere_asr": {
+    "source": "https://huggingface.co/CohereLabs/cohere-transcribe-03-2026",
+    "languages": [
+      "ar",
+      "de",
+      "el",
+      "en",
+      "es",
+      "fr",
+      "it",
+      "ja",
+      "ko",
+      "nl",
+      "pl",
+      "pt",
+      "vi",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "limitations": "* **Single language.** The model performs best when remaining in-distribution of a single, pre-specified language amongst the 14 in the range it supports. It does not feature explicit, automatic language detection and exhibits inconsistent performance on code-switched audio. * **Timestamps/Speaker diarization.** The model does not feature either of these. * **Silence.** Like most AED speech models, Cohere Transcribe is eager to transcribe, even non-speech sounds. The model thus benefits from prepending a noise gate or VAD (voice activity detection) model in order to prevent low-volume, floor noise from turning into hallucinations.",
+    "publishedAt": "2026-03-24"
+  },
+  "cohere_asr2": {
+    "source": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0",
+    "languages": [
+      "ar",
+      "de",
+      "el",
+      "en",
+      "es",
+      "fr",
+      "it",
+      "ja",
+      "ko",
+      "nl",
+      "pl",
+      "pt",
+      "vi",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст. Выравнивает слова или текст по временной шкале аудио",
+      "en": "Recognizes speech and converts it to text. Aligns words or text to audio timestamps"
+    },
+    "tasks": [
+      "asr",
+      "align"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/CohereLabs/cohere-transcribe-2.0, https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano"
+    ],
+    "license": "apache-2.0",
+    "limitations": "* **No native streaming.** The model transcribes offline audio rather than streaming token by token. Small-batch latency is low (0.14 s for 60 s of audio on one B200 with `fast-gpu-asr` for the 2B model), and vLLM supports VAD-segmented streaming over WebSockets. * **No unstructured prompting.** Conditioning is limited to the built-in language and transcript-mode (`verbatim` / `clean`) controls; free-form text prompts and custom vocabulary lists are not supported. * **No speaker diarization.** The model does not attribute words to speakers; pair it with an external diarization model for multi-speaker audio. * **Word timestamp evaluation scope and serving resolution.** Word timing has been…",
+    "publishedAt": "2026-12-04"
+  },
+  "confucius4_r2t2": {
+    "source": "https://huggingface.co/netease-youdao/Confucius4-R2T2",
+    "languages": [
+      "zh",
+      "en",
+      "yue",
+      "ar",
+      "de",
+      "fr",
+      "es",
+      "pt",
+      "id",
+      "it",
+      "ko",
+      "ru",
+      "th",
+      "vi",
+      "ja",
+      "tr",
+      "hi",
+      "ms",
+      "nl",
+      "sv",
+      "da",
+      "fi",
+      "pl",
+      "cs",
+      "fil",
+      "fa",
+      "el",
+      "hu",
+      "mk",
+      "ro"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/davidxifeng/Confucius4-R2T2-gguf, https://huggingface.co/Nairod785/Confucius4-R2T2-Q4_K_M-GGUF"
+    ],
+    "license": "other",
+    "publishedAt": "2026-09-10"
+  },
+  "confucius4_tts": {
+    "source": "https://huggingface.co/netease-youdao/Confucius4-TTS",
+    "languages": [
+      "zh",
+      "en",
+      "ja",
+      "ko",
+      "de",
+      "fr",
+      "id",
+      "vi",
+      "th",
+      "es",
+      "pt",
+      "it",
+      "ru",
+      "ms"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-06-02"
+  },
+  "controlfoley": {
+    "source": "https://huggingface.co/YJX-Xiaomi/ControlFoley",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Генерирует или редактирует звуковые эффекты",
+      "en": "Generates or edits sound effects"
+    },
+    "tasks": [
+      "sfx"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "cc-by-nc-4.0",
+    "publishedAt": "2026-04-13"
+  },
+  "cosyvoice3": {
+    "source": "https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512",
+    "languages": [
+      "zh",
+      "en",
+      "fr",
+      "es",
+      "ja",
+      "ko",
+      "it",
+      "ru",
+      "de"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса. Преобразует голосовую запись в другой голос",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice. Converts a voice recording to another voice"
+    },
+    "tasks": [
+      "tts",
+      "clone",
+      "vc"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2025-12-11"
+  },
+  "crisperwhisper": {
+    "source": "https://huggingface.co/nyralabs/CrisperWhisper2.0_large",
+    "languages": [
+      "en",
+      "de"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст. Выравнивает слова или текст по временной шкале аудио",
+      "en": "Recognizes speech and converts it to text. Aligns words or text to audio timestamps"
+    },
+    "tasks": [
+      "asr",
+      "align"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/nyralabs/CrisperWhisper2.0_large, https://huggingface.co/openai/whisper-large-v3-turbo, https://huggingface.co/TheStageAI/thewhisper-large-v3-turbo"
+    ],
+    "license": "other",
+    "publishedAt": "2026-07-15"
+  },
+  "dbs": {
+    "source": "https://huggingface.co/JusperLee/DBS-BSRNN-DnR",
+    "languages": [],
+    "purpose": {
+      "ru": "Разделяет аудиозапись на компоненты или источники",
+      "en": "Separates audio into components or sources"
+    },
+    "tasks": [
+      "sep"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/JusperLee/DBS-BSRNN-DnR, https://huggingface.co/JusperLee/DBS-TIGER-DnR"
+    ],
+    "license": "apache-2.0",
+    "publishedAt": "2026-10-10"
+  },
+  "dettato": {
+    "source": "https://huggingface.co/kobimusic/dettato",
+    "languages": [],
+    "purpose": {
+      "ru": "Извлекает или генерирует музыкальные события MIDI",
+      "en": "Extracts or generates MIDI musical events"
+    },
+    "tasks": [
+      "midi"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-10-28"
+  },
+  "ditto": {
+    "source": "https://huggingface.co/digital-avatar/ditto-talkinghead",
+    "languages": [],
+    "purpose": {
+      "ru": "Генерирует или редактирует звуковые эффекты",
+      "en": "Generates or edits sound effects"
+    },
+    "tasks": [
+      "sfx"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "publishedAt": "2025-01-10"
+  },
+  "dots_tts": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "dramabox": {
+    "source": "https://huggingface.co/ResembleAI/Dramabox",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "other",
+    "publishedAt": "2026-04-17"
+  },
+  "echo_tts": {
+    "source": "https://huggingface.co/jordand/echo-tts-base",
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/jordand/echo-tts-base, https://huggingface.co/jordand/fish-s1-dac-min, https://huggingface.co/jordand/whisper-d-v1a"
+    ],
+    "license": "cc-by-nc-sa-4.0",
+    "publishedAt": "2025-12-03"
+  },
+  "edda_asr": {
+    "source": "https://huggingface.co/danish-foundation-models/edda-v0.2-large",
+    "languages": [
+      "da"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/danish-foundation-models/edda-v0.2-large, https://huggingface.co/syvai/edda-v0.2-large-hurtig"
+    ],
+    "license": "apache-2.0",
+    "limitations": "- **Transcription convention follows the corpora.** FTSpeech references are the edited parliamentary record, so on parliamentary speech the model tends to omit restarts and repetitions; CoRal references are verbatim. - **Long audio** is handled by fixed 30 s windows; on very long silences or music the decoder can occasionally repeat a phrase (0.2–0.3 % of test clips). Split at pauses for best results. - **Domains** not represented in training (children, strong non-native accents, telephone-band audio, singing) are untested. - Evaluation references have known noise: a small fraction of CoRal read-aloud test prompts were paraphrased by the speaker, and CoRal conversation references systemat…",
+    "publishedAt": "2026-10-09"
+  },
+  "f5_tts": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "README unavailable: Response status code does not indicate success: 404 (Not Found).",
+      "Only a conversion repository identified."
+    ]
+  },
+  "firered_audio": {
+    "source": "https://huggingface.co/FireRedTeam/FireRedAudio",
+    "languages": [],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст. Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса. Генерирует голос/аудио с управлением характеристиками. Редактирует аудио или музыку по входным условиям",
+      "en": "Recognizes speech and converts it to text. Synthesizes speech from text. Generates speech conditioned on a reference voice. Generates voice or audio with controllable attributes. Edits audio or music from provided conditions"
+    },
+    "tasks": [
+      "asr",
+      "tts",
+      "clone",
+      "design",
+      "edit"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "limitations": "- **Everything but ASR is Chinese/English only.** Speech generation (`tts` / `edit` / `voice_design`) and audio understanding are limited to Chinese and English — `tts` selects the language via `--language zh` / `en`. ASR is the only task that supports more languages. - **Zero-shot TTS is not deterministic by default.** The flow-matching decoder samples random noise, so output varies run to run; pass a fixed seed (`set_seed(...)` in the API, `--seed` on the CLI) for reproducibility, and note that quality can differ across seeds. - **Long-form input is supported up to about one hour.** Beyond that the model is untested and time-to-content alignment may degrade.",
+    "publishedAt": "2026-08-22"
+  },
+  "firered_vad": {
+    "source": "https://huggingface.co/FireRedTeam/FireRedVAD",
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Определяет участки речи в аудио",
+      "en": "Detects speech segments in audio"
+    },
+    "tasks": [
+      "vad"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-02-11"
+  },
+  "fireredtts3": {
+    "source": "https://huggingface.co/FireRedTeam/FireRedTTS3",
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса. Генерирует голос/аудио с управлением характеристиками",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice. Generates voice or audio with controllable attributes"
+    },
+    "tasks": [
+      "tts",
+      "clone",
+      "design"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-08-13"
+  },
+  "fish_audio": {
+    "source": "https://huggingface.co/fishaudio/s2-pro",
+    "languages": [
+      "zh",
+      "en",
+      "ja",
+      "ko",
+      "es",
+      "pt",
+      "ar",
+      "ru",
+      "fr",
+      "de",
+      "sv",
+      "it",
+      "tr",
+      "no",
+      "nl",
+      "cy",
+      "eu",
+      "ca",
+      "da",
+      "gl",
+      "ta",
+      "hu",
+      "fi",
+      "pl",
+      "et",
+      "hi",
+      "la",
+      "ur",
+      "th",
+      "vi",
+      "jw",
+      "bn",
+      "yo",
+      "sl",
+      "cs",
+      "sw",
+      "nn",
+      "he",
+      "ms",
+      "uk",
+      "id",
+      "kk",
+      "bg",
+      "lv",
+      "my",
+      "tl",
+      "sk",
+      "ne",
+      "fa",
+      "af",
+      "el",
+      "bo",
+      "hr",
+      "ro",
+      "sn",
+      "mi",
+      "yi",
+      "am",
+      "be",
+      "km",
+      "is",
+      "az",
+      "sd",
+      "br",
+      "sq",
+      "ps",
+      "mn",
+      "ht",
+      "ml",
+      "sr",
+      "sa",
+      "te",
+      "ka",
+      "bs",
+      "pa",
+      "lt",
+      "kn",
+      "si",
+      "hy",
+      "mr",
+      "as",
+      "gu",
+      "fo"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "other",
+    "publishedAt": "2026-03-09"
+  },
+  "fish_drama3": {
+    "source": "https://huggingface.co/fishaudio/drama-3",
+    "languages": [
+      "zh",
+      "en",
+      "ja",
+      "ko",
+      "es",
+      "pt",
+      "ar",
+      "ru",
+      "fr",
+      "de",
+      "sv",
+      "it",
+      "tr",
+      "no",
+      "nl",
+      "cy",
+      "eu",
+      "ca",
+      "da",
+      "gl",
+      "ta",
+      "hu",
+      "fi",
+      "pl",
+      "et",
+      "hi",
+      "la",
+      "ur",
+      "th",
+      "vi",
+      "jw",
+      "bn",
+      "yo",
+      "sl",
+      "cs",
+      "sw",
+      "nn",
+      "he",
+      "ms",
+      "uk",
+      "id",
+      "kk",
+      "bg",
+      "lv",
+      "my",
+      "tl",
+      "sk",
+      "ne",
+      "fa",
+      "af",
+      "el",
+      "bo",
+      "hr",
+      "ro",
+      "sn",
+      "mi",
+      "yi",
+      "am",
+      "be",
+      "km",
+      "is",
+      "az",
+      "sd",
+      "br",
+      "sq",
+      "ps",
+      "mn",
+      "ht",
+      "ml",
+      "sr",
+      "sa",
+      "te",
+      "ka",
+      "bs",
+      "pa",
+      "lt",
+      "kn",
+      "si",
+      "hy",
+      "mr",
+      "as",
+      "gu",
+      "fo"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/fishaudio/drama-3, https://huggingface.co/Jmica/Drama-3-GGUF, https://huggingface.co/pentacoxian-dev/drama3-small-GGUF"
+    ],
+    "license": "other",
+    "publishedAt": "2026-10-01"
+  },
+  "fluid_speech": {
+    "source": "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro",
+    "languages": [
+      "en",
+      "bg",
+      "hr",
+      "cs",
+      "da",
+      "nl",
+      "et",
+      "fi",
+      "fr",
+      "de",
+      "el",
+      "hu",
+      "it",
+      "lv",
+      "lt",
+      "mt",
+      "pl",
+      "pt",
+      "ro",
+      "sk",
+      "sl",
+      "es",
+      "sv",
+      "ru",
+      "uk"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/FluidVoice-Labs/fluid-speech-pro, https://huggingface.co/Etherll/Fluid-Speech-Pro-GGUF"
+    ],
+    "license": "cc-by-4.0",
+    "limitations": "- Please check the model on your own audio, accents and languages before you rely on it. - Like every speech model, it makes more mistakes on heavy noise, overlapping speakers, strong accents it has rarely heard, and rare names and terms. - Clean mode edits the text. Don't use it where you need an exact record.",
+    "publishedAt": "2026-10-30"
+  },
+  "foundation_1": {
+    "source": "https://huggingface.co/RoyalCities/Foundation-1",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Генерирует или преобразует музыку",
+      "en": "Generates or transforms music"
+    },
+    "tasks": [
+      "music"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "other",
+    "publishedAt": "2026-03-16"
+  },
+  "fun_asr_nano": {
+    "source": "https://huggingface.co/FunAudioLLM/Fun-ASR-Nano-2512",
+    "languages": [],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "other",
+    "publishedAt": "2025-12-15"
+  },
+  "gigaam_asr": {
+    "source": "https://huggingface.co/ai-sage/GigaAM-v3",
+    "languages": [
+      "ru",
+      "en"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/ai-sage/GigaAM-v3, https://huggingface.co/ai-sage/GigaAM-Multilingual, https://huggingface.co/ai-sage/GigaAM-v4, https://huggingface.co/ai-sage/GigaAM-Multilingual-v2, https://huggingface.co/amx-community/GigaAM-v4-GGUF"
+    ],
+    "license": "mit",
+    "publishedAt": "2025-11-19"
+  },
+  "gigaedge_tts": {
+    "source": "https://huggingface.co/ai-sage/GigaEdge-Models",
+    "languages": [
+      "ru"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/ai-sage/GigaEdge-Models, https://huggingface.co/amx-community/GigaEdge-TTS-GGUF"
+    ],
+    "license": "mit",
+    "publishedAt": "2026-11-25"
+  },
+  "glm_tts": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Only a conversion repository identified."
+    ]
+  },
+  "gradium_phonon": {
+    "source": "https://huggingface.co/gradium/phonon-31m-en",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/gradium/phonon-31m-en, https://huggingface.co/gradium/phonon-31m-en-audiocpp, https://huggingface.co/gradium/phonon-40m-fr, https://huggingface.co/gradium/phonon-40m-multilingual, https://huggingface.co/gradium/phonon-voices"
+    ],
+    "license": "apache-2.0",
+    "limitations": "- The model speaks only the languages above. Text in other languages is read with the wrong pronunciation. - Text is normalized before synthesis (numbers, currency, dates, emails and so on), and that step needs the right language. Choose `lang` to match the text. - Very long inputs are split into sentences and spoken one after the other, so prosody does not carry across the whole text.",
+    "publishedAt": "2026-10-19"
+  },
+  "granite_speech5": {
+    "source": "https://huggingface.co/ibm-granite/granite-speech-5.0-2b",
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "es",
+      "pt",
+      "ja"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-10-07"
+  },
+  "granite5asr": {
+    "source": "https://huggingface.co/ibm-granite/granite-speech-5.0-470m-turboctc",
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "es",
+      "pt",
+      "it",
+      "ja"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-08-04"
+  },
+  "haas_asr": {
+    "source": "https://huggingface.co/third-intelligence/Haas-ja-v1.0",
+    "languages": [
+      "ja"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "limitations": "- **Streaming.** The model is trained for offline transcription, where it sees the whole utterance at once. It can still produce live captions by re-transcribing the current phrase as audio arrives (see the demo in the repository), but low-latency streaming may need further tuning. - **Non-verbal information.** On its own, the model transcribes what is said, not who says it or how: speaker identity, emotion and other non-verbal information are not recognized. Speaker labels are possible by combining it with a diarization model (see How to use). - **Output format.** The output style cannot be controlled, for example whether fillers are included. The model tends to omit fillers, and its cho…",
+    "publishedAt": "2026-10-08"
+  },
+  "haru": {
+    "source": "https://huggingface.co/Jmica/Haru",
+    "languages": [],
+    "purpose": {
+      "ru": "Преобразует аудио в аудио согласно назначению модели",
+      "en": "Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "s2s"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Original HF card API returned 401; metadata/date fields omitted.",
+      "Original HF API denied card metadata (401); dates and card fields omitted."
+    ],
+    "license": "apache-2.0"
+  },
+  "heartmula": {
+    "source": "https://huggingface.co/HeartMuLa/HeartMuLa-oss-3B",
+    "languages": [
+      "zh",
+      "en",
+      "ja",
+      "ko",
+      "es"
+    ],
+    "purpose": {
+      "ru": "Генерирует или преобразует музыку",
+      "en": "Generates or transforms music"
+    },
+    "tasks": [
+      "music"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-01-14"
+  },
+  "higgs_audio_stt": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "higgs_audio_tts": {
+    "source": "https://huggingface.co/bosonai/higgs-tts-3-4b",
+    "languages": [
+      "af",
+      "ar",
+      "as",
+      "ast",
+      "az",
+      "ba",
+      "be",
+      "bg",
+      "bn",
+      "bs",
+      "ca",
+      "ceb",
+      "ckb",
+      "cs",
+      "cy",
+      "da",
+      "de",
+      "el",
+      "en",
+      "eo",
+      "es",
+      "et",
+      "eu",
+      "fa",
+      "fi",
+      "fr",
+      "ga",
+      "gl",
+      "gu",
+      "ha",
+      "he",
+      "hi",
+      "hr",
+      "ht",
+      "hu",
+      "hy",
+      "id",
+      "is",
+      "it",
+      "jv",
+      "ka",
+      "kab",
+      "kam",
+      "kea",
+      "kk",
+      "kn",
+      "ko",
+      "ky",
+      "la",
+      "lb",
+      "lg",
+      "ln",
+      "lt",
+      "luo",
+      "lv",
+      "mhr",
+      "mi",
+      "mk",
+      "ml",
+      "mn",
+      "mr",
+      "ms",
+      "mt",
+      "ne",
+      "nl",
+      "no",
+      "nso",
+      "ny",
+      "oc",
+      "om",
+      "pa",
+      "pl",
+      "ps",
+      "pt",
+      "ro",
+      "ru",
+      "rw",
+      "sd",
+      "sk",
+      "sl",
+      "sn",
+      "so",
+      "sq",
+      "sr",
+      "sv",
+      "sw",
+      "ta",
+      "te",
+      "tg",
+      "tl",
+      "tr",
+      "ug",
+      "uk",
+      "umb",
+      "ur",
+      "uz",
+      "vi",
+      "xh",
+      "zh",
+      "zu"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted.",
+      "No explicit limitations section/field found in retrieved HF card; limitations omitted."
+    ],
+    "publishedAt": "2026-06-04",
+    "license": "other"
+  },
+  "htdemucs_6stems": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Разделяет аудиозапись на компоненты или источники",
+      "en": "Separates audio into components or sources"
+    },
+    "tasks": [
+      "sep"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "htdemucs": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Разделяет аудиозапись на компоненты или источники",
+      "en": "Separates audio into components or sources"
+    },
+    "tasks": [
+      "sep"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "hviske_asr_v6": {
+    "source": "https://huggingface.co/syvai/hviske-v6",
+    "languages": [
+      "da"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "cc-by-nc-4.0",
+    "limitations": "- **Danish only.** Other languages are not supported and will not degrade gracefully. - **Conversational speech is the weak spot** (18.26 WER). Dialect drives most of it: measured across CoRal, WER ranges from 5.3 on østjysk to 23.2 on østligt sønderjysk, and older speakers score worse than younger ones. The training mix is 58% parliamentary standard Danish, which cannot teach that variation. - **Forced punctuation is weak on parliamentary audio**, for the reason given above. - No timestamps, no diarization, no streaming.",
+    "publishedAt": "2026-09-22"
+  },
+  "hviske_asr": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Only a conversion repository identified."
+    ]
+  },
+  "index_echo": {
+    "source": "https://huggingface.co/IndexTeam/Index-Echo-S2TT-2B",
+    "languages": [],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/IndexTeam/Index-Echo-S2TT-2B, https://huggingface.co/IndexTeam/Index-Echo-S2TT-9B"
+    ],
+    "license": "apache-2.0",
+    "publishedAt": "2026-09-28"
+  },
+  "index_tts2": {
+    "source": "https://huggingface.co/IndexTeam/IndexTTS-2.5",
+    "languages": [
+      "zh",
+      "en",
+      "ja",
+      "es",
+      "ar"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "other",
+    "limitations": "- Long text is split into segments and the pieces are concatenated with a short silence, so prosody is not modelled across a segment boundary. - Emotion control from a text description needs the QwenEmotion model, which is loaded only when IndexTTS2 is constructed with `use_qwen_emo=True`. Passing `use_emo_text=True` without it raises at inference time. - Enabling random sampling for emotion (`use_random=True`) reduces voice cloning fidelity. - The model does not verify that the speaker in a reference clip consented to being cloned. Obtaining that consent is the user's responsibility, and all use is subject to the license terms.",
+    "publishedAt": "2026-08-10"
+  },
+  "inflect_v2": {
+    "source": "https://huggingface.co/owensong/Inflect-Micro-v2",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/owensong/Inflect-Micro-v2, https://huggingface.co/owensong/Inflect-Nano-v2"
+    ],
+    "license": "apache-2.0",
+    "limitations": "- English only, with one fixed male voice. This is not zero-shot voice cloning. - Unfamiliar phrasing can become flatter, less expressive, or less stable. - Numbers, abbreviations, homographs, and uncommon names remain frontend- and context-sensitive. - Long passages use punctuation-aware chunking; transitions can differ from a native long-form model pass. - Stochastic variation can alter timing and pronunciation. Fix the seed for comparisons. - UTMOS22 and ASR scores do not replace controlled human MOS or MUSHRA-style evaluation. - Not validated for medical, legal, emergency, or accessibility-critical communication.",
+    "publishedAt": "2026-06-25"
+  },
+  "irodori_tts_v5": {
+    "source": "https://huggingface.co/Aratako/Irodori-TTS-v5-Small",
+    "languages": [
+      "ja"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса. Генерирует голос/аудио с управлением характеристиками",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice. Generates voice or audio with controllable attributes"
+    },
+    "tasks": [
+      "tts",
+      "clone",
+      "design"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/Aratako/Irodori-TTS-v5-Small, https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF"
+    ],
+    "license": "mit",
+    "publishedAt": "2026-12-07"
+  },
+  "irodori_tts": {
+    "source": "https://huggingface.co/Aratako/Irodori-TTS-v5-Small",
+    "languages": [
+      "ja"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса. Генерирует голос/аудио с управлением характеристиками",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice. Generates voice or audio with controllable attributes"
+    },
+    "tasks": [
+      "tts",
+      "clone",
+      "design"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "publishedAt": "2026-12-07"
+  },
+  "kale_tts": {
+    "source": "https://huggingface.co/KaleComputer/kale-tts-1-tiny",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/KaleComputer/kale-tts-1-tiny, https://huggingface.co/KaleComputer/kale-tts-1-nano"
+    ],
+    "license": "apache-2.0",
+    "publishedAt": "2026-11-16"
+  },
+  "kitten_tts": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "kitten_tts2": {
+    "source": "https://huggingface.co/KittenML/kitten-tts-2",
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/KittenML/kitten-tts-2, https://huggingface.co/ResembleAI/chatterbox-turbo, https://huggingface.co/dignome/kitten_tts2"
+    ],
+    "license": "other",
+    "publishedAt": "2026-09-29"
+  },
+  "kokoro_tts": {
+    "source": "https://huggingface.co/hexgrad/Kokoro-82M",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2024-12-25"
+  },
+  "kroko_asr": {
+    "source": "https://huggingface.co/Banafo/Kroko-ASR",
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "es",
+      "pt"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/Banafo/Kroko-ASR, https://huggingface.co/Banafo/Kroko-ASR-XL-EN-Offline"
+    ],
+    "license": "other",
+    "publishedAt": "2025-01-29"
+  },
+  "kugelaudio": {
+    "source": "https://huggingface.co/kugelaudio/kugelaudio-0-open",
+    "languages": [
+      "en",
+      "de",
+      "fr",
+      "es",
+      "it",
+      "pt",
+      "nl",
+      "pl",
+      "ru",
+      "uk",
+      "cs",
+      "ro",
+      "hu",
+      "sv",
+      "da",
+      "fi",
+      "no",
+      "el",
+      "bg",
+      "sk",
+      "hr",
+      "sr",
+      "tr"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "limitations": "* **VRAM Requirements**: Requires \\~19GB VRAM for inference (less with `strip_encoders()`) * **Speed**: Approximately 1.0x real-time on modern GPUs * **Language Quality Variation**: Quality may vary across languages based on training data distribution",
+    "publishedAt": "2026-01-11"
+  },
+  "latentsync": {
+    "source": "https://huggingface.co/ByteDance/LatentSync-1.6",
+    "languages": [],
+    "purpose": {
+      "ru": "Генерирует или редактирует звуковые эффекты",
+      "en": "Generates or edits sound effects"
+    },
+    "tasks": [
+      "sfx"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/ByteDance/LatentSync-1.6, https://huggingface.co/stabilityai/sd-vae-ft-mse"
+    ],
+    "license": "openrail++",
+    "publishedAt": "2025-06-11"
+  },
+  "lfm_d1_omni": {
+    "source": "https://huggingface.co/LiquidAI/d1-Omni-2B",
+    "languages": [
+      "en",
+      "ar",
+      "zh",
+      "fr",
+      "de",
+      "it",
+      "ja",
+      "ko",
+      "pt",
+      "es",
+      "vi",
+      "th",
+      "id",
+      "hi",
+      "ru",
+      "pl"
+    ],
+    "purpose": {
+      "ru": "Классифицирует аудиозапись или её свойства",
+      "en": "Classifies audio or its properties"
+    },
+    "tasks": [
+      "classify"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "other",
+    "publishedAt": "2026-10-24"
+  },
+  "lfm2_audio": {
+    "source": "https://huggingface.co/LiquidAI/LFM2.5-Audio-1.5B",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст. Синтезирует речь из текста. Преобразует аудио в аудио согласно назначению модели",
+      "en": "Recognizes speech and converts it to text. Synthesizes speech from text. Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "asr",
+      "tts",
+      "s2s"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/LiquidAI/LFM2.5-Audio-1.5B, https://huggingface.co/LiquidAI/LFM2.5-Audio-1.5B-JP, https://huggingface.co/LiquidAI/LFM2.5-Audio-1.5B-GGUF, https://huggingface.co/LiquidAI/LFM2.5-Audio-1.5B-JP-GGUF"
+    ],
+    "license": "other",
+    "publishedAt": "2025-12-18"
+  },
+  "lfm3_audio": {
+    "source": "https://huggingface.co/LiquidAI/LFM3-Audio-2B",
+    "languages": [
+      "en",
+      "ar",
+      "da",
+      "de",
+      "el",
+      "fi",
+      "fr",
+      "he",
+      "it",
+      "ja",
+      "ko",
+      "nl",
+      "pl",
+      "pt",
+      "es",
+      "sv",
+      "tr",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст. Синтезирует речь из текста. Преобразует аудио в аудио согласно назначению модели",
+      "en": "Recognizes speech and converts it to text. Synthesizes speech from text. Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "asr",
+      "tts",
+      "s2s"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF, https://huggingface.co/LiquidAI/LFM3-Audio-2B"
+    ],
+    "license": "other",
+    "publishedAt": "2026-09-08"
+  },
+  "libra_tts": {
+    "source": "https://huggingface.co/Ekam/Libra-TTS",
+    "languages": [
+      "en",
+      "zh",
+      "ja",
+      "ko",
+      "de",
+      "fr",
+      "es",
+      "it",
+      "pt",
+      "ru",
+      "ar",
+      "hi",
+      "pa",
+      "bn",
+      "ur",
+      "id"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-11-19"
+  },
+  "liveavatar": {
+    "source": "https://huggingface.co/Quark-Vision/Live-Avatar",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Генерирует или редактирует звуковые эффекты",
+      "en": "Generates or edits sound effects"
+    },
+    "tasks": [
+      "sfx"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2025-12-04"
+  },
+  "longcat_audiodit2": {
+    "source": "https://huggingface.co/meituan-longcat/LongCat-AudioDiT2-NAR-3.5B",
+    "languages": [
+      "zh",
+      "en"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "publishedAt": "2026-12-09"
+  },
+  "m5_tts": {
+    "source": "https://huggingface.co/ASLP-lab/M5-TTS-Audio-Tokenizer",
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-11-10"
+  },
+  "magenta_realtime_2": {
+    "source": "https://huggingface.co/google/magenta-realtime-2",
+    "languages": [],
+    "purpose": {
+      "ru": "Генерирует или преобразует музыку",
+      "en": "Generates or transforms music"
+    },
+    "tasks": [
+      "music"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "cc-by-4.0",
+    "limitations": "Magenta RT 2 supports the real-time generation and steering of instrumental music. The purpose and intention of this capability is to foster the development of new real-time, interactive co-creation workflows that seamlessly integrate with human-centered forms of musical creativity. Every AI music generation model, including Magenta RT 2, carries a risk of impacting the economic and cultural landscape of music. We aim to mitigate these risks through the following avenues: - Prioritizing human-AI interaction as fundamental in the design of Magenta RT 2. - Distributing the model under a terms of service that prohibit developers from generating outputs that infringe or violate the rights of …",
+    "publishedAt": "2026-05-28"
+  },
+  "magenta_realtime_3": {
+    "source": "https://huggingface.co/google/magenta-realtime-3",
+    "languages": [],
+    "purpose": {
+      "ru": "Генерирует или преобразует музыку",
+      "en": "Generates or transforms music"
+    },
+    "tasks": [
+      "music"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "cc-by-4.0",
+    "limitations": "Magenta RealTime 3 supports real-time AI jamming and music accompaniment. The purpose and intention of this capability is to foster the development of new real-time, interactive co-creation workflows that seamlessly integrate with human-centered forms of musical creativity. Every AI music generation model, including Magenta RealTime 3, carries a risk of impacting the economic and cultural landscape of music. We aim to mitigate these risks through the following avenues: - Prioritizing human-AI interaction as fundamental in the design of Magenta RealTime 3. - Distributing the model under a terms of service that prohibit developers from generating outputs that infringe or violate the rights …",
+    "publishedAt": "2026-12-07"
+  },
+  "magpie_tts": {
+    "source": "https://huggingface.co/nvidia/magpie_tts_multilingual_357m",
+    "languages": [
+      "ar",
+      "de",
+      "en",
+      "es",
+      "fr",
+      "hi",
+      "it",
+      "ja",
+      "ko",
+      "pt",
+      "vi",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "other",
+    "publishedAt": "2025-12-10"
+  },
+  "maya1": {
+    "source": "https://huggingface.co/maya-research/maya1",
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Генерирует голос/аудио с управлением характеристиками",
+      "en": "Synthesizes speech from text. Generates voice or audio with controllable attributes"
+    },
+    "tasks": [
+      "tts",
+      "design"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "limitations": "1. **Language and accent variation:** pronunciation, intelligibility and expressive control can vary by language and accent. Evaluate representative inputs from the intended language, including code-switching where relevant, before deployment. 2. **Description following:** requested accents, timbres and styles are approximate controls. Conflicting or unusually detailed descriptions may not be followed consistently. 3. **Pronunciation and content fidelity:** names, numbers, abbreviations and unusual text should be checked in generated audio. Generative output can omit, repeat or mispronounce content. 4. **Long-form consistency:** use manageable passages and check speaker identity, pacing a…",
+    "publishedAt": "2025-10-17"
+  },
+  "meanvc2": {
+    "source": "https://huggingface.co/ASLP-lab/MeanVC2",
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Преобразует голосовую запись в другой голос",
+      "en": "Converts a voice recording to another voice"
+    },
+    "tasks": [
+      "vc"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-07-30"
+  },
+  "mel_band_roformer": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Разделяет аудиозапись на компоненты или источники",
+      "en": "Separates audio into components or sources"
+    },
+    "tasks": [
+      "sep"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "micro_wake_word": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Обнаруживает заданное ключевое слово",
+      "en": "Detects a configured wake word"
+    },
+    "tasks": [
+      "wake_word"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "midashenglm_gen": {
+    "source": "https://huggingface.co/mispeech/midashenglm-gen",
+    "languages": [],
+    "purpose": {
+      "ru": "Генерирует или преобразует музыку",
+      "en": "Generates or transforms music"
+    },
+    "tasks": [
+      "music"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-08-12"
+  },
+  "ming3_audio": {
+    "source": "https://huggingface.co/inclusionAI/Ming-3.0-audio-tiny",
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст. Преобразует аудио в аудио согласно назначению модели. Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Recognizes speech and converts it to text. Transforms audio to audio according to the model. Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "asr",
+      "s2s",
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "publishedAt": "2026-09-03"
+  },
+  "ming3_tts": {
+    "source": "https://huggingface.co/inclusionAI/Ming-3.0-tts-0.5B",
+    "languages": [
+      "zh",
+      "en",
+      "de",
+      "es",
+      "fr",
+      "ko",
+      "ja"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса. Генерирует голос/аудио с управлением характеристиками",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice. Generates voice or audio with controllable attributes"
+    },
+    "tasks": [
+      "tts",
+      "clone",
+      "design"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "limitations": "- Speaker similarity is weaker than content accuracy; French SIM is the clearest multilingual gap. - NVBench Multi trails Single; stability with several paralinguistic events in one sentence is still improving. - Emotion control is harder when the words carry no emotional signal. - Pitch is less accurate than speed and volume, and open-ended Voice Design does not yet match the strongest evaluated system.",
+    "publishedAt": "2026-09-22"
+  },
+  "minimax_h3": {
+    "source": "https://huggingface.co/MiniMaxAI/MiniMax-H3",
+    "languages": [
+      "sv",
+      "en",
+      "fr",
+      "de",
+      "es",
+      "nl"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Генерирует или преобразует музыку. Генерирует или редактирует звуковые эффекты",
+      "en": "Synthesizes speech from text. Generates or transforms music. Generates or edits sound effects"
+    },
+    "tasks": [
+      "tts",
+      "music",
+      "sfx"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "other",
+    "publishedAt": "2026-07-28"
+  },
+  "minimax_music3": {
+    "source": "https://huggingface.co/MiniMaxAI/MiniMax-Music3",
+    "languages": [],
+    "purpose": {
+      "ru": "Генерирует или преобразует музыку",
+      "en": "Generates or transforms music"
+    },
+    "tasks": [
+      "music"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "limitations": "- Inference requires CUDA. - Only non-streaming generation is currently supported. - The tokenized text prompt is limited to 5,000 tokens. - Audio generation is limited to 9,000 acoustic frames. - Section tags and music descriptions provide generative control rather than strict symbolic guarantees. The generated tempo, key, instrumentation, lyrics, and song structure may not always match every requested detail exactly.",
+    "publishedAt": "2026-08-07"
+  },
+  "miocodec": {
+    "source": "https://huggingface.co/Aratako/MioCodec-25Hz-44.1kHz-v2",
+    "languages": [
+      "en",
+      "ja",
+      "nl",
+      "fr",
+      "de",
+      "it",
+      "pl",
+      "pt",
+      "es",
+      "ko",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Преобразует голосовую запись в другой голос. Преобразует аудио в аудио согласно назначению модели",
+      "en": "Converts a voice recording to another voice. Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "vc",
+      "s2s"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "publishedAt": "2026-02-14"
+  },
+  "miotts": {
+    "source": "https://huggingface.co/Aratako/MioTTS-1.7B",
+    "languages": [
+      "ja",
+      "en"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-02-06"
+  },
+  "mira_tts": {
+    "source": "https://huggingface.co/YatharthS/MiraTTS",
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "cc-by-nc-sa-4.0",
+    "publishedAt": "2025-12-17"
+  },
+  "mms_forced_aligner": {
+    "source": "https://huggingface.co/MahmoudAshraf/mms-300m-1130-forced-aligner",
+    "languages": [
+      "ab",
+      "af",
+      "ak",
+      "am",
+      "ar",
+      "as",
+      "av",
+      "ay",
+      "az",
+      "ba",
+      "bm",
+      "be",
+      "bn",
+      "bi",
+      "bo",
+      "sh",
+      "br",
+      "bg",
+      "ca",
+      "cs",
+      "ce",
+      "cv",
+      "ku",
+      "cy",
+      "da",
+      "de",
+      "dv",
+      "dz",
+      "el",
+      "en",
+      "eo",
+      "et",
+      "eu",
+      "ee",
+      "fo",
+      "fa",
+      "fj",
+      "fi",
+      "fr",
+      "fy",
+      "ff",
+      "ga",
+      "gl",
+      "gn",
+      "gu",
+      "zh",
+      "ht",
+      "ha",
+      "he",
+      "hi",
+      "hu",
+      "hy",
+      "ig",
+      "ia",
+      "ms",
+      "is",
+      "it",
+      "jv",
+      "ja",
+      "kn",
+      "ka",
+      "kk",
+      "kr",
+      "km",
+      "ki",
+      "rw",
+      "ky",
+      "ko",
+      "kv",
+      "lo",
+      "la",
+      "lv",
+      "ln",
+      "lt",
+      "lb",
+      "lg",
+      "mh",
+      "ml",
+      "mr",
+      "mk",
+      "mg",
+      "mt",
+      "mn",
+      "mi",
+      "my",
+      "nl",
+      "no",
+      "ne",
+      "ny",
+      "oc",
+      "om",
+      "or",
+      "os",
+      "pa",
+      "pl",
+      "pt",
+      "ps",
+      "qu",
+      "ro",
+      "rn",
+      "ru",
+      "sg",
+      "sk",
+      "sl",
+      "sm",
+      "sn",
+      "sd",
+      "so",
+      "es",
+      "sq",
+      "su",
+      "sv",
+      "sw",
+      "ta",
+      "tt",
+      "te",
+      "tg",
+      "tl",
+      "th",
+      "ti",
+      "ts",
+      "tr",
+      "uk",
+      "vi",
+      "wo",
+      "xh",
+      "yo",
+      "zu",
+      "za"
+    ],
+    "purpose": {
+      "ru": "Выравнивает слова или текст по временной шкале аудио",
+      "en": "Aligns words or text to audio timestamps"
+    },
+    "tasks": [
+      "align"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "cc-by-nc-4.0",
+    "publishedAt": "2024-05-02"
+  },
+  "moonshine_asr": {
+    "source": "https://huggingface.co/moonshine-ai/moonshine-streaming-tiny",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/moonshine-ai/moonshine-streaming-tiny, https://huggingface.co/moonshine-ai/moonshine-streaming-small, https://huggingface.co/moonshine-ai/moonshine-streaming-medium"
+    ],
+    "license": "mit",
+    "publishedAt": "2026-01-06"
+  },
+  "moss_soundeffect": {
+    "source": "https://huggingface.co/OpenMOSS-Team/MOSS-SoundEffect-v2.0",
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Генерирует или редактирует звуковые эффекты",
+      "en": "Generates or edits sound effects"
+    },
+    "tasks": [
+      "sfx"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-05-25"
+  },
+  "moss_transcribe_diarize": {
+    "source": "https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize",
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-05-19"
+  },
+  "moss_tts_local": {
+    "source": "https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Local-Transformer",
+    "languages": [
+      "zh",
+      "en",
+      "de",
+      "es",
+      "fr",
+      "ja",
+      "it",
+      "he",
+      "ko",
+      "ru",
+      "fa",
+      "ar",
+      "pl",
+      "pt",
+      "cs",
+      "da",
+      "sv",
+      "hu",
+      "el",
+      "tr"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-02-08"
+  },
+  "moss_tts_nano": {
+    "source": "https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M",
+    "languages": [
+      "zh",
+      "en",
+      "de",
+      "es",
+      "fr",
+      "ja",
+      "it",
+      "he",
+      "ko",
+      "ru",
+      "fa",
+      "ar",
+      "pl",
+      "pt",
+      "cs",
+      "da",
+      "sv",
+      "hu",
+      "el",
+      "tr"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-04-02"
+  },
+  "moss_tts_v15": {
+    "source": "https://huggingface.co/OpenMOSS-Team/MOSS-TTS-v1.5",
+    "languages": [
+      "zh",
+      "yue",
+      "en",
+      "ar",
+      "cs",
+      "da",
+      "de",
+      "nl",
+      "es",
+      "fr",
+      "fi",
+      "el",
+      "he",
+      "hi",
+      "hu",
+      "ja",
+      "it",
+      "ko",
+      "mk",
+      "ms",
+      "ru",
+      "fa",
+      "pl",
+      "pt",
+      "sv",
+      "ro",
+      "sw",
+      "tl",
+      "th",
+      "tr",
+      "vi"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/OpenMOSS-Team/MOSS-TTS-v1.5, https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer"
+    ],
+    "license": "apache-2.0",
+    "publishedAt": "2026-05-25"
+  },
+  "moss_ttsd": {
+    "source": "https://huggingface.co/OpenMOSS-Team/MOSS-TTSD",
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Original HF card API returned 401; metadata/date fields omitted.",
+      "Original HF API denied card metadata (401); dates and card fields omitted."
+    ],
+    "license": "apache-2.0"
+  },
+  "moss_voicegen": {
+    "source": "https://huggingface.co/OpenMOSS-Team/MOSS-VoiceGenerator",
+    "languages": [],
+    "purpose": {
+      "ru": "Генерирует голос/аудио с управлением характеристиками",
+      "en": "Generates voice or audio with controllable attributes"
+    },
+    "tasks": [
+      "design"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/OpenMOSS-Team/MOSS-VoiceGenerator, https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer"
+    ],
+    "license": "apache-2.0",
+    "publishedAt": "2026-02-08"
+  },
+  "mossformer2": {
+    "source": "https://huggingface.co/alibabasglab/MossFormer2_SS_16K",
+    "languages": [],
+    "purpose": {
+      "ru": "Разделяет аудиозапись на компоненты или источники. Преобразует аудио в аудио согласно назначению модели",
+      "en": "Separates audio into components or sources. Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "sep",
+      "s2s"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/alibabasglab/MossFormer2_SS_16K, https://huggingface.co/alibabasglab/MossFormer2_SE_48K, https://huggingface.co/alibabasglab/MossFormer2_SR_48K"
+    ],
+    "license": "apache-2.0",
+    "publishedAt": "2024-11-14"
+  },
+  "mulacover": {
+    "source": "https://huggingface.co/HeartMuLa/MuLaCover",
+    "languages": [],
+    "purpose": {
+      "ru": "Генерирует или преобразует музыку",
+      "en": "Generates or transforms music"
+    },
+    "tasks": [
+      "music"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/HeartMuLa/MuLaCover, https://huggingface.co/Qwen/Qwen3-Embedding-0.6B, https://huggingface.co/HeartMuLa/HeartCodec-oss-20260123"
+    ],
+    "license": "cc-by-nc-4.0",
+    "publishedAt": "2026-09-14"
+  },
+  "muscriptor": {
+    "source": "https://huggingface.co/MuScriptor/muscriptor-small",
+    "languages": [],
+    "purpose": {
+      "ru": "Извлекает или генерирует музыкальные события MIDI",
+      "en": "Extracts or generates MIDI musical events"
+    },
+    "tasks": [
+      "midi"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/MuScriptor/muscriptor-small, https://huggingface.co/MuScriptor/muscriptor-medium, https://huggingface.co/MuScriptor/muscriptor-large"
+    ],
+    "license": "cc-by-nc-4.0",
+    "publishedAt": "2026-06-30"
+  },
+  "nemo_conformer_ctc": {
+    "source": "https://huggingface.co/nvidia/stt_en_conformer_ctc_small",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/nvidia/stt_en_conformer_ctc_small, https://huggingface.co/csukuangfj/sherpa-onnx-nemo-ctc-en-conformer-small"
+    ],
+    "license": "cc-by-4.0",
+    "limitations": "Since this model was trained on publicly available speech datasets, the performance of this model might degrade for speech which includes technical terms, or vernacular that the model has not been trained on. The model might also perform worse for accented speech.",
+    "publishedAt": "2023-06-12"
+  },
+  "nemotron_3_diar": {
+    "source": "https://huggingface.co/nvidia/Nemotron-3-Diarization",
+    "languages": [],
+    "purpose": {
+      "ru": "Определяет говорящих и размечает их интервалы",
+      "en": "Identifies speakers and segments their turns"
+    },
+    "tasks": [
+      "diar"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "openmdw-1.1",
+    "publishedAt": "2026-09-01"
+  },
+  "nemotron_asr": {
+    "source": "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b",
+    "languages": [
+      "en",
+      "es",
+      "de",
+      "fr",
+      "it",
+      "ar",
+      "ja",
+      "ko",
+      "pt",
+      "ru",
+      "hi",
+      "zh",
+      "vi",
+      "he",
+      "nl",
+      "cs",
+      "da",
+      "pl",
+      "no",
+      "sv",
+      "th",
+      "tr",
+      "bg",
+      "el",
+      "et",
+      "fi",
+      "hr",
+      "hu",
+      "lt",
+      "lv",
+      "ro",
+      "sk",
+      "uk",
+      "mt",
+      "sl"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "other",
+    "publishedAt": "2026-05-15"
+  },
+  "nemotron_transcribe": {
+    "source": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B",
+    "languages": [
+      "cs",
+      "nl",
+      "en",
+      "fr",
+      "de",
+      "hi",
+      "it",
+      "ko",
+      "pl",
+      "pt",
+      "ru",
+      "sk",
+      "es",
+      "bg",
+      "hr",
+      "da",
+      "et",
+      "fi",
+      "hu",
+      "ja",
+      "lv",
+      "lt",
+      "ro",
+      "sl",
+      "sv",
+      "th",
+      "tr",
+      "uk",
+      "ar",
+      "bn",
+      "zh",
+      "el",
+      "he",
+      "id",
+      "mt",
+      "mr",
+      "tl",
+      "ta",
+      "te",
+      "vi"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B, https://huggingface.co/Jmica/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF"
+    ],
+    "license": "other",
+    "publishedAt": "2026-10-07"
+  },
+  "neutts": {
+    "source": "https://huggingface.co/neuphonic/neutts-mini-1",
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "es",
+      "pt",
+      "it",
+      "ko",
+      "zh",
+      "ja"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "other",
+    "publishedAt": "2026-12-15"
+  },
+  "niagara_asr": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "omnivoice": {
+    "source": "https://huggingface.co/mohammedaly22/VoiceTut-TTS",
+    "languages": [
+      "ar",
+      "arz",
+      "en"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса. Генерирует голос/аудио с управлением характеристиками",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice. Generates voice or audio with controllable attributes"
+    },
+    "tasks": [
+      "tts",
+      "clone",
+      "design"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-06-18"
+  },
+  "open_wake_word": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Обнаруживает заданное ключевое слово",
+      "en": "Detects a configured wake word"
+    },
+    "tasks": [
+      "wake_word"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "outetts": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Only a conversion repository identified."
+    ]
+  },
+  "owsm_ctc": {
+    "source": "https://huggingface.co/espnet/owsm_ctc_v4_1B",
+    "languages": [],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "cc-by-4.0",
+    "publishedAt": "2025-01-16"
+  },
+  "owsm": {
+    "source": "https://huggingface.co/espnet/owsm_v4_base_102M",
+    "languages": [],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/espnet/owsm_v4_base_102M, https://huggingface.co/espnet/owsm_v4_small_370M, https://huggingface.co/espnet/owsm_v4_medium_1B"
+    ],
+    "license": "cc-by-4.0",
+    "publishedAt": "2025-02-06"
+  },
+  "parakeet_tdt": {
+    "source": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
+    "languages": [
+      "en",
+      "es",
+      "fr",
+      "de",
+      "bg",
+      "hr",
+      "cs",
+      "da",
+      "nl",
+      "et",
+      "fi",
+      "el",
+      "hu",
+      "it",
+      "lv",
+      "lt",
+      "mt",
+      "pl",
+      "pt",
+      "ro",
+      "sk",
+      "sl",
+      "sv",
+      "ru",
+      "uk"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3, https://huggingface.co/oruk/orukeet, https://huggingface.co/ConwayResearch/Underdog-Bark-3.0, https://huggingface.co/ConwayResearch/Underdog-Bark-3.0-Plus, https://huggingface.co/ConwayResearch/Underdog-Bark-3.0-Pro"
+    ],
+    "license": "cc-by-4.0",
+    "releaseDate": "2025-08-14"
+  },
+  "personaplex": {
+    "source": "https://huggingface.co/nvidia/personaplex-7b-v1",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Преобразует аудио в аудио согласно назначению модели",
+      "en": "Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "s2s"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "other",
+    "publishedAt": "2025-12-31"
+  },
+  "phonon2_asr": {
+    "source": "https://huggingface.co/FermionResearch/Phonon-2",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "cc-by-4.0",
+    "publishedAt": "2026-09-28"
+  },
+  "piper_tts": {
+    "source": "https://huggingface.co/rhasspy/piper-voices",
+    "languages": [
+      "ar",
+      "ca",
+      "cs",
+      "cy",
+      "da",
+      "de",
+      "el",
+      "en",
+      "es",
+      "fa",
+      "fi",
+      "fr",
+      "hu",
+      "is",
+      "it",
+      "ka",
+      "kk",
+      "lb",
+      "lv",
+      "ne",
+      "nl",
+      "no",
+      "pl",
+      "pt",
+      "ro",
+      "ru",
+      "sk",
+      "sl",
+      "sr",
+      "sv",
+      "sw",
+      "tr",
+      "uk",
+      "vi",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "publishedAt": "2023-06-22"
+  },
+  "plapre": {
+    "source": "https://huggingface.co/syvai/plapre-3",
+    "languages": [
+      "da"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "cc-by-4.0",
+    "limitations": "- Voice cloning transfers the broad character of a voice (timbre, pace, register), not a fine-grained identity — the speaker embedding is one vector per recording. - Trained on a single speech domain; voices far outside it clone less faithfully. - Sampling-based generation can occasionally mis-speak; for user-facing products, verify outputs with an ASR pass and resample on mismatch (a reference implementation ships with the plapre library's demo server). - RL trained the **generate** and **voice-reference/clone** paths. Edit, context, pace and pronunciation were not in the RL prompt mix. A KL penalty kept the model close to v2, but those modes were not re-evaluated. - Naturalness was meas…",
+    "publishedAt": "2026-10-12"
+  },
+  "pocket_tts_small": {
+    "source": "https://huggingface.co/kyutai/pocket-tts",
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "pt",
+      "it",
+      "es"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "cc-by-4.0",
+    "publishedAt": "2025-12-29"
+  },
+  "pocket_tts": {
+    "source": "https://huggingface.co/kyutai/pocket-tts",
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "pt",
+      "it",
+      "es"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "cc-by-4.0",
+    "publishedAt": "2025-12-29"
+  },
+  "pulsevad": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Определяет участки речи в аудио",
+      "en": "Detects speech segments in audio"
+    },
+    "tasks": [
+      "vad"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "qwen_audio_jev": {
+    "source": "https://huggingface.co/FunAudioLLM/Qwen-Audio-3.1-Jev-Tiny",
+    "languages": [],
+    "purpose": {
+      "ru": "Классифицирует аудиозапись или её свойства",
+      "en": "Classifies audio or its properties"
+    },
+    "tasks": [
+      "classify"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "cc-by-nc-sa-4.0",
+    "publishedAt": "2026-11-30"
+  },
+  "qwen3_asr": {
+    "source": "https://huggingface.co/oruk/oruk-fourier-2b",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/oruk/oruk-fourier-2b, https://huggingface.co/mohammedaly22/QwenCleo-ASR"
+    ],
+    "license": "cc-by-nc-4.0",
+    "publishedAt": "2026-11-20"
+  },
+  "qwen3_forced_aligner": {
+    "source": "https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B",
+    "languages": [],
+    "purpose": {
+      "ru": "Выравнивает слова или текст по временной шкале аудио",
+      "en": "Aligns words or text to audio timestamps"
+    },
+    "tasks": [
+      "align"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-01-28"
+  },
+  "qwen3_tts": {
+    "source": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса. Генерирует голос/аудио с управлением характеристиками",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice. Generates voice or audio with controllable attributes"
+    },
+    "tasks": [
+      "tts",
+      "clone",
+      "design"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-01-21"
+  },
+  "realtime_reuse": {
+    "source": "https://huggingface.co/nvidia/Real-time_RE-USE",
+    "languages": [],
+    "purpose": {
+      "ru": "Преобразует аудио в аудио согласно назначению модели",
+      "en": "Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "s2s"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "other",
+    "publishedAt": "2026-04-14"
+  },
+  "reuse": {
+    "source": "https://huggingface.co/nvidia/RE-USE",
+    "languages": [],
+    "purpose": {
+      "ru": "Преобразует аудио в аудио согласно назначению модели",
+      "en": "Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "s2s"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "other",
+    "publishedAt": "2026-03-17"
+  },
+  "reverb": {
+    "source": "https://huggingface.co/software-mansion/Reverb-TTS",
+    "languages": [
+      "en",
+      "de",
+      "fr",
+      "es",
+      "it",
+      "pl",
+      "pt"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/software-mansion/Reverb-TTS, https://huggingface.co/JRufer/Reverb-TTS-GGUF"
+    ],
+    "license": "cc-by-nc-4.0",
+    "publishedAt": "2026-10-01"
+  },
+  "rosvot": {
+    "source": "https://huggingface.co/Soul-AILab/SoulX-Singer-Preprocess",
+    "languages": [],
+    "purpose": {
+      "ru": "Извлекает или генерирует музыкальные события MIDI",
+      "en": "Extracts or generates MIDI musical events"
+    },
+    "tasks": [
+      "midi"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-02-06"
+  },
+  "rvc": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Преобразует голосовую запись в другой голос",
+      "en": "Converts a voice recording to another voice"
+    },
+    "tasks": [
+      "vc"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "sam_audio": {
+    "source": "https://huggingface.co/facebook/sam-audio-base",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Преобразует аудио в аудио согласно назначению модели",
+      "en": "Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "s2s"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Source points to the Base variant; other SAM Audio variants in the family were not separately card-verified."
+    ],
+    "license": "other",
+    "publishedAt": "2025-12-12"
+  },
+  "samsone": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "sanotts": {
+    "source": "https://huggingface.co/ampixa/sanoTTS",
+    "languages": [
+      "aca",
+      "acd",
+      "ace",
+      "acf",
+      "ach",
+      "acn",
+      "acr",
+      "acu",
+      "ade",
+      "adj",
+      "aeu",
+      "af",
+      "agd",
+      "agg",
+      "agn",
+      "agr",
+      "agu",
+      "agx",
+      "ahk",
+      "aia",
+      "ak",
+      "akb",
+      "ake",
+      "akp",
+      "alp",
+      "alt",
+      "alz",
+      "am",
+      "ame",
+      "amf",
+      "ami",
+      "amk",
+      "apb",
+      "apr",
+      "ar",
+      "arl",
+      "as",
+      "ata",
+      "atb",
+      "atg",
+      "ati",
+      "ava",
+      "avu",
+      "awa",
+      "awb",
+      "ay",
+      "az",
+      "azb",
+      "azg",
+      "azz",
+      "ba",
+      "ban",
+      "bao",
+      "bba",
+      "bbb",
+      "bbc",
+      "bcl",
+      "bdh",
+      "bdv",
+      "bem",
+      "bfz",
+      "bg",
+      "bgc",
+      "bgr",
+      "bgt",
+      "bht",
+      "bib",
+      "bim",
+      "bis",
+      "biv",
+      "bjr",
+      "bjv",
+      "bjz",
+      "bkd",
+      "blh",
+      "blz",
+      "bm",
+      "bmr",
+      "bmu",
+      "bn",
+      "bno",
+      "bnp",
+      "bo",
+      "boa",
+      "boj",
+      "box",
+      "bpr",
+      "bps",
+      "bqc",
+      "bqp",
+      "bru",
+      "brx",
+      "bsq",
+      "bss",
+      "btd",
+      "bts",
+      "btx",
+      "bud",
+      "bus",
+      "bvz",
+      "bwu",
+      "byr",
+      "bzh",
+      "bzj",
+      "ca",
+      "caa",
+      "cab",
+      "cac",
+      "cak",
+      "cap",
+      "car",
+      "cas",
+      "cax",
+      "cbc",
+      "cbi",
+      "cbr",
+      "cbs",
+      "cbt",
+      "cbu",
+      "cbv",
+      "cce",
+      "cco",
+      "ceb",
+      "ceg",
+      "cek",
+      "cfm",
+      "cgc",
+      "che",
+      "chf",
+      "chz",
+      "cjo",
+      "cjp",
+      "cjs",
+      "cko",
+      "cle",
+      "cme",
+      "cmo",
+      "cnh",
+      "cni",
+      "cnl",
+      "cnt",
+      "coe",
+      "cof",
+      "cok",
+      "con",
+      "cot",
+      "cpa",
+      "cpb",
+      "cpu",
+      "crh",
+      "crk",
+      "crn",
+      "crs",
+      "cs",
+      "cso",
+      "ctd",
+      "cto",
+      "ctu",
+      "cuc",
+      "cui",
+      "cuk",
+      "cv",
+      "cwe",
+      "cwt",
+      "cy",
+      "cya",
+      "da",
+      "daa",
+      "dah",
+      "dar",
+      "de",
+      "ded",
+      "des",
+      "dga",
+      "dgi",
+      "dgr",
+      "dig",
+      "dik",
+      "div",
+      "djk",
+      "dnj",
+      "doi",
+      "dop",
+      "dso",
+      "dtp",
+      "dts",
+      "dug",
+      "dwr",
+      "dyi",
+      "dyo",
+      "dyu",
+      "dzo",
+      "ee",
+      "el",
+      "emp",
+      "en",
+      "enb",
+      "es",
+      "ese",
+      "et",
+      "eu",
+      "eza",
+      "fa",
+      "fal",
+      "fao",
+      "far",
+      "ff",
+      "fi",
+      "fj",
+      "fon",
+      "fr",
+      "frd",
+      "gag",
+      "gai",
+      "gam",
+      "gbi",
+      "gbo",
+      "gde",
+      "geb",
+      "gil",
+      "gkn",
+      "glk",
+      "gmv",
+      "gn",
+      "gnd",
+      "gng",
+      "gof",
+      "gog",
+      "gor",
+      "gqr",
+      "grc",
+      "grt",
+      "gso",
+      "gu",
+      "gub",
+      "guc",
+      "guh",
+      "guk",
+      "gum",
+      "guo",
+      "gux",
+      "gvc",
+      "gvl",
+      "gwi",
+      "gym",
+      "gyr",
+      "ha",
+      "hag",
+      "hak",
+      "hay",
+      "he",
+      "heh",
+      "hi",
+      "hif",
+      "hig",
+      "hil",
+      "hlt",
+      "hnn",
+      "hns",
+      "hoy",
+      "ht",
+      "hto",
+      "hu",
+      "hub",
+      "hui",
+      "hus",
+      "huu",
+      "huv",
+      "hvn",
+      "hwc",
+      "hy",
+      "iba",
+      "icr",
+      "id",
+      "ifb",
+      "ifk",
+      "ifu",
+      "ify",
+      "ign",
+      "ikk",
+      "ilo",
+      "imo",
+      "inb",
+      "iou",
+      "ipi",
+      "iqw",
+      "irk",
+      "is",
+      "it",
+      "itv",
+      "ixl",
+      "izr",
+      "izz",
+      "ja",
+      "jac",
+      "jam",
+      "jbu",
+      "jic",
+      "jiv",
+      "juy",
+      "jv",
+      "jvn",
+      "kaa",
+      "kab",
+      "kac",
+      "kao",
+      "kaq",
+      "kbp",
+      "kbq",
+      "kbr",
+      "kca",
+      "kcg",
+      "kdc",
+      "kde",
+      "ki",
+      "kk",
+      "km",
+      "kn",
+      "ko",
+      "kok",
+      "ks",
+      "ku",
+      "ky",
+      "lat",
+      "lb",
+      "lg",
+      "lo",
+      "lt",
+      "lv",
+      "mad",
+      "mai",
+      "mg",
+      "mhr",
+      "min",
+      "ml",
+      "mn",
+      "mni",
+      "mos",
+      "mr",
+      "ms",
+      "my",
+      "myv",
+      "ne",
+      "new",
+      "nl",
+      "no",
+      "ny",
+      "om",
+      "or",
+      "oss",
+      "pa",
+      "pam",
+      "pap",
+      "pcm",
+      "pis",
+      "pl",
+      "pt",
+      "quh",
+      "quy",
+      "quz",
+      "rn",
+      "ro",
+      "ru",
+      "rw",
+      "sa",
+      "sah",
+      "sat",
+      "sd",
+      "sg",
+      "si",
+      "sk",
+      "sl",
+      "sm",
+      "sn",
+      "so",
+      "sq",
+      "srn",
+      "st",
+      "su",
+      "sv",
+      "sw",
+      "ta",
+      "taq",
+      "te",
+      "teo",
+      "tg",
+      "th",
+      "tl",
+      "tn",
+      "tpi",
+      "tr",
+      "ts",
+      "tt",
+      "udm",
+      "uk",
+      "ur",
+      "vi",
+      "war",
+      "xh",
+      "yo",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "gpl-3.0",
+    "publishedAt": "2026-07-13"
+  },
+  "seed_vc": {
+    "source": "https://huggingface.co/Plachta/Seed-VC",
+    "languages": [],
+    "purpose": {
+      "ru": "Преобразует голосовую запись в другой голос. Преобразует пение в другой голос/тембр",
+      "en": "Converts a voice recording to another voice. Converts singing to another voice or timbre"
+    },
+    "tasks": [
+      "vc",
+      "svc"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "gpl-3.0",
+    "publishedAt": "2024-09-03"
+  },
+  "sense_asr": {
+    "source": "https://huggingface.co/FunAudioLLM/SenseVoiceSmall",
+    "languages": [
+      "zh",
+      "en",
+      "yue",
+      "ja",
+      "ko"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2024-07-03"
+  },
+  "sheetsage2": {
+    "source": "https://huggingface.co/m-a-p/SheetSage2",
+    "languages": [],
+    "purpose": {
+      "ru": "Извлекает или генерирует музыкальные события MIDI",
+      "en": "Extracts or generates MIDI musical events"
+    },
+    "tasks": [
+      "midi"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "cc-by-nc-4.0",
+    "publishedAt": "2026-09-09"
+  },
+  "sherpa_kws": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Обнаруживает заданное ключевое слово",
+      "en": "Detects a configured wake word"
+    },
+    "tasks": [
+      "wake_word"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "sidon": {
+    "source": "https://huggingface.co/sarulab-speech/sidon-v0.1",
+    "languages": [],
+    "purpose": {
+      "ru": "Преобразует аудио в аудио согласно назначению модели",
+      "en": "Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "s2s"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "publishedAt": "2025-07-25"
+  },
+  "smart_turn": {
+    "source": "https://huggingface.co/pipecat-ai/smart-turn-v3",
+    "languages": [],
+    "purpose": {
+      "ru": "Определяет передачу очереди разговора",
+      "en": "Detects conversational turn-taking"
+    },
+    "tasks": [
+      "turn"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "bsd-2-clause",
+    "publishedAt": "2025-09-11"
+  },
+  "soprano_tts": {
+    "source": "https://huggingface.co/ekwek/Soprano-1.1-80M",
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "limitations": "Soprano is currently English-only and does not support voice cloning. In addition, Soprano was trained on only 1,000 hours of audio (~100x less than other TTS models), so mispronunciation of uncommon words may occur. This is expected to diminish as Soprano is trained on more data. ---",
+    "publishedAt": "2026-01-14"
+  },
+  "sopro_tts": {
+    "source": "https://huggingface.co/samuel-vitorino/sopro-v2-turbo",
+    "languages": [
+      "en",
+      "pt",
+      "fr",
+      "de"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/samuel-vitorino/sopro-v2-turbo, https://huggingface.co/WalkingCat/Soprano-1.1-80M-GGUF"
+    ],
+    "license": "apache-2.0",
+    "publishedAt": "2026-08-25"
+  },
+  "sortformer_diar_v2": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Определяет говорящих и размечает их интервалы",
+      "en": "Identifies speakers and segments their turns"
+    },
+    "tasks": [
+      "diar"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "sortformer_diar": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Определяет говорящих и размечает их интервалы",
+      "en": "Identifies speakers and segments their turns"
+    },
+    "tasks": [
+      "diar"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "soulx_flashhead": {
+    "source": "https://huggingface.co/Soul-AILab/SoulX-FlashHead-1_3B",
+    "languages": [],
+    "purpose": {
+      "ru": "Генерирует или редактирует звуковые эффекты",
+      "en": "Generates or edits sound effects"
+    },
+    "tasks": [
+      "sfx"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/Soul-AILab/SoulX-FlashHead-1_3B, https://huggingface.co/facebook/wav2vec2-base-960h"
+    ],
+    "license": "other",
+    "publishedAt": "2026-02-11"
+  },
+  "soulx_singer": {
+    "source": "https://huggingface.co/Soul-AILab/SoulX-Singer",
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Генерирует или преобразует музыку. Преобразует пение в другой голос/тембр",
+      "en": "Generates or transforms music. Converts singing to another voice or timbre"
+    },
+    "tasks": [
+      "music",
+      "svc"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/Soul-AILab/SoulX-Singer, https://huggingface.co/Soul-AILab/SoulX-Singer-Preprocess, https://huggingface.co/openai/whisper-base"
+    ],
+    "license": "apache-2.0",
+    "publishedAt": "2026-02-06"
+  },
+  "stable_audio": {
+    "source": "https://huggingface.co/stabilityai/stable-audio-3-medium",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Генерирует или преобразует музыку. Генерирует или редактирует звуковые эффекты. Редактирует аудио или музыку по входным условиям",
+      "en": "Generates or transforms music. Generates or edits sound effects. Edits audio or music from provided conditions"
+    },
+    "tasks": [
+      "music",
+      "sfx",
+      "edit"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "other",
+    "publishedAt": "2026-05-16"
+  },
+  "supertonic": {
+    "source": "https://huggingface.co/Supertone/supertonic-3",
+    "languages": [
+      "en",
+      "ko",
+      "ja",
+      "ar",
+      "bg",
+      "cs",
+      "da",
+      "de",
+      "el",
+      "es",
+      "et",
+      "fi",
+      "fr",
+      "hi",
+      "hr",
+      "hu",
+      "id",
+      "it",
+      "lt",
+      "lv",
+      "nl",
+      "pl",
+      "pt",
+      "ro",
+      "ru",
+      "sk",
+      "sl",
+      "sv",
+      "tr",
+      "uk",
+      "vi"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "openrail",
+    "publishedAt": "2026-05-06"
+  },
+  "talkinghead": {
+    "source": "https://huggingface.co/ampixa/talkinghead",
+    "languages": [
+      "ne",
+      "en"
+    ],
+    "purpose": {
+      "ru": "Генерирует или редактирует звуковые эффекты",
+      "en": "Generates or edits sound effects"
+    },
+    "tasks": [
+      "sfx"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-11-26"
+  },
+  "tf_gridnet": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Разделяет аудиозапись на компоненты или источники",
+      "en": "Separates audio into components or sources"
+    },
+    "tasks": [
+      "sep"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "tiny_voca": {
+    "source": "https://huggingface.co/n4ze3m/tiny-voca",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "limitations": "- English only, two fixed voices, no voice cloning. - The voice is clear but can sound slightly synthetic. - The F2 voice sounds younger than intended. It was designed as an adult voice (the prompt asked for an adult American woman in her mid twenties; see voices.json in the dataset). A more mature voice is planned. - The same text is always read the same way. There is no sampling of prosody. - Speech is slightly faster than the training recordings at the default speed. - Foreign names and unusual spellings are often mispronounced. Numbers, abbreviations and homographs depend on the phonemizer. - No streaming. - The training data is itself synthetic, so the model cannot be more natural th…",
+    "publishedAt": "2026-11-14"
+  },
+  "tone_color_vc": {
+    "source": "https://huggingface.co/myshell-ai/OpenVoiceV2",
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Преобразует голосовую запись в другой голос",
+      "en": "Converts a voice recording to another voice"
+    },
+    "tasks": [
+      "vc"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "publishedAt": "2024-04-23"
+  },
+  "underdog_bark3": {
+    "source": "https://huggingface.co/ConwayResearch/Underdog-Bark-3.0",
+    "languages": [
+      "en"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/ConwayResearch/Underdog-Bark-3.0, https://huggingface.co/ConwayResearch/Underdog-Bark-3.0-Plus, https://huggingface.co/ConwayResearch/Underdog-Bark-3.0-Pro"
+    ],
+    "license": "cc-by-nc-4.0",
+    "publishedAt": "2026-10-15"
+  },
+  "universr": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Преобразует аудио в аудио согласно назначению модели",
+      "en": "Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "s2s"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "vevo2": {
+    "source": null,
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Генерирует или преобразует музыку. Преобразует голосовую запись в другой голос. Редактирует аудио или музыку по входным условиям. Преобразует пение в другой голос/тембр. Преобразует аудио в аудио согласно назначению модели",
+      "en": "Synthesizes speech from text. Generates or transforms music. Converts a voice recording to another voice. Edits audio or music from provided conditions. Converts singing to another voice or timbre. Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "tts",
+      "music",
+      "vc",
+      "edit",
+      "svc",
+      "s2s"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+    ]
+  },
+  "vibeasr": {
+    "source": "https://huggingface.co/microsoft/VibeVoice-ASR-BitNet",
+    "languages": [
+      "en",
+      "zh",
+      "fr",
+      "it",
+      "ko",
+      "pt",
+      "vi"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "publishedAt": "2026-07-24"
+  },
+  "vibevoice_asr_streaming": {
+    "source": "https://huggingface.co/microsoft/VibeVoice-ASR-Streaming-7B",
+    "languages": [
+      "en",
+      "zh",
+      "es",
+      "pt",
+      "de",
+      "ja",
+      "ko",
+      "fr",
+      "ru",
+      "it"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "publishedAt": "2026-09-02"
+  },
+  "vibevoice_asr": {
+    "source": "https://huggingface.co/microsoft/VibeVoice-ASR",
+    "languages": [
+      "en",
+      "zh",
+      "es",
+      "pt",
+      "de",
+      "ja",
+      "ko",
+      "fr",
+      "ru",
+      "id",
+      "sv",
+      "it",
+      "he",
+      "nl",
+      "pl",
+      "no",
+      "tr",
+      "th",
+      "ar",
+      "hu",
+      "ca",
+      "cs",
+      "da",
+      "fa",
+      "af",
+      "hi",
+      "fi",
+      "et",
+      "aa",
+      "el",
+      "ro",
+      "vi",
+      "bg",
+      "is",
+      "sl",
+      "sk",
+      "lt",
+      "sw",
+      "uk",
+      "kl",
+      "lv",
+      "hr",
+      "ne",
+      "sr",
+      "tl",
+      "yi",
+      "ms",
+      "ur",
+      "mn",
+      "hy",
+      "jv"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "publishedAt": "2026-01-21"
+  },
+  "vibevoice": {
+    "source": "https://huggingface.co/microsoft/VibeVoice-1.5B",
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "mit",
+    "publishedAt": "2025-08-25"
+  },
+  "vieneu_v3_turbo": {
+    "source": "https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo",
+    "languages": [
+      "vi",
+      "en"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-06-05"
+  },
+  "voice_isolator": {
+    "source": "https://huggingface.co/inworld/voice-isolator",
+    "languages": [],
+    "purpose": {
+      "ru": "Преобразует аудио в аудио согласно назначению модели",
+      "en": "Transforms audio to audio according to the model"
+    },
+    "tasks": [
+      "s2s"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/inworld/voice-isolator, https://huggingface.co/Etherll/voice-isolator-GGUF"
+    ],
+    "license": "apache-2.0",
+    "publishedAt": "2026-11-13"
+  },
+  "voxcpm1": {
+    "source": "https://huggingface.co/openbmb/VoxCPM1.5",
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2025-12-05"
+  },
+  "voxcpm2": {
+    "source": "https://huggingface.co/pymaster/VocalRender",
+    "languages": [
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса. Генерирует голос/аудио с управлением характеристиками",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice. Generates voice or audio with controllable attributes"
+    },
+    "tasks": [
+      "tts",
+      "clone",
+      "design"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "cc-by-nc-sa-4.0",
+    "limitations": "- The released checkpoints primarily target Mandarin Chinese singing. - Checkpoint loading and generation require substantial disk space, system memory, and GPU memory. - Output quality depends on the musical validity and lyric-to-note alignment of the input score.",
+    "publishedAt": "2026-07-30"
+  },
+  "voxmel_tts": {
+    "source": "https://huggingface.co/VoxDance-Lab/VoxMel-0.6B",
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-11-10"
+  },
+  "voxtral_realtime": {
+    "source": "https://huggingface.co/mistralai/Voxtral-Mini-4B-Realtime-2602",
+    "languages": [
+      "en",
+      "fr",
+      "es",
+      "de",
+      "ru",
+      "zh",
+      "ja",
+      "it",
+      "pt",
+      "nl",
+      "ar",
+      "hi",
+      "ko"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-01-21"
+  },
+  "voxtral_tts": {
+    "source": "https://huggingface.co/mistralai/Voxtral-4B-TTS-2603",
+    "languages": [
+      "en",
+      "fr",
+      "es",
+      "pt",
+      "it",
+      "nl",
+      "de",
+      "ar",
+      "hi"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "cc-by-nc-4.0",
+    "publishedAt": "2025-11-17"
+  },
+  "whistle_asr": {
+    "source": "https://huggingface.co/Cactus-Compute/whistle",
+    "languages": [
+      "en",
+      "de",
+      "fr",
+      "es",
+      "it",
+      "nl",
+      "pl"
+    ],
+    "purpose": {
+      "ru": "Распознаёт речь и преобразует её в текст",
+      "en": "Recognizes speech and converts it to text"
+    },
+    "tasks": [
+      "asr"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/Cactus-Compute/whistle, https://huggingface.co/mrfakename/whistle-ONNX"
+    ],
+    "license": "apache-2.0",
+    "publishedAt": "2026-09-30"
+  },
+  "xtts_v2": {
+    "source": "https://huggingface.co/coqui/XTTS-v2",
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста",
+      "en": "Synthesizes speech from text"
+    },
+    "tasks": [
+      "tts"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "mpl-2.0",
+    "publishedAt": "2023-10-31"
+  },
+  "yingmusic_singer_plus": {
+    "source": "https://huggingface.co/ASLP-lab/YingMusic-Singer-Plus",
+    "languages": [
+      "zh",
+      "en"
+    ],
+    "purpose": {
+      "ru": "Генерирует или преобразует музыку",
+      "en": "Generates or transforms music"
+    },
+    "tasks": [
+      "music"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [],
+    "license": "cc-by-4.0",
+    "publishedAt": "2026-03-10"
+  },
+  "yue2": {
+    "source": "https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B",
+    "languages": [
+      "en",
+      "ru",
+      "uk",
+      "zh",
+      "ja",
+      "fr",
+      "it",
+      "el",
+      "pt"
+    ],
+    "purpose": {
+      "ru": "Генерирует или преобразует музыку",
+      "en": "Generates or transforms music"
+    },
+    "tasks": [
+      "music"
+    ],
+    "modes": [
+      "offline"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B, https://huggingface.co/goldhub/YuE2-VAE-RS-x3, https://huggingface.co/Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4, https://huggingface.co/Mothersuperior/YuE2-instrumental-cot-full-loras"
+    ],
+    "license": "cc-by-nc-sa-4.0",
+    "publishedAt": "2026-11-26"
+  },
+  "zipvoice": {
+    "source": "https://huggingface.co/davidxifeng/zipvoice",
+    "languages": [
+      "zh",
+      "en"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Original HF card API returned 401; metadata/date fields omitted.",
+      "Original HF API denied card metadata (401); dates and card fields omitted."
+    ],
+    "license": "apache-2.0"
+  },
+  "zonos2": {
+    "source": "https://huggingface.co/Zyphra/ZONOS2",
+    "languages": [],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [
+      "Additional HF links in model doc need variant-to-family disambiguation: https://huggingface.co/Zyphra/ZONOS2, https://huggingface.co/Zyphra/ZONOS2-GGUF"
+    ],
+    "license": "apache-2.0",
+    "publishedAt": "2026-06-10"
+  },
+  "zonos3": {
+    "source": "https://huggingface.co/Zyphra/ZONOS3-Mini",
+    "languages": [
+      "en",
+      "fr",
+      "es",
+      "de",
+      "it",
+      "pt",
+      "nl",
+      "pl",
+      "ru",
+      "sv",
+      "tr",
+      "uk",
+      "cs",
+      "da",
+      "fi",
+      "el",
+      "hu",
+      "no",
+      "ro",
+      "sk",
+      "bg",
+      "zh",
+      "ja",
+      "ko",
+      "ar",
+      "he",
+      "vi",
+      "id",
+      "th",
+      "tl",
+      "ms",
+      "ka",
+      "hi",
+      "bn",
+      "ta",
+      "te",
+      "mr",
+      "gu",
+      "kn",
+      "ml",
+      "pa",
+      "or",
+      "ur"
+    ],
+    "purpose": {
+      "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
+      "en": "Synthesizes speech from text. Generates speech conditioned on a reference voice"
+    },
+    "tasks": [
+      "tts",
+      "clone"
+    ],
+    "modes": [
+      "offline",
+      "streaming"
+    ],
+    "gaps": [],
+    "license": "apache-2.0",
+    "publishedAt": "2026-11-09"
+  }
+}
