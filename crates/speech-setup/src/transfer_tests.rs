@@ -1933,12 +1933,37 @@ fn xet_fixture() {
         let p = Planned { ci: 0, f, part: roots.part(f) };
         let source = DownloadSources::new(f, &[]);
         let transfer = hf_transfer::connect(source.current().1, size).unwrap().expect("Xet handshake");
-        let slice = transfer.read(1024..4096, &|| false, |_| Ok(())).unwrap();
+        let mut slice = Vec::new();
+        transfer.read(1024..4096, &|| false, |b| { slice.extend_from_slice(b); Ok(()) }).unwrap();
         download_parts(&roots, &[&c], &[&p], &Default::default(), &|| false, &|_| {}).unwrap();
         let bytes = fs::read(&p.part).unwrap();
-        assert_eq!(slice, <[u8; 32]>::from(Sha256::digest(&bytes[1024..4096])));
+        assert_eq!(slice, &bytes[1024..4096]);
         assert_eq!(spec("unused", &bytes, Extract::None).sha256, sha256);
         println!("mirror={mirror} Xet range and full file verified: {size} bytes");
     }
     set_hf_mirror(false);
+}
+
+#[test]
+fn xet_resume_records_only_complete_blocks_across_stream_boundaries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("test.part");
+    let bytes = vec![17; CHUNK as usize + 19];
+    let pin = spec("test", &bytes, Extract::None);
+    let file = File::create(&part).unwrap();
+    file.set_len(pin.size).unwrap();
+    let done = Mutex::new(File::create(done_manifest_path(&part)).unwrap());
+    let count = AtomicU64::new(0);
+    let mut first = Checkpoints::new(&pin, &file, &done, &count, 0);
+    first.push(&bytes[..71]).unwrap();
+    first.push(&bytes[71..bytes.len()-3]).unwrap();
+    assert_eq!(first.committed, CHUNK);
+    let read = || verified_parts::read(&part, pin.size, Some(pin.sha256), &|| false).unwrap();
+    assert_eq!(read().len(), 1);
+    count.store(first.committed, Ordering::Relaxed);
+    let mut resume = Checkpoints::new(&pin, &file, &done, &count, first.committed);
+    resume.push(&bytes[CHUNK as usize..]).unwrap();
+    assert_eq!(read().len(), 2);
+    assert_eq!(count.load(Ordering::Relaxed), pin.size);
+    assert_eq!(fs::read(&part).unwrap(), bytes);
 }

@@ -1,6 +1,7 @@
 // Bundle only the default offline language pack; the server checks it again against the signed catalogue.
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, mkdtemp, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,11 +18,17 @@ const dest = join(dir, name);
 const valid = bytes => bytes.length === Number(pin[1]) && createHash("sha256").update(bytes).digest("hex") === pin[2];
 const current = await readFile(dest).catch(e => { if (e.code !== "ENOENT") throw e; });
 if (!current || !valid(current)) {
-  const response = await fetch("https://huggingface.co/amx-community/TinyASR-GGUF/resolve/" + revision + "/" + name);
-  if (!response.ok) throw Error("TinyASR download: " + response.status);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (!valid(bytes)) throw Error("TinyASR size or checksum mismatch");
   await mkdir(dir, { recursive: true });
-  await writeFile(dest, bytes);
+  const stage = await mkdtemp(join(dir, ".hf-"));
+  try {
+    execFileSync(process.platform === "win32" ? "python" : "python3", [
+      "-B", fileURLToPath(new URL("./hf_asset.py", import.meta.url)), revision, name, stage
+    ], { stdio: "inherit" });
+    const file = join(stage, name);
+    if (!valid(await readFile(file))) throw Error("TinyASR size or checksum mismatch");
+    await rename(file, dest);
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
 }
 console.log("Verified " + name + " (" + pin[1] + " bytes)");

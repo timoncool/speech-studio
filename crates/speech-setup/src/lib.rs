@@ -48,6 +48,7 @@ pub use selection::component_selection;
 /// The mirror of huggingface.co (`hf-mirror.com`), reachable from China without a VPN. Files keep their pinned
 /// revision, size and SHA-256, so the mirror is only a host rewrite.
 pub const HF_MIRROR_HOST: &str = "hf-mirror.com";
+pub const HF_MIRROR_ORIGIN: &str = "https://hf-mirror.com";
 
 static HF_MIRROR: AtomicBool = AtomicBool::new(false);
 
@@ -67,7 +68,7 @@ pub fn hf_mirror_on() -> bool {
 pub fn mirror_url(url: &str) -> String {
     const PREFIX: &str = "https://huggingface.co/";
     match url.strip_prefix(PREFIX) {
-        Some(rest) => format!("https://{HF_MIRROR_HOST}/{rest}"),
+        Some(rest) => format!("{HF_MIRROR_ORIGIN}/{rest}"),
         None => url.to_string(),
     }
 }

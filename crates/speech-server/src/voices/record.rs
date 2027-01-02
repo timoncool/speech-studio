@@ -718,7 +718,7 @@ const HF_API: &str = "https://huggingface.co";
 /// SHA-256 are unchanged, so only the host differs.
 fn hf_api() -> &'static str {
     if crate::setup::hf_mirror_on() {
-        crate::setup::HF_MIRROR_HOST
+        crate::setup::HF_MIRROR_ORIGIN
     } else {
         HF_API
     }
@@ -892,8 +892,20 @@ fn voices_of(items: &[serde_json::Value], meta: &[VoiceMetadata], api: &str, rev
 
 /// Строки metadata.jsonl датасета (обычный файл git): по строке на голос. Битые строки пропускаются (ревизия
 /// закреплена, но лучше отдать остальной каталог, чем уронить весь).
-fn fetch_metadata(client: &reqwest::blocking::Client, api: &str, revision: &str) -> Result<Vec<VoiceMetadata>, String> {
+fn fetch_metadata(client: &reqwest::blocking::Client, api: &str, revision: &str, size: Option<u64>) -> Result<Vec<VoiceMetadata>, String> {
     let url = file_url(api, "metadata.jsonl", revision);
+    if let Some(size) = size {
+        let mut data = Vec::new();
+        match speech_setup::stream_public_xet(&url, size, 0, &|| crate::jobs::check_cancelled().is_err(), |b| {
+            data.extend_from_slice(b);
+            Ok(())
+        }) {
+            Ok(true) => return Ok(metadata_rows(std::str::from_utf8(&data).map_err(|e| e.to_string())?)),
+            Ok(false) => {}
+            Err(e) if e.code == "network" => crate::jobs::check_cancelled()?,
+            Err(e) => return Err(e.detail),
+        }
+    }
     let bytes = client
         .get(&url)
         .send()
@@ -1024,7 +1036,8 @@ fn fetch_catalog(client: &reqwest::blocking::Client, api: &str, required: Option
             items.push(item);
         }
     }
-    let meta = fetch_metadata(client, api, &revision).map_err(note)?;
+    let metadata_size = items.iter().find(|item| item["path"] == "metadata.jsonl").and_then(|item| item["size"].as_u64());
+    let meta = fetch_metadata(client, api, &revision, metadata_size).map_err(note)?;
     let voices = voices_of(&items, &meta, api, &revision);
     if voices.is_empty() {
         return Err(note(format!("{api}: no valid voice in metadata.jsonl")));
@@ -1104,6 +1117,31 @@ fn checked_part(
         // rest, a server answers there is none
         if size > 0 && have == size {
             break;
+        }
+        if tries == 1 && have < size {
+            let mut output = None;
+            let mut written = have;
+            let transfer = speech_setup::stream_public_xet(url, size, have,
+                &|| crate::jobs::check_cancelled().is_err(), |bytes| {
+                    if output.is_none() {
+                        output = Some(std::fs::OpenOptions::new().create(true).append(true).open(&part)?);
+                    }
+                    if let Some(file) = &mut output { file.write_all(bytes)?; }
+                    written += bytes.len() as u64;
+                    progress(written);
+                    Ok(())
+                });
+            drop(output);
+            crate::jobs::check_cancelled()?;
+            match transfer {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(e) if e.code == "network" => {
+                    tracing::warn!("Voice Xet unavailable; resuming pinned HTTP transfer");
+                    if written > have { continue; }
+                }
+                Err(e) => return Err(e.detail),
+            }
         }
         let got = (|| -> Result<u64, String> {
             let mut req = client.get(url);
@@ -1382,7 +1420,8 @@ fn unpack_download(stage: &Path, missing: &[&str], cb: &dyn Fn(serde_json::Value
         .map_err(|e| format!("http: {e}"))?;
     let zip_path = stage.join("_voice-pack.zip");
     let last = std::sync::Mutex::new(0u64);
-    fetch_checked(&client, &crate::setup::mirror_url(VOICE_PACK_URL), &zip_path, VOICE_PACK_SIZE, Some(VOICE_PACK_SHA256), &|got| {
+    let url = if crate::setup::hf_mirror_on() { crate::setup::mirror_url(VOICE_PACK_URL) } else { VOICE_PACK_URL.to_owned() };
+    fetch_checked(&client, &url, &zip_path, VOICE_PACK_SIZE, Some(VOICE_PACK_SHA256), &|got| {
         let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
         if got.saturating_sub(*last) >= 1 << 20 || got == VOICE_PACK_SIZE {
             *last = got;

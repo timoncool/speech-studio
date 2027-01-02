@@ -149,6 +149,21 @@ pub(crate) fn install(
     validate: impl Fn() -> Result<(), DlError>, seal: impl FnOnce() -> Result<(), DlError>,
 ) -> Result<(), DlError> {
     install_with(data, models, plan, stop, progress, validate, seal, |url| {
+        // Only the two pinned HF dictionaries (<=219047 bytes). Keep the
+        // consent boundary: no user credentials or mirror, verify via receive.
+        if url.starts_with("https://huggingface.co/") {
+            let [pin] = plan.pins() else { return Err(DlError::new("invalid_installation", "dictionary_pin_count")); };
+            let mut bytes = Vec::new();
+            match setup::stream_public_xet(url, pin.size, 0, stop, |chunk| {
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            }) {
+                Ok(true) => return Ok(Box::new(std::io::Cursor::new(bytes)) as Box<dyn std::io::Read>),
+                Ok(false) => {}
+                Err(e) if e.code == "network" => checkpoint(stop)?,
+                Err(e) => return Err(e),
+            }
+        }
         let network = |e: reqwest::Error| DlError::new("network", e.without_url().to_string());
         let response = reqwest::blocking::Client::builder()
             .https_only(true).no_proxy().redirect(reqwest::redirect::Policy::none())
@@ -157,7 +172,7 @@ pub(crate) fn install(
         if response.status() != reqwest::StatusCode::OK {
             return Err(DlError::new("http_status", response.status().to_string()));
         }
-        Ok(response)
+        Ok(Box::new(response) as Box<dyn std::io::Read>)
     })
 }
 

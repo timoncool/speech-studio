@@ -1,6 +1,5 @@
 use super::{cancelled, DlError};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
-use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 use xet::xet_session::{XetDownloadStreamGroup, XetFileInfo, XetSession, XetSessionBuilder};
 
@@ -47,6 +46,29 @@ struct Access {
 }
 
 pub(super) fn connect(url: &str, size: u64) -> Result<Option<Transfer>, DlError> {
+    connect_with(url, size, true)
+}
+
+/// Public, revision-pinned assets: no user key, no implicit choice of mirror.
+/// Returns false when there is no Xet object for this URL.
+pub fn stream_public_xet(
+    url: &str, size: u64, start: u64, stop: &dyn Fn() -> bool,
+    write: impl FnMut(&[u8]) -> Result<(), DlError>,
+) -> Result<bool, DlError> {
+    if stop() { return Err(cancelled()); }
+    if start >= size { return Ok(false); }
+    let Some(transfer) = connect_with(url, size, false)? else { return Ok(false); };
+    transfer.read(start..size, stop, write)?;
+    Ok(true)
+}
+
+fn repository(repo: &str) -> (&str, &str) {
+    if let Some(id) = repo.strip_prefix("datasets/") { ("datasets", id) }
+    else if let Some(id) = repo.strip_prefix("spaces/") { ("spaces", id) }
+    else { ("models", repo) }
+}
+
+fn connect_with(url: &str, size: u64, credentials: bool) -> Result<Option<Transfer>, DlError> {
     #[cfg(test)]
     if super::TEST_TRANSPORT.with(|slot| slot.borrow().is_some()) {
         return Ok(None);
@@ -55,7 +77,7 @@ pub(super) fn connect(url: &str, size: u64) -> Result<Option<Transfer>, DlError>
         return Ok(None);
     };
     let base = if mirror {
-        "https://hf-mirror.com"
+        super::HF_MIRROR_ORIGIN
     } else {
         "https://huggingface.co"
     };
@@ -66,7 +88,7 @@ pub(super) fn connect(url: &str, size: u64) -> Result<Option<Transfer>, DlError>
         return Ok(None);
     };
     let mut headers = HeaderMap::new();
-    if let Some(token) = key(url) {
+    if let Some(token) = credentials.then(|| key(url)).flatten() {
         let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(network)?;
         value.set_sensitive(true);
         headers.insert(AUTHORIZATION, value);
@@ -88,9 +110,9 @@ pub(super) fn connect(url: &str, size: u64) -> Result<Option<Transfer>, DlError>
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v == format!("https://huggingface.co/{}", &url[base.len() + 1..]))
     {
-        return connect(
+        return connect_with(
             &format!("https://huggingface.co/{}", &url[base.len() + 1..]),
-            size,
+            size, credentials,
         );
     }
     let Some(hash) = head
@@ -103,10 +125,7 @@ pub(super) fn connect(url: &str, size: u64) -> Result<Option<Transfer>, DlError>
     if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(network(()));
     }
-    let (kind, id) = repo
-        .strip_prefix("datasets/")
-        .map(|id| ("datasets", id))
-        .unwrap_or(("models", repo));
+    let (kind, id) = repository(repo);
     let token_url = format!("{base}/api/{kind}/{id}/xet-read-token/{rev}");
     let response = client
         .get(&token_url)
@@ -147,14 +166,13 @@ impl Transfer {
         range: std::ops::Range<u64>,
         stop: &dyn Fn() -> bool,
         mut write: impl FnMut(&[u8]) -> Result<(), DlError>,
-    ) -> Result<[u8; 32], DlError> {
+    ) -> Result<(), DlError> {
         let mut remaining = range.end - range.start;
         let mut stream = self
             .group
             .download_stream_blocking(XetFileInfo::new(self.hash.clone(), self.size), Some(range))
             .map_err(network)?;
         stream.start();
-        let mut hash = Sha256::new();
         while let Some(bytes) = stream.blocking_next().map_err(network)? {
             if stop() {
                 stream.cancel();
@@ -164,17 +182,22 @@ impl Transfer {
                 .checked_sub(bytes.len() as u64)
                 .ok_or_else(|| network(()))?;
             write(&bytes)?;
-            hash.update(&bytes);
         }
         if remaining != 0 {
             return Err(network(()));
         }
-        Ok(hash.finalize().into())
+        Ok(())
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repo_scopes() {
+        assert_eq!(repository("org/model"), ("models","org/model"));
+        assert_eq!(repository("datasets/org/set"), ("datasets","org/set"));
+        assert_eq!(repository("spaces/org/demo"), ("spaces","org/demo"));
+    }
     #[test]
     fn token_scope() {
         assert_eq!(host("https://hf-mirror.com/a"), Some(true));

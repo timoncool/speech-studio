@@ -1,5 +1,5 @@
 mod hf_transfer;
-pub use hf_transfer::set_hf_credentials;
+pub use hf_transfer::{set_hf_credentials, stream_public_xet};
 mod transaction;
 mod installation;
 mod transfer_plan;
@@ -1087,9 +1087,7 @@ fn claim(ids: &[String], stop: &dyn Fn() -> bool, on_wait: &dyn Fn(),
 
 // ── Бюджет соединений и ожидание сервера ─────────────────────────────────────
 
-// Общий пул соединений на ВЕСЬ процесс: сколько бы закачек ни шло, одновременно открыто не больше POOL_SLOTS
-// соединений. 4, не 16: HF Xet-CAS (cas-bridge.xethub.hf.co — туда уехали все альт-кванты) роняет соединения
-// при высокой параллели, файл собирается с дырами. Слот держится всё время передачи тела, а не только запроса.
+// Слоты очереди приложения: HTTP-запросы и активные файлы Xet. Сеть CAS регулирует сам SDK.
 const POOL_SLOTS: usize = 4;
 const CHUNK: u64 = 16 * 1024 * 1024; // 16МБ на задачу — балансирует очередь между большими и мелкими файлами
 /// Попыток на один кусок/пробу при сетевом сбое (экспоненциальная пауза 0.5, 1, 2… с). Ожидание по 429/5xx
@@ -1248,7 +1246,7 @@ impl DownloadSources {
     }
 
     fn advance(&self, index: usize, error: &DlError) -> bool {
-        if self.xet.is_some() || index + 1 == self.urls.len() || !matches!(error.code, "network" | "http_status") {
+        if index + 1 == self.urls.len() || !matches!(error.code, "network" | "http_status") {
             return false;
         }
         if self.active.compare_exchange(index, index + 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
@@ -1453,12 +1451,77 @@ fn write_at(f: &File, buf: &[u8], off: u64) -> std::io::Result<usize> {
     f.write_at(buf, off)
 }
 
-/// Скачать ОДИН диапазон [start,end] в общий файл по офсету (write_at, без seek-гонок). HF Xet-CAS роняет
-/// соединения под параллелью или отдаёт неполный range — это транзиентно, повтор спасает. downloaded —
-/// счётчик прогресса; вклад неудачной попытки откатываем, чтобы повтор не задвоил прогресс. Принимается только
-/// 206 + РОВНО (end-start+1) байт, иначе дыра в файле.
+/// Один непрерывный пропуск Xet или блок HTTP. Смещения включают обе границы.
 #[allow(clippy::too_many_arguments)]
 fn download_range(
+    agent: &ureq::Agent, pin: &FileSpec, sources: &DownloadSources, file: &Arc<File>,
+    start: u64, end: u64, downloaded: &Arc<AtomicU64>, abort: &Arc<AtomicBool>, done: &Arc<Mutex<File>>,
+) -> Result<(), DlError> {
+    let mut offset = start;
+    if let Some(xet) = &sources.xet {
+        // One SDK stream per contiguous hole. CHUNK is a durable journal boundary,
+        // not a network request. CAS concurrency and retries belong to hf-xet.
+        let stop = || abort.load(Ordering::Relaxed);
+        let _slot = acquire_slot(&stop)?;
+        let mut writer = Checkpoints::new(pin, file, done, downloaded, start);
+        let result = xet.read(start..end+1, &stop, |bytes| writer.push(bytes));
+        match result {
+            Ok(()) if writer.committed == end + 1 => return Ok(()),
+            Err(e) if e.code != "network" => return Err(e),
+            _ => {
+                offset = writer.committed;
+                downloaded.fetch_sub(writer.pos - offset, Ordering::Relaxed);
+                tracing::warn!("Xet stream interrupted; resuming via pinned HTTP ranges");
+            }
+        }
+    }
+    while offset <= end {
+        let last = end.min(offset.saturating_add(CHUNK - 1));
+        http_range(agent, pin, sources, file, offset, last, downloaded, abort, done)?;
+        offset = last + 1;
+    }
+    Ok(())
+}
+
+struct Checkpoints<'a> {
+    pin: &'a FileSpec,
+    file: &'a File,
+    done: &'a Mutex<File>,
+    downloaded: &'a AtomicU64,
+    committed: u64,
+    pos: u64,
+    hash: sha2::Sha256,
+}
+
+impl<'a> Checkpoints<'a> {
+    fn new(pin: &'a FileSpec, file: &'a File, done: &'a Mutex<File>, downloaded: &'a AtomicU64, start: u64) -> Self {
+        Self { pin, file, done, downloaded, committed: start, pos: start, hash: Default::default() }
+    }
+
+    fn push(&mut self, mut bytes: &[u8]) -> Result<(), DlError> {
+        use sha2::Digest;
+        while !bytes.is_empty() {
+            let boundary = self.pin.size.min(self.committed.saturating_add(CHUNK));
+            let count = bytes.len().min((boundary - self.pos) as usize);
+            let n = write_at(self.file, &bytes[..count], self.pos).map_err(installation::io_error)?;
+            if n == 0 { return Err(DlError::new("io", "short write")); }
+            self.hash.update(&bytes[..n]);
+            self.pos += n as u64;
+            self.downloaded.fetch_add(n as u64, Ordering::Relaxed);
+            bytes = &bytes[n..];
+            if self.pos == boundary {
+                self.file.sync_data().map_err(installation::io_error)?;
+                let hash = self.hash.finalize_reset().into();
+                verified_parts::append(&mut lock(self.done), self.pin, self.committed, &hash)?;
+                self.committed = boundary;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn http_range(
     agent: &ureq::Agent,
     pin: &FileSpec,
     sources: &DownloadSources,
@@ -1479,20 +1542,7 @@ fn download_range(
         }
         let mut got = 0u64;
         let (index, source) = sources.current();
-        let res = if let Some(xet) = &sources.xet {
-            let _slot = acquire_slot(&stop)?;
-            xet.read(start..end+1, &stop, |bytes| {
-                let mut rest = bytes;
-                while !rest.is_empty() {
-                    let n = write_at(file, rest, start + got).map_err(installation::io_error)?;
-                    if n == 0 { return Err(DlError::new("io", "short write")); }
-                    got += n as u64;
-                    downloaded.fetch_add(n as u64, Ordering::Relaxed);
-                    rest = &rest[n..];
-                }
-                Ok(())
-            })
-        } else { download_range_once(agent, source, file, pin.size, start, end, downloaded, &stop, &mut got) };
+        let res = download_range_once(agent, source, file, pin.size, start, end, downloaded, &stop, &mut got);
         match res {
             Ok(hash) if got == want => {
                 // Сначала данные чанка на диск, потом отметка в манифесте: иначе при потере питания манифест
@@ -1815,7 +1865,14 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
             std::fs::create_dir_all(parent).map_err(|e| DlError::new("io", t!("setup-create", path = parent.display().to_string(), error = e.to_string())))?;
         }
         let mut sources = DownloadSources::new(p.f, mirrors.get(p.f.dest_rel).map(Vec::as_slice).unwrap_or_default());
-        sources.xet = hf_transfer::connect(sources.current().1, p.f.size).map_err(|e| e.at_download(p.f))?;
+        sources.xet = match hf_transfer::connect(sources.current().1, p.f.size) {
+            Ok(transfer) => transfer,
+            Err(e) if e.code == "network" => {
+                tracing::warn!("Xet handshake unavailable; probing HTTP for the pinned file");
+                None
+            }
+            Err(e) => return Err(e.at_download(p.f)),
+        };
         let sources = Arc::new(sources);
         let (total, ranged) = if sources.xet.is_some() { (p.f.size, true) } else { probe(&agent, &sources, cancel).map_err(|e| e.at_download(p.f))? };
         if total != 0 && total != p.f.size {
@@ -1870,7 +1927,11 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
         let done = Arc::new(Mutex::new(done));
         let mut start = 0u64;
         while start < total {
-            let end = start.saturating_add(CHUNK - 1).min(total - 1);
+            let end = if sources.xet.is_some() && !completed.contains_key(&start) {
+                completed.range(start..).next().map(|(&next, _)| next).unwrap_or(total) - 1
+            } else {
+                start.saturating_add(CHUNK - 1).min(total - 1)
+            };
             if completed.contains_key(&start) {
                 comp_done[p.ci].fetch_add(end - start + 1, Ordering::Relaxed);
             } else {
@@ -1882,7 +1943,7 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
     }
     let grand_total = comp_total.iter().copied().fold(0u64, u64::saturating_add);
 
-    // Воркеры разбирают ОДНУ очередь чанков всех файлов; соединений не больше общего бюджета процесса.
+    // Общая очередь файлов Xet и диапазонов HTTP.
     let n = POOL_SLOTS.min(tasks.len()).max(1);
     let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(tasks)));
     let finished = Arc::new(AtomicUsize::new(0));

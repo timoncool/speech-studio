@@ -52,8 +52,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # setup-автозакачка: HTTPS-загрузка компонентов (rustls, без системного OpenSSL) + распаковка zip/wheel.
 # rustls: собственный криптопровайдер reqwest (aws-lc-rs) и корни из системного хранилища сертификатов.
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "stream"] }
-# Многопоточная (aria2-style) загрузка byte-range'ами через ureq (метод Higgs-Ultimate). HF Xet-CAS отдаёт
-# 206 на Range-запросы с ureq-UA (reqwest/curl-UA душит 403). Параллельные диапазоны сатурируют канал HF CDN.
+# Для файлов Hugging Face основной транспорт — hf-xet в speech-setup. HTTP остаётся резервом.
 ureq = { version = "3.5", features = ["socks-proxy", "platform-verifier"] }   # socks-proxy: без него socks5:// паникует «Enable feature socks-proxy»
 zip = { version = "9", default-features = false, features = ["deflate"] }
 csv = "1.4"
