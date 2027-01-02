@@ -594,6 +594,11 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
       {recommended ? t("setup.recommended") : t("startPlan.included")}
     </span>;
   }
+  function modelSize(c:SetupComponent) {
+    const size=c.delivery==="download" && !c.installed ? t("setup.totalToDownload")+": "+totalSize([c]) : "";
+    const memory=c.vram ? "VRAM: "+fmtBytes(c.vram) : "";
+    return size || memory ? <span className="block text-xs tabular-nums text-muted">{[size,memory].filter(Boolean).join(" · ")}</span> : null;
+  }
   const modelCard = (c:SetupComponent,group?:string,best?:SetupComponent) => {
     const remote = releases.get(c.id);
     const label = remote?.actions.includes("update") ? t("up08.update") : remote?.actions.includes("select") ? t("up08.select") : addLabel;
@@ -619,7 +624,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
             {!group && <div className="mt-1 text-xs leading-relaxed text-muted break-words">{descriptions.get(c.id) ?? (unitOf(c.id)==="voxcpm2-training-q8" ? t("startPlan.training"):c.id==="drama3"?t("startPlan.drama"):c.id==="fish-audio"?t("startPlan.fish"):description(c))}</div>}
             {c.id==="weights-drama_fp8" && <div className="text-xs text-muted">{t("startPlan.original")}</div>}
             {group==="cohere" && <div className="text-xs text-muted">{t(unitOf(c.id).includes("nano")?"startPlan.nanoAsr":"startPlan.fullAsr")}</div>}
-            {!!c.vram && <span className="text-xs text-muted">{fmtBytes(c.vram)} VRAM</span>}
+            {modelSize(c)}
             {!group && linkInfo(c)}
             {canPick && c.fitsVram === false && <div className="text-[11px] text-[var(--color-warn)]">{t("setup.noVram")}</div>}
             {c.delivery === "external" && c.detail && <div className="mono text-[10.5px] text-[var(--color-muted)] break-words">{c.detail}</div>}
@@ -639,10 +644,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
             ) : c.delivery === "bundled" ? (
               <span className="text-[11px] text-[var(--color-muted)] max-w-[120px] inline-block leading-tight">{deliveryNote(c)}</span>
             ) : (
-              <div className="flex flex-col items-end gap-1.5">
-                <span className="text-xs font-medium tabular-nums">{totalSize([c])}</span>
-                {actionFor(c,label)}
-              </div>
+              actionFor(c,label)
             )}
           </div>
         </div>
@@ -714,8 +716,8 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
               const first=active??(search?members.find(c=>c.name.toLocaleLowerCase().includes(search))??members.find(c=>spoken.get(c.id)?.some(matchesLanguage)):undefined)??members.find(c=>c.installed)??best;
               if(members.length===1 && status?.inventory?.[first.id]) return modelCard(first);
               return (
-                <div key={group} data-setup-family="" className="group/model grid grid-cols-[1rem_minmax(0,1fr)] gap-x-3 rounded-xl border border-border bg-surface p-3">
-                    <input type="checkbox" className="m-0 size-4 shrink-0 self-center row-span-2 group-has-[details[open]]/model:row-span-1 accent-[var(--color-accent)]" aria-label={GROUP_LABEL[group] || status?.inventory?.[first.id]?.title || familyName}
+                <div key={group} data-setup-family="" className="grid grid-cols-[1rem_minmax(0,1fr)] gap-x-3 rounded-xl border border-border bg-surface p-3">
+                    <input type="checkbox" className="m-0 size-4 shrink-0 self-center row-start-1 accent-[var(--color-accent)]" aria-label={GROUP_LABEL[group] || status?.inventory?.[first.id]?.title || familyName}
                       disabled={blocked||first.installed||first.fitsVram===false||first.requirement==="required"}
                       checked={!!active||first.installed} onChange={()=>updating?toggleExtra(first.id):pickOne(active?null:first.id,group)}/>
                   <div className="col-start-2 min-w-0">
@@ -727,7 +729,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
                   <div className="mb-2 text-xs leading-relaxed text-muted">{group==="cohere"?t("startPlan.cohere"):group==="drama"?t("startPlan.drama"):description(first)}{linkInfo(first)}</div>
                   <div className="flex items-center gap-2 border-t border-border pt-2">
                     <span className="min-w-0 flex-1 text-xs font-medium break-words"><span className="flex flex-wrap items-center gap-x-2 gap-y-1">{first.name}{variantMark(first,best)}</span>
-                      <span className="block text-muted tabular-nums">{first.installed?t("setup.installed"):totalSize([first])}{!!first.vram && " · "+fmtBytes(first.vram)+" VRAM"}</span>
+                      {first.installed && <span className="block text-muted">{t("setup.installed")}</span>}{modelSize(first)}
                     </span>
                     {sourceLink(first)}
                     {!first.installed && actionFor(first)}
@@ -773,7 +775,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
     const first=membersOf(row)[0];
     countCard(kind(first),family(first));
   }
-  const filterStyle="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs font-medium text-muted hover:text-fg hover:bg-surface setup-choice";
+  const filterStyle="inline-flex min-w-0 max-w-full cursor-pointer items-baseline gap-1 bg-transparent text-left text-xs leading-5 text-muted hover:text-fg hover:underline underline-offset-4 aria-pressed:text-accent aria-pressed:underline focus-visible:outline-accent [overflow-wrap:anywhere]";
   const catalogueFilters=<>
           <div className="@container space-y-2 mt-4 border-t border-border pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -796,7 +798,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
                   {t(`startPlan.${value}`)}</button>)}
               </div>
             </div>
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <button type="button" aria-expanded={typesOpen} onClick={()=>setTypesOpen(!typesOpen)}
                 className="inline-flex items-center gap-2 rounded-md py-1 font-medium text-muted hover:text-fg">
                 <ChevronDown size={14} className={typesOpen?"rotate-180":""}/>
@@ -806,20 +808,20 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
               {(category!=="all" || series) && <button type="button" aria-label={t("startPlan.purpose")} title={t("startPlan.purpose")} onClick={()=>setCategory("all")} className="rounded p-1 hover:bg-surface-2"><X size={14}/></button>}
             </div>
             {typesOpen && <>
-              <div role="group" aria-label={t("startPlan.purpose")} className="flex min-w-0 gap-1.5 overflow-x-auto pb-1">
+              <div role="group" aria-label={t("startPlan.purpose")} className="flex min-w-0 flex-wrap items-baseline gap-x-3.5 gap-y-1">
                 {[...kinds].map(([key,label])=>counts.has(key) && (
                   <button key={key} type="button" aria-label={label} title={label} aria-pressed={category===key}
                     onClick={()=>setCategory(category===key?"all":key)} className={filterStyle}>
                     {i18n.language.startsWith("ru") && ["tts","asr","diar","sep","generation","live"].includes(key)?t(("startPlan.nav_"+key) as "startPlan.nav_tts"):label}
-                    <span className="tabular-nums opacity-80">{counts.get(key)}</span>
+                    <span className="shrink-0 text-[11px] tabular-nums opacity-75">{counts.get(key)}</span>
                   </button>
                 ))}
               </div>
-              <div className="text-xs font-medium text-muted">{t("startPlan.families")}</div>
-              <div key={category} role="group" aria-label={t("startPlan.families")} className="flex min-w-0 gap-1.5 overflow-x-auto pb-1">
+              <div className="border-t border-border pt-2 text-xs font-medium text-muted">{t("startPlan.families")}</div>
+              <div key={category} role="group" aria-label={t("startPlan.families")} className="flex min-w-0 flex-wrap items-baseline gap-x-3.5 gap-y-1">
                 {[...familyCounts].sort(([a],[b])=>a.localeCompare(b,i18n.language,{numeric:true})).map(([name,count])=>(
                   <button type="button" key={name} aria-pressed={series===name} className={filterStyle}
-                    onClick={()=>setSeries(series===name?"":name)}>{name}<span className="tabular-nums opacity-80">{count}</span></button>
+                    onClick={()=>setSeries(series===name?"":name)}>{name}<span className="shrink-0 text-[11px] tabular-nums opacity-75">{count}</span></button>
                 ))}
               </div>
             </>}
@@ -845,7 +847,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
   if (!status && (!statusErr || retrying)) return <InventoryCheck />;
 
   return (
-    <div className="relative flex min-w-0 min-h-0 flex-1 flex-col overflow-y-auto px-3 sm:px-6 py-5">
+    <div className="relative flex min-w-0 min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] px-3 sm:px-6 py-5">
       <motion.div initial={false} animate={{ opacity: 1 }}
         className="mx-auto w-full max-w-[1100px] shrink-0 [overflow-wrap:anywhere]">
         <h1 className="text-2xl lg:text-[28px] leading-tight font-extrabold tracking-tight">{t(updating ? "setup.updateTitle" : "setup.title")}</h1>
