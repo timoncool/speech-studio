@@ -67,7 +67,7 @@
     "publishedAt": "2026-01-23"
   },
   "apollo": {
-    "source": null,
+    "source": "https://huggingface.co/JusperLee/Apollo",
     "languages": [],
     "purpose": {
       "ru": "Преобразует аудио в аудио согласно назначению модели",
@@ -79,9 +79,7 @@
     "modes": [
       "offline"
     ],
-    "gaps": [
-      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
-    ]
+    "gaps": []
   },
   "ast_audioset": {
     "source": "https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593",
@@ -229,7 +227,7 @@
     "publishedAt": "2026-08-18"
   },
   "breeze_tts": {
-    "source": null,
+    "source": "https://huggingface.co/BreezeBlue/Breeze-TTS-2",
     "languages": [],
     "purpose": {
       "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса. Генерирует голос/аудио с управлением характеристиками",
@@ -244,9 +242,7 @@
       "offline",
       "streaming"
     ],
-    "gaps": [
-      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
-    ]
+    "gaps": []
   },
   "bs_roformer": {
     "source": null,
@@ -682,7 +678,7 @@
     "publishedAt": "2025-01-10"
   },
   "dots_tts": {
-    "source": null,
+    "source": "https://huggingface.co/dots-studio/dots.tts-soar",
     "languages": [],
     "purpose": {
       "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
@@ -697,7 +693,7 @@
       "streaming"
     ],
     "gaps": [
-      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+      "Source identifies the recommended package only; other variants have separate model cards."
     ]
   },
   "dramabox": {
@@ -764,7 +760,7 @@
     "publishedAt": "2026-10-09"
   },
   "f5_tts": {
-    "source": null,
+    "source": "https://huggingface.co/SWivid/Habibi-TTS",
     "languages": [],
     "purpose": {
       "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
@@ -777,10 +773,7 @@
     "modes": [
       "offline"
     ],
-    "gaps": [
-      "README unavailable: Response status code does not indicate success: 404 (Not Found).",
-      "Only a conversion repository identified."
-    ]
+    "gaps": []
   },
   "firered_audio": {
     "source": "https://huggingface.co/FireRedTeam/FireRedAudio",
@@ -1181,7 +1174,7 @@
     "publishedAt": "2026-11-25"
   },
   "glm_tts": {
-    "source": null,
+    "source": "https://huggingface.co/zai-org/GLM-TTS",
     "languages": [],
     "purpose": {
       "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
@@ -1194,9 +1187,7 @@
     "modes": [
       "offline"
     ],
-    "gaps": [
-      "Only a conversion repository identified."
-    ]
+    "gaps": []
   },
   "gradium_phonon": {
     "source": "https://huggingface.co/gradium/phonon-31m-en",
@@ -1336,7 +1327,7 @@
     "publishedAt": "2026-01-14"
   },
   "higgs_audio_stt": {
-    "source": null,
+    "source": "https://huggingface.co/bosonai/higgs-audio-v3-stt",
     "languages": [],
     "purpose": {
       "ru": "Распознаёт речь и преобразует её в текст",
@@ -1349,9 +1340,7 @@
       "offline",
       "streaming"
     ],
-    "gaps": [
-      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
-    ]
+    "gaps": []
   },
   "higgs_audio_tts": {
     "source": "https://huggingface.co/bosonai/higgs-tts-3-4b",
@@ -1531,7 +1520,7 @@
     "publishedAt": "2026-09-22"
   },
   "hviske_asr": {
-    "source": null,
+    "source": "https://huggingface.co/syvai/hviske-v5.3",
     "languages": [],
     "purpose": {
       "ru": "Распознаёт речь и преобразует её в текст",
@@ -1543,9 +1532,7 @@
     "modes": [
       "offline"
     ],
-    "gaps": [
-      "Only a conversion repository identified."
-    ]
+    "gaps": []
   },
   "index_echo": {
     "source": "https://huggingface.co/IndexTeam/Index-Echo-S2TT-2B",
@@ -1682,7 +1669,7 @@
     "publishedAt": "2026-11-16"
   },
   "kitten_tts": {
-    "source": null,
+    "source": "https://huggingface.co/KittenML/kitten-tts-mini-0.8",
     "languages": [],
     "purpose": {
       "ru": "Синтезирует речь из текста",
@@ -1695,7 +1682,7 @@
       "offline"
     ],
     "gaps": [
-      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+      "Source identifies the recommended package only; other variants have separate model cards."
     ]
   },
   "kitten_tts2": {
@@ -2974,7 +2961,7 @@
     "publishedAt": "2026-12-15"
   },
   "niagara_asr": {
-    "source": null,
+    "source": "https://huggingface.co/abr-ai/niagara-19m-batch.en",
     "languages": [],
     "purpose": {
       "ru": "Распознаёт речь и преобразует её в текст",
@@ -2987,7 +2974,7 @@
       "offline"
     ],
     "gaps": [
-      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+      "Source identifies the recommended package only; other variants have separate model cards."
     ]
   },
   "omnivoice": {
@@ -3015,7 +3002,7 @@
     "publishedAt": "2026-06-18"
   },
   "open_wake_word": {
-    "source": null,
+    "source": "https://huggingface.co/davidscripka/openwakeword",
     "languages": [],
     "purpose": {
       "ru": "Обнаруживает заданное ключевое слово",
@@ -3029,11 +3016,11 @@
       "streaming"
     ],
     "gaps": [
-      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+      "Official project card does not identify the Alexa checkpoint separately."
     ]
   },
   "outetts": {
-    "source": null,
+    "source": "https://huggingface.co/OuteAI/Llama-OuteTTS-1.0-1B",
     "languages": [],
     "purpose": {
       "ru": "Синтезирует речь из текста. Синтезирует речь с переносом характеристик заданного голоса",
@@ -3046,9 +3033,7 @@
     "modes": [
       "offline"
     ],
-    "gaps": [
-      "Only a conversion repository identified."
-    ]
+    "gaps": []
   },
   "owsm_ctc": {
     "source": "https://huggingface.co/espnet/owsm_ctc_v4_1B",
@@ -4106,7 +4091,7 @@
     "publishedAt": "2026-08-25"
   },
   "sortformer_diar_v2": {
-    "source": null,
+    "source": "https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2.1",
     "languages": [],
     "purpose": {
       "ru": "Определяет говорящих и размечает их интервалы",
@@ -4119,12 +4104,10 @@
       "offline",
       "streaming"
     ],
-    "gaps": [
-      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
-    ]
+    "gaps": []
   },
   "sortformer_diar": {
-    "source": null,
+    "source": "https://huggingface.co/nvidia/diar_sortformer_4spk-v1",
     "languages": [],
     "purpose": {
       "ru": "Определяет говорящих и размечает их интервалы",
@@ -4136,9 +4119,7 @@
     "modes": [
       "offline"
     ],
-    "gaps": [
-      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
-    ]
+    "gaps": []
   },
   "soulx_flashhead": {
     "source": "https://huggingface.co/Soul-AILab/SoulX-FlashHead-1_3B",
@@ -4355,7 +4336,7 @@
     "publishedAt": "2026-10-15"
   },
   "universr": {
-    "source": null,
+    "source": "https://huggingface.co/woongzip1/universr-audio",
     "languages": [],
     "purpose": {
       "ru": "Преобразует аудио в аудио согласно назначению модели",
@@ -4368,11 +4349,11 @@
       "offline"
     ],
     "gaps": [
-      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
+      "Source identifies the recommended package only; other variants have separate model cards."
     ]
   },
   "vevo2": {
-    "source": null,
+    "source": "https://huggingface.co/RMSnow/Vevo2",
     "languages": [],
     "purpose": {
       "ru": "Синтезирует речь из текста. Генерирует или преобразует музыку. Преобразует голосовую запись в другой голос. Редактирует аудио или музыку по входным условиям. Преобразует пение в другой голос/тембр. Преобразует аудио в аудио согласно назначению модели",
@@ -4389,9 +4370,7 @@
     "modes": [
       "offline"
     ],
-    "gaps": [
-      "No unique original HF card could be selected from the name search; language, license, limitations, and dates are omitted."
-    ]
+    "gaps": []
   },
   "vibeasr": {
     "source": "https://huggingface.co/microsoft/VibeVoice-ASR-BitNet",

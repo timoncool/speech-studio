@@ -1,4 +1,4 @@
-//! Opt-in RUAccent v2 small. See LICENSE.ruaccent for the upstream rules.
+//! RUAccent v2. See LICENSE.ruaccent for the upstream rules.
 use std::collections::{BTreeMap, HashMap};
 use std::ops::{Deref, Range};
 use std::path::Path;
@@ -7,15 +7,29 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use super::v2_stress::Small;
+use super::v2_stress::Network;
 use super::{Rules, SessionBuilderFn, Stressed};
 use crate::stress::{is_vowel, json_gz, WordNote, MARKUP};
 
 type Dict = HashMap<String, String>;
 type Ngrams = HashMap<String, BTreeMap<String, String>>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tier { #[default] Small, Medium, Large }
+
+impl Tier {
+    pub fn name(self) -> &'static str {
+        match self { Self::Small => "small", Self::Medium => "medium", Self::Large => "large" }
+    }
+    pub fn stress(self) -> &'static str {
+        if self == Self::Large { "stress_big" } else { "stress_small" }
+    }
+}
+
 #[derive(Default)]
 pub struct Options {
+    pub tier: Tier,
+    pub dictionary_file: Option<std::path::PathBuf>,
     pub use_dictionary: bool,
     pub custom_dict: Dict,
     pub custom_ngrams: Ngrams,
@@ -64,14 +78,15 @@ impl Analysis {
 
 pub struct Stresser {
     rules: V2Rules,
-    model: Small,
+    model: Network,
 }
 
 impl Stresser {
     pub fn load(root: &Path, options: Options, builder: &SessionBuilderFn) -> Result<Self, String> {
+        let tier = options.tier;
         Ok(Self {
             rules: Rules::load_v2(root, options)?,
-            model: Small::load(root, builder)?,
+            model: Network::load(root, tier, builder)?,
         })
     }
 
@@ -147,7 +162,7 @@ impl Rules {
             pins,
             custom,
             patch: json_gz(&root.join("stress_patch.json.gz"))?,
-            dictionary: options.use_dictionary.then(|| json_gz(&root.join("dictionary/accents.json.gz"))).transpose()?,
+            dictionary: options.use_dictionary.then(|| json_gz(&options.dictionary_file.unwrap_or_else(|| root.join("dictionary/accents.json.gz")))).transpose()?,
             shifts: options.prep_shifts,
         })
     }

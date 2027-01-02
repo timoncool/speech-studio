@@ -519,7 +519,7 @@ pub fn is_selection_value(key: &str, value: &str) -> bool {
         "assistant_server_model" => !value.trim().is_empty(),
         "cloud_ok_speech" | "cloud_ok_listening" | "cloud_ok_director" | "cloud_ok_assistant" | "clone_terms_ok" => matches!(value, "0" | "1"),
         "tts_idle_unload_min" => matches!(value, "0" | "5" | "15" | "30" | "60"),
-        "ruaccent_version" => matches!(value, "v1" | "v2"),
+        "ruaccent_version" => matches!(value, "v1" | "v2" | "medium" | "large"),
         "ruaccent_dictionary" | "tts_keep_loaded" => matches!(value, "0" | "1"),
         "qwen_tts_quant" => crate::engines::qwen_tts::QUANTS.iter().any(|(q, _, _)| *q == value),
         "fish_audio_backend" => matches!(value, "auto" | "gpu"),

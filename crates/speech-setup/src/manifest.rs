@@ -504,7 +504,7 @@ pub fn manifest() -> Vec<Component> {
             id: "ruaccent",
             name: "RUAccent".into(),
             purpose: t!("setup-comp-ruaccent-purpose"),
-            requirement: Requirement::Recommended,
+            requirement: Requirement::Optional,
             delivery: Delivery::Download,
             size: 33_942_783,
             files: &[
@@ -541,7 +541,7 @@ pub fn manifest() -> Vec<Component> {
             id: "ruaccent2-dictionary",
             name: "RUAccent 2 · dictionary".into(),
             purpose: t!("setup-comp-ruaccent-purpose"),
-            requirement: Requirement::Optional,
+            requirement: Requirement::Recommended,
             delivery: Delivery::Download,
             size: 20888149,
             files: &[
@@ -556,7 +556,7 @@ pub fn manifest() -> Vec<Component> {
             id: "ruaccent2-large",
             name: "RUAccent 2 · large".into(),
             purpose: t!("setup-comp-ruaccent-purpose"),
-            requirement: Requirement::Optional,
+            requirement: Requirement::Recommended,
             delivery: Delivery::Download,
             size: 634994446,
             files: &[

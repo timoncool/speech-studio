@@ -1,3 +1,4 @@
+import { catalogueLanguages } from "../src/lib/setupCatalogue";
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DownloadJob, SetupComponent, SetupStatus } from "../src/lib/api";
@@ -482,10 +483,13 @@ it("opens the data preview from the linked words, without changing consent",asyn
 it("classifies the entire bundled inventory by task, not by distribution channel", async()=>{
   const {setupCatalogue}=await import("../src/lib/setupCatalogue");
   const {default:inventory}=await import("../../distribution/engine-inventory.json");
-  status.components=inventory.map((entry,i)=>({...model,id:"weight-"+i,name:entry.name}));
+  status.components=inventory.map((entry,i)=>({...model,requirement:"optional" as const,id:"weight-"+i,name:entry.name}));
   status.inventory=Object.fromEntries(inventory.map((row,i)=>["weight-"+i,{...row,languages:row.languages??[],source:""}]));
   const catalog=setupCatalogue(status,null,"ru");
-  expect(catalog.components).toHaveLength(inventory.length);
+  const visible=new Set(catalog.components.map(c=>status.inventory![c.id].family));
+  for(const id of ["ace_music","ace_step","yue2","ditto","moss_soundeffect","muscriptor"]) expect(visible.has(id)).toBe(false);
+  for(const id of ["gradium_phonon","pocket_tts","qwen3_tts","qwen3_asr","mel_band_roformer"]) expect(visible.has(id)).toBe(true);
+  expect(new Set(catalog.components.filter(c=>status.inventory![c.id].family.startsWith("qwen")).map(catalog.family))).toEqual(new Set(["Qwen"]));
   const moss=new Set<string>();
   for (const c of catalog.components) {
     const {family}=status.inventory![c.id];
@@ -534,4 +538,25 @@ it("offers the accelerator with its matching runtime even when the base has a hi
   const engine=container.querySelector("[data-engine]")!;
   expect(engine.textContent).toContain(fmtBytes(145755482));
   expect(engine.querySelectorAll('[role="group"] button')).toHaveLength(2);
+});
+
+it("keeps the interface language first even when searching for another language",()=>{
+  expect(catalogueLanguages(["en","ru","zh","auto","ru"],"ru-RU",code=>code==="zh")).toEqual(["русский","китайский","английский"]);
+  expect(catalogueLanguages(["ru","en","zh"],"en-US")[0]).toBe("English");
+  expect(catalogueLanguages(["en","zh-Hans"],"zh-CN")[0]).toContain("中文");
+  expect(catalogueLanguages(["en","de"],"ru")).not.toContain("русский");
+});
+
+it("filters the shared catalogue by spoken language and restores all cards on deselect",async()=>{
+  status.components=["higgs","mat-tts-v3"].map(id=>({...model,id,name:id}));
+  const {container}=await mount(<FirstRun embedded/>);
+  await act(async()=>button(i18n.t("startPlan.types")).click());
+  const tags=container.querySelector('[role="group"][aria-label="'+i18n.t("startPlan.languages")+'"]')!;
+  const en=Array.from(tags.querySelectorAll("button")).find(b=>b.textContent?.startsWith("EN"))!;
+  expect(container.querySelector('input[aria-label="mat-tts-v3"]')).not.toBeNull();
+  await act(async()=>en.click());
+  expect(en.getAttribute("aria-pressed")).toBe("true");
+  expect(container.querySelector('input[aria-label="mat-tts-v3"]')).toBeNull();
+  await act(async()=>en.click());
+  expect(container.querySelector('input[aria-label="mat-tts-v3"]')).not.toBeNull();
 });

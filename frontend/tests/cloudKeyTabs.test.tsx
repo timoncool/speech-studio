@@ -77,7 +77,7 @@ const type = async (input: HTMLInputElement, value: string) => act(async () => {
 
 it("keeps a single masked editor, roves focus, restores drafts and honors repeated deep links", async () => {
   const view = await mount(modal());
-  expect(tabs().map(tab => tab.textContent)).toEqual(["OpenRouter", "Google Gemini", "fal.ai", "Runware", "Hugging Face"]);
+  expect(tabs().map(tab => tab.textContent)).toEqual(["OpenRouter", "Google Gemini", "fal.ai", "Runware"]);
   expect(checks).toEqual([]);
   expect(document.querySelectorAll('[role="tab"] svg')).toHaveLength(0);
   expect(document.querySelectorAll('[role="tabpanel"]')).toHaveLength(1);
@@ -88,7 +88,7 @@ it("keeps a single masked editor, roves focus, restores drafts and honors repeat
   expect(field().type).toBe("text");
   expect(field().hasAttribute("data-mcp-secret")).toBe(true);
   expect(field().autocomplete).toBe("off");
-  for (const [key, index] of [["ArrowLeft", 4], ["ArrowRight", 0], ["End", 4], ["Home", 0], ["ArrowRight", 1]] as const) {
+  for (const [key, index] of [["ArrowLeft", 3], ["ArrowRight", 0], ["End", 3], ["Home", 0], ["ArrowRight", 1]] as const) {
     await press(tabs().find(tab => tab.tabIndex === 0)!, key);
     expect(document.activeElement).toBe(tabs()[index]);
     expect(tabs().filter(tab => tab.tabIndex === 0)).toHaveLength(1);
@@ -155,7 +155,7 @@ it("distinguishes unknown, saved, environment and failed states without checking
     if (path.endsWith("/check")) return Promise.resolve(Response.json({ status: "unknown" }));
   };
   await mount(modal());
-  expect(tabs().map(tab => tab.title)).toEqual(["Статус неизвестен", "Ошибка", "Ключ сохранён", "Из окружения", "Нет ключа"]);
+  expect(tabs().map(tab => tab.title)).toEqual(["Статус неизвестен", "Ошибка", "Ключ сохранён", "Из окружения"]);
   expect(document.querySelectorAll('[role="tab"] svg')).toHaveLength(0);
   await act(async () => resolve(Response.json(env)));
   for (const index of [0, 3]) {
@@ -300,7 +300,7 @@ it("exposes all five independent key editors during setup without checking store
   const {default: CloudKeyTabs} = await import("../src/components/cloud/CloudKeyTabs");
   const {container} = await mount(<CloudKeyTabs keysOnly onSaved={() => {}}/>);
   const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-  expect(tabs).toHaveLength(5);
+  expect(tabs).toHaveLength(4);
   for (const tab of tabs) {
     await act(async () => tab.click());
     expect(container.querySelectorAll('input[type="password"]')).toHaveLength(1);
@@ -311,18 +311,17 @@ it("exposes all five independent key editors during setup without checking store
 });
 
 it("keeps mirror authorization independent of the selected source and never posts a token with consent", async () => {
-  const { default: CloudKeyTabs } = await import("../src/components/cloud/CloudKeyTabs");
+  const { HuggingFaceToken } = await import("../src/components/cloud/CloudKeyTabs");
   const path = "/engine/huggingface/settings";
   respond = (url, method) => url === path ? Promise.resolve(Response.json({
     ...saved, mirror_active: true, mirror_allowed: method === "PUT",
   })) : undefined;
-  await mount(<CloudKeyTabs keysOnly onSaved={() => {}} />);
-  await click(tabs()[4]);
-  const toggles = panel().querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+  const {container}=await mount(<HuggingFaceToken mirror="mirror" />);
+  const toggles = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+  expect(toggles).toHaveLength(1);
+  expect(toggles[0].checked).toBe(false);
+  await act(async () => toggles[0].click());
   expect(toggles[0].checked).toBe(true);
-  expect(toggles[1].checked).toBe(false);
-  await act(async () => toggles[1].click());
-  expect(toggles[1].checked).toBe(true);
   expect(calls.filter(call => call.startsWith("PUT"))).toEqual(["PUT " + path]);
   const last = vi.mocked(fetch).mock.calls.at(-1)!;
   expect(JSON.parse(String(last[1]?.body))).toEqual({ mirror_allowed: true });

@@ -1,3 +1,5 @@
+import speechPurposes from "./speechModelPurposes.json";
+import variantSources from "./speechModelSources.json";
 import classification from "./catalogueFamilies.json";
 import audit from "../../../distribution/model-card-audit.json";
 import cards from "./modelLanguages.json";
@@ -7,6 +9,17 @@ import { sectionFor } from "./modelSections";
 import { modelRoutes } from "./modelRoutes";
 
 type Listing = NonNullable<SetupStatus["listing"]>["items"][string];
+const upstreamProjects=new Map(Object.entries({
+  samsone:"https://github.com/SamsungLabs/samsone/releases/tag/v1.0.0",
+  pulsevad:"https://github.com/AydinAdnan/PulseVAD",
+  micro_wake_word:"https://github.com/esphome/micro-wake-word-models",
+  htdemucs:"https://github.com/facebookresearch/demucs",
+  htdemucs_6stems:"https://github.com/facebookresearch/demucs",
+  sherpa_kws:"https://modelscope.cn/models/pkufool/icefall-kws-zipformer-zh-en-3M-2025-12-20",
+  rvc:"https://huggingface.co/lj1995/VoiceConversionWebUI",
+}));
+const originals=new Map(Object.entries(variantSources));
+const pocketLanguages=new Map(Object.entries({english:"en",french:"fr",german:"de",italian:"it",portuguese:"pt",spanish:"es",greek:"el"}));
 const purposes = ["tts","asr","live","text","diar","sep","mt","engines","tools","generation","analysis","alignment","music","notes","video","conversion"];
 // Upstream buckets such as "community" describe distribution, not user tasks.
 function indexFamilies(groups:Record<string,string[]>) {
@@ -60,7 +73,10 @@ export function setupCatalogue(status: SetupStatus | null, groups: Map<string,Re
     }
     const familyKey="family:"+extra?.family;
     const familyCodes=Object.hasOwn(cards,familyKey)?cards[familyKey as keyof typeof cards]:undefined;
-    const available=detail.languages?.length?detail.languages:card?cards[card]:
+    const phonon=unit.match(/^weights-gradium_phonon_\d+m_([a-z]{2})_/)?.[1];
+    const pocket=unit.match(/^weights-pocket_tts_(?:small_)?([a-z]+)_/)?.[1];
+    const single=phonon ?? (pocket && pocketLanguages.get(pocket));
+    const available=single?[single]:detail.languages?.length?detail.languages:card?cards[card]:
       (extra?.family==="cohere_asr2"||unit.startsWith("cohere-transcribe"))?["ar","zh","nl","en","fr","de","el","it","ja","ko","pl","pt","es","vi"]:
       familyCodes??(record?.languages.length?record.languages:undefined)??
       languages.get(unit)??languages.get(alias)??extra?.languages??(unit==="mat-tts-v3"?["ru"]:[]);
@@ -69,9 +85,14 @@ export function setupCatalogue(status: SetupStatus | null, groups: Map<string,Re
     const codes=available.filter(code=>/^[a-z]{2,3}(-[a-zA-Z]{2,4})?$/.test(code));
     if(codes.length||listed.length) languages.set(c.id,codes.length?codes:listed);
     else languages.delete(c.id);
-    const dramaFile=unit.startsWith("weights-fish_drama3_")?extra?.source:unit==="drama3"?"https://huggingface.co/apiplant/drama-q4":undefined;
-    const source=dramaFile?dramaFile:card?"https://huggingface.co/"+card:record?.source||c.source||release?.source||extra?.source||groups?.get(unit)?.find(r=>r.source)?.source;
-    if(source && /^https:\/\/huggingface\.co\/[\w.-]+\/[\w.-]+$/.test(source)) sources.set(c.id,source);
+    const variant=unit.replace(/^weights-/,"");
+    const project=upstreamProjects.get(auditKey);
+    const original=originals.get(variant) || (unit.startsWith("ruaccent2-")?"https://huggingface.co/ruaccent/accentuator-v2":undefined)
+      || (unit==="ruaccent"?"https://huggingface.co/ruaccent/accentuator":undefined)
+      || (card?"https://huggingface.co/"+card:undefined) || record?.source;
+    const source=[original,c.source,release?.source,extra?.source,groups?.get(unit)?.find(r=>r.source)?.source]
+      .find(url=>url && /^https:\/\/huggingface\.co\/[\w.-]+\/[\w.-]+$/.test(url) && !url.toLowerCase().startsWith("https://huggingface.co/audio-cpp/"));
+    if(project || source) sources.set(c.id,(project || source)!);
     if(detail.variant_group) variants.set(c.id,"listed:"+detail.variant_group);
     else if(extra && extra.engine==="audio.cpp") variants.set(c.id,"audio.cpp:"+extra.family);
     const name=translated(detail.title)||c.name;
@@ -83,10 +104,15 @@ export function setupCatalogue(status: SetupStatus | null, groups: Map<string,Re
       /^(cohere-transcribe|nemotron-labs-unified-asr)/.test(unit) ? "asr":
       /^(haru|voice-gate|wake-word|smart-turn|tcpp_sava)/.test(unit) ? "live" :
       unit==="ytdlp" || unit==="nvidia-driver" ? "tools" : unit==="voxcpm2-training-q8" ? "tts" : byTask.get(unit) || sectionFor(unit);
+    // Upstream audio.cpp is broader than Speech. Preserve management of previous installs.
+    if(!c.installed && c.requirement!=="required" && (["music","notes","video","generation"].includes(category)
+      || ["ast_audioset","ced","audio_flamingo","miocodec","stable_audio"].includes(extra?.family??""))) return;
     if(translated(detail.purpose)) descriptions.set(c.id,purpose);
+    else if(language.startsWith("ru") && Object.hasOwn(speechPurposes,auditKey)) descriptions.set(c.id,speechPurposes[auditKey as keyof typeof speechPurposes]);
     else if(record && language.startsWith("ru") && extra && !["fish_drama3","fish_audio","auk","cohere_asr2"].includes(extra.family) && record.purpose.ru) descriptions.set(c.id,record.purpose.ru);
     categories.set(c.id,category);
-    families.set(c.id, detail.family || builtInSeries.get(unit) || (extra && seriesByFamily.get(extra.family)) || (extra && (/^(fish_|higgs_|cohere_|qwen3_tts|voxcpm)/.test(extra.family)?familyOf(extra.title):extra.title)) || (unit.startsWith("roformer")?seriesByFamily.get("mel_band_roformer")!:unit.startsWith("qwen3-tts")?"Qwen3-TTS":unit.startsWith("voxcpm")?"VoxCPM2":unit.startsWith("ruaccent2")?"RUAccent 2":familyOf(name)));
+    const series = (extra && seriesByFamily.get(extra.family)) || (/^ruaccent2?-/.test(unit)?"RUAccent":/^qwen3[-_]/.test(unit)?"Qwen":undefined);
+    families.set(c.id, series || detail.family || builtInSeries.get(unit) || (extra && (/^(fish_|higgs_|cohere_|qwen3_tts|voxcpm)/.test(extra.family)?familyOf(extra.title):extra.title)) || (unit.startsWith("roformer")?seriesByFamily.get("mel_band_roformer")!:unit.startsWith("qwen3-tts")?"Qwen3-TTS":unit.startsWith("voxcpm")?"VoxCPM2":unit.startsWith("ruaccent2")?"RUAccent 2":familyOf(name)));
     items.set(c.id,{...c,name,purpose});
     if(release) releases.set(c.id,release);
   }
@@ -118,4 +144,16 @@ export function setupCatalogue(status: SetupStatus | null, groups: Map<string,Re
     register({id,name:engine?label+" · "+device:label,purpose,requirement:"optional",delivery:"download",size:row.downloadBytes,spaceNeeded:row.downloadBytes,bytesOnDisk:0,missing:[],installed},row.unitId,row);
   }
   return {dates,languages,sources,variants,engines,descriptions,components:[...items.values()],releases,category:(c:SetupComponent)=>categories.get(c.id)??sectionFor(c.id),family:(c:SetupComponent)=>families.get(c.id)??c.name};
+}
+
+/** Rank only advertised languages, never infer support from the UI locale. */
+export function catalogueLanguages(codes:readonly string[], locale:string, matches?:(code:string)=>boolean) {
+  const base=(code:string)=>code.toLowerCase().split(/[-_]/)[0];
+  const ui=base(locale);
+  const names=new Intl.DisplayNames(locale,{type:"language"});
+  const priority=(code:string)=>base(code)===ui?3:matches?.(code)?2:base(code)==="en"?1:0;
+  const label=(code:string)=>{try{return names.of(code)??code;}catch{return code;}};
+  return [...new Set(codes)].filter(code=>code!=="auto")
+    .map(code=>({code,label:label(code),priority:priority(code)}))
+    .sort((a,b)=>b.priority-a.priority||a.label.localeCompare(b.label,locale)).map(row=>row.label);
 }

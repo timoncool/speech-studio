@@ -4,7 +4,10 @@ import hashlib
 import functools
 import concurrent.futures
 import json
+import os
 import re
+import subprocess
+import tempfile
 import sys
 import urllib.parse
 import urllib.request
@@ -17,20 +20,44 @@ def safe(name):
     return name
 
 
-def audio(root):
-    for path in sorted((root / 'model_specs').glob('*.json')):
-        spec = json.loads(path.read_text('utf8'))
+def specs(root, revision=None):
+    if not revision:
+        for path in sorted((root / 'model_specs').glob('*.json')):
+            yield json.loads(path.read_text('utf8'))
+        return
+    if not re.fullmatch('[a-f0-9]{8,40}', revision):
+        raise ValueError('expected audio.cpp commit')
+    def git(*args, **kwargs):
+        return subprocess.check_output(['git', '-C', str(root), *args], **kwargs)
+    paths = git('ls-tree', '-r', '--name-only', revision, 'model_specs').decode().splitlines()
+    refs = ''.join(f'{revision}:{path}\n' for path in paths if path.endswith('.json'))
+    data = git('cat-file', '--batch', input=refs.encode())
+    offset = 0
+    while offset < len(data):
+        start = data.index(b'\n', offset) + 1
+        size = int(data[offset:start].split()[-1])
+        yield json.loads(data[start:start+size])
+        offset = start + size + 1
+
+
+def audio(root, revision=None):
+    for spec in specs(root, revision):
         for pkg in spec['packages']:
             source = pkg.get('download', spec.get('package_defaults', {}).get('download', {}))
-            if source.get('kind') != 'huggingface_snapshot' or source.get('gated'):
+            if source.get('kind') != 'huggingface_snapshot' or spec['family'] == 'stable_audio':
                 continue
             prefix = PurePosixPath(pkg.get('strip_prefix') or '.')
             files = {safe(f): safe(str(PurePosixPath(f).relative_to(prefix))) for f in pkg['files']}
+            if pkg['id'] == 'chatterbox_turbo_f16' and source['repo'] == 'audio-cpp/audio.cpp-gguf':
+                # Self-contained audio.cpp repack, not the incompatible two-file llama.cpp export.
+                source = {'repo': 'delebash/chatterbox-turbo-GGUF'}
+                files = {'chatterbox-turbo-f16.gguf': 'chatterbox-turbo-f16.gguf'}
             yield dict(engine='audio.cpp', family=spec['family'], title=spec['display_name'],
                        description=spec['description'], category=spec['category'], languages=spec['languages'], name=pkg['display_name'],
                        variant=pkg['id'], precision=pkg['precision'], format=pkg['format'],
                        directory=safe(pkg['target_directory']), repo=source['repo'],
-                       ref=source.get('revision') or 'main', files=files)
+                       ref=source.get('revision') or 'main', files=files,
+                       **({'gated': True} if source.get('gated') else {}))
 
 
 def community_drama():
@@ -54,13 +81,28 @@ def drama():
                    repo=repo, ref='main', files={}, requires=['drama_q4'] if precision == 'fp8' else [])
 
 
+class HubRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, *args):
+        redirected = super().redirect_request(req, *args)
+        if redirected is not None:
+            redirected.remove_header('Authorization')
+        return redirected
+
+
+def hub_open(url):
+    request = urllib.request.Request(url)
+    if os.environ.get('HF_TOKEN') and url.startswith('https://huggingface.co/'):
+        request.add_unredirected_header('Authorization', 'Bearer ' + os.environ['HF_TOKEN'])
+    return urllib.request.build_opener(HubRedirect()).open(request, timeout=25)
+
+
 def metadata(key):
     repo, ref = key
     if not re.fullmatch(r'[\w.-]+/[\w.-]+', safe(repo)):
         raise ValueError(repo)
     url = 'https://huggingface.co/api/models/'+repo+'/revision/'+urllib.parse.quote(ref, safe='')+'?blobs=true'
     try:
-        with urllib.request.urlopen(url, timeout=25) as response:
+        with hub_open(url) as response:
             data = json.loads(response.read(4_000_000))
         if not re.fullmatch('[a-f0-9]{40}', data['sha']):
             raise ValueError(repo)
@@ -74,9 +116,11 @@ def metadata(key):
 def auxiliary(repo, revision, name, size, blob_id):
     if size > 12_000_000 or not name.lower().endswith(('.json','.jinja','.yaml','.txt','.md','license','notice','.tiktoken','.model','sha256sums')):
         raise ValueError('missing SHA-256 for '+name)
-    url = 'https://huggingface.co/'+repo+'/resolve/'+revision+'/'+urllib.parse.quote(safe(name))
-    with urllib.request.urlopen(url, timeout=25) as response:
-        data = response.read(size+1)
+    from hf_asset import download
+    with tempfile.TemporaryDirectory() as folder:
+        path = download(repo, revision, safe(name), folder)
+        with open(path, 'rb') as response:
+            data = response.read(size+1)
     if len(data) != size or hashlib.sha1(b'blob %d\0'%size+data).hexdigest() != blob_id:
         raise ValueError('incorrect metadata '+name)
     return hashlib.sha256(data).hexdigest()
@@ -113,8 +157,9 @@ def resolve(item, info):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('audio', type=Path)
+    parser.add_argument('--revision', help='Pinned audio.cpp commit; no checkout required')
     args = parser.parse_args()
-    rows = [*audio(args.audio), *drama(), *community_drama()]
+    rows = [*audio(args.audio, args.revision), *drama(), *community_drama()]
     key = lambda row: (row['repo'],row['ref'])
     sources = sorted(set(map(key, rows)))
     with concurrent.futures.ThreadPoolExecutor(6) as pool:

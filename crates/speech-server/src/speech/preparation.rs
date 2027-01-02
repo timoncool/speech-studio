@@ -255,7 +255,7 @@ pub(crate) fn unknown_words(p: &SpeechPaths, pid: &str) -> Result<UnknownWords, 
                     words.entry(w).or_insert((0, "no_stress")).0 += 1;
                 }
             }
-            Some(s @ stress_engine::Selected::Small(_)) if stress::is_russian(&b.text, project.lang_of(b)) => {
+            Some(s @ stress_engine::Selected::V2(_)) if stress::is_russian(&b.text, project.lang_of(b)) => {
                 for note in s.annotate(&prepared.text)?.words.into_iter().filter(|w| w.source == "small") {
                     let word = note.word.replace('+', "").to_lowercase();
                     words.entry(word).or_insert((0, "no_stress")).0 += 1;

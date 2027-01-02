@@ -86,7 +86,7 @@ const LETTERS: &str = "абвгдежзийклмнопрстуфхцчшщъы�
 fn encode(word: &str) -> Result<Vec<i64>, String> {
     let mut ids = vec![1];
     for c in word.chars() {
-        let index = LETTERS.chars().position(|v| v == c).ok_or_else(|| format!("stress_small: unknown letter {c}"))?;
+        let index = LETTERS.chars().position(|v| v == c).ok_or_else(|| format!("ruaccent2 stress: unknown letter {c}"))?;
         ids.push(index as i64 + 4);
     }
     ids.push(2);
@@ -101,10 +101,10 @@ impl Character {
     fn decode(&self, word: &str, stress: &[f32], yo: &[f32]) -> Result<Reading, String> {
         let mut chars: Vec<_> = word.chars().collect();
         if stress.len() != chars.len() + 2 || yo.len() != stress.len() || yo.iter().any(|v| !v.is_finite()) {
-            return Err("stress_small: invalid stress/yo output".into());
+            return Err("ruaccent2 stress: invalid stress/yo output".into());
         }
         let scores: Vec<_> = stress.iter().map(|x| x / self.temperature).collect();
-        let probabilities = softmax(&scores, "stress_small")?;
+        let probabilities = softmax(&scores, "ruaccent2 stress")?;
         let top = best(&probabilities);
         let mut confidence = probabilities[top];
         let mut position = top.checked_sub(1).filter(|&i| chars.get(i).is_some_and(|c| is_vowel(*c)));
@@ -123,7 +123,7 @@ impl Character {
                 let restricted: Vec<_> = restored.iter().map(|&i| scores[i+1]).collect();
                 let selected = best(&restricted);
                 position = Some(restored[selected]);
-                confidence = softmax(&restricted, "stress_small ё")?[selected];
+                confidence = softmax(&restricted, "ruaccent2 stress ё")?[selected];
             }
         }
         if let Some(pos) = position {
@@ -162,7 +162,7 @@ struct OnePass {
     morph: HashMap<String, HashMap<String, String>>,
 }
 
-pub(super) struct Small {
+pub(super) struct Network {
     character: Character,
     stress: Mutex<Session>,
     one_pass: OnePass,
@@ -191,10 +191,10 @@ fn variant_table(data: &[u8], count: usize) -> Result<Vec<f32>, String> {
     Ok(data[end..].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
 }
 
-impl Small {
-    pub(super) fn load(root: &Path, builder: &SessionBuilderFn) -> Result<Self, String> {
-        let stress = root.join("stress_small");
-        let dir = root.join("homograph_small");
+impl Network {
+    pub(super) fn load(root: &Path, tier: super::v2_text::Tier, builder: &SessionBuilderFn) -> Result<Self, String> {
+        let stress = root.join(tier.stress());
+        let dir = root.join(format!("homograph_{}", tier.name()));
         let character: Character = json(&stress.join("meta.json"))?;
         let meta: Metadata = json(&dir.join("meta.json"))?;
         if ![character.temperature, meta.temperature_majority, meta.temperature_minority, meta.scale]
@@ -263,7 +263,7 @@ impl OnePass {
     }
 }
 
-impl Inference for Small {
+impl Inference for Network {
     fn is_target(&self, key: &str) -> bool {
         self.one_pass.candidates.get(key).is_some_and(|v| v.len() > 1) || self.one_pass.morph.contains_key(key)
     }
@@ -271,17 +271,17 @@ impl Inference for Small {
     fn character(&self, word: &str) -> Result<Reading, String> {
         let ids = encode(word)?;
         let shape = [1i64, ids.len() as i64];
-        let mut session = self.stress.lock().map_err(|_| "stress_small lock")?;
+        let mut session = self.stress.lock().map_err(|_| "ruaccent2 stress lock")?;
         let outputs = session.run(ort::inputs![
             "ids" => TensorRef::from_array_view((shape, ids.as_slice())).map_err(|e| e.to_string())?,
-        ]).map_err(|e| format!("stress_small: {e}"))?;
+        ]).map_err(|e| format!("ruaccent2 stress: {e}"))?;
         if outputs.len() != 2 {
-            return Err("stress_small: expected stress and yo".into());
+            return Err("ruaccent2 stress: expected stress and yo".into());
         }
         let (s, stress) = outputs[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
         let (y, yo) = outputs[1].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
         if &s[..] != shape || &y[..] != shape {
-            return Err(format!("stress_small: invalid shapes {s:?} {y:?}"));
+            return Err(format!("ruaccent2 stress: invalid shapes {s:?} {y:?}"));
         }
         self.character.decode(word, stress, yo)
     }

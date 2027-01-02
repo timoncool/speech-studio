@@ -5,6 +5,7 @@ import ProxySection from "../src/components/ProxySection";
 import { api, type ProxyProbe, type ProxySettings } from "../src/lib/api";
 import { mount } from "./support/mounted";
 
+vi.mock("../src/components/cloud/CloudKeyTabs",()=>({HuggingFaceToken:()=>null}));
 vi.mock("../src/lib/api", () => ({
   api: { proxySettings: vi.fn(), hfMirror: vi.fn(), saveProxy: vi.fn(), proxyTest: vi.fn() },
   ApiError: class extends Error {},

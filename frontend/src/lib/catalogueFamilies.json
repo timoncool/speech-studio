@@ -107,7 +107,8 @@
     "VibeVoice": [
       "vibevoice_asr",
       "vibevoice_asr_streaming",
-      "vibeasr"
+      "vibeasr",
+      "vibevoice"
     ],
     "ZONOS": [
       "zonos2",
@@ -150,6 +151,68 @@
     ],
     "Smart Turn": [
       "smart_turn"
+    ],
+    "ACE": [
+      "ace_music",
+      "ace_step"
+    ],
+    "Confucius4": [
+      "confucius4_r2t2",
+      "confucius4_tts"
+    ],
+    "FireRed": [
+      "firered_audio",
+      "firered_vad",
+      "fireredtts3"
+    ],
+    "Higgs Audio": [
+      "higgs_audio_tts",
+      "higgs_audio_stt"
+    ],
+    "Fish Audio": [
+      "fish_audio",
+      "fish_drama3"
+    ],
+    "Index": [
+      "index_echo",
+      "index_tts2"
+    ],
+    "Irodori": [
+      "irodori_tts",
+      "irodori_tts_v5"
+    ],
+    "LFM": [
+      "lfm2_audio",
+      "lfm3_audio",
+      "lfm_d1_omni"
+    ],
+    "Ming": [
+      "ming3_audio",
+      "ming3_tts"
+    ],
+    "MiniMax": [
+      "minimax_h3",
+      "minimax_music3"
+    ],
+    "Qwen": [
+      "qwen3_asr",
+      "qwen3_forced_aligner",
+      "qwen3_tts",
+      "qwen_audio_jev"
+    ],
+    "Voxtral": [
+      "voxtral_realtime",
+      "voxtral_tts"
+    ],
+    "Cohere Transcribe": [
+      "cohere_asr",
+      "cohere_asr2"
+    ],
+    "Gradium Phonon": [
+      "gradium_phonon"
+    ],
+    "Phonon-2": [
+      "phonon2_asr"
     ]
   },
   "services": {

@@ -1,5 +1,6 @@
+import { FamilyList, ModelCatalogue } from "./ModelCatalogue";
 import { inventoryPlan, rememberPlan, type Upgrade } from "../../lib/upgrade";
-import { setupCatalogue } from "../../lib/setupCatalogue";
+import { setupCatalogue, catalogueLanguages } from "../../lib/setupCatalogue";
 import { validCandidate, packagesFor, submitPackage } from "../../lib/componentUpdates";
 import packLanguages from "../../lib/tinyAsrPackLanguages.json";
 import { useEffect, useRef, useState } from "react";
@@ -19,6 +20,7 @@ import DownloadQueuePanel from "./DownloadQueuePanel";
 import { queueItems, queueSupported } from "../../lib/setupQueue";
 import ModelsFolder from "../ModelsFolder";
 import Hint from "../Hint";
+import ProxySection from "../ProxySection";
 import CloudKeyTabs from "../cloud/CloudKeyTabs";
 import HubTelemetryPreview from "../HubTelemetryPreview";
 import PresetsSection from "./PresetsSection";
@@ -53,6 +55,7 @@ function InventoryCheck() {
 // Семейства квантов: разные варианты ОДНОЙ модели (выбор одного, «ИЛИ»). Явная карта по id — надёжнее
 // префикса (higgs — квант TTS, higgs-engine — движок, это РАЗНЫЕ вещи). Остальные компоненты — одиночные.
 const QUANT_GROUP: Record<string, string> = {
+  "ruaccent2-large":"ruaccent2", "ruaccent2-small":"ruaccent2", "ruaccent2-medium":"ruaccent2",
   higgs: "higgs", "higgs-q6_k": "higgs", "higgs-q4_k_m": "higgs",
   gemma: "gemma", "gemma-q5_0": "gemma", "gemma-q6_k": "gemma", "gemma-q8_0": "gemma",
   parakeet: "parakeet", "parakeet-ultra": "parakeet",
@@ -65,6 +68,7 @@ const QUANT_GROUP: Record<string, string> = {
 // are not a choice on this screen.
 const SERVICE_IDS = new Set([
   "higgs-engine", "qwen3-tts-engine",
+  "ruaccent2-patch", "ruaccent2-stress-small", "ruaccent2-stress-big",
   "langid", "silero-vad", "bsroformer-engine", "bsroformer-engine-cpu", "llama", "onnxruntime", "onnxruntime-gpu",
   "ffmpeg", "cuda-runtime", "cuda12-runtime", "cudnn", "vcruntime",
 ]);
@@ -79,6 +83,7 @@ function needs(id: string, s: SetupStatus): string[] {
     if (req(cpu) !== "optional") return cpu;
     return s.gpu?.cuda13Ok ? gpu : cpu;
   };
+  if (/^ruaccent2-(large|small|medium)$/.test(id)) return ["ruaccent2-patch",id==="ruaccent2-large"?"ruaccent2-stress-big":"ruaccent2-stress-small","onnxruntime"];
   if (id.startsWith("higgs")) return ["higgs-engine"];
   if (id.startsWith("qwen3-tts")) return ["qwen3-tts-engine"];
   if (id.startsWith("parakeet") || id === "asr-gguf-nemotron" || id.startsWith("asr-gguf-gigaam") || id === "crisperwhisper-turbo") {
@@ -155,14 +160,16 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
   const audio = inventory && audioSetup(inventory, t, statusErr);
   const status = audio ? audio.status : null;
   const [devices,setDevices]=useState<Record<string,string>>({});
+  const [networkMounted,setNetworkMounted]=useState(false);
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const [typesOpen, setTypesOpen] = useState(false);
   const [category, changeCategory] = useState("all");
+  const [spokenFilter,setSpokenFilter]=useState("");
   const [series, setSeries] = useState("");
   const setCategory=(key:string)=>{changeCategory(key);setSeries("");};
   const [newest,setNewest]=useState(false);
-  const [scope,setScope]=useState<"featured"|"all"|"set">("featured");
-  const onlyPicked=scope==="set";
+  const [scope,setScope]=useState<"featured"|"all"|"set"|"installed">("featured");
+  const onlyPicked=scope==="set" || scope==="installed";
   const [query, setQuery] = useState("");
   const hasChanges = !embedded && (!!status?.updates?.length || !!plan?.show);
   const [wasUpdating, setWasUpdating] = useState(false);
@@ -214,7 +221,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
 
   function resetSelection(id: string) {
     setDevices({}); setManualOpen(id === "custom"); setTypesOpen(false);
-    setCategory("all"); setScope(id === "custom" ? "all" : "featured"); setQuery("");
+    setCategory("all");setSpokenFilter(""); setScope(id === "custom" ? "all" : "featured"); setQuery("");
     setPicked(null);
     void syncStatus();
   }
@@ -254,17 +261,15 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
 
   const names = new Intl.DisplayNames(i18n.language, { type: "language" });
   const groups = status && packagesFor(status, catalogue?.digest);
-  const transcribeLanguages = ["ar","zh","nl","en","fr","de","el","it","ja","ko","pl","pt","es","vi"]
-    .map(code=>names.of(code)??code).sort((a,b)=>a.localeCompare(b,i18n.language)).join(i18n.language==="zh"?"、":", ");
   const languages = Object.entries(packLanguages).flatMap(([unit, codes]) => {
     const rows = groups?.get(unit)?.filter(r => r.kind === "model" && r.family === "audio"
       && r.backend === "any" && r.variant === "q4_0" && !r.dependencies.length);
     const row = rows?.find(r => r.selectedReleaseId === r.releaseId)
       ?? rows?.find(r => r.installedReleaseId === r.releaseId) ?? rows?.find(r => r.actions.includes("install") || r.actions.includes("repair"));
     if (!row) return [];
-    const label = codes.filter(code => !code.includes("-")).map(code => names.of(code)).join(" · ");
+    const label = catalogueLanguages(codes.filter(code => !code.includes("-")),i18n.language).join(" · ");
     return [{ row, label, codes }];
-  }).sort((a,b) => a.label.localeCompare(b.label, i18n.language));
+  }).sort((a,b) => Number(b.codes.includes(i18n.language.split("-")[0]))-Number(a.codes.includes(i18n.language.split("-")[0])) || a.label.localeCompare(b.label, i18n.language));
   const {dates,languages:spoken,sources,variants,engines,descriptions,components:allComponents,releases,category:kind,family}=setupCatalogue(status,groups,i18n.language,catalogue?.revision);
   const packs=languages.map(({row,label,codes})=>{
     const id=JSON.stringify([row.unitId,row.releaseId,row.variant]);
@@ -340,7 +345,8 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
   },[status,pending,busy,live.length,statusErr,finishing]);
   const serviceComps = selectedComps.filter((c) => isService(c.id));
   const serviceIds = new Set(serviceComps.map(c=>c.id));
-  const inSet = (id:string) => sel.has(id) || serviceIds.has(engineService(id) ?? "");
+  const installedIds=new Set(embedded?allComponents.filter(c=>c.installed).map(c=>c.id):[]);
+  const inSet = (id:string) => scope==="installed"?installedIds.has(id):sel.has(id) || serviceIds.has(engineService(id) ?? "");
   const totalSize = (items: SetupComponent[]) => items.some(c => !(c.size > 0))
     ? t("uxstart.unknown")
     : fmtBytes(items.reduce((a, c) => a + Math.max(0, c.size - c.bytesOnDisk), 0));
@@ -351,7 +357,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
   const deliveryNote = (c: SetupComponent) =>
     c.delivery === "bundled" ? t("setup.reinstallHint") : c.delivery === "external" ? t("setup.external") : "";
   const GROUP_LABEL: Record<string, string> = {
-    drama: "Fish Audio Drama 3", fishS2: "Fish Audio S2 Pro", cohere: "Cohere Transcribe 2.0",
+    ruaccent2: "RUAccent 2", drama: "Fish Audio Drama 3", fishS2: "Fish Audio S2 Pro", cohere: "Cohere Transcribe 2.0",
     higgs: t("setup.grpHiggs"), gemma: t("setup.grpGemma"), parakeet: t("setup.grpParakeet"), roformer: t("setup.grpRoformer"),
     qwen3: t("setup.grpQwen"), qwen3design: t("setup.grpQwenDesign"),
   };
@@ -429,17 +435,22 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
   const englishNames=new Intl.DisplayNames("en",{type:"language"});
   const langLabel=(code:string,locale=names)=>{try{return locale.of(code)??code;}catch{return code;}};
   const matchesLanguage=(code:string)=>[code,langLabel(code),langLabel(code,englishNames)].some(v=>v.toLocaleLowerCase().includes(search));
-  const picks=new Set(["higgs","supertonic3","qwen3-tts","drama3","parakeet","asr-gguf-gigaam-v4","sortformer","roformer","wespeaker","ruaccent2-dictionary","ruaccent2-medium","gemma","smart-turn","voice-gate"]);
-  function featured(c:SetupComponent) {
-    if(scope!=="featured" || !status?.inventory || ["tools","engines"].includes(kind(c))) return true;
+  const picks=new Set(["higgs","supertonic3","qwen3-tts","drama3","parakeet","asr-gguf-gigaam-v4","sortformer","roformer","wespeaker","ruaccent2-dictionary","ruaccent2-large","gemma","smart-turn","voice-gate"]);
+  function editorial(c:SetupComponent) {
     const unit=unitOf(c.id);
-    const preference=status.listing?.revision===catalogue?.revision?status.listing?.items?.[unit]?.featured:undefined;
-    return c.requirement==="required" || (preference??picks.has(unit));
+    const preference=status?.listing?.revision===catalogue?.revision?status?.listing?.items?.[unit]?.featured:undefined;
+    return preference??picks.has(unit);
   }
-  const visibleRows = rows.filter(row=>membersOf(row).some(c=>
-    featured(c) && (!onlyPicked || inSet(c.id)) && (!search || spoken.get(c.id)?.some(matchesLanguage) || [c.name,c.purpose,description(c),engineOf(c.id),family(c),kinds.get(kind(c))].join(" ").toLocaleLowerCase().includes(search))));
-  const packMatches = pack && (!onlyPicked || pendingPacks.length>0) &&
+  function featured(c:SetupComponent) {
+    return scope!=="featured" || !status?.inventory || ["tools","engines"].includes(kind(c)) || c.requirement==="required" || editorial(c);
+  }
+  const matchesRow = (row:SetupRow)=>membersOf(row).some(c=>
+    featured(c) && (!onlyPicked || inSet(c.id)) && (!search || spoken.get(c.id)?.some(matchesLanguage) || [c.name,c.purpose,description(c),engineOf(c.id),family(c),kinds.get(kind(c))].join(" ").toLocaleLowerCase().includes(search)));
+  const packMatchBase = pack && (!onlyPicked || (scope==="installed"?packs.some(p=>p.installed):pendingPacks.length>0)) &&
     (!search || languages.some(p => (p.label+" "+p.row.unitId).toLocaleLowerCase().includes(search)));
+  const baseCode=(code:string)=>code.toLowerCase().split("-")[0];
+  const supports=(code:string)=>baseCode(code)===spokenFilter;
+  const packMatches=packMatchBase && (!spokenFilter || languages.some(p=>p.codes.some(supports)));
   const showPack = packMatches && (category==="all" || category==="asr") && (!series || series==="TinyASR");
   function sections<T>(list:T[], first:(item:T)=>SetupComponent, includePack:boolean) {
     const sections=new Map<string,Map<string,T[]>>();
@@ -458,7 +469,6 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
       key,title,groups:[...sections.get(key)!].sort(([a,left],[b,right])=>(newest?recent(left[0],right[0]):0)||a.localeCompare(b,i18n.language,{numeric:true}))
     }));
   }
-  const byPurpose=sections(visibleRows.filter(row=>!series || family(membersOf(row)[0])===series),row=>membersOf(row)[0],!!showPack).filter(s=>category==="all" ? ((s.key!=="engines" && s.key!=="tools") || scope==="all" || onlyPicked || !!series || !!search) : category===s.key);
   const badge = (level:string) => <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide ${level === "required" ? "bg-[color-mix(in_oklab,var(--color-accent)_16%,transparent)] text-[var(--color-accent)]" : "bg-[var(--color-surface-2)] text-[var(--color-muted)]"}`}>{reqLabel(level)}</span>;
   const languagePicker = status && showPack && <div className="space-y-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
@@ -540,24 +550,21 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
   function modelDate(c:SetupComponent) {
     const date=dates.get(c.id);
     if(!date || releases.get(c.id)?.kind==="engine") return null;
-    return <time dateTime={date.value} className="text-xs font-normal text-muted tabular-nums">
+    return <time dateTime={date.value} className="ml-auto text-right text-xs font-normal text-muted tabular-nums">
       {t(date.release?"startPlan.released":"startPlan.published")} {new Date(date.value).toLocaleDateString(i18n.language,{timeZone:"UTC",year:"numeric",month:"short",day:"numeric"})}
     </time>;
   }
   function sourceLink(c:SetupComponent) {
     const href=sources.get(c.id);
     if(!href) return null;
-    const title=t("startPlan.sourceLink")+": "+href.split("/")[2]+" · "+c.name;
+    const title=t("startPlan.sourceLink")+": "+href.split("/").slice(3,5).join("/")+" · "+c.name;
     return <a href={href} target="_blank" rel="noopener noreferrer" aria-label={title} title={title}
       className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted hover:text-accent hover:bg-surface-2 focus-visible:outline-accent">
       <ExternalLink size={14} aria-hidden/>
     </a>;
   }
   function languageLine(c:SetupComponent) {
-    const codes=[...new Set(spoken.get(c.id)??[])].filter(code=>code!=="auto");
-    const ui=i18n.language.split("-")[0];
-    const score=(code:string)=>search&&matchesLanguage(code)?3:code===ui?2:code==="en"?1:0;
-    const labels=codes.sort((a,b)=>score(b)-score(a)||langLabel(a).localeCompare(langLabel(b),i18n.language)).map(code=>langLabel(code));
+    const labels=catalogueLanguages(spoken.get(c.id)??[],i18n.language,spokenFilter?supports:search?matchesLanguage:undefined);
     if(!labels.length) return null;
     return <div className="text-xs leading-5 text-accent break-words" aria-label={t("startPlan.languages")}>
       {labels.slice(0,5).join(" · ")}
@@ -585,19 +592,40 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
     const parts=bundle(c).filter(item=>item.id!==c.id && !serviceComps.some(service=>service.id===item.id));
     return <div className="mt-1 text-xs text-muted">{t("startPlan.engineFor",{name})}{!!parts.length && " · +"+totalSize(parts)}</div>;
   }
+  const gpuCard=status?.gpu?.cards?.find(g=>g.index===status?.gpu?.chosen)??status?.gpu?.cards?.[0];
+  const gpuBytes=(gpuCard?.memoryMb??0)*1024**2;
+  const hardwareFit=(c:SetupComponent)=>!!c.vram && c.vram>0 && c.vram<=gpuBytes && c.fitsVram!==false;
   function variantMark(c: SetupComponent, best: SetupComponent) {
     const included = sel.has(c.id);
     const recommended = best.id === c.id && c.fitsVram !== false;
     if (!included && !recommended) return null;
     return <span data-variant-mark={c.id} className="inline-flex items-center gap-1 rounded bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent">
       {included && <Check size={12}/>}
-      {recommended ? t("setup.recommended") : t("startPlan.included")}
+      {recommended ? t(hardwareFit(c)?"startPlan.forGpu":"startPlan.defaultVariant") : t("startPlan.included")}
     </span>;
   }
   function modelSize(c:SetupComponent) {
-    const size=c.delivery==="download" && !c.installed ? t("setup.totalToDownload")+": "+totalSize([c]) : "";
+    const files=c.id.startsWith("ruaccent2-") ? bundle(c).filter(item=>item.id.startsWith("ruaccent2-")) : [c];
+    const size=c.delivery==="download" && !c.installed ? t("setup.totalToDownload")+": "+totalSize(files) : "";
     const memory=c.vram ? "VRAM: "+fmtBytes(c.vram) : "";
     return size || memory ? <span className="block text-xs tabular-nums text-muted">{[size,memory].filter(Boolean).join(" · ")}</span> : null;
+  }
+  function purposeLabel(key:string){
+    return i18n.language.startsWith("ru") && ["tts","asr","diar","sep","generation","live"].includes(key)
+      ? t(("startPlan.nav_"+key) as "startPlan.nav_tts") : kinds.get(key);
+  }
+  function modelTitle(c:SetupComponent,name:string) {
+    const purpose=kind(c);
+    return ["engines","tools"].includes(purpose)?name:[purposeLabel(purpose),name].filter(Boolean).join(" · ");
+  }
+  function cardHeading(c:SetupComponent,title:string,children?:React.ReactNode,picked=editorial(c)) {
+    return <div data-model-heading="" className="col-start-2 col-end-[-1] flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+      <span className="min-w-0 break-words text-[13px] font-semibold">{title} {children} {c.requirement==="required"?badge("required"):picked?badge("recommended"):null}</span>
+      {modelDate(c)}
+    </div>;
+  }
+  function accessNote(c:SetupComponent) {
+    return status?.inventory?.[unitOf(c.id)]?.gated && <span className="block text-xs text-muted">{t("startPlan.gated")}</span>;
   }
   const modelCard = (c:SetupComponent,group?:string,best?:SetupComponent) => {
     const remote = releases.get(c.id);
@@ -606,7 +634,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
     const canPick = c.delivery === "download" && !c.installed;
     return (
       <div key={c.id} data-setup-model="" className={group?"border-t border-border py-2":"rounded-xl border border-border bg-surface p-3"}>
-        <div className="grid grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-3">
+        <div className={"grid grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-3"+(group?"":" [&>input]:row-span-2 [&>span:first-child]:row-span-2")}>
           {canPick ? (
             <input type={group?"radio":"checkbox"} name={group?"grp-"+group:undefined} checked={sel.has(c.id)} onChange={() => updating?toggleExtra(c.id):group?pickOne(c.id,group):toggle(c.id)} disabled={(updating && c.requirement==="required") || remote?.busy || blocked || waiting(c.id) || c.fitsVram === false} aria-label={c.name}
               className="m-0 size-4 self-center accent-[var(--color-accent)] shrink-0" />
@@ -615,12 +643,15 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
               {c.installed ? <Check size={16} strokeWidth={3} /> : <X size={14} />}
             </span>
           )}
-          <div className="min-w-0">
-            <div className="relative flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          {!group && cardHeading(c,modelTitle(c,c.name),ASR_VARIANT_I18N[c.id] && <Hint text={t(ASR_VARIANT_I18N[c.id].hint)} />)}
+          <div className="min-w-0 col-start-2">
+            {group && <div className="relative flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span className="font-semibold text-[13px] break-words">{c.name} {ASR_VARIANT_I18N[c.id] && <Hint text={t(ASR_VARIANT_I18N[c.id].hint)} />}</span>
-              {!group && modelDate(c)}{sourceLink(c)}{best ? variantMark(c,best) : updating||c.requirement!=="optional"?badge(c.requirement):<span className="sr-only">{reqLabel(c.requirement)}</span>}
-            </div>
-            {!group && languageLine(c)}
+              {best && variantMark(c,best)}
+            </div>}
+            {!best && c.requirement==="optional" && <span className="sr-only">{reqLabel(c.requirement)}</span>}
+            {accessNote(c)}
+            {(!group || /^weights-(gradium_phonon|pocket_tts)_/.test(unitOf(c.id))) && languageLine(c)}
             {!group && <div className="mt-1 text-xs leading-relaxed text-muted break-words">{descriptions.get(c.id) ?? (unitOf(c.id)==="voxcpm2-training-q8" ? t("startPlan.training"):c.id==="drama3"?t("startPlan.drama"):c.id==="fish-audio"?t("startPlan.fish"):description(c))}</div>}
             {c.id==="weights-drama_fp8" && <div className="text-xs text-muted">{t("startPlan.original")}</div>}
             {group==="cohere" && <div className="text-xs text-muted">{t(unitOf(c.id).includes("nano")?"startPlan.nanoAsr":"startPlan.fullAsr")}</div>}
@@ -634,7 +665,8 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
               </div>
             )}
           </div>
-          <div className="ml-auto max-w-full text-right self-center">
+          <div className="ml-auto flex items-center gap-2 text-right self-center">
+            {sourceLink(c)}
             {c.delivery === "external" ? (
               c.installed ? <span className="text-[12px] text-[var(--color-accent)]">{t("setup.installed")}</span>
                 : <button onClick={() => c.externalUrl && window.open(c.externalUrl, "_blank")}
@@ -687,7 +719,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
         {choices.map(item=><button key={item.id} type="button" aria-pressed={item===manual} disabled={blocked}
           className={buttonStyle} onClick={()=>setDevices(prev=>({...prev,[name]:item.id}))}>{device(build(item))}</button>)}
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-xs">
         <div aria-live="polite" className="space-y-1">
           <div className="font-medium">{!manual && t("startPlan.auto")+" → "}{device(key)} · {platform}{!installedHere && " · "+totalSize([target])}</div>
           {automatic && <div className="text-accent">{t("startPlan.included")} · {device(build(suggested))}</div>}
@@ -706,30 +738,28 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
             if (row.kind === "group") {
               const { group, members } = row;
               if(group.startsWith("build:")) return engineCard(familyName,members);
-              const card=status?.gpu?.cards?.find(g=>g.index===status?.gpu.chosen)??status?.gpu?.cards?.[0];
-              const budget=(card?.memoryMb??0)*1024**2;
+              const budget=gpuBytes;
               const viable=members.filter(c=>c.fitsVram!==false);
-              const best=viable.find(c=>c.requirement!=="optional")??(group==="drama"?viable.find(c=>c.id==="drama3"):undefined)??
+              const best=viable.find(c=>c.requirement!=="optional" && (!c.vram || !gpuBytes || hardwareFit(c)))??(group==="drama"?viable.find(c=>c.id==="drama3" && (!c.vram || !gpuBytes || hardwareFit(c))):undefined)??
+                viable.filter(hardwareFit).sort((a,b)=>b.size-a.size)[0]??
                 viable.filter(c=>c.vram?c.vram<=budget:bundle(c).reduce((n,x)=>n+x.size,0)<budget*0.75)
                   .sort((a,b)=>b.size-a.size)[0]??viable.sort((a,b)=>a.size-b.size)[0]??members[0];
-              const active=members.find(c=>sel.has(c.id));
+              const active=members.find(c=>scope==="installed"?c.installed:sel.has(c.id));
               const first=active??(search?members.find(c=>c.name.toLocaleLowerCase().includes(search))??members.find(c=>spoken.get(c.id)?.some(matchesLanguage)):undefined)??members.find(c=>c.installed)??best;
               if(members.length===1 && status?.inventory?.[first.id]) return modelCard(first);
+              const title=modelTitle(first,GROUP_LABEL[group]?.split(" · ").at(-1) || status?.inventory?.[unitOf(first.id)]?.title || familyName);
               return (
                 <div key={group} data-setup-family="" className="grid grid-cols-[1rem_minmax(0,1fr)] gap-x-3 rounded-xl border border-border bg-surface p-3">
-                    <input type="checkbox" className="m-0 size-4 shrink-0 self-center row-start-1 accent-[var(--color-accent)]" aria-label={GROUP_LABEL[group] || status?.inventory?.[first.id]?.title || familyName}
+                    <input type="checkbox" className="m-0 size-4 shrink-0 self-center row-start-1 accent-[var(--color-accent)]" aria-label={title}
                       disabled={blocked||first.installed||first.fitsVram===false||first.requirement==="required"}
                       checked={!!active||first.installed} onChange={()=>updating?toggleExtra(first.id):pickOne(active?null:first.id,group)}/>
                   <div className="col-start-2 min-w-0">
-                  <div className="flex flex-wrap items-center justify-between gap-1 mb-2">
-                    <span className="text-[13px] font-semibold">{GROUP_LABEL[group] || status?.inventory?.[first.id]?.title || familyName} {group!=="cohere" && group!=="parakeet" && <Hint text={t("setup.quantHint")} />}</span>
-                    {modelDate(first)}
-                  </div>
-                  {group==="cohere"?<p className="text-xs leading-5 text-accent">{t("startPlan.cohereLanguages",{list:transcribeLanguages})}</p>:languageLine(first)}
-                  <div className="mb-2 text-xs leading-relaxed text-muted">{group==="cohere"?t("startPlan.cohere"):group==="drama"?t("startPlan.drama"):description(first)}{linkInfo(first)}</div>
-                  <div className="flex items-center gap-2 border-t border-border pt-2">
+                  {cardHeading(first,title,group!=="ruaccent2" && group!=="cohere" && group!=="parakeet" && <Hint text={t("setup.quantHint")} />,members.some(editorial))}
+                  {group==="cohere"?<p className="text-xs leading-5 text-accent">{t("startPlan.cohereLanguages",{list:catalogueLanguages(spoken.get(first.id)??[],i18n.language,spokenFilter?supports:search?matchesLanguage:undefined).join(i18n.language.startsWith("zh")?"、":", ")})}</p>:languageLine(first)}
+                  <div className="mb-2 text-xs leading-relaxed text-muted">{group==="cohere"?t("startPlan.cohere"):group==="drama"?t("startPlan.drama"):descriptions.get(first.id) ?? description(first)}{linkInfo(first)}</div>
+                  <div className="flex items-center gap-2 pt-2">
                     <span className="min-w-0 flex-1 text-xs font-medium break-words"><span className="flex flex-wrap items-center gap-x-2 gap-y-1">{first.name}{variantMark(first,best)}</span>
-                      {first.installed && <span className="block text-muted">{t("setup.installed")}</span>}{modelSize(first)}
+                      {first.installed && <span className="block text-muted">{t("setup.installed")}</span>}{modelSize(first)}{accessNote(first)}
                     </span>
                     {sourceLink(first)}
                     {!first.installed && actionFor(first)}
@@ -757,14 +787,28 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
       const members=row.members.filter(c=>offers.has(c));
       return members.length?[{...row,members}]:[];
     });
-    const shown=updates?subset:subset.filter(row=>membersOf(row).some(c=>featured(c) && (!onlyPicked || inSet(c.id)) && (!search || spoken.get(c.id)?.some(matchesLanguage) || [c.name,description(c),family(c),engineOf(c.id)].join(" ").toLocaleLowerCase().includes(search))));
-    return shown;
+    return updates?subset:subset.filter(matchesRow);
   };
-  const features=updating ? packageSubset(false) : visibleRows;
-  const packageRows=(updates:boolean)=>{
-    const shown=updates?packageSubset(true):features.filter(row=>!series||family(membersOf(row)[0])===series);
-    return sections(shown,row=>membersOf(row)[0],false).filter(s=>updates || category==="all" || category===s.key).map(section=><section key={section.key} className="space-y-2"><h3 className="font-semibold">{section.title}</h3>{renderGroups(section)}</section>);
-  };
+  const candidates=updating ? packageSubset(false) : rows.filter(matchesRow);
+  const languageCounts=new Map<string,number>();
+  function countLanguages(codes:readonly string[]){
+    for(const code of new Set(codes.map(baseCode))) if(code!=="auto")
+      languageCounts.set(code,(languageCounts.get(code)??0)+1);
+  }
+  if(typesOpen){
+    if(packMatchBase && (category==="all"||category==="asr") && (!series||series==="TinyASR"))
+      countLanguages(languages.flatMap(p=>p.codes));
+    for(const row of candidates){
+      const members=membersOf(row);
+      if((category==="all"||category===kind(members[0])) && (!series||series===family(members[0])))
+        countLanguages(members.flatMap(c=>spoken.get(c.id)??[]));
+    }
+  }
+  const features=spokenFilter?candidates.flatMap((row):SetupRow[]=>{
+    const members=membersOf(row).filter(c=>spoken.get(c.id)?.some(supports));
+    return members.length?[row.kind==="one"?row:{...row,members}]:[];
+  }):candidates;
+  const byPurpose=sections(features.filter(row=>!series || family(membersOf(row)[0])===series),row=>membersOf(row)[0],!!showPack).filter(s=>category==="all" ? (updating || (s.key!=="engines" && s.key!=="tools") || scope==="all" || onlyPicked || !!series || !!search) : category===s.key);
   const counts=new Map<string,number>(), familyCounts=new Map<string,number>();
   function countCard(task:string,group:string){
     counts.set(task,(counts.get(task)??0)+1);
@@ -777,7 +821,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
   }
   const filterStyle="inline-flex min-w-0 max-w-full cursor-pointer items-baseline gap-1 bg-transparent text-left text-xs leading-5 text-muted hover:text-fg hover:underline underline-offset-4 aria-pressed:text-accent aria-pressed:underline focus-visible:outline-accent [overflow-wrap:anywhere]";
   const catalogueFilters=<>
-          <div className="@container space-y-2 mt-4 border-t border-border pt-3">
+          <div className="@container space-y-2 mt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex w-full items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold">{t("startPlan.models")}</h2>
@@ -792,8 +836,8 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
                   placeholder={t("startPlan.search")} aria-label={t("startPlan.search")} onChange={e=>{setQuery(e.target.value);setSeries("");}}/>
               </label>
               <div className="inline-flex rounded-lg border border-border bg-surface p-1 text-xs" role="group" aria-label={t("startPlan.models")}>
-                {(["featured","all","set"] as const).map(value=><button key={value} aria-pressed={scope===value}
-                  onClick={()=>{setScope(value);setCategory("all");setQuery("");}}
+                {(["featured","all","set","installed"] as const).filter(value=>embedded || value!=="installed").map(value=><button key={value} aria-pressed={scope===value}
+                  onClick={()=>{setScope(value);setCategory("all");setSpokenFilter("");setQuery("");}}
                   className="rounded-md px-2 py-1.5 font-medium text-muted setup-choice">
                   {t(`startPlan.${value}`)}</button>)}
               </div>
@@ -805,39 +849,41 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
                 {t("startPlan.types")}{category!=="all" && <span className="text-accent">· {kinds.get(category)}</span>}
               </button>
               {series && <span className="text-xs text-accent">· {series}</span>}
-              {(category!=="all" || series) && <button type="button" aria-label={t("startPlan.purpose")} title={t("startPlan.purpose")} onClick={()=>setCategory("all")} className="rounded p-1 hover:bg-surface-2"><X size={14}/></button>}
+              {spokenFilter && <button type="button" onClick={()=>setSpokenFilter("")} className="inline-flex items-center gap-1 text-accent hover:underline">{langLabel(spokenFilter)} <X size={12}/></button>}
+              {(category!=="all" || series) && <button type="button" aria-label={t("startPlan.purpose")} title={t("startPlan.purpose")} onClick={()=>{setCategory("all");setSpokenFilter("");}} className="rounded p-1 hover:bg-surface-2"><X size={14}/></button>}
             </div>
             {typesOpen && <>
               <div role="group" aria-label={t("startPlan.purpose")} className="flex min-w-0 flex-wrap items-baseline gap-x-3.5 gap-y-1">
                 {[...kinds].map(([key,label])=>counts.has(key) && (
                   <button key={key} type="button" aria-label={label} title={label} aria-pressed={category===key}
                     onClick={()=>setCategory(category===key?"all":key)} className={filterStyle}>
-                    {i18n.language.startsWith("ru") && ["tts","asr","diar","sep","generation","live"].includes(key)?t(("startPlan.nav_"+key) as "startPlan.nav_tts"):label}
+                    {purposeLabel(key)}
                     <span className="shrink-0 text-[11px] tabular-nums opacity-75">{counts.get(key)}</span>
                   </button>
                 ))}
               </div>
-              <div className="border-t border-border pt-2 text-xs font-medium text-muted">{t("startPlan.families")}</div>
-              <div key={category} role="group" aria-label={t("startPlan.families")} className="flex min-w-0 flex-wrap items-baseline gap-x-3.5 gap-y-1">
+              {languageCounts.size>0 && <>
+                <div className="pt-1 text-xs font-medium text-muted">{t("startPlan.languages")}</div>
+                <FamilyList key={"lang:"+category+series+scope+query} label={t("startPlan.languages")}>
+                  {[...languageCounts].sort(([a,x],[b,y])=>Number(b===baseCode(i18n.language))-Number(a===baseCode(i18n.language))||y-x||a.localeCompare(b)).map(([code,count])=>
+                    <button type="button" key={code} aria-pressed={spokenFilter===code} aria-label={langLabel(code)} title={langLabel(code)}
+                      className={filterStyle} onClick={()=>setSpokenFilter(spokenFilter===code?"":code)}>
+                      {code.toUpperCase()}<span className="text-[11px] tabular-nums opacity-75">{count}</span>
+                    </button>)}
+                </FamilyList>
+              </>}
+              <div className="pt-1 text-xs font-medium text-muted">{t("startPlan.families")}</div>
+              <FamilyList key={category+scope+query+spokenFilter}>
                 {[...familyCounts].sort(([a],[b])=>a.localeCompare(b,i18n.language,{numeric:true})).map(([name,count])=>(
                   <button type="button" key={name} aria-pressed={series===name} className={filterStyle}
                     onClick={()=>setSeries(series===name?"":name)}>{name}<span className="shrink-0 text-[11px] tabular-nums opacity-75">{count}</span></button>
                 ))}
-              </div>
+              </FamilyList>
             </>}
           </div>
-          {!(updating ? features.length || showPack : byPurpose.length) && <p role="status" className="text-muted text-sm py-3">{t("startPlan.empty")}</p>}
+          {!byPurpose.length && <p role="status" className="text-muted text-sm py-3">{t("startPlan.empty")}</p>}
   </>;
-  const catalogueView=status && <>
-          {catalogueFilters}
-          {byPurpose.map(section=><section key={section.key} aria-label={section.title} className="mt-4 space-y-2">
-            <h3 className="flex items-center gap-3 text-base font-bold text-accent">{section.title}<span className="h-px flex-1 bg-border"/></h3>
-            {section.key==="asr" && languagePicker}
-            {section.key==="mt" && <p className="text-sm text-muted">{t("startPlan.local")}</p>}
-            {section.key==="engines" && <p className="text-sm text-muted">{t("startPlan.builds")}</p>}
-            {renderGroups(section)}
-          </section>)}
-  </>;
+  const catalogueView=status && <ModelCatalogue sections={byPurpose} filters={catalogueFilters} languagePicker={languagePicker} renderGroups={renderGroups}/>;
   if(embedded) return <div className="space-y-3">
     {statusErr && <button onClick={retryInventory}>{t("url.retry")}</button>}
     {err && <p role="alert">{err}</p>}
@@ -860,16 +906,14 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
           </ul></>}
           {offers.some(row=>row.actions.includes("update")) && <section className="space-y-2">
             {!status.updates?.length && <h2 className="font-semibold">{t("setup.updateList")}</h2>}
-            {packageRows(true)}
+            <ModelCatalogue sections={sections(packageSubset(true),row=>membersOf(row)[0],false)} renderGroups={renderGroups}/>
           </section>}
           {!!added.length && <section><h2 className="font-semibold">{t("upgrade.required")}</h2>
             {added.map(c=><div key={c.id} className="flex justify-between gap-3 py-1"><span>{c.name} {badge(c.requirement)}</span><span>{totalSize([c])}</span></div>)}
           </section>}
           {(!!newModels.length || offers.some(row=>!row.actions.includes("update")) || !!packMatches) && <section className="space-y-2">
             <h2 className="font-semibold">{t("upgrade.features")}</h2>
-            {catalogueFilters}
-            {packageRows(false)}
-            {languagePicker}
+            {catalogueView}
           </section>}
           {!!retired.length && <section className="rounded-xl border border-border p-3">
             <label className="flex items-center gap-2 font-semibold">
@@ -917,7 +961,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
             {plans.filter(([,ids],i)=>plans.findIndex(([,other])=>ids.size===other.size && [...ids].every(id=>other.has(id)))===i).map(([key,ids]) =>
               <button type="button" key={key} disabled={blocked || !ids.size}
                 aria-pressed={key === selectedPlan}
-                onClick={() => {setManualOpen(false);setDevices({});setPicked(new Set(ids));setCategory("all");setScope("set");setTypesOpen(false);setQuery("");}}
+                onClick={() => {setManualOpen(false);setDevices({});setPicked(new Set(ids));setCategory("all");setSpokenFilter("");setScope("set");setTypesOpen(false);setQuery("");}}
                 title={t(`startPlan.${key}Hint`)} className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 text-left text-xs font-semibold aria-pressed:border-accent aria-pressed:bg-[color-mix(in_oklab,var(--color-accent)_12%,var(--color-surface))] disabled:opacity-50">
                 <span className="inline-flex items-center gap-2">
                   <span aria-hidden className={`grid size-4 shrink-0 place-items-center rounded-full border ${key===selectedPlan?"border-accent bg-accent text-[var(--color-on-accent)]":"border-muted"}`}>{key===selectedPlan && <Check size={12} strokeWidth={3}/>}</span>
@@ -944,6 +988,10 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
             <CloudKeyTabs keysOnly onSaved={() => void syncStatus()} />
           </section>
           </div>
+          <details onToggle={e=>{if(e.currentTarget.open)setNetworkMounted(true)}} className="mt-3 rounded-lg border border-border bg-surface px-3 py-2">
+            <summary className="cursor-pointer text-sm font-medium">{t("prefs.sections.network")} · {t("startPlan.networkDownloads")}</summary>
+            {networkMounted && <div className="mt-2"><ProxySection/></div>}
+          </details>
         </section>}
         <aside className="min-w-0 rounded-xl border border-border bg-surface p-4 min-[900px]:sticky min-[900px]:top-0">
         {status && !updating && <>

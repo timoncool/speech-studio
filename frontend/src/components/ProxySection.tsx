@@ -1,3 +1,4 @@
+import { HuggingFaceToken } from "./cloud/CloudKeyTabs";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Eye, EyeOff, X } from "lucide-react";
@@ -145,15 +146,6 @@ export default function ProxySection() {
       <div className="mono text-[10px] text-[var(--color-muted)] leading-snug">
         {mode === "system" ? t("secrets.proxyModeSystemHint") : mode === "off" ? t("secrets.proxyModeOffHint") : t("secrets.proxyModeCustomHint")}
       </div>
-      <div className="space-y-1 border-t border-[var(--color-border)] pt-2">
-        <div className="text-[11px] text-[var(--color-muted)]">{t("secrets.hfMirrorTitle")}</div>
-        <div className="flex gap-1">
-          <button disabled={!loaded || hfBusy} onClick={() => void pickHfMirror("official")} className={tabCls(hfMirror === "official")}>{t("secrets.hfMirrorOfficial")}</button>
-          <button disabled={!loaded || hfBusy} onClick={() => void pickHfMirror("mirror")} className={tabCls(hfMirror === "mirror")}>{t("secrets.hfMirrorMirror")}</button>
-        </div>
-        <div className="mono text-[10px] text-[var(--color-muted)] leading-snug">{t("secrets.hfMirrorHint")}</div>
-        {hfMsg && <div className={`text-[11px] ${hfMsg.ok ? "text-[var(--color-accent)]" : "text-[var(--color-warn)]"}`}>{hfMsg.text}</div>}
-      </div>
       {mode === "custom" && (
         <>
           <div>
@@ -193,6 +185,16 @@ export default function ProxySection() {
       )}
       {msg && <div className={`text-[11px] ${msg.ok ? "text-[var(--color-accent)]" : "text-[var(--color-warn)]"}`}>{msg.text}</div>}
       <div className="mono text-[10px] text-[var(--color-muted)] leading-snug">{t("secrets.proxyNote")}</div>
+      <div className="space-y-1 border-t border-[var(--color-border)] pt-2">
+        <div className="text-[11px] text-[var(--color-muted)]">{t("secrets.hfMirrorTitle")}</div>
+        <div className="flex gap-1">
+          <button disabled={!loaded || hfBusy} onClick={() => void pickHfMirror("official")} className={tabCls(hfMirror === "official")}>{t("secrets.hfMirrorOfficial")}</button>
+          <button disabled={!loaded || hfBusy} onClick={() => void pickHfMirror("mirror")} className={tabCls(hfMirror === "mirror")}>{t("secrets.hfMirrorMirror")}</button>
+        </div>
+        <div className="mono text-[10px] text-[var(--color-muted)] leading-snug">{t("secrets.hfMirrorHint")}</div>
+        {hfMsg && <div className={`text-[11px] ${hfMsg.ok ? "text-[var(--color-accent)]" : "text-[var(--color-warn)]"}`}>{hfMsg.text}</div>}
+      </div>
+      <HuggingFaceToken mirror={hfMirror}/>
     </div>
   );
 }

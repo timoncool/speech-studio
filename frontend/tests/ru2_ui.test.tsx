@@ -47,7 +47,7 @@ test("does not download or activate incomplete or unsupported packages", () => {
 });
 
 test("retries a failed selection and reopens with the confirmed version and dictionary", async () => {
-  let selection: Selection = {};
+  let selection: Selection = {ruaccent_version:"v1"};
   const save = vi.spyOn(api, "setSelection").mockRejectedValueOnce(new Error("write failed"))
     .mockImplementation(async (key, value) => {
       selection = { ...selection, [key]: value };
@@ -90,4 +90,14 @@ test("shows variant confidence and selects the original word with its case prese
   act(() => root.render(<StressReview doubts={[word]} pick={pick} disabled={false} />));
   host.querySelector<HTMLButtonElement>('button[aria-pressed="false"]')!.click();
   expect(pick).toHaveBeenLastCalledWith(word, "Зам+ок");
+});
+
+test("uses the largest complete package by default and keeps an explicit choice", () => {
+  const render = (selection:Selection) => act(()=>root.render(<RuAccentV2 components={components} disabled={false} selection={selection} reload={vi.fn()}/>));
+  render({});
+  expect(host.querySelector("select")!.value).toBe("large");
+  expect(host.querySelector("input")!.checked).toBe(true);
+  expect([...host.querySelectorAll("option")].every(o=>!o.disabled)).toBe(true);
+  render({ruaccent_version:"medium"});
+  expect(host.querySelector("select")!.value).toBe("medium");
 });

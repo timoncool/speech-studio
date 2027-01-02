@@ -21,6 +21,8 @@ struct Entry<'a> {
     category: &'a str,
     #[serde(default)]
     languages: Vec<String>,
+    #[serde(default)]
+    gated: bool,
     repo: &'a str,
     revision: &'a str,
     #[serde(borrow)]
@@ -49,7 +51,7 @@ static INVENTORY: LazyLock<Vec<(Component, serde_json::Value)>> = LazyLock::new(
         let component = Component { id, name:row.name, purpose:row.title, requirement:Requirement::Optional,
             delivery:Delivery::Download, size:files.iter().map(|f|f.size).sum(), files, markers, external_url:None };
         let detail = serde_json::json!({"engine":row.engine,"family":row.family,"title":component.purpose,
-            "description":row.description,"category":row.category,"languages":row.languages,"source":format!("https://huggingface.co/{}",row.repo)});
+            "description":row.description,"category":row.category,"languages":row.languages,"gated":row.gated,"source":format!("https://huggingface.co/{}",row.repo)});
         (component,detail)
     }).collect()
 });

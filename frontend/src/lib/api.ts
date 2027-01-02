@@ -424,7 +424,7 @@ export type GpuReport = {
   pciBusId?: string | null; cards: GpuCard[]; chosen?: number | null;
 };
 export type SetupStatus = {
-  inventory?: Record<string,{engine:string;family:string;title:string;description?:string;category:string;languages:string[];source:string}>;
+  inventory?: Record<string,{gated?:boolean;engine:string;family:string;title:string;description?:string;category:string;languages:string[];source:string}>;
   listing?: {revision:number;items:Record<string, {section?:string;family?:string;variant_group?:string;featured?:boolean;release_date?:string;published_at?:string;languages?:string[];title?:Record<string,string>;purpose?:Record<string,string>;hidden?:boolean}>};
   yoBackups?: { userPath: string; folder: string; count: number | null } | { unavailable: true };
   requirements?: import("./requirements").Requirement[];

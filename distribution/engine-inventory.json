@@ -17912,156 +17912,6 @@
   "revision": "ded36295f789661e590e4bf6ad49a25470cf830d"
  },
  {
-  "description": "Stability AI generative audio model family for text-to-music, sound effects, audio-to-audio editing, inpainting, continuation, variable-length generation, and LoRA personalization.",
-  "engine": "audio.cpp",
-  "family": "stable_audio",
-  "title": "Stable Audio 3",
-  "category": "audio_generation",
-  "languages": [
-   "en"
-  ],
-  "name": "Stable Audio 3 Medium Q8_0 GGUF",
-  "variant": "stable_audio_3_medium_q8_0",
-  "precision": "q8_0",
-  "format": "gguf",
-  "directory": "Stable-Audio-3-Medium-GGUF",
-  "repo": "audio-cpp/audio.cpp-gguf",
-  "files": [
-   {
-    "path": "stable-audio-3-medium-q8_0.gguf",
-    "remote": "Stable-Audio-3-Medium-GGUF/stable-audio-3-medium-q8_0.gguf",
-    "bytes": 3582601408,
-    "sha256": "d239eba564bd049b6fc0b103ee51cf179dc1a836ac7904c0d50088c6d45018a3"
-   }
-  ],
-  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
- },
- {
-  "description": "Stability AI generative audio model family for text-to-music, sound effects, audio-to-audio editing, inpainting, continuation, variable-length generation, and LoRA personalization.",
-  "engine": "audio.cpp",
-  "family": "stable_audio",
-  "title": "Stable Audio 3",
-  "category": "audio_generation",
-  "languages": [
-   "en"
-  ],
-  "name": "Stable Audio 3 Medium F16 GGUF",
-  "variant": "stable_audio_3_medium_f16",
-  "precision": "f16",
-  "format": "gguf",
-  "directory": "Stable-Audio-3-Medium-GGUF",
-  "repo": "audio-cpp/audio.cpp-gguf",
-  "files": [
-   {
-    "path": "stable-audio-3-medium-f16.gguf",
-    "remote": "Stable-Audio-3-Medium-GGUF/stable-audio-3-medium-f16.gguf",
-    "bytes": 5834365856,
-    "sha256": "539df1f5794242c01152894f00e3454182f8974e07952f72417786c08ff33dcc"
-   }
-  ],
-  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
- },
- {
-  "description": "Stability AI generative audio model family for text-to-music, sound effects, audio-to-audio editing, inpainting, continuation, variable-length generation, and LoRA personalization.",
-  "engine": "audio.cpp",
-  "family": "stable_audio",
-  "title": "Stable Audio 3",
-  "category": "audio_generation",
-  "languages": [
-   "en"
-  ],
-  "name": "Stable Audio 3 Small Music Q8_0 GGUF",
-  "variant": "stable_audio_3_small_music_q8_0",
-  "precision": "q8_0",
-  "format": "gguf",
-  "directory": "Stable-Audio-3-Small-Music-GGUF",
-  "repo": "audio-cpp/audio.cpp-gguf",
-  "files": [
-   {
-    "path": "stable-audio-3-small-music-q8_0.gguf",
-    "remote": "Stable-Audio-3-Small-Music-GGUF/stable-audio-3-small-music-q8_0.gguf",
-    "bytes": 1683576608,
-    "sha256": "a6d9176e11b857409b28cf5a69f4fefd8f3e61907b3b10d867f1f4c0a7eb9418"
-   }
-  ],
-  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
- },
- {
-  "description": "Stability AI generative audio model family for text-to-music, sound effects, audio-to-audio editing, inpainting, continuation, variable-length generation, and LoRA personalization.",
-  "engine": "audio.cpp",
-  "family": "stable_audio",
-  "title": "Stable Audio 3",
-  "category": "audio_generation",
-  "languages": [
-   "en"
-  ],
-  "name": "Stable Audio 3 Small Music F16 GGUF",
-  "variant": "stable_audio_3_small_music_f16",
-  "precision": "f16",
-  "format": "gguf",
-  "directory": "Stable-Audio-3-Small-Music-GGUF",
-  "repo": "audio-cpp/audio.cpp-gguf",
-  "files": [
-   {
-    "path": "stable-audio-3-small-music-f16.gguf",
-    "remote": "Stable-Audio-3-Small-Music-GGUF/stable-audio-3-small-music-f16.gguf",
-    "bytes": 2358473088,
-    "sha256": "560ea1505deadf6c37689b672bda13be6cfbc6e996eaf574cac7f546347e3754"
-   }
-  ],
-  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
- },
- {
-  "description": "Stability AI generative audio model family for text-to-music, sound effects, audio-to-audio editing, inpainting, continuation, variable-length generation, and LoRA personalization.",
-  "engine": "audio.cpp",
-  "family": "stable_audio",
-  "title": "Stable Audio 3",
-  "category": "audio_generation",
-  "languages": [
-   "en"
-  ],
-  "name": "Stable Audio 3 Small SFX Q8_0 GGUF",
-  "variant": "stable_audio_3_small_sfx_q8_0",
-  "precision": "q8_0",
-  "format": "gguf",
-  "directory": "Stable-Audio-3-Small-SFX-GGUF",
-  "repo": "audio-cpp/audio.cpp-gguf",
-  "files": [
-   {
-    "path": "stable-audio-3-small-sfx-q8_0.gguf",
-    "remote": "Stable-Audio-3-Small-SFX-GGUF/stable-audio-3-small-sfx-q8_0.gguf",
-    "bytes": 1683576512,
-    "sha256": "bfe435d2c5841868a7025433929ee250e51e491be369a279f341221539c71841"
-   }
-  ],
-  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
- },
- {
-  "description": "Stability AI generative audio model family for text-to-music, sound effects, audio-to-audio editing, inpainting, continuation, variable-length generation, and LoRA personalization.",
-  "engine": "audio.cpp",
-  "family": "stable_audio",
-  "title": "Stable Audio 3",
-  "category": "audio_generation",
-  "languages": [
-   "en"
-  ],
-  "name": "Stable Audio 3 Small SFX F16 GGUF",
-  "variant": "stable_audio_3_small_sfx_f16",
-  "precision": "f16",
-  "format": "gguf",
-  "directory": "Stable-Audio-3-Small-SFX-GGUF",
-  "repo": "audio-cpp/audio.cpp-gguf",
-  "files": [
-   {
-    "path": "stable-audio-3-small-sfx-f16.gguf",
-    "remote": "Stable-Audio-3-Small-SFX-GGUF/stable-audio-3-small-sfx-f16.gguf",
-    "bytes": 2358472992,
-    "sha256": "0ecda5dbf3b4107eb63678535b387e6e53289b622db2164f17ff13f9d0eb19a9"
-   }
-  ],
-  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
- },
- {
   "description": "Supertone on-device TTS model designed for fast local speech synthesis across 31 languages, with preset voices and compact deployment for browser, mobile, and desktop applications.",
   "engine": "audio.cpp",
   "family": "supertonic",
@@ -21059,5 +20909,1141 @@
    }
   ],
   "revision": "f495c8ddbaa9558dccdf18e0180301aa05523473"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "chatterbox_turbo",
+  "title": "Chatterbox Turbo",
+  "description": "Resemble AI's distilled 350M Chatterbox Turbo: GPT2 T3 backbone, GPT2 BPE tokenizer, and a 2-step meanflow S3Gen decoder for fast English TTS with a built-in voice.",
+  "category": "tts",
+  "languages": [
+   "en"
+  ],
+  "name": "Chatterbox Turbo F16 GGUF",
+  "variant": "chatterbox_turbo_f16",
+  "precision": "f16",
+  "format": "gguf",
+  "directory": "Chatterbox-Turbo-GGUF",
+  "repo": "delebash/chatterbox-turbo-GGUF",
+  "files": [
+   {
+    "path": "chatterbox-turbo-f16.gguf",
+    "remote": "chatterbox-turbo-f16.gguf",
+    "bytes": 1391709474,
+    "sha256": "35df71aef5814797ab0d33244cda863ff1897f5100f2bbfd635d31525c542af1"
+   }
+  ],
+  "revision": "db9317b6f796c4d11112ee845a6189328e25fb15"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "chotu_tts",
+  "title": "Chotu-TTS v0.3",
+  "description": "Native CPU FP32 English TTS with eight built-in voices and a standalone GGUF package.",
+  "category": "tts",
+  "languages": [
+   "en"
+  ],
+  "name": "Chotu-TTS v0.3 F32 GGUF",
+  "variant": "chotu_tts_v0_3_f32",
+  "precision": "f32",
+  "format": "gguf",
+  "directory": "Chotu-TTS-v0.3-GGUF",
+  "repo": "estebanstifli/Chotu-TTS-v0.3-GGUF",
+  "files": [
+   {
+    "path": "chotu-tts-v0.3-f32.gguf",
+    "remote": "chotu-tts-v0.3-f32.gguf",
+    "bytes": 3691648,
+    "sha256": "0d99610252c3f4a46e4ca758e3d87ed17ff2f0ae69a767a7d52b11e7c10ca317"
+   }
+  ],
+  "revision": "4bac501eaae9134ea196d81b868121ca2e665a93"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "confucius4_r2t2",
+  "title": "Confucius4-R2T2",
+  "description": "NetEase Youdao Confucius4-R2T2 real-time ASR: a Qwen3-ASR fine-tune with Longest Stable Prefix (LSP) streaming. Low-latency append-only streaming from 80 ms to 2 s chunks, context and hotword prompts, 30 languages.",
+  "category": "asr",
+  "languages": [
+   "zh",
+   "en",
+   "yue",
+   "ar",
+   "de",
+   "fr",
+   "es",
+   "pt",
+   "id",
+   "it",
+   "ko",
+   "ru",
+   "th",
+   "vi",
+   "ja",
+   "tr",
+   "hi",
+   "ms",
+   "nl",
+   "sv",
+   "da",
+   "fi",
+   "pl",
+   "cs",
+   "fil",
+   "fa",
+   "el",
+   "hu",
+   "mk",
+   "ro"
+  ],
+  "name": "Confucius4-R2T2 1.7B Q3_K_M GGUF (compact speech imatrix)",
+  "variant": "confucius4_r2t2_q3_k_m",
+  "precision": "q3_k_m",
+  "format": "gguf",
+  "directory": "Confucius4-R2T2-1.7B-GGUF",
+  "repo": "Nairod785/Confucius4-R2T2-1.7B-GGUF",
+  "files": [
+   {
+    "path": "r2t2-1.7b-q3_k_m.gguf",
+    "remote": "r2t2-1.7b-q3_k_m.gguf",
+    "bytes": 1194350400,
+    "sha256": "f97a4e12feaf8147f4f0e041b14e8f38d096d9ba566afddc05941e93fab29cf0"
+   }
+  ],
+  "revision": "66d1eb220580db18986630c44c45b934ff05d1e6"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "confucius4_r2t2",
+  "title": "Confucius4-R2T2",
+  "description": "NetEase Youdao Confucius4-R2T2 real-time ASR: a Qwen3-ASR fine-tune with Longest Stable Prefix (LSP) streaming. Low-latency append-only streaming from 80 ms to 2 s chunks, context and hotword prompts, 30 languages.",
+  "category": "asr",
+  "languages": [
+   "zh",
+   "en",
+   "yue",
+   "ar",
+   "de",
+   "fr",
+   "es",
+   "pt",
+   "id",
+   "it",
+   "ko",
+   "ru",
+   "th",
+   "vi",
+   "ja",
+   "tr",
+   "hi",
+   "ms",
+   "nl",
+   "sv",
+   "da",
+   "fi",
+   "pl",
+   "cs",
+   "fil",
+   "fa",
+   "el",
+   "hu",
+   "mk",
+   "ro"
+  ],
+  "name": "Confucius4-R2T2 0.6B Q6_K GGUF (speech imatrix)",
+  "variant": "confucius4_r2t2_0_6b_q6_k",
+  "precision": "q6_k",
+  "format": "gguf",
+  "directory": "Confucius4-R2T2-0.6B-GGUF",
+  "repo": "Nairod785/Confucius4-R2T2-0.6B-GGUF",
+  "files": [
+   {
+    "path": "r2t2-0.6b-q6_k.gguf",
+    "remote": "r2t2-0.6b-q6_k.gguf",
+    "bytes": 680541600,
+    "sha256": "6bb8375c124b61404f65bc800cd7133cfabcc8bbc1b2771aca963d26ca91c80d"
+   }
+  ],
+  "revision": "f6a9611f9a59e50ae5909b2997b165d850f9d83b"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "confucius4_r2t2",
+  "title": "Confucius4-R2T2",
+  "description": "NetEase Youdao Confucius4-R2T2 real-time ASR: a Qwen3-ASR fine-tune with Longest Stable Prefix (LSP) streaming. Low-latency append-only streaming from 80 ms to 2 s chunks, context and hotword prompts, 30 languages.",
+  "category": "asr",
+  "languages": [
+   "zh",
+   "en",
+   "yue",
+   "ar",
+   "de",
+   "fr",
+   "es",
+   "pt",
+   "id",
+   "it",
+   "ko",
+   "ru",
+   "th",
+   "vi",
+   "ja",
+   "tr",
+   "hi",
+   "ms",
+   "nl",
+   "sv",
+   "da",
+   "fi",
+   "pl",
+   "cs",
+   "fil",
+   "fa",
+   "el",
+   "hu",
+   "mk",
+   "ro"
+  ],
+  "name": "Confucius4-R2T2 0.6B IQ4_XS GGUF (compact fast speech imatrix)",
+  "variant": "confucius4_r2t2_0_6b_iq4_xs",
+  "precision": "iq4_xs",
+  "format": "gguf",
+  "directory": "Confucius4-R2T2-0.6B-GGUF",
+  "repo": "Nairod785/Confucius4-R2T2-0.6B-GGUF",
+  "files": [
+   {
+    "path": "r2t2-0.6b-iq4_xs.gguf",
+    "remote": "r2t2-0.6b-iq4_xs.gguf",
+    "bytes": 560789408,
+    "sha256": "013665c8a4b7dc96d14b7018f1c4b4da4d6013d1ccac10a474cf340f30fc39f2"
+   }
+  ],
+  "revision": "f6a9611f9a59e50ae5909b2997b165d850f9d83b"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "gradium_phonon",
+  "title": "Gradium Phonon",
+  "description": "Gradium's Phonon text-to-speech: a small flow-matching language model with a Mimi decoder, a descendant of Kyutai's pocket-tts, for real-time local synthesis on CPU and GPU with prepared voices.",
+  "category": "tts",
+  "languages": [
+   "en",
+   "fr",
+   "de",
+   "es",
+   "pt",
+   "ar",
+   "nl",
+   "fi",
+   "hi",
+   "it",
+   "ja",
+   "ko",
+   "no",
+   "pl",
+   "sv"
+  ],
+  "name": "Phonon 40m Arabic Q8_0 GGUF (Noncommercial)",
+  "variant": "gradium_phonon_40m_ar_q8_0",
+  "precision": "q8_0",
+  "format": "gguf",
+  "directory": "Gradium-Phonon-GGUF/40m-ar",
+  "repo": "audio-cpp/audio.cpp-gguf",
+  "files": [
+   {
+    "path": "phonon-40m-ar-q8_0.gguf",
+    "remote": "Gradium-Phonon-GGUF/40m-ar/phonon-40m-ar-q8_0.gguf",
+    "bytes": 95286848,
+    "sha256": "54e0524bb5ec1c4b5fae4fa7be53c2630e5fc3980d29abed2feead9a37ee74d6"
+   },
+   {
+    "path": "default-voice.safetensors",
+    "remote": "Gradium-Phonon-GGUF/40m-ar/default-voice.safetensors",
+    "bytes": 256136,
+    "sha256": "5e7ab363c3cc115106192eaa89e54e4f4be3a9d2e3f74036d8e7edf8cf50e452"
+   },
+   {
+    "path": "README.md",
+    "remote": "Gradium-Phonon-GGUF/40m-ar/README.md",
+    "bytes": 2178,
+    "sha256": "7b6ab4b6f8001b96e7309d7dc357f4d53fa5a8d27082904d8bf473598caadb7a"
+   },
+   {
+    "path": "LICENSE",
+    "remote": "Gradium-Phonon-GGUF/40m-ar/LICENSE",
+    "bytes": 19347,
+    "sha256": "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0"
+   },
+   {
+    "path": "UPSTREAM.md",
+    "remote": "Gradium-Phonon-GGUF/40m-ar/UPSTREAM.md",
+    "bytes": 9895,
+    "sha256": "3f58d36e37a97ce4ed070d44fe78b8b9c22e5b61df4e0b0795a452ae3a790766"
+   }
+  ],
+  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "gradium_phonon",
+  "title": "Gradium Phonon",
+  "description": "Gradium's Phonon text-to-speech: a small flow-matching language model with a Mimi decoder, a descendant of Kyutai's pocket-tts, for real-time local synthesis on CPU and GPU with prepared voices.",
+  "category": "tts",
+  "languages": [
+   "en",
+   "fr",
+   "de",
+   "es",
+   "pt",
+   "ar",
+   "nl",
+   "fi",
+   "hi",
+   "it",
+   "ja",
+   "ko",
+   "no",
+   "pl",
+   "sv"
+  ],
+  "name": "Phonon 40m Dutch Q8_0 GGUF (Noncommercial)",
+  "variant": "gradium_phonon_40m_nl_q8_0",
+  "precision": "q8_0",
+  "format": "gguf",
+  "directory": "Gradium-Phonon-GGUF/40m-nl",
+  "repo": "audio-cpp/audio.cpp-gguf",
+  "files": [
+   {
+    "path": "phonon-40m-nl-q8_0.gguf",
+    "remote": "Gradium-Phonon-GGUF/40m-nl/phonon-40m-nl-q8_0.gguf",
+    "bytes": 95278688,
+    "sha256": "72889fe9ec3fdf08627a3b3fb141125026bcb8bb3ff9c71041e23fd301184f93"
+   },
+   {
+    "path": "default-voice.safetensors",
+    "remote": "Gradium-Phonon-GGUF/40m-nl/default-voice.safetensors",
+    "bytes": 256136,
+    "sha256": "5ee0a158f794a2046a64d40e32ba8cbc43f28f18a8407583f4905d2564599c30"
+   },
+   {
+    "path": "README.md",
+    "remote": "Gradium-Phonon-GGUF/40m-nl/README.md",
+    "bytes": 2147,
+    "sha256": "af262e5563465ccb9bc795c8dc1baa411eaa092ff9f628db30b98e61702f74e8"
+   },
+   {
+    "path": "LICENSE",
+    "remote": "Gradium-Phonon-GGUF/40m-nl/LICENSE",
+    "bytes": 19347,
+    "sha256": "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0"
+   },
+   {
+    "path": "UPSTREAM.md",
+    "remote": "Gradium-Phonon-GGUF/40m-nl/UPSTREAM.md",
+    "bytes": 9830,
+    "sha256": "f784a8206220c02427a0ab48bc2e8057fdb93f85f17c66724bb9d4d37f716bbf"
+   }
+  ],
+  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "gradium_phonon",
+  "title": "Gradium Phonon",
+  "description": "Gradium's Phonon text-to-speech: a small flow-matching language model with a Mimi decoder, a descendant of Kyutai's pocket-tts, for real-time local synthesis on CPU and GPU with prepared voices.",
+  "category": "tts",
+  "languages": [
+   "en",
+   "fr",
+   "de",
+   "es",
+   "pt",
+   "ar",
+   "nl",
+   "fi",
+   "hi",
+   "it",
+   "ja",
+   "ko",
+   "no",
+   "pl",
+   "sv"
+  ],
+  "name": "Phonon 40m Finnish Q8_0 GGUF (Noncommercial)",
+  "variant": "gradium_phonon_40m_fi_q8_0",
+  "precision": "q8_0",
+  "format": "gguf",
+  "directory": "Gradium-Phonon-GGUF/40m-fi",
+  "repo": "audio-cpp/audio.cpp-gguf",
+  "files": [
+   {
+    "path": "phonon-40m-fi-q8_0.gguf",
+    "remote": "Gradium-Phonon-GGUF/40m-fi/phonon-40m-fi-q8_0.gguf",
+    "bytes": 95280224,
+    "sha256": "0bcbdde6cf32294e35e39ebe39f4bcd971288f10b81a2739469c76a42705d2f6"
+   },
+   {
+    "path": "default-voice.safetensors",
+    "remote": "Gradium-Phonon-GGUF/40m-fi/default-voice.safetensors",
+    "bytes": 256136,
+    "sha256": "614ce7d89f700ac80e0f218f99d02ddaf4adc88781e5783f5ee038b61d169e6c"
+   },
+   {
+    "path": "README.md",
+    "remote": "Gradium-Phonon-GGUF/40m-fi/README.md",
+    "bytes": 2144,
+    "sha256": "eee7a9a44543301dbe4904bc53295e0fa93e2fb0be7607ca1944b2379bd5905e"
+   },
+   {
+    "path": "LICENSE",
+    "remote": "Gradium-Phonon-GGUF/40m-fi/LICENSE",
+    "bytes": 19347,
+    "sha256": "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0"
+   },
+   {
+    "path": "UPSTREAM.md",
+    "remote": "Gradium-Phonon-GGUF/40m-fi/UPSTREAM.md",
+    "bytes": 9845,
+    "sha256": "89b281017c380be80287d5faed339be819a36c7096eaa9af547745cf447cf1ee"
+   }
+  ],
+  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "gradium_phonon",
+  "title": "Gradium Phonon",
+  "description": "Gradium's Phonon text-to-speech: a small flow-matching language model with a Mimi decoder, a descendant of Kyutai's pocket-tts, for real-time local synthesis on CPU and GPU with prepared voices.",
+  "category": "tts",
+  "languages": [
+   "en",
+   "fr",
+   "de",
+   "es",
+   "pt",
+   "ar",
+   "nl",
+   "fi",
+   "hi",
+   "it",
+   "ja",
+   "ko",
+   "no",
+   "pl",
+   "sv"
+  ],
+  "name": "Phonon 40m Hindi Q8_0 GGUF (Noncommercial)",
+  "variant": "gradium_phonon_40m_hi_q8_0",
+  "precision": "q8_0",
+  "format": "gguf",
+  "directory": "Gradium-Phonon-GGUF/40m-hi",
+  "repo": "audio-cpp/audio.cpp-gguf",
+  "files": [
+   {
+    "path": "phonon-40m-hi-q8_0.gguf",
+    "remote": "Gradium-Phonon-GGUF/40m-hi/phonon-40m-hi-q8_0.gguf",
+    "bytes": 95296640,
+    "sha256": "c9bbd5b2380d75c5521ed90139654feb347bcf8647b29d8665749c77ec5b1df2"
+   },
+   {
+    "path": "default-voice.safetensors",
+    "remote": "Gradium-Phonon-GGUF/40m-hi/default-voice.safetensors",
+    "bytes": 256136,
+    "sha256": "af8452079ab3e69f60509e8d7467129c7a883abff54fdea822f1811880e07b80"
+   },
+   {
+    "path": "README.md",
+    "remote": "Gradium-Phonon-GGUF/40m-hi/README.md",
+    "bytes": 2215,
+    "sha256": "d2d06dfbd8b5e6346e282a7f693455a90480b74497207e1113f36efbb2d86050"
+   },
+   {
+    "path": "LICENSE",
+    "remote": "Gradium-Phonon-GGUF/40m-hi/LICENSE",
+    "bytes": 19347,
+    "sha256": "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0"
+   },
+   {
+    "path": "UPSTREAM.md",
+    "remote": "Gradium-Phonon-GGUF/40m-hi/UPSTREAM.md",
+    "bytes": 9988,
+    "sha256": "576e78d79aaf93031f4dbbe838b326f5432f73bf30b1fc61b2e8e9657fdf055b"
+   }
+  ],
+  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "gradium_phonon",
+  "title": "Gradium Phonon",
+  "description": "Gradium's Phonon text-to-speech: a small flow-matching language model with a Mimi decoder, a descendant of Kyutai's pocket-tts, for real-time local synthesis on CPU and GPU with prepared voices.",
+  "category": "tts",
+  "languages": [
+   "en",
+   "fr",
+   "de",
+   "es",
+   "pt",
+   "ar",
+   "nl",
+   "fi",
+   "hi",
+   "it",
+   "ja",
+   "ko",
+   "no",
+   "pl",
+   "sv"
+  ],
+  "name": "Phonon 40m Italian Q8_0 GGUF (Noncommercial)",
+  "variant": "gradium_phonon_40m_it_q8_0",
+  "precision": "q8_0",
+  "format": "gguf",
+  "directory": "Gradium-Phonon-GGUF/40m-it",
+  "repo": "audio-cpp/audio.cpp-gguf",
+  "files": [
+   {
+    "path": "phonon-40m-it-q8_0.gguf",
+    "remote": "Gradium-Phonon-GGUF/40m-it/phonon-40m-it-q8_0.gguf",
+    "bytes": 95279456,
+    "sha256": "ca333a9408e26fa6a4a6b092184e17ccd573ea152c25297db5120fab34a62ebf"
+   },
+   {
+    "path": "default-voice.safetensors",
+    "remote": "Gradium-Phonon-GGUF/40m-it/default-voice.safetensors",
+    "bytes": 256136,
+    "sha256": "008eb371f8ffba5d539f86bc8d802f0edc285f8b61be6d8d7cb0a585346bb107"
+   },
+   {
+    "path": "README.md",
+    "remote": "Gradium-Phonon-GGUF/40m-it/README.md",
+    "bytes": 2151,
+    "sha256": "682a32bef323cacfb6ca6abde1db4b1625725a6b40bdb0c50f5bab4a295e0dd0"
+   },
+   {
+    "path": "LICENSE",
+    "remote": "Gradium-Phonon-GGUF/40m-it/LICENSE",
+    "bytes": 19347,
+    "sha256": "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0"
+   },
+   {
+    "path": "UPSTREAM.md",
+    "remote": "Gradium-Phonon-GGUF/40m-it/UPSTREAM.md",
+    "bytes": 9832,
+    "sha256": "c71912b194f512616ed742e20eee756f1ba4961334c61f153cf722cff1e99852"
+   }
+  ],
+  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "gradium_phonon",
+  "title": "Gradium Phonon",
+  "description": "Gradium's Phonon text-to-speech: a small flow-matching language model with a Mimi decoder, a descendant of Kyutai's pocket-tts, for real-time local synthesis on CPU and GPU with prepared voices.",
+  "category": "tts",
+  "languages": [
+   "en",
+   "fr",
+   "de",
+   "es",
+   "pt",
+   "ar",
+   "nl",
+   "fi",
+   "hi",
+   "it",
+   "ja",
+   "ko",
+   "no",
+   "pl",
+   "sv"
+  ],
+  "name": "Phonon 40m Japanese Q8_0 GGUF (Noncommercial)",
+  "variant": "gradium_phonon_40m_ja_q8_0",
+  "precision": "q8_0",
+  "format": "gguf",
+  "directory": "Gradium-Phonon-GGUF/40m-ja",
+  "repo": "audio-cpp/audio.cpp-gguf",
+  "files": [
+   {
+    "path": "phonon-40m-ja-q8_0.gguf",
+    "remote": "Gradium-Phonon-GGUF/40m-ja/phonon-40m-ja-q8_0.gguf",
+    "bytes": 95274656,
+    "sha256": "6530ddc0a84d4c5268b0426b9fc13019c823b2e383597e998898b4f1c1527a36"
+   },
+   {
+    "path": "default-voice.safetensors",
+    "remote": "Gradium-Phonon-GGUF/40m-ja/default-voice.safetensors",
+    "bytes": 256136,
+    "sha256": "d78325a8091467452e3fa10c0e645e4aa555ebbb524c5a0932fb466a9358e977"
+   },
+   {
+    "path": "README.md",
+    "remote": "Gradium-Phonon-GGUF/40m-ja/README.md",
+    "bytes": 2171,
+    "sha256": "edf0a1d84462b43d302f4d459c07d8c9a4dd00c11f8add0dfda0e453be1307e3"
+   },
+   {
+    "path": "LICENSE",
+    "remote": "Gradium-Phonon-GGUF/40m-ja/LICENSE",
+    "bytes": 19347,
+    "sha256": "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0"
+   },
+   {
+    "path": "UPSTREAM.md",
+    "remote": "Gradium-Phonon-GGUF/40m-ja/UPSTREAM.md",
+    "bytes": 10068,
+    "sha256": "820bf5f9dec895f4ba1020da54226a69762056cfde89d67ef9e69af139cf015e"
+   }
+  ],
+  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "gradium_phonon",
+  "title": "Gradium Phonon",
+  "description": "Gradium's Phonon text-to-speech: a small flow-matching language model with a Mimi decoder, a descendant of Kyutai's pocket-tts, for real-time local synthesis on CPU and GPU with prepared voices.",
+  "category": "tts",
+  "languages": [
+   "en",
+   "fr",
+   "de",
+   "es",
+   "pt",
+   "ar",
+   "nl",
+   "fi",
+   "hi",
+   "it",
+   "ja",
+   "ko",
+   "no",
+   "pl",
+   "sv"
+  ],
+  "name": "Phonon 40m Korean Q8_0 GGUF (Noncommercial)",
+  "variant": "gradium_phonon_40m_ko_q8_0",
+  "precision": "q8_0",
+  "format": "gguf",
+  "directory": "Gradium-Phonon-GGUF/40m-ko",
+  "repo": "audio-cpp/audio.cpp-gguf",
+  "files": [
+   {
+    "path": "phonon-40m-ko-q8_0.gguf",
+    "remote": "Gradium-Phonon-GGUF/40m-ko/phonon-40m-ko-q8_0.gguf",
+    "bytes": 95277472,
+    "sha256": "05e491dec25143f872d98be8b8e719461afb961c4cbd2e3cd7e5f10f4c8c5c2a"
+   },
+   {
+    "path": "default-voice.safetensors",
+    "remote": "Gradium-Phonon-GGUF/40m-ko/default-voice.safetensors",
+    "bytes": 256136,
+    "sha256": "4a76e3455ff366269fa6f9ea7ba0863f1da29bee12cfc2db7b639d3ebeef6736"
+   },
+   {
+    "path": "README.md",
+    "remote": "Gradium-Phonon-GGUF/40m-ko/README.md",
+    "bytes": 2167,
+    "sha256": "acc507c4574b4f5092c8287db1f8e03baf3d910771f11ae64b44e9f31a78ace9"
+   },
+   {
+    "path": "LICENSE",
+    "remote": "Gradium-Phonon-GGUF/40m-ko/LICENSE",
+    "bytes": 19347,
+    "sha256": "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0"
+   },
+   {
+    "path": "UPSTREAM.md",
+    "remote": "Gradium-Phonon-GGUF/40m-ko/UPSTREAM.md",
+    "bytes": 9894,
+    "sha256": "da599de18a8a69d8d8eb2a25e1a9c7339a688b389523ffb2c65110ea685811b0"
+   }
+  ],
+  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "gradium_phonon",
+  "title": "Gradium Phonon",
+  "description": "Gradium's Phonon text-to-speech: a small flow-matching language model with a Mimi decoder, a descendant of Kyutai's pocket-tts, for real-time local synthesis on CPU and GPU with prepared voices.",
+  "category": "tts",
+  "languages": [
+   "en",
+   "fr",
+   "de",
+   "es",
+   "pt",
+   "ar",
+   "nl",
+   "fi",
+   "hi",
+   "it",
+   "ja",
+   "ko",
+   "no",
+   "pl",
+   "sv"
+  ],
+  "name": "Phonon 40m Norwegian Q8_0 GGUF (Noncommercial)",
+  "variant": "gradium_phonon_40m_no_q8_0",
+  "precision": "q8_0",
+  "format": "gguf",
+  "directory": "Gradium-Phonon-GGUF/40m-no",
+  "repo": "audio-cpp/audio.cpp-gguf",
+  "files": [
+   {
+    "path": "phonon-40m-no-q8_0.gguf",
+    "remote": "Gradium-Phonon-GGUF/40m-no/phonon-40m-no-q8_0.gguf",
+    "bytes": 95279072,
+    "sha256": "d08cc6b678b8dafeec5a3ebb78c735f83d9abf7d1a52ddd17a27ee2872df7cb7"
+   },
+   {
+    "path": "default-voice.safetensors",
+    "remote": "Gradium-Phonon-GGUF/40m-no/default-voice.safetensors",
+    "bytes": 256136,
+    "sha256": "6251b70a74add25e6259b39d6976696df5665f29428f01c2363f120e01be6fcd"
+   },
+   {
+    "path": "README.md",
+    "remote": "Gradium-Phonon-GGUF/40m-no/README.md",
+    "bytes": 2150,
+    "sha256": "4534d1b9ff18aade75937445df2ed313e1b9c0b6f452256ac7453d7b496522bd"
+   },
+   {
+    "path": "LICENSE",
+    "remote": "Gradium-Phonon-GGUF/40m-no/LICENSE",
+    "bytes": 19347,
+    "sha256": "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0"
+   },
+   {
+    "path": "UPSTREAM.md",
+    "remote": "Gradium-Phonon-GGUF/40m-no/UPSTREAM.md",
+    "bytes": 9843,
+    "sha256": "8046273c8e2c83a654397681059e4f9502e6ed80a5c6c1cb6e5e9ccd8684f8e0"
+   }
+  ],
+  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "gradium_phonon",
+  "title": "Gradium Phonon",
+  "description": "Gradium's Phonon text-to-speech: a small flow-matching language model with a Mimi decoder, a descendant of Kyutai's pocket-tts, for real-time local synthesis on CPU and GPU with prepared voices.",
+  "category": "tts",
+  "languages": [
+   "en",
+   "fr",
+   "de",
+   "es",
+   "pt",
+   "ar",
+   "nl",
+   "fi",
+   "hi",
+   "it",
+   "ja",
+   "ko",
+   "no",
+   "pl",
+   "sv"
+  ],
+  "name": "Phonon 40m Polish Q8_0 GGUF (Noncommercial)",
+  "variant": "gradium_phonon_40m_pl_q8_0",
+  "precision": "q8_0",
+  "format": "gguf",
+  "directory": "Gradium-Phonon-GGUF/40m-pl",
+  "repo": "audio-cpp/audio.cpp-gguf",
+  "files": [
+   {
+    "path": "phonon-40m-pl-q8_0.gguf",
+    "remote": "Gradium-Phonon-GGUF/40m-pl/phonon-40m-pl-q8_0.gguf",
+    "bytes": 95280064,
+    "sha256": "68542cdeae8115d83b43e69afa85cf48bb3ff5df391a37e5d6a234f2de749700"
+   },
+   {
+    "path": "default-voice.safetensors",
+    "remote": "Gradium-Phonon-GGUF/40m-pl/default-voice.safetensors",
+    "bytes": 256136,
+    "sha256": "a9e4d879b4b0c603526e1ab1cf7505203bf686622e63f84db2584c8ad5bab1d2"
+   },
+   {
+    "path": "README.md",
+    "remote": "Gradium-Phonon-GGUF/40m-pl/README.md",
+    "bytes": 2147,
+    "sha256": "6c78eade639b02e45e30cf3d55f1d625962abb0fa611394f03a88d7c3e53833d"
+   },
+   {
+    "path": "LICENSE",
+    "remote": "Gradium-Phonon-GGUF/40m-pl/LICENSE",
+    "bytes": 19347,
+    "sha256": "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0"
+   },
+   {
+    "path": "UPSTREAM.md",
+    "remote": "Gradium-Phonon-GGUF/40m-pl/UPSTREAM.md",
+    "bytes": 9859,
+    "sha256": "1d0afd36b608a1aad4bfd4b356da52150ba2893a8e88fd05c210645999aa9a9c"
+   }
+  ],
+  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "gradium_phonon",
+  "title": "Gradium Phonon",
+  "description": "Gradium's Phonon text-to-speech: a small flow-matching language model with a Mimi decoder, a descendant of Kyutai's pocket-tts, for real-time local synthesis on CPU and GPU with prepared voices.",
+  "category": "tts",
+  "languages": [
+   "en",
+   "fr",
+   "de",
+   "es",
+   "pt",
+   "ar",
+   "nl",
+   "fi",
+   "hi",
+   "it",
+   "ja",
+   "ko",
+   "no",
+   "pl",
+   "sv"
+  ],
+  "name": "Phonon 40m Swedish Q8_0 GGUF (Noncommercial)",
+  "variant": "gradium_phonon_40m_sv_q8_0",
+  "precision": "q8_0",
+  "format": "gguf",
+  "directory": "Gradium-Phonon-GGUF/40m-sv",
+  "repo": "audio-cpp/audio.cpp-gguf",
+  "files": [
+   {
+    "path": "phonon-40m-sv-q8_0.gguf",
+    "remote": "Gradium-Phonon-GGUF/40m-sv/phonon-40m-sv-q8_0.gguf",
+    "bytes": 95279232,
+    "sha256": "2504e8dc3cefc28a0663603411c6103c1f3e5823b9f37b0318e6fd3412e57f0c"
+   },
+   {
+    "path": "default-voice.safetensors",
+    "remote": "Gradium-Phonon-GGUF/40m-sv/default-voice.safetensors",
+    "bytes": 256136,
+    "sha256": "6953a55b8c8572aa157cd15e53b08c0617c2ba41e1c07001f271f7f13e42e846"
+   },
+   {
+    "path": "README.md",
+    "remote": "Gradium-Phonon-GGUF/40m-sv/README.md",
+    "bytes": 2149,
+    "sha256": "0e0835b3936019149edbb1ece19073e5578e78351aa87eaec9481cf9477d9155"
+   },
+   {
+    "path": "LICENSE",
+    "remote": "Gradium-Phonon-GGUF/40m-sv/LICENSE",
+    "bytes": 19347,
+    "sha256": "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0"
+   },
+   {
+    "path": "UPSTREAM.md",
+    "remote": "Gradium-Phonon-GGUF/40m-sv/UPSTREAM.md",
+    "bytes": 9834,
+    "sha256": "6568b710f31aca3d4a7172f6a3da956d875f5218e7c30b83e4ec1ce4cfb494f7"
+   }
+  ],
+  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "irodori_tts_v5",
+  "title": "Irodori-TTS v5",
+  "description": "Japanese TTS with RF and MeanFlow v5 checkpoints: voice and style captions, annotation tags, zero-shot voice cloning, automatic duration prediction and continuation of preceding speech.",
+  "category": "tts",
+  "languages": [
+   "ja"
+  ],
+  "name": "Irodori-TTS v5 Small RF Q8_0 GGUF",
+  "variant": "irodori_tts_v5_small_q8_0",
+  "precision": "q8_0",
+  "format": "gguf",
+  "directory": "Irodori-TTS-v5-Small-GGUF",
+  "repo": "audio-cpp/audio.cpp-gguf",
+  "files": [
+   {
+    "path": "irodori-tts-v5-small-q8_0.gguf",
+    "remote": "Irodori-TTS-v5-Small-GGUF/irodori-tts-v5-small-q8_0.gguf",
+    "bytes": 1917885920,
+    "sha256": "d655bebd0e623cd2d9e56778ac31168112d4e901a8af7bc7ae6de58419c4a10b"
+   }
+  ],
+  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "irodori_tts_v5",
+  "title": "Irodori-TTS v5",
+  "description": "Japanese TTS with RF and MeanFlow v5 checkpoints: voice and style captions, annotation tags, zero-shot voice cloning, automatic duration prediction and continuation of preceding speech.",
+  "category": "tts",
+  "languages": [
+   "ja"
+  ],
+  "name": "Irodori-TTS v5 Small RF F16 GGUF",
+  "variant": "irodori_tts_v5_small_f16",
+  "precision": "f16",
+  "format": "gguf",
+  "directory": "Irodori-TTS-v5-Small-GGUF",
+  "repo": "audio-cpp/audio.cpp-gguf",
+  "files": [
+   {
+    "path": "irodori-tts-v5-small-f16.gguf",
+    "remote": "Irodori-TTS-v5-Small-GGUF/irodori-tts-v5-small-f16.gguf",
+    "bytes": 2595707104,
+    "sha256": "938928392cd41f1090f64396f4da45442e4ed31ee9527f6b9f2dcb4c4e523d05"
+   }
+  ],
+  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "irodori_tts_v5",
+  "title": "Irodori-TTS v5",
+  "description": "Japanese TTS with RF and MeanFlow v5 checkpoints: voice and style captions, annotation tags, zero-shot voice cloning, automatic duration prediction and continuation of preceding speech.",
+  "category": "tts",
+  "languages": [
+   "ja"
+  ],
+  "name": "Irodori-TTS v5 Small MeanFlow Q8_0 GGUF",
+  "variant": "irodori_tts_v5_small_mf_q8_0",
+  "precision": "q8_0",
+  "format": "gguf",
+  "directory": "Irodori-TTS-v5-Small-GGUF",
+  "repo": "audio-cpp/audio.cpp-gguf",
+  "files": [
+   {
+    "path": "irodori-tts-v5-small-mf-q8_0.gguf",
+    "remote": "Irodori-TTS-v5-Small-GGUF/irodori-tts-v5-small-mf-q8_0.gguf",
+    "bytes": 1925535552,
+    "sha256": "cd071c3effd11d65e2742a1de7843d78813ee62701d7e359b7924d6ed0022764"
+   }
+  ],
+  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "irodori_tts_v5",
+  "title": "Irodori-TTS v5",
+  "description": "Japanese TTS with RF and MeanFlow v5 checkpoints: voice and style captions, annotation tags, zero-shot voice cloning, automatic duration prediction and continuation of preceding speech.",
+  "category": "tts",
+  "languages": [
+   "ja"
+  ],
+  "name": "Irodori-TTS v5 Small MeanFlow F16 GGUF",
+  "variant": "irodori_tts_v5_small_mf_f16",
+  "precision": "f16",
+  "format": "gguf",
+  "directory": "Irodori-TTS-v5-Small-GGUF",
+  "repo": "audio-cpp/audio.cpp-gguf",
+  "files": [
+   {
+    "path": "irodori-tts-v5-small-mf-f16.gguf",
+    "remote": "Irodori-TTS-v5-Small-GGUF/irodori-tts-v5-small-mf-f16.gguf",
+    "bytes": 2610115136,
+    "sha256": "893e6684460acda7ad75d81dcc8bf8fe416cc9faf16f908dc9aa27213d99ea74"
+   }
+  ],
+  "revision": "0dc9c9307387635eb7731ae879671026c6994824"
+ },
+ {
+  "engine": "audio.cpp",
+  "family": "pocket_tts",
+  "title": "PocketTTS",
+  "description": "Kyutai 100M-parameter CPU-friendly TTS package set for real-time local synthesis and small-footprint voice cloning in English, French, German, Italian, Portuguese, and Spanish, plus Greek from the community fine-tune myned-ai/pocket-tts-greek.",
+  "category": "tts",
+  "languages": [
+   "en",
+   "fr",
+   "de",
+   "it",
+   "pt",
+   "es",
+   "el"
+  ],
+  "name": "PocketTTS English Safetensors",
+  "variant": "pocket_tts_english_safetensors",
+  "precision": "native",
+  "format": "safetensors",
+  "directory": "pocket-tts",
+  "repo": "kyutai/pocket-tts",
+  "files": [
+   {
+    "path": "languages/english/embeddings/alba.safetensors",
+    "remote": "languages/english/embeddings/alba.safetensors",
+    "bytes": 6244152,
+    "sha256": "5850f417028fb2bf6de31e5e395e56ee7a21ac0e52ef31aebd4a6a2847d72e9c"
+   },
+   {
+    "path": "languages/english/embeddings/anna.safetensors",
+    "remote": "languages/english/embeddings/anna.safetensors",
+    "bytes": 7620408,
+    "sha256": "626a19a37e3cbf5cac1e6893748c3f0dd2081b26b1ce787ae0deb42cb1ddb7f6"
+   },
+   {
+    "path": "languages/english/embeddings/azelma.safetensors",
+    "remote": "languages/english/embeddings/azelma.safetensors",
+    "bytes": 7178040,
+    "sha256": "3073cbb90cd659fbfe15aa38449ddd4588c6d6c1a1de64fa36422bbb95f96b4e"
+   },
+   {
+    "path": "languages/english/embeddings/bill_boerst.safetensors",
+    "remote": "languages/english/embeddings/bill_boerst.safetensors",
+    "bytes": 6539064,
+    "sha256": "a4510681c5ca6ac978b9fee83fc8a0d6569f7627b380caab0c5d23c53e4c0607"
+   },
+   {
+    "path": "languages/english/embeddings/caro_davy.safetensors",
+    "remote": "languages/english/embeddings/caro_davy.safetensors",
+    "bytes": 5064504,
+    "sha256": "90309a130521328aa79f33b5ccc6008ba26163f621967455c0ed5c7b9e2854fd"
+   },
+   {
+    "path": "languages/english/embeddings/charles.safetensors",
+    "remote": "languages/english/embeddings/charles.safetensors",
+    "bytes": 6195000,
+    "sha256": "007c66f069aa3a564139974e5d4e1e1902ae95d91e76963bee64f4309a75cf8f"
+   },
+   {
+    "path": "languages/english/embeddings/cosette.safetensors",
+    "remote": "languages/english/embeddings/cosette.safetensors",
+    "bytes": 6244152,
+    "sha256": "5f0a7ce2562a9320f026bd0694c8cc18f14e8140795f46e08eddb4f1fd410aed"
+   },
+   {
+    "path": "languages/english/embeddings/eponine.safetensors",
+    "remote": "languages/english/embeddings/eponine.safetensors",
+    "bytes": 6932280,
+    "sha256": "ea923ff050147966af1c7ebd0978fd16f099ead813dfcd1fd2f927d709307f50"
+   },
+   {
+    "path": "languages/english/embeddings/estelle.safetensors",
+    "remote": "languages/english/embeddings/estelle.safetensors",
+    "bytes": 7571256,
+    "sha256": "20c008682e0ffff57fc642fa8c61f711b1789bd0f42c50d0d0c5e55ae09fbc67"
+   },
+   {
+    "path": "languages/english/embeddings/eve.safetensors",
+    "remote": "languages/english/embeddings/eve.safetensors",
+    "bytes": 6145848,
+    "sha256": "4444e6c2671a068ce385bba95fa6dd079e6432e51979ad1bfccd48d618363412"
+   },
+   {
+    "path": "languages/english/embeddings/fantine.safetensors",
+    "remote": "languages/english/embeddings/fantine.safetensors",
+    "bytes": 6440760,
+    "sha256": "2c3cde0d2324a9bf4d77dc28f9bfb9fe78e8e1f8c29a412f035fb4855b09fda3"
+   },
+   {
+    "path": "languages/english/embeddings/george.safetensors",
+    "remote": "languages/english/embeddings/george.safetensors",
+    "bytes": 5900088,
+    "sha256": "566330f66e20f95efd4fbea1e399e26dd84cf8e3ab1606e0114604e473dbc9fd"
+   },
+   {
+    "path": "languages/english/embeddings/giovanni.safetensors",
+    "remote": "languages/english/embeddings/giovanni.safetensors",
+    "bytes": 4130608,
+    "sha256": "8a5c588994534e440928faf89b441167edcfecd627b5c2198b89202c7968a45f"
+   },
+   {
+    "path": "languages/english/embeddings/jane.safetensors",
+    "remote": "languages/english/embeddings/jane.safetensors",
+    "bytes": 7325496,
+    "sha256": "f802b7b0ce91578dc5448e1cdf4827695e64a34cc6b2f95989dc335082522887"
+   },
+   {
+    "path": "languages/english/embeddings/javert.safetensors",
+    "remote": "languages/english/embeddings/javert.safetensors",
+    "bytes": 6145848,
+    "sha256": "2bfe465c053195e9650cbdee889de3c941971ced3f2c69f71ad3e91cde202948"
+   },
+   {
+    "path": "languages/english/embeddings/jean.safetensors",
+    "remote": "languages/english/embeddings/jean.safetensors",
+    "bytes": 6096696,
+    "sha256": "61a8e5b72bdffc69d58b6dc070e0b2e46ad9fc70c420916ab19f40fe111287ec"
+   },
+   {
+    "path": "languages/english/embeddings/juergen.safetensors",
+    "remote": "languages/english/embeddings/juergen.safetensors",
+    "bytes": 6096696,
+    "sha256": "9ef4461c8ba702d1928ae5e75272035a7117efccf6c9fa2378b1da92b252f78f"
+   },
+   {
+    "path": "languages/english/embeddings/lola.safetensors",
+    "remote": "languages/english/embeddings/lola.safetensors",
+    "bytes": 5457720,
+    "sha256": "52cd47116d987f6d938ae2450eacaeda93ac26d897325939d6db806383bfd19a"
+   },
+   {
+    "path": "languages/english/embeddings/marius.safetensors",
+    "remote": "languages/english/embeddings/marius.safetensors",
+    "bytes": 6244152,
+    "sha256": "05621a1fa88bfe110063dd6fd206d0262891e374a36a04edc309317e961f14c9"
+   },
+   {
+    "path": "languages/english/embeddings/mary.safetensors",
+    "remote": "languages/english/embeddings/mary.safetensors",
+    "bytes": 5949240,
+    "sha256": "fc75f7c7cefa8c0b1957ac564037dfaac053dd067ceeffff27982f87314b5a35"
+   },
+   {
+    "path": "languages/english/embeddings/michael.safetensors",
+    "remote": "languages/english/embeddings/michael.safetensors",
+    "bytes": 7128888,
+    "sha256": "9f6538650ed3b664ab847d05244f51f04db22ce7ea00e2b285f51d91d6308ce0"
+   },
+   {
+    "path": "languages/english/embeddings/paul.safetensors",
+    "remote": "languages/english/embeddings/paul.safetensors",
+    "bytes": 6833976,
+    "sha256": "940ebd4c051aec0a9f7802f5ba36f3265be68029f5ae01c4b1322d50cfb4e03d"
+   },
+   {
+    "path": "languages/english/embeddings/peter_yearsley.safetensors",
+    "remote": "languages/english/embeddings/peter_yearsley.safetensors",
+    "bytes": 3639088,
+    "sha256": "f0eb3f23bb8e2ce5203a27ee4369ebeba07eda564cecebd84ccbdb4d9507cbca"
+   },
+   {
+    "path": "languages/english/embeddings/rafael.safetensors",
+    "remote": "languages/english/embeddings/rafael.safetensors",
+    "bytes": 6244152,
+    "sha256": "3d9879cf9bf95984ad6de1518e48de5a1165385690c0e98f075210cab61a2296"
+   },
+   {
+    "path": "languages/english/embeddings/stuart_bell.safetensors",
+    "remote": "languages/english/embeddings/stuart_bell.safetensors",
+    "bytes": 5064504,
+    "sha256": "5f1131db588c711127179a65f9eaaeb23b1ff0f5d460352e066c447858abdeb8"
+   },
+   {
+    "path": "languages/english/embeddings/vera.safetensors",
+    "remote": "languages/english/embeddings/vera.safetensors",
+    "bytes": 6686520,
+    "sha256": "fe136ebb9c88b65803e73ab8fc04fcc7faaa5aa790559bdab3d2382826eea44a"
+   },
+   {
+    "path": "languages/english/model.safetensors",
+    "remote": "languages/english/model.safetensors",
+    "bytes": 219029196,
+    "sha256": "bc96b82436c5ec00d3118ef3b01bc3358423e1766ecae3dca0aeea84789e7d74"
+   },
+   {
+    "path": "languages/english/tokenizer.model",
+    "remote": "languages/english/tokenizer.model",
+    "bytes": 59339,
+    "sha256": "d461765ae179566678c93091c5fa6f2984c31bbe990bf1aa62d92c64d91bc3f6"
+   }
+  ],
+  "gated": true,
+  "revision": "64d365c78d353ddeadadf12dd2a2baaeeb7ae602"
  }
 ]

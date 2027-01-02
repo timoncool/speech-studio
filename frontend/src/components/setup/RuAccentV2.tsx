@@ -13,9 +13,6 @@ export default function RuAccentV2({ selection, components, disabled, reload, do
   const { t, i18n } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const version = selection?.ruaccent_version === undefined ? "v1" : selection.ruaccent_version;
-  const dictionary = selection?.ruaccent_dictionary === undefined ? "0" : selection.ruaccent_dictionary;
-  const valid = version === "v1" || version === "v2";
   const installed = (id: string) => components.some(c => c.id === id && c.installed);
   const packages = (["small", "medium", "large"] as const).map(size => {
     const ids = [size, size === "large" ? "stress-big" : "stress-small", "patch"].map(part => "ruaccent2-" + part);
@@ -24,8 +21,11 @@ export default function RuAccentV2({ selection, components, disabled, reload, do
       ? t("ru2.bytes", { size: parts.reduce((sum, part) => sum + part.size, 0).toLocaleString(i18n.language) }) : null;
     return { size, total, missing: ids.filter(id => !installed(id)) };
   });
-  const ready = packages[0].missing.length === 0;
+  const ready = [...packages].reverse().find(p=>!p.missing.length);
   const hasDictionary = installed("ruaccent2-dictionary");
+  const version = selection?.ruaccent_version === undefined ? (!ready?"v1":ready.size==="small"?"v2":ready.size) : String(selection.ruaccent_version);
+  const dictionary = selection?.ruaccent_dictionary ?? (!selection?.ruaccent_version && ready && hasDictionary?"1":"0");
+  const valid = ["v1","v2","medium","large"].includes(version);
   const save = async (key: string, value: string) => {
     setBusy(true);
     setError(null);
@@ -47,8 +47,8 @@ export default function RuAccentV2({ selection, components, disabled, reload, do
           value={valid ? version : ""} onChange={event => void save("ruaccent_version", event.target.value)}>
           {!valid && <option value="" disabled>{t("ru2.invalid")}</option>}
           <option value="v1">{t("ru2.legacy")}</option>
-          {packages.map(({ size, total }) => {
-            return <option key={size} value={size === "small" ? "v2" : size} disabled={size !== "small" || !ready}>
+          {packages.map(({ size, total, missing }) => {
+            return <option key={size} value={size === "small" ? "v2" : size} disabled={missing.length>0}>
               {t(`ru2.${size}`)}{total && ` · ${total}`}{size !== "small" && ` · ${t("ru2a.downloadOnly")}`}
             </option>;
           })}
@@ -58,7 +58,6 @@ export default function RuAccentV2({ selection, components, disabled, reload, do
       {download && canDownload && packages.map(({ size, total, missing }) => (
         <div key={size} className="flex flex-wrap items-center gap-2">
           <span>{t(`ru2.${size}`)} · {total ?? t("ru2.unavailable")}</span>
-          {size !== "small" && <span>{t("ru2a.downloadOnly")}</span>}
           {missing.length === 0 ? <span>{t("setup.installed")}</span> : (
             <button type="button" className="underline disabled:opacity-50"
               disabled={!total || !missing.every(canDownload)}
@@ -69,7 +68,7 @@ export default function RuAccentV2({ selection, components, disabled, reload, do
       ))}
       <label className="flex items-center gap-2">
         <input type="checkbox" checked={dictionary === "1"}
-          disabled={version !== "v2" || (!hasDictionary && dictionary === "0")}
+          disabled={!valid || version === "v1" || (!hasDictionary && dictionary === "0")}
           onChange={event => void save("ruaccent_dictionary", event.target.checked ? "1" : "0")} />
         {t("ru2.dictionary")}{!hasDictionary && ` · ${t("settings.notInstalled")}`}
       </label>
