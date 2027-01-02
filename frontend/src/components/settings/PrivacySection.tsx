@@ -36,7 +36,6 @@ export function HubPrivacyChoices({ busy = false, networkOnly = false, firstRun 
     <div className="space-y-2">
       {choices.filter(({ key }) => !onPreview || key !== "news").map(({ key, label, checked, hint }) => (
         <div key={key} className="[overflow-wrap:anywhere]">
-          <div className="flex items-center gap-1.5">
           <div className="flex items-center gap-2.5">
             <input id={id + key + "-box"} aria-labelledby={id + key + "-text"} type="checkbox" className="m-0 h-4 w-4 shrink-0 accent-[var(--color-accent)]" checked={checked}
               aria-describedby={id + key} disabled={disabled || (key === "telemetry" && hub?.telemetry.disabledByEnv)}
@@ -44,17 +43,18 @@ export function HubPrivacyChoices({ busy = false, networkOnly = false, firstRun 
                 if (networkOnly) setSavedLocalOnly(localOnly);
                 void savePrivacy({ telemetry, news, local_only: localOnly, [key]: e.target.checked });
               }} />
-            <span id={id + key + "-text"} className="font-medium">
-              {onPreview && key === "telemetry" ? (
-                <Trans i18nKey="startPlan.stats" components={{
-                  toggle: <label htmlFor={id + key + "-box"} className="cursor-pointer" />,
-                  preview: <button type="button" aria-haspopup="dialog" onClick={onPreview}
-                    className="text-accent underline decoration-current/50 underline-offset-2 hover:decoration-current" />,
-                }} />
-              ) : <label htmlFor={id + key + "-box"} className="cursor-pointer">{label}</label>}
+            <span className="font-medium [&_.cursor-help]:-translate-y-px">
+              <span id={id + key + "-text"}>
+                {onPreview && key === "telemetry" ? (
+                  <Trans i18nKey="startPlan.stats" components={{
+                    toggle: <label htmlFor={id + key + "-box"} className="cursor-pointer" />,
+                    preview: <button type="button" aria-haspopup="dialog" onClick={onPreview}
+                      className="text-accent underline decoration-current/50 underline-offset-2 hover:decoration-current" />,
+                  }} />
+                ) : <label htmlFor={id + key + "-box"} className="cursor-pointer">{label}</label>}
+              </span>
+              {onPreview && <>{"\u00a0"}<Hint text={hint} /></>}
             </span>
-          </div>
-          {onPreview && <Hint text={hint} />}
           </div>
           <p id={id + key} className={onPreview && !status ? "sr-only" : "ms-6.5 text-[12px] text-[var(--color-muted)]"}>{status ?? hint}</p>
         </div>
