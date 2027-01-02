@@ -17,7 +17,8 @@ export type EditorProps = {
   run: (action: () => Promise<{ state: KeyState; balance?: number | null }>, removing: boolean) => Promise<boolean>;
 };
 
-export function KeyEditor({ name, state, busy, draft, setDraft, run, save, remove, saveLabel }: EditorProps & {
+export function KeyEditor({ name, state, busy, draft, setDraft, run, save, remove, saveLabel, token=false }: EditorProps & {
+  token?: boolean;
   saveLabel?: string;
   save: (value: string) => Promise<{ state: KeyState; balance?: number | null }>;
   remove: () => Promise<KeyState>;
@@ -40,8 +41,8 @@ export function KeyEditor({ name, state, busy, draft, setDraft, run, save, remov
             event.preventDefault();
             if (!event.repeat) void submit(false);
           }}
-          aria-label={t("cloud2.keyFor", { name })}
-          placeholder={locked ? t("cloud2.keyFromEnv", { name: state.environment_variable }) : t("cloud2.keyPlaceholder")}
+          aria-label={token?t("cloudTabs.hfToken"):t("cloud2.keyFor", { name })}
+          placeholder={token ? (locked ? state.environment_variable : t("cloudTabs.hfToken")) : locked ? t("cloud2.keyFromEnv", { name: state.environment_variable }) : t("cloud2.keyPlaceholder")}
           className={`mono w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] py-2 pl-2 pr-9 ${focus}`} />
         <button type="button" disabled={locked || busy} aria-label={t(show ? "secrets.hide" : "secrets.show")}
           aria-pressed={show} onClick={() => setShow(!show)}
@@ -55,7 +56,7 @@ export function KeyEditor({ name, state, busy, draft, setDraft, run, save, remov
       </button>
       {state.configured && state.source === "local_store" &&
         <button type="button" disabled={busy} onClick={() => void submit(true)} className={secondary}
-          aria-label={t("cloud2.keyRemove", { name })} title={t("cloud2.keyRemove", { name })}><Trash2 size={15} /></button>}
+          aria-label={token?t("cloudTabs.hfRemove"):t("cloud2.keyRemove", { name })} title={token?t("cloudTabs.hfRemove"):t("cloud2.keyRemove", { name })}><Trash2 size={15} /></button>}
     </div>
   );
 }

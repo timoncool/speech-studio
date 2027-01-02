@@ -1,3 +1,4 @@
+import Hint from "./Hint";
 import { HuggingFaceToken } from "./cloud/CloudKeyTabs";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -138,13 +139,19 @@ export default function ProxySection() {
   ];
   return (
     <div className="px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] space-y-2">
-      <div className="flex gap-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-1 basis-72 gap-1">
         {modes.map((m) => (
           <button key={m.id} aria-pressed={mode === m.id} disabled={!loaded || busy === "save"} onClick={() => pickMode(m.id)} className={tabCls(mode === m.id)}>{m.label}</button>
         ))}
+        </div>
+        <button onClick={test} disabled={!loaded || busy !== null || mode === "off" || (mode === "custom" && !url.trim())} className={buttonCls+" min-h-8 shrink-0"}>
+          {busy === "test" ? t("uxnetwork.checking") : probe && !probe.ok ? t("uxnetwork.retry") : t("secrets.proxyTest")}
+        </button>
       </div>
-      <div className="mono text-[10px] text-[var(--color-muted)] leading-snug">
+      <div className="flex items-center gap-1 text-xs text-muted">
         {mode === "system" ? t("secrets.proxyModeSystemHint") : mode === "off" ? t("secrets.proxyModeOffHint") : t("secrets.proxyModeCustomHint")}
+        <Hint text={t("secrets.proxyNote")}/>
       </div>
       {mode === "custom" && (
         <>
@@ -165,10 +172,7 @@ export default function ProxySection() {
           </div>
         </>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        <button onClick={test} disabled={!loaded || busy !== null || mode === "off" || (mode === "custom" && !url.trim())} className={buttonCls}>
-          {busy === "test" ? t("uxnetwork.checking") : probe && !probe.ok ? t("uxnetwork.retry") : t("secrets.proxyTest")}
-        </button>
+      <div className={mode==="custom" || probe ? "flex flex-wrap items-center gap-2":"sr-only"}>
         {mode === "custom" && (
           <button onClick={saveCustom} disabled={!loaded || busy !== null || !url.trim()} className={buttonCls}>{busy === "save" ? "…" : t("secrets.proxySave")}</button>
         )}
@@ -184,8 +188,7 @@ export default function ProxySection() {
         </div>
       )}
       {msg && <div className={`text-[11px] ${msg.ok ? "text-[var(--color-accent)]" : "text-[var(--color-warn)]"}`}>{msg.text}</div>}
-      <div className="mono text-[10px] text-[var(--color-muted)] leading-snug">{t("secrets.proxyNote")}</div>
-      <div className="space-y-1 border-t border-[var(--color-border)] pt-2">
+      <div className="space-y-1 pt-1">
         <div className="text-[11px] text-[var(--color-muted)]">{t("secrets.hfMirrorTitle")}</div>
         <div className="flex gap-1">
           <button disabled={!loaded || hfBusy} onClick={() => void pickHfMirror("official")} className={tabCls(hfMirror === "official")}>{t("secrets.hfMirrorOfficial")}</button>

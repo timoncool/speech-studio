@@ -74,7 +74,7 @@
       "need": "Нужно",
       "spaceDetails": "Подробности",
       "presetGuide": "Выберите задачу — студия отметит нужные модели в списке ниже. Набор можно изменить до скачивания.",
-      "types": "Виды моделей",
+      "types": "Фильтры",
       "customSet": "Свой набор",
       "stats": "<toggle>Отправлять</toggle> <preview>анонимную статистику</preview>",
       "manual": "Настроить набор вручную",
@@ -92,7 +92,8 @@
       "defaultVariant": "По умолчанию",
       "installed": "Установлено",
       "moreFamilies": "Ещё",
-      "lessFamilies": "Свернуть"
+      "lessFamilies": "Свернуть",
+      "taskLabel": "Назначение"
     },
     "upgrade": {
       "required": "Новые обязательные компоненты",
@@ -182,7 +183,7 @@
       "need": "Needed",
       "spaceDetails": "Details",
       "presetGuide": "Choose a task to select models in the list below. You can change the selection before downloading.",
-      "types": "Model types",
+      "types": "Filters",
       "customSet": "Custom selection",
       "stats": "<toggle>Share</toggle> <preview>anonymous usage statistics</preview>",
       "manual": "Customize the selection",
@@ -200,7 +201,8 @@
       "defaultVariant": "Default",
       "installed": "Installed",
       "moreFamilies": "More",
-      "lessFamilies": "Show less"
+      "lessFamilies": "Show less",
+      "taskLabel": "Purpose"
     },
     "upgrade": {
       "required": "New required components",
@@ -290,7 +292,7 @@
       "need": "Requis",
       "spaceDetails": "Détails",
       "presetGuide": "Choisissez une tâche pour cocher les modèles ci-dessous. Ajustez la sélection avant le téléchargement.",
-      "types": "Types de modèles",
+      "types": "Filtres",
       "customSet": "Sélection personnalisée",
       "stats": "<toggle>Envoyer</toggle> <preview>des statistiques anonymes</preview>",
       "manual": "Personnaliser la sélection",
@@ -308,7 +310,8 @@
       "defaultVariant": "Par défaut",
       "installed": "Installés",
       "moreFamilies": "Plus",
-      "lessFamilies": "Réduire"
+      "lessFamilies": "Réduire",
+      "taskLabel": "Usage"
     },
     "upgrade": {
       "required": "Nouveaux composants requis",
@@ -398,7 +401,7 @@
       "need": "Se necesitan",
       "spaceDetails": "Detalles",
       "presetGuide": "Elige una tarea para marcar los modelos en la lista de abajo. Puedes ajustar la selección antes de descargar.",
-      "types": "Tipos de modelos",
+      "types": "Filtros",
       "customSet": "Selección personalizada",
       "stats": "<toggle>Enviar</toggle> <preview>estadísticas anónimas</preview>",
       "manual": "Personalizar la selección",
@@ -416,7 +419,8 @@
       "defaultVariant": "Predeterminada",
       "installed": "Instalados",
       "moreFamilies": "Más",
-      "lessFamilies": "Menos"
+      "lessFamilies": "Menos",
+      "taskLabel": "Uso"
     },
     "upgrade": {
       "required": "Nuevos componentes necesarios",
@@ -506,7 +510,7 @@
       "need": "Necessário",
       "spaceDetails": "Detalhes",
       "presetGuide": "Escolha uma tarefa para marcar os modelos na lista abaixo. Ajuste a seleção antes de baixar.",
-      "types": "Tipos de modelos",
+      "types": "Filtros",
       "customSet": "Seleção personalizada",
       "stats": "<toggle>Enviar</toggle> <preview>estatísticas anônimas</preview>",
       "manual": "Personalizar a seleção",
@@ -524,7 +528,8 @@
       "defaultVariant": "Padrão",
       "installed": "Instalados",
       "moreFamilies": "Mais",
-      "lessFamilies": "Menos"
+      "lessFamilies": "Menos",
+      "taskLabel": "Finalidade"
     },
     "upgrade": {
       "required": "Novos componentes necessários",
@@ -614,7 +619,7 @@
       "need": "Gerekli",
       "spaceDetails": "Ayrıntılar",
       "presetGuide": "Bir görev seçtiğinizde aşağıdaki modeller işaretlenir. İndirmeden önce seçimi değiştirebilirsiniz.",
-      "types": "Model türleri",
+      "types": "Filtreler",
       "customSet": "Özel seçim",
       "stats": "<preview>Anonim istatistikleri</preview> <toggle>gönder</toggle>",
       "manual": "Seçimi özelleştir",
@@ -632,7 +637,8 @@
       "defaultVariant": "Varsayılan",
       "installed": "Yüklü",
       "moreFamilies": "Daha fazla",
-      "lessFamilies": "Daralt"
+      "lessFamilies": "Daralt",
+      "taskLabel": "Amaç"
     },
     "upgrade": {
       "required": "Yeni zorunlu bileşenler",
@@ -722,7 +728,7 @@
       "need": "需要",
       "spaceDetails": "详情",
       "presetGuide": "选择任务后，应用会在下方列表中勾选所需模型。下载前可以调整。",
-      "types": "模型类型",
+      "types": "筛选",
       "customSet": "自定义组合",
       "stats": "<toggle>发送</toggle><preview>匿名使用统计</preview>",
       "manual": "手动配置模型组合",
@@ -740,7 +746,8 @@
       "defaultVariant": "默认",
       "installed": "已安装",
       "moreFamilies": "更多",
-      "lessFamilies": "收起"
+      "lessFamilies": "收起",
+      "taskLabel": "用途"
     },
     "upgrade": {
       "required": "新增必需组件",

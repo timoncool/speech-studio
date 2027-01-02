@@ -158,6 +158,11 @@ function KeyPanel({onSaved,keyRequest,children,keysOnly=false,network=false,mirr
     }),
   };
   const hf = active === "huggingface" ? state as HfSettings | undefined : undefined;
+  const hfStatus = !entry?.state ? t(entry?.errorKey?"cloudTabs.error":"cloudTabs.loading")
+    : actionPhase ? t(actionPhase==="checking"?"cloudTabs.hfSaving":"cloudTabs.removing")
+    : entry.phase==="removed" ? t("cloudTabs.hfRemoved")
+    : hf?.source==="environment" ? t("cloudTabs.environment")
+    : t(hf?.configured?"cloudTabs.hfSaved":"cloudTabs.hfEmpty");
   const hint = active === "huggingface" ? t("cloudTabs.hfHint") : active === "openrouter" ? t("secrets.orHint") : active === "google" ? t("google.keyHint") : t("cloud2.providersHint");
   return (
     <div className="space-y-3 wrap-anywhere">
@@ -197,12 +202,12 @@ function KeyPanel({onSaved,keyRequest,children,keysOnly=false,network=false,mirr
           <div className="col-span-2 flex flex-wrap items-center gap-2">
             <h3 className="text-[13px] font-semibold">{name}</h3>
             {!network && <Hint text={hint} />}
-            <span role="status" className={`text-xs ${entry?.check === "rejected" ? "text-[var(--color-bad)]" : "text-[var(--color-muted)]"}`}>{t(`cloudTabs.${actionPhase ?? status(active)}`)}</span>
+            <span role="status" className={`text-xs ${entry?.check === "rejected" ? "text-[var(--color-bad)]" : "text-[var(--color-muted)]"}`}>{network ? hfStatus : t(`cloudTabs.${actionPhase ?? status(active)}`)}</span>
           </div>
           {state && <div key={state.source} className="col-span-2" data-settings-part={active === "openrouter" ? "key" : undefined}>
             {active === "huggingface" && hf ? <div className="space-y-3 text-xs">
               <p>{t("cloudTabs.hfHint")}</p>
-              <KeyEditor {...editor} busy={changing || !!actionPhase} state={hf} saveLabel={t("cloudTabs.hfSave")}
+              <KeyEditor {...editor} token busy={changing || !!actionPhase} state={hf} saveLabel={t("cloudTabs.hfSave")}
                 save={async value => ({ state: await api.saveHfKey(value) })} remove={api.deleteHfKey} />
               {(hf.mirror_active || hf.mirror_allowed) && <label className="flex items-center gap-2">
                 <input type="checkbox" checked={hf.mirror_allowed} disabled={!hf.configured || changing || !!actionPhase}
@@ -214,9 +219,9 @@ function KeyPanel({onSaved,keyRequest,children,keysOnly=false,network=false,mirr
               : active === "huggingface" ? null : <KeyEditor {...editor} state={state} save={value => cloudApi.setKey(active, value)} remove={() => cloudApi.deleteKey(active)} />}
           </div>}
           {entry?.errorKey && <p role="alert" className="col-span-2 text-xs text-[var(--color-bad)]">
-            {active === "huggingface" && entry.errorKey === "rejected" ? t("cloudTabs.hfInvalid") : entry.errorKey === "environment" ? t("secrets.orEnvLocked", { name: state?.environment_variable }) : t(`cloudTabs.${entry.errorKey}`)}
+            {network ? t(entry.errorKey==="rejected"?"cloudTabs.hfInvalid":entry.errorKey==="removeError"?"cloudTabs.hfRemoveError":entry.errorKey==="loadError"?"cloudTabs.hfLoadError":entry.errorKey==="environment"?"cloudTabs.environment":"cloudTabs.hfSaveError") : entry.errorKey === "environment" ? t("secrets.orEnvLocked", { name: state?.environment_variable }) : t(`cloudTabs.${entry.errorKey}`)}
           </p>}
-          {entry?.phase === "removed" && <p role="status" className="text-xs">{t("cloudTabs.removed")}</p>}
+          {!network && entry?.phase === "removed" && <p role="status" className="text-xs">{t("cloudTabs.removed")}</p>}
           {entry?.balance != null && <p role="status" className="text-xs">{t("cloud2.keyOkBalance", {
             balance: entry.balance.toLocaleString(i18n.language, { style: "currency", currency: "USD", maximumFractionDigits: 4 }),
           })}</p>}

@@ -57,11 +57,12 @@ export function setupCatalogue(status: SetupStatus | null, groups: Map<string,Re
     const extra=status?.inventory?.[unit];
     if(extra) engines.set(unit,extra.engine);
     const alias=unit.replace(/^asr-gguf-/,"").replace(/^parakeet.*/,"parakeet-v3").replace(/^index_tts2_.*/,"index_tts2").replace(/^supertonic3/,"supertonic").replace(/^higgs-.*/,"higgs").replace(/^qwen3-tts-ru-stress/,"qwen3-tts-ru").replace(/^qwen3-tts-(?!ru$).*/,"qwen3-tts");
-    const card=extra?.family==="fish_drama3"||unit==="drama3"?"fishaudio/drama-3":
+    const card=(extra?.family==="voxcpm2" || unit==="voxcpm2")?"OpenBMB/VoxCPM2":
+      extra?.family==="fish_drama3"||unit==="drama3"?"fishaudio/drama-3":
       extra?.family==="fish_audio"||unit==="fish-audio"?"fishaudio/s2-pro":
       extra?.family==="higgs_audio_tts"||alias==="higgs"?"bosonai/higgs-tts-3-4b":
       unit.startsWith("weights-auk_flash_")?"tencent/AuK-Flash":undefined;
-    const auditKey=extra?.family ?? (unit==="drama3"?"fish_drama3":unit==="fish-audio"?"fish_audio":alias==="higgs"?"higgs_audio_tts":
+    const auditKey=extra?.family ?? (unit==="smart-turn"?"smart_turn":unit==="drama3"?"fish_drama3":unit==="fish-audio"?"fish_audio":alias==="higgs"?"higgs_audio_tts":
       unit.startsWith("cohere-transcribe-2.0")?"cohere_asr2":unit==="parakeet"?"parakeet_tdt":unit==="audio8"?"audio8_tts":unit==="qwen3-tts"||unit==="qwen3-tts-q8_0"?"qwen3_tts":alias);
     const differentEdition=/^weights-(?:orukeet_|gigaam_multilingual|auk_flash_|fish_drama3_small_|qwen3_tts_(?!1_7b_base))/.test(unit);
     const record=!differentEdition && Object.hasOwn(audit,auditKey)?audit[auditKey as keyof typeof audit]:undefined;
@@ -76,23 +77,28 @@ export function setupCatalogue(status: SetupStatus | null, groups: Map<string,Re
     const phonon=unit.match(/^weights-gradium_phonon_\d+m_([a-z]{2})_/)?.[1];
     const pocket=unit.match(/^weights-pocket_tts_(?:small_)?([a-z]+)_/)?.[1];
     const single=phonon ?? (pocket && pocketLanguages.get(pocket));
+    // An audit may describe a narrower derivative than the actual distributed variant.
+    const declared=extra?.languages?.filter(code=>code!=="auto" && /^[a-z]{2,3}(-[a-zA-Z]{2,4})?$/.test(code));
+    const audited=record?.languages;
+    const variantLanguages=declared?.length && audited?.length && declared.length>audited.length &&
+      audited.every(code=>declared.some(tag=>tag.split("-")[0]===code)) ? declared : undefined;
     const available=single?[single]:detail.languages?.length?detail.languages:card?cards[card]:
       (extra?.family==="cohere_asr2"||unit.startsWith("cohere-transcribe"))?["ar","zh","nl","en","fr","de","el","it","ja","ko","pl","pt","es","vi"]:
-      familyCodes??(record?.languages.length?record.languages:undefined)??
+      familyCodes??variantLanguages??(record?.languages.length?record.languages:undefined)??
       languages.get(unit)??languages.get(alias)??extra?.languages??(unit==="mat-tts-v3"?["ru"]:[]);
     const repo=extra?.source.split("huggingface.co/")[1];
     const listed=repo && Object.hasOwn(cards,repo)?cards[repo as keyof typeof cards]:[];
     const codes=available.filter(code=>/^[a-z]{2,3}(-[a-zA-Z]{2,4})?$/.test(code));
     if(codes.length||listed.length) languages.set(c.id,codes.length?codes:listed);
     else languages.delete(c.id);
-    const variant=unit.replace(/^weights-/,"");
+    const variant=unit==="voxcpm2"?"voxcpm2_q8_0":unit.replace(/^weights-/,"");
     const project=upstreamProjects.get(auditKey);
     const original=originals.get(variant) || (unit.startsWith("ruaccent2-")?"https://huggingface.co/ruaccent/accentuator-v2":undefined)
       || (unit==="ruaccent"?"https://huggingface.co/ruaccent/accentuator":undefined)
       || (card?"https://huggingface.co/"+card:undefined) || record?.source;
     const source=[original,c.source,release?.source,extra?.source,groups?.get(unit)?.find(r=>r.source)?.source]
       .find(url=>url && /^https:\/\/huggingface\.co\/[\w.-]+\/[\w.-]+$/.test(url) && !url.toLowerCase().startsWith("https://huggingface.co/audio-cpp/"));
-    if(project || source) sources.set(c.id,(project || source)!);
+    if(project || source) sources.set(c.id,(originals.get(variant) || project || source)!);
     if(detail.variant_group) variants.set(c.id,"listed:"+detail.variant_group);
     else if(extra && extra.engine==="audio.cpp") variants.set(c.id,"audio.cpp:"+extra.family);
     const name=translated(detail.title)||c.name;
@@ -107,8 +113,9 @@ export function setupCatalogue(status: SetupStatus | null, groups: Map<string,Re
     // Upstream audio.cpp is broader than Speech. Preserve management of previous installs.
     if(!c.installed && c.requirement!=="required" && (["music","notes","video","generation"].includes(category)
       || ["ast_audioset","ced","audio_flamingo","miocodec","stable_audio"].includes(extra?.family??""))) return;
-    if(translated(detail.purpose)) descriptions.set(c.id,purpose);
+    if(detail.purpose?.[language] || detail.purpose?.[language.split("-")[0]]) descriptions.set(c.id,purpose);
     else if(language.startsWith("ru") && Object.hasOwn(speechPurposes,auditKey)) descriptions.set(c.id,speechPurposes[auditKey as keyof typeof speechPurposes]);
+    else if(translated(detail.purpose)) descriptions.set(c.id,purpose);
     else if(record && language.startsWith("ru") && extra && !["fish_drama3","fish_audio","auk","cohere_asr2"].includes(extra.family) && record.purpose.ru) descriptions.set(c.id,record.purpose.ru);
     categories.set(c.id,category);
     const series = (extra && seriesByFamily.get(extra.family)) || (/^ruaccent2?-/.test(unit)?"RUAccent":/^qwen3[-_]/.test(unit)?"Qwen":undefined);

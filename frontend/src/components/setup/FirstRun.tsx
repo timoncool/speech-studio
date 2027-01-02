@@ -105,6 +105,14 @@ function owedNames(s: SetupStatus): string {
   return s.components.filter((c) => !retiredEngine(c.id) && c.requirement === "required" && !c.installed && c.delivery !== "external").map((c) => c.name).join(", ");
 }
 
+function SetupDisclosure({id,label,open,onToggle}:{id:string;label:string;open:boolean;onToggle:()=>void}) {
+  return <button type="button" aria-expanded={open} aria-controls={id} onClick={onToggle}
+    className="mt-3 flex min-h-10 w-full items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-left text-sm font-medium hover:border-accent focus-visible:outline-accent">
+    <ChevronDown size={16} aria-hidden className={"shrink-0 text-accent motion-safe:transition-transform"+(open?" rotate-180":"")}/>
+    {label}
+  </button>;
+}
+
 export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgrade; onFinished?:()=>void;embedded?:boolean} = {}) {
   const [extras,setExtras] = useState<string[]>([]);
   const [cleared,setCleared] = useState(false);
@@ -160,7 +168,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
   const audio = inventory && audioSetup(inventory, t, statusErr);
   const status = audio ? audio.status : null;
   const [devices,setDevices]=useState<Record<string,string>>({});
-  const [networkMounted,setNetworkMounted]=useState(false);
+  const [networkOpen,setNetworkOpen]=useState<boolean | null>(null);
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const [typesOpen, setTypesOpen] = useState(false);
   const [category, changeCategory] = useState("all");
@@ -439,7 +447,8 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
   function editorial(c:SetupComponent) {
     const unit=unitOf(c.id);
     const preference=status?.listing?.revision===catalogue?.revision?status?.listing?.items?.[unit]?.featured:undefined;
-    return preference??picks.has(unit);
+    const family=status?.inventory?.[unit]?.family;
+    return preference ?? (picks.has(unit) || ["gigaedge_tts","libra_tts","zonos3"].includes(family ?? ""));
   }
   function featured(c:SetupComponent) {
     return scope!=="featured" || !status?.inventory || ["tools","engines"].includes(kind(c)) || c.requirement==="required" || editorial(c);
@@ -853,7 +862,8 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
               {(category!=="all" || series) && <button type="button" aria-label={t("startPlan.purpose")} title={t("startPlan.purpose")} onClick={()=>{setCategory("all");setSpokenFilter("");}} className="rounded p-1 hover:bg-surface-2"><X size={14}/></button>}
             </div>
             {typesOpen && <>
-              <div role="group" aria-label={t("startPlan.purpose")} className="flex min-w-0 flex-wrap items-baseline gap-x-3.5 gap-y-1">
+              <div className="text-xs font-medium text-muted">{t("startPlan.taskLabel")}</div>
+              <div role="group" aria-label={t("startPlan.taskLabel")} className="flex min-w-0 flex-wrap items-baseline gap-x-3.5 gap-y-1">
                 {[...kinds].map(([key,label])=>counts.has(key) && (
                   <button key={key} type="button" aria-label={label} title={label} aria-pressed={category===key}
                     onClick={()=>setCategory(category===key?"all":key)} className={filterStyle}>
@@ -975,12 +985,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
             <span>{t("startPlan.summary")}: {selectedModels.length}</span>
             <span className="tabular-nums">{t("setup.totalToDownload")}: {totalSize(selectedComps)}</span>
           </div>
-          <button type="button" aria-expanded={showManual} aria-controls="setup-manual-options"
-            onClick={()=>{setManualOpen(!showManual);}}
-            className="mt-3 flex w-full items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-left text-sm font-medium hover:border-accent focus-visible:outline-accent">
-            <ChevronDown size={16} className={showManual?"rotate-180 text-accent":"text-accent"}/>
-            {t("startPlan.manual")}
-          </button>
+          <SetupDisclosure id="setup-manual-options" label={t("startPlan.manual")} open={showManual} onToggle={()=>setManualOpen(!showManual)}/>
           <div id="setup-manual-options" hidden={!showManual}>
           {catalogueView}
           <section className="mt-5">
@@ -988,10 +993,11 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
             <CloudKeyTabs keysOnly onSaved={() => void syncStatus()} />
           </section>
           </div>
-          <details onToggle={e=>{if(e.currentTarget.open)setNetworkMounted(true)}} className="mt-3 rounded-lg border border-border bg-surface px-3 py-2">
-            <summary className="cursor-pointer text-sm font-medium">{t("prefs.sections.network")} · {t("startPlan.networkDownloads")}</summary>
-            {networkMounted && <div className="mt-2"><ProxySection/></div>}
-          </details>
+          <SetupDisclosure id="setup-network-options" label={t("prefs.sections.network")+" · "+t("startPlan.networkDownloads")}
+            open={!!networkOpen} onToggle={()=>setNetworkOpen(!networkOpen)}/>
+          <div id="setup-network-options" hidden={!networkOpen} className="mt-2">
+            {networkOpen!==null && <ProxySection/>}
+          </div>
         </section>}
         <aside className="min-w-0 rounded-xl border border-border bg-surface p-4 min-[900px]:sticky min-[900px]:top-0">
         {status && !updating && <>

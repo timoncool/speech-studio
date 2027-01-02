@@ -316,7 +316,12 @@ it("keeps mirror authorization independent of the selected source and never post
   respond = (url, method) => url === path ? Promise.resolve(Response.json({
     ...saved, mirror_active: true, mirror_allowed: method === "PUT",
   })) : undefined;
+  const {api}=await import("../src/lib/api");
+  expect((await api.hfMirror()).hf_mirror).toBe("mirror");
   const {container}=await mount(<HuggingFaceToken mirror="mirror" />);
+  const token=container.querySelector<HTMLInputElement>('input[type="password"]')!;
+  expect(token.placeholder).toBe(i18n.t("cloudTabs.hfToken"));
+  expect(token.getAttribute("aria-label")).toBe(token.placeholder);
   const toggles = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
   expect(toggles).toHaveLength(1);
   expect(toggles[0].checked).toBe(false);

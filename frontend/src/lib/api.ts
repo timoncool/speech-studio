@@ -1286,7 +1286,10 @@ export const api = {
   proxySettings: () => getJson<ProxySettings>("/engine/proxy/settings"),
   saveProxy: (form: { mode?: ProxyMode; kind?: ProxyKind; url?: string; password?: string | null }) => sendCoded<ProxySettings>("PUT", "/engine/proxy/settings", form),
   // Источник загрузки huggingface.co: PUT /settings/hf-mirror {source}.HF_ENDPOINT всегда перекрывает сохранённое.
-  hfMirror: () => getJson<HfMirrorState>("/settings/hf-mirror"),
+  hfMirror: async ():Promise<HfMirrorState> => {
+    const { mirror_active } = await getJson<HfSettings>("/engine/huggingface/settings");
+    return { hf_mirror: mirror_active ? "mirror" : "official", applied: true };
+  },
   setHfMirror: (source: HfMirror) => sendCoded<HfMirrorState>("PUT", "/settings/hf-mirror", { source }),
   // Каталог OpenRouter (кэш на сервере, ключ не нужен): модели стадии, сводка, обновление из сети.
   openrouterModels: (kind: OrModelKind) => getJson<{ models: OrModel[]; refreshed_at: number }>(`/engine/openrouter/models?kind=${kind}`),

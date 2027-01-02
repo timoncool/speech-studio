@@ -55,3 +55,7 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Large model downloads must not stall preview builds on unoptimized SHA-256.
+[profile.dev.package.sha2]
+opt-level = 3

@@ -26,7 +26,16 @@
       "hfSave": "Save token",
       "hfMirror": "Download via hf-mirror.com",
       "hfAllow": "Allow sharing the token with the third-party mirror hf-mirror.com",
-      "hfInvalid": "Enter a Hugging Face token starting with hf_."
+      "hfInvalid": "Enter a Hugging Face token starting with hf_.",
+      "hfToken": "Hugging Face token",
+      "hfEmpty": "No token",
+      "hfSaved": "Token saved",
+      "hfRemoved": "Token removed",
+      "hfRemove": "Remove token",
+      "hfLoadError": "Could not load token status.",
+      "hfSaveError": "Could not save token.",
+      "hfRemoveError": "Could not remove token.",
+      "hfSaving": "Saving…"
     }
   },
   "ru": {
@@ -56,7 +65,16 @@
       "hfSave": "Сохранить токен",
       "hfMirror": "Скачивать через hf-mirror.com",
       "hfAllow": "Разрешить передачу токена стороннему зеркалу hf-mirror.com",
-      "hfInvalid": "Введите токен Hugging Face, начинающийся с hf_."
+      "hfInvalid": "Введите токен Hugging Face, начинающийся с hf_.",
+      "hfToken": "Токен Hugging Face",
+      "hfEmpty": "Нет токена",
+      "hfSaved": "Токен сохранён",
+      "hfRemoved": "Токен удалён",
+      "hfRemove": "Удалить токен",
+      "hfLoadError": "Не удалось загрузить статус токена.",
+      "hfSaveError": "Не удалось сохранить токен.",
+      "hfRemoveError": "Не удалось удалить токен.",
+      "hfSaving": "Сохранение…"
     }
   },
   "zh": {
@@ -86,7 +104,16 @@
       "hfSave": "保存令牌",
       "hfMirror": "通过 hf-mirror.com 下载",
       "hfAllow": "允许将令牌发送给第三方镜像 hf-mirror.com",
-      "hfInvalid": "请输入以 hf_ 开头的 Hugging Face 令牌。"
+      "hfInvalid": "请输入以 hf_ 开头的 Hugging Face 令牌。",
+      "hfToken": "Hugging Face 令牌",
+      "hfEmpty": "未设置令牌",
+      "hfSaved": "令牌已保存",
+      "hfRemoved": "令牌已删除",
+      "hfRemove": "删除令牌",
+      "hfLoadError": "无法获取令牌状态。",
+      "hfSaveError": "无法保存令牌。",
+      "hfRemoveError": "无法删除令牌。",
+      "hfSaving": "保存中…"
     }
   },
   "es": {
@@ -116,7 +143,16 @@
       "hfSave": "Guardar token",
       "hfMirror": "Descargar mediante hf-mirror.com",
       "hfAllow": "Permitir enviar el token al sitio externo hf-mirror.com",
-      "hfInvalid": "Introduce un token de Hugging Face que empiece por hf_."
+      "hfInvalid": "Introduce un token de Hugging Face que empiece por hf_.",
+      "hfToken": "Token de Hugging Face",
+      "hfEmpty": "Sin token",
+      "hfSaved": "Token guardado",
+      "hfRemoved": "Token eliminado",
+      "hfRemove": "Eliminar token",
+      "hfLoadError": "No se pudo consultar el token.",
+      "hfSaveError": "No se pudo guardar el token.",
+      "hfRemoveError": "No se pudo eliminar el token.",
+      "hfSaving": "Guardando…"
     }
   },
   "pt": {
@@ -146,7 +182,16 @@
       "hfSave": "Salvar token",
       "hfMirror": "Baixar via hf-mirror.com",
       "hfAllow": "Permitir o envio do token ao espelho externo hf-mirror.com",
-      "hfInvalid": "Insira um token Hugging Face que comece com hf_."
+      "hfInvalid": "Insira um token Hugging Face que comece com hf_.",
+      "hfToken": "Token do Hugging Face",
+      "hfEmpty": "Sem token",
+      "hfSaved": "Token salvo",
+      "hfRemoved": "Token removido",
+      "hfRemove": "Remover token",
+      "hfLoadError": "Erro ao consultar o token.",
+      "hfSaveError": "Erro ao salvar o token.",
+      "hfRemoveError": "Erro ao remover o token.",
+      "hfSaving": "Salvando…"
     }
   },
   "fr": {
@@ -176,7 +221,16 @@
       "hfSave": "Enregistrer le jeton",
       "hfMirror": "Télécharger via hf-mirror.com",
       "hfAllow": "Autoriser le partage du jeton avec le miroir tiers hf-mirror.com",
-      "hfInvalid": "Saisissez un jeton Hugging Face commençant par hf_."
+      "hfInvalid": "Saisissez un jeton Hugging Face commençant par hf_.",
+      "hfToken": "Jeton Hugging Face",
+      "hfEmpty": "Aucun jeton",
+      "hfSaved": "Jeton enregistré",
+      "hfRemoved": "Jeton supprimé",
+      "hfRemove": "Supprimer le jeton",
+      "hfLoadError": "Statut du jeton indisponible.",
+      "hfSaveError": "Impossible d’enregistrer le jeton.",
+      "hfRemoveError": "Impossible de supprimer le jeton.",
+      "hfSaving": "Enregistrement…"
     }
   },
   "tr": {
@@ -206,7 +260,16 @@
       "hfSave": "Belirteci kaydet",
       "hfMirror": "hf-mirror.com üzerinden indir",
       "hfAllow": "Belirteci üçüncü taraf hf-mirror.com ile paylaşmaya izin ver",
-      "hfInvalid": "hf_ ile başlayan bir Hugging Face belirteci girin."
+      "hfInvalid": "hf_ ile başlayan bir Hugging Face belirteci girin.",
+      "hfToken": "Hugging Face erişim belirteci",
+      "hfEmpty": "Belirteç yok",
+      "hfSaved": "Belirteç kaydedildi",
+      "hfRemoved": "Belirteç silindi",
+      "hfRemove": "Belirteci sil",
+      "hfLoadError": "Belirteç durumu alınamadı.",
+      "hfSaveError": "Belirteç kaydedilemedi.",
+      "hfRemoveError": "Belirteç silinemedi.",
+      "hfSaving": "Kaydediliyor…"
     }
   }
 }

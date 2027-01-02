@@ -146,6 +146,9 @@ it("keeps the selection across category filters and submits only the chosen scen
   await act(async()=>plan.click());
   expect(plan.getAttribute("aria-pressed")).toBe("true");
   const manual=button(i18n.t("startPlan.manual"));
+  const network=container.querySelector('button[aria-controls="setup-network-options"]')!;
+  expect(network.className).toBe(manual.className);
+  expect(network.getAttribute("aria-expanded")).toBe("false");
   expect(manual.getAttribute("aria-expanded")).toBe("false");
   expect(container.querySelector("#setup-manual-options")!.hasAttribute("hidden")).toBe(true);
   expect(container.querySelector("aside")!.textContent).toContain("sortformer");
@@ -559,4 +562,23 @@ it("filters the shared catalogue by spoken language and restores all cards on de
   expect(container.querySelector('input[aria-label="mat-tts-v3"]')).toBeNull();
   await act(async()=>en.click());
   expect(container.querySelector('input[aria-label="mat-tts-v3"]')).not.toBeNull();
+});
+
+it("maps audited purposes and original cards including native catalogue aliases", async()=>{
+  const {setupCatalogue}=await import("../src/lib/setupCatalogue");
+  const {default:inventory}=await import("../../distribution/engine-inventory.json");
+  const {default:links}=await import("../src/lib/speechModelSources.json");
+  const {default:purposes}=await import("../src/lib/speechModelPurposes.json");
+  const id=(variant:string)=>variant==="voxcpm2_q8_0"?"voxcpm2":"weights-"+variant;
+  const rows=inventory.filter(row=>row.family!=="smart_turn" && row.variant!=="voxcpm2_q8_0");
+  status.components=[...rows.map(row=>id(row.variant)),"smart-turn","voxcpm2"].map(key=>({...model,id:key,requirement:"optional" as const}));
+  status.inventory=Object.fromEntries(rows.map(row=>[id(row.variant),{...row,languages:row.languages??[],source:""}]));
+  const catalog=setupCatalogue(status,null,"ru");
+  expect(Object.entries(links).filter(([key,url])=>catalog.sources.get(id(key))!==url)).toEqual([]);
+  for(const key of ["voxcpm2",...rows.filter(r=>r.family==="voxcpm2").map(r=>id(r.variant))]){
+    expect(catalog.languages.get(key)).toHaveLength(30);
+    expect(catalog.languages.get(key)).toContain("ru");
+  }
+  const descriptions=new Set(catalog.descriptions.values());
+  expect(Object.keys(purposes).filter(key=>!descriptions.has(purposes[key as keyof typeof purposes]))).toEqual([]);
 });
