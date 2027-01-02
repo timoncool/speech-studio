@@ -27,7 +27,8 @@
       "live": "Диалог Live",
       "liveHint": "Диалог с голосовым ответом",
       "pack": "Языковой пакет TinyASR",
-      "packHint": "Эти языки уже в комплекте. Для других языков студия загрузит нужный пакет при первом распознавании. Все пакеты работают через audio.cpp."
+      "packHint": "Эти языки уже в комплекте. Для других языков студия загрузит нужный пакет при первом распознавании. Все пакеты работают через audio.cpp.",
+      "keys": "Ключи облачных сервисов"
     }
   },
   "en": {
@@ -58,7 +59,8 @@
       "live": "Live",
       "liveHint": "Spoken conversations",
       "pack": "TinyASR language pack",
-      "packHint": "These languages are bundled. Other supported packs download on first use. All packs run through audio.cpp."
+      "packHint": "These languages are bundled. Other supported packs download on first use. All packs run through audio.cpp.",
+      "keys": "Cloud API keys"
     }
   },
   "fr": {
@@ -89,7 +91,8 @@
       "live": "Dialogue en direct",
       "liveHint": "Conversation vocale",
       "pack": "Pack linguistique TinyASR",
-      "packHint": "Ces langues sont incluses. Les autres packs compatibles sont téléchargés au premier usage. Tous utilisent audio.cpp."
+      "packHint": "Ces langues sont incluses. Les autres packs compatibles sont téléchargés au premier usage. Tous utilisent audio.cpp.",
+      "keys": "Clés des services cloud"
     }
   },
   "es": {
@@ -120,7 +123,8 @@
       "live": "Conversación en vivo",
       "liveHint": "Conversación por voz",
       "pack": "Paquete de idiomas TinyASR",
-      "packHint": "Estos idiomas están incluidos. Los demás paquetes compatibles se descargan al primer uso. Todos usan audio.cpp."
+      "packHint": "Estos idiomas están incluidos. Los demás paquetes compatibles se descargan al primer uso. Todos usan audio.cpp.",
+      "keys": "Claves de servicios en la nube"
     }
   },
   "pt": {
@@ -151,7 +155,8 @@
       "live": "Conversa ao vivo",
       "liveHint": "Conversa por voz",
       "pack": "Pacote de idiomas TinyASR",
-      "packHint": "Estes idiomas estão incluídos. Os outros pacotes compatíveis são baixados no primeiro uso. Todos usam audio.cpp."
+      "packHint": "Estes idiomas estão incluídos. Os outros pacotes compatíveis são baixados no primeiro uso. Todos usam audio.cpp.",
+      "keys": "Chaves dos serviços na nuvem"
     }
   },
   "tr": {
@@ -182,7 +187,8 @@
       "live": "Canlı sohbet",
       "liveHint": "Sesli sohbet",
       "pack": "TinyASR dil paketi",
-      "packHint": "Bu diller dahildir. Desteklenen diğer paketler ilk kullanımda indirilir. Tümü audio.cpp ile çalışır."
+      "packHint": "Bu diller dahildir. Desteklenen diğer paketler ilk kullanımda indirilir. Tümü audio.cpp ile çalışır.",
+      "keys": "Bulut hizmeti anahtarları"
     }
   },
   "zh": {
@@ -213,7 +219,8 @@
       "live": "实时对话",
       "liveHint": "语音对话",
       "pack": "TinyASR 语言包",
-      "packHint": "已包含这些语言。首次识别时自动下载其他支持的语言包。所有语言包均通过 audio.cpp 运行。"
+      "packHint": "已包含这些语言。首次识别时自动下载其他支持的语言包。所有语言包均通过 audio.cpp 运行。",
+      "keys": "云服务密钥"
     }
   }
 }

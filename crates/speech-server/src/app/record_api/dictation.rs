@@ -330,16 +330,9 @@ fn local_pinned(state: &AppState, lang: String, engine: &str, names: Vec<String>
         let preferred = selection.get("tinyasr_pack").map(|value| value.as_str()
             .filter(|unit| models::is_selection_value("tinyasr_pack", unit)).ok_or(MODEL)).transpose()?;
         let snapshot = crate::engines::tinyasr::snapshot(repo, root).map_err(|_| MODEL)?;
-        let active = |unit: &&String| crate::app::component_sessions::tinyasr::active(&snapshot, unit);
-        let selected = if let Some(unit) = units.iter().find(|unit| Some(unit.as_str()) == preferred) {
-            active(&unit).then_some(unit)
-        } else {
-            let mut choices = units.iter().filter(active);
-            let first = choices.next();
-            if choices.next().is_some() { return Err(PACK); }
-            first
-        };
-        let unit = selected.ok_or(PACK)?;
+        let unit = crate::engines::tinyasr::selected(&units, preferred, |unit|
+            crate::app::component_sessions::tinyasr::active(&snapshot, unit)
+        ).map_err(|_| PACK)?.ok_or(PACK)?;
         snapshot.acquire(unit).map_err(pack_acquire_failure)?;
         models::AsrChoice::TinyAsr(crate::engines::tinyasr::Choice::resolve(&snapshot, lang.clone(), &units, preferred)
             .map_err(|_| MODEL)?.ok_or(PACK)?)

@@ -294,3 +294,17 @@ it("keeps spending and the edited limit across switches, saves on blur and repor
   expect(container.textContent).toContain(i18n.t("cloudTabs.spendError"));
   expect(input.value).toBe("9");
 });
+
+it("exposes all four independent key editors during setup without checking stored keys or loading spending", async () => {
+  const {default: CloudKeyTabs} = await import("../src/components/cloud/CloudKeyTabs");
+  const {container} = await mount(<CloudKeyTabs keysOnly onSaved={() => {}}/>);
+  const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  expect(tabs).toHaveLength(4);
+  for (const tab of tabs) {
+    await act(async () => tab.click());
+    expect(container.querySelectorAll('input[type="password"]')).toHaveLength(1);
+    expect(container.querySelector("h3")?.parentElement?.querySelector("svg")).not.toBeNull();
+  }
+  expect(checks).toHaveLength(0);
+  expect(calls.join(" ")).not.toContain("/cloud/spend");
+});

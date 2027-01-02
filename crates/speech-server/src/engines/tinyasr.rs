@@ -10,7 +10,7 @@ mod choice;
 pub(crate) mod dictation;
 mod window;
 
-pub(crate) use choice::{snapshot, Choice};
+pub(crate) use choice::{selected, snapshot, Choice};
 
 thread_local! {
     static COMPONENTS: std::cell::RefCell<Option<JobSnapshot>> = const { std::cell::RefCell::new(None) };

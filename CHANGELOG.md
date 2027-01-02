@@ -8,7 +8,7 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
-- **First launch.** Choose a setup for narration, transcription, interviews, voice samples or Live. Compare download sizes, filter models by task and review dependencies before downloading. Transcription no longer requires downloading synthesis weights with the bundled recognizer.
+- **First launch.** Choose a setup for narration, transcription, interviews, voice samples or Live. Add keys for OpenRouter, Gemini, fal.ai and Runware, or leave cloud services off. Download additional TinyASR languages directly from setup. Compare download sizes, filter models by task and review dependencies before downloading. Transcription no longer requires downloading synthesis weights with the bundled recognizer.
 - **TinyASR.** The English, Russian and Ukrainian pack ships with Speech. Other supported languages download on first use via the existing audio.cpp setup.
 
 - **Interface skins.** Switch between Modern and Classic, customize colours, fonts, spacing and shadows, import tweakcn Community themes by link or CSS, and share themes as JSON. Choose a random skin on startup or keep your selection.

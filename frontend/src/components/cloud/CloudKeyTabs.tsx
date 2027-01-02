@@ -19,10 +19,11 @@ type Entry = {
   balance?: number | null;
 };
 
-export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
+export default function CloudKeyTabs({ onSaved, keyRequest, children, keysOnly = false }: {
   onSaved: () => void;
   keyRequest?: number;
-  children: ReactNode;
+  children?: ReactNode;
+  keysOnly?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const prefix = useId();
@@ -38,10 +39,10 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
     let live = true;
     const loaded = (id: Provider, state?: KeyState) => {
       if (!live) return;
-      const entry: Entry = state ? { state, phase: "ready", check: state.configured ? "pending" : undefined }
+      const entry: Entry = state ? { state, phase: "ready", check: state.configured && !keysOnly ? "pending" : undefined }
         : { phase: "ready", errorKey: "loadError" };
       setEntries(current => ({ ...current, [id]: entry }));
-      if (!state?.configured) return;
+      if (!state?.configured || keysOnly) return;
       const finish = (check: KeyCheck) => {
         if (!live) return;
         setEntries(current => {
@@ -65,7 +66,7 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
       loaded("runware");
     });
     return () => { live = false; };
-  }, []);
+  }, [keysOnly]);
 
   const status = (id: Provider) => {
     const { phase, state, check, errorKey } = entries[id] ?? {};
@@ -133,7 +134,7 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
   const hint = active === "openrouter" ? t("secrets.orHint") : active === "google" ? t("google.keyHint") : t("cloud2.providersHint");
   return (
     <div className="space-y-3 wrap-anywhere">
-      <div role="tablist" aria-label={t("cloud2.providersTitle")} className="grid grid-cols-4 gap-1.5">
+      <div role="tablist" aria-label={t(keysOnly ? "startPlan.keys" : "cloud2.providersTitle")} className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,6rem),1fr))] gap-1.5">
         {providers.map((id, index) => {
           const selected = id === active;
           const label = t(`cloudTabs.${id}`);
@@ -166,8 +167,9 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
       </div>
       <div role="tabpanel" id={prefix} aria-labelledby={`${prefix}-${active}`} className="space-y-2">
         <div key={active} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="col-span-2 flex flex-wrap items-center gap-2">
             <h3 className="text-[13px] font-semibold">{name}</h3>
+            <Hint text={hint} />
             <span role="status" className={`text-xs ${entry?.check === "rejected" ? "text-[var(--color-bad)]" : "text-[var(--color-muted)]"}`}>{t(`cloudTabs.${actionPhase ?? status(active)}`)}</span>
           </div>
           {state && <div key={state.source} className="col-span-2" data-settings-part={active === "openrouter" ? "key" : undefined}>
@@ -175,7 +177,6 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
               ? <KeyEditor {...editor} state={state} save={async value => ({ state: await api.saveOpenrouterKey(value) })} remove={api.deleteOpenrouterKey} />
               : <KeyEditor {...editor} state={state} save={value => cloudApi.setKey(active, value)} remove={() => cloudApi.deleteKey(active)} />}
           </div>}
-          <div className="col-start-2 row-start-1"><Hint text={hint} /></div>
           {entry?.errorKey && <p role="alert" className="col-span-2 text-xs text-[var(--color-bad)]">
             {entry.errorKey === "environment" ? t("secrets.orEnvLocked", { name: state?.environment_variable }) : t(`cloudTabs.${entry.errorKey}`)}
           </p>}
@@ -186,7 +187,7 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children }: {
         </div>
         <div hidden={active !== "openrouter"} className="space-y-2">{children}</div>
       </div>
-      <CloudProviders />
+      {!keysOnly && <CloudProviders />}
     </div>
   );
 }

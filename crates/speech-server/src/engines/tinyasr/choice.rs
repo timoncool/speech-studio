@@ -23,11 +23,14 @@ impl std::fmt::Debug for Choice {
 
 // One Spanish package may be preferred for English; that preference must not
 // preclude use of the Russian pack when dictating in Russian.
-fn selected<'a>(candidates: &'a [String], preferred: Option<&str>, active: impl Fn(&str) -> bool)
+pub(crate) fn selected<'a>(candidates: &'a [String], preferred: Option<&str>, active: impl Fn(&str) -> bool)
     -> Result<Option<&'a str>, &'static str>
 {
     if let Some(unit) = candidates.iter().find(|u| Some(u.as_str()) == preferred) {
         return Ok(active(unit).then_some(unit.as_str()));
+    }
+    if let Some(unit) = candidates.iter().find(|u| u.as_str() == packs::FILE_MODEL && active(u)) {
+        return Ok(Some(unit.as_str()));
     }
     let mut choices = candidates.iter().filter(|unit| active(unit));
     let result = choices.next();
@@ -106,7 +109,8 @@ mod tests {
         let a = "tinyasr-en-ru-uk";
         let b = "tinyasr-en-es-it-pt";
         let en = [a.to_owned(), b.to_owned()];
-        assert_eq!(selected(&en, Some("auto"), |_| true), Err("ambiguous_pack"));
+        assert_eq!(selected(&en, Some("auto"), |_| true), Ok(Some(a)));
+        assert_eq!(selected(&[b.to_owned(), a.to_owned()], None, |_| true), Ok(Some(a)));
         assert_eq!(selected(&en, Some(b), |_| true), Ok(Some(b)));
         assert_eq!(selected(&en, Some(b), |unit| unit == a), Ok(None));
         assert_eq!(selected(&en[..1], Some(b), |_| true), Ok(Some(a)));

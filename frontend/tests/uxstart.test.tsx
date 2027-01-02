@@ -169,3 +169,33 @@ it.each([
   await act(async()=>button(i18n.t("setup.download")).click());
   expect(api.setupDownload).toHaveBeenCalledExactlyOnceWith(["higgs-engine", ...ids]);
 });
+
+it("offers Chinese alongside bundled languages and uses the package API without changing the scenario", async () => {
+  const digest = "b".repeat(64);
+  const row = {
+    unitId:"tinyasr-zh", releaseId:"r1", variant:"q4_0", kind:"model", family:"audio", backend:"any",
+    label:{en:"Chinese"}, digest, version:"1", selectedReleaseId:null, installedReleaseId:null,
+    previousReleaseId:null, runningReleaseId:null, held:false, busy:false, restartRequired:false,
+    reason:null, dependencies:[], downloadBytes:1234, actions:["install"],
+  };
+  Object.assign(status, { packages:[row,{...row,unitId:"tinyasr-en-ru-uk",installedReleaseId:"r1",selectedReleaseId:"r1",actions:["hold"]}] });
+  const requests: unknown[]=[];
+  vi.stubGlobal("fetch",async (url:string,init?:RequestInit) => {
+    if (url.endsWith("/setup/catalogue")) return Response.json({digest,revision:1,check_status:"current"});
+    if (url.endsWith("/setup/download")) {
+      requests.push(JSON.parse(String(init?.body)));
+      return Response.json({status});
+    }
+    return transport(url,init);
+  });
+  const {container}=await mount(<FirstRun/>);
+  const select=container.querySelector<HTMLSelectElement>('select[aria-label="'+i18n.t("tinyAsrLanguages.title")+'"]')!;
+  expect(select.options).toHaveLength(2);
+  await act(async()=>{select.value="tinyasr-zh";select.dispatchEvent(new Event("change",{bubbles:true}));});
+  expect(requests).toEqual([]);
+  const download=select.parentElement!.querySelector("button")!;
+  expect(download.textContent).toContain(fmtBytes(1234));
+  await act(async()=>download.click());
+  expect(requests).toEqual([{package:{unitId:"tinyasr-zh",releaseId:"r1",variant:"q4_0",digest,action:"install",offline:false}}]);
+  expect(api.setupDownload).not.toHaveBeenCalled();
+});

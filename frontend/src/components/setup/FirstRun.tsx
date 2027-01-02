@@ -1,5 +1,5 @@
 import { sectionFor } from "../../lib/modelSections";
-import { packagesFor } from "../../lib/componentUpdates";
+import { packagesFor, submitPackage, updateCode } from "../../lib/componentUpdates";
 import packLanguages from "../../lib/tinyAsrPackLanguages.json";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -17,7 +17,7 @@ import DownloadQueuePanel from "./DownloadQueuePanel";
 import { queueItems, queueSupported } from "../../lib/setupQueue";
 import ModelsFolder from "../ModelsFolder";
 import Hint from "../Hint";
-import OpenRouterKey from "../OpenRouterKey";
+import CloudKeyTabs from "../cloud/CloudKeyTabs";
 import HubTelemetryPreview from "../HubTelemetryPreview";
 import PresetsSection from "./PresetsSection";
 import { ASR_VARIANT_I18N, audioBuild, audioSetup, retiredEngine } from "../../lib/modelVariants";
@@ -99,7 +99,7 @@ function owedNames(s: SetupStatus): string {
 }
 
 export default function FirstRun() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [telemetryPreview, setTelemetryPreview] = useState(false);
   const errText = useDownloadErrorText();
   const setStage = useStore((s) => s.setStage);
@@ -112,7 +112,7 @@ export default function FirstRun() {
     if (job.status === "completed" && s.ready && !queueItems(s).some(item => item.status === "downloading" || item.status === "queued")) { setStage("ready"); playSfx("success"); }
     else if (job.status === "failed") useStore.getState().pushActivity(`${errText(job.errorCode)} · ${job.error ?? ""}`, "error");
   };
-  const { catalogue, status: inventory, error: statusErr, refresh, adopt, downloading: busy } = useSetupStatus(onSettled);
+  const { catalogue, catalogueErr, catalogueBusy, settlePackage, status: inventory, error: statusErr, refresh, adopt, downloading: busy } = useSetupStatus(onSettled);
   const [retrying, setRetrying] = useState(false);
   const [unconfirmedDownload, setUnconfirmedDownload] = useState(false);
   async function retryInventory() {
@@ -227,8 +227,38 @@ export default function FirstRun() {
   const same = (ids: Set<string>) => ids.size === sel.size && [...ids].every(id => sel.has(id));
   const membersOf = (row: SetupRow) => row.kind === "one" ? [row.c] : row.members;
   const baseRow = (row: SetupRow) => membersOf(row).some(c => c.requirement !== "optional" || sel.has(c.id) || c.delivery === "external");
-  const pack = status && packagesFor(status, catalogue?.digest)?.get("tinyasr-en-ru-uk")?.find(row =>
-    row.installedReleaseId === row.releaseId && row.selectedReleaseId === row.releaseId && !row.damaged);
+  const [chosenPack, choosePack] = useState("");
+  const names = new Intl.DisplayNames(i18n.language, { type: "language" });
+  const groups = status && packagesFor(status, catalogue?.digest);
+  const languages = Object.entries(packLanguages).flatMap(([unit, codes]) => {
+    const rows = groups?.get(unit)?.filter(r => r.kind === "model" && r.family === "audio"
+      && r.backend === "any" && r.variant === "q4_0" && !r.dependencies.length);
+    const row = rows?.find(r => r.selectedReleaseId === r.releaseId)
+      ?? rows?.find(r => r.installedReleaseId === r.releaseId) ?? rows?.find(r => r.actions.includes("install") || r.actions.includes("repair"));
+    if (!row) return [];
+    const label = codes.filter(code => !code.includes("-")).map(code => names.of(code)).join(" · ");
+    return [{ row, label, codes }];
+  }).sort((a,b) => a.label.localeCompare(b.label, i18n.language));
+  const starter = languages.find(p => p.row.unitId === "tinyasr-en-ru-uk");
+  const pack = languages.find(p => p.row.unitId === chosenPack)
+    ?? (starter?.codes.includes(i18n.language) ? starter : languages.find(p => p.codes.includes(i18n.language)))
+    ?? starter ?? languages[0];
+  const action = pack?.row.actions.find(a => a === "repair" || a === "install" || a === "select");
+  async function installPack() {
+    if (!inventory || !pack || !action || blocked || starting.current || catalogueErr || catalogueBusy) return;
+    starting.current = true;
+    setPending(true);
+    setErr(null);
+    try {
+      const result = await submitPackage({ row:pack.row, action, local:false }, false, () => true);
+      if (result) await settlePackage(inventory, result);
+    } catch (error) {
+      setErr(errText(updateCode(error)));
+    } finally {
+      starting.current = false;
+      setPending(false);
+    }
+  }
   const kinds = new Map([
     ["tts",t("startPlan.tts")],["asr",t("startPlan.asr")],["text",t("startPlan.text")],
     ["diar",t("startPlan.diar")],["sep",t("startPlan.sep")],["mt",t("settings.roleMt")],["engines",t("engineTable.engines")],
@@ -257,7 +287,7 @@ export default function FirstRun() {
   const search = query.trim().toLocaleLowerCase();
   const visibleRows = rows.filter(row => !showAll ? baseRow(row) : membersOf(row).some(c =>
     (current === "all" || current === kind(c)) && (!search || (c.name+" "+c.purpose).toLocaleLowerCase().includes(search))));
-  const showPack = pack && ["set","all","asr"].includes(current) && (!search || "tinyasr ru en uk".includes(search));
+  const showPack = pack && ["set","all","asr"].includes(current) && (!search || languages.some(p => (p.label+" "+p.row.unitId).toLocaleLowerCase().includes(search)));
 
 
   if (!status && (!statusErr || retrying)) return <InventoryCheck />;
@@ -314,6 +344,10 @@ export default function FirstRun() {
                 <span className="block mt-1 text-xs tabular-nums">{totalSize(componentsFor(ids))}</span>
               </button>)}
           </div>
+          <section className="mb-4">
+            <h2 className="mb-2 text-sm font-semibold">{t("startPlan.keys")} · {t("setup.optional")}</h2>
+            <CloudKeyTabs keysOnly onSaved={() => void syncStatus()} />
+          </section>
           <div className="flex items-center justify-between gap-2 flex-wrap text-sm">
             <h2 className="font-semibold">{t("startPlan.models")}</h2>
             <div className="flex flex-wrap gap-1" role="group" aria-label={t("startPlan.models")}>
@@ -326,10 +360,27 @@ export default function FirstRun() {
             placeholder={t("startPlan.search")} aria-label={t("startPlan.search")} onChange={e=>setQuery(e.target.value)}/>}
           {!visibleRows.length && !showPack && <p role="status" className="text-muted text-sm py-3">{t("startPlan.empty")}</p>}
           <div className="mt-2 space-y-2">
-          {showPack && <div className="flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm">
-            <Check size={16} className="text-accent" /> {t("startPlan.pack")} · {packLanguages["tinyasr-en-ru-uk"].join(" / ").toUpperCase()}
-            <span className="ml-auto text-xs text-muted">{t("setup.installed")}</span>
-            <Hint text={t("startPlan.packHint")} />
+          {showPack && <div className="space-y-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold">{t("startPlan.pack")}</span>
+              <Hint text={t("startPlan.packHint")} />
+              {starter && pack !== starter && !starter.row.damaged && starter.row.selectedReleaseId === starter.row.releaseId &&
+                <span className="ml-auto inline-flex items-center gap-1 text-xs"><Check size={14}/> {starter.codes.join(" / ").toUpperCase()} · {t("setup.installed")}</span>}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select aria-label={t("tinyAsrLanguages.title")} className="min-w-0 basis-44 flex-1 rounded-md border border-border bg-surface px-2 py-1.5"
+                value={pack.row.unitId} onChange={e => choosePack(e.target.value)}>
+                {languages.map(p => <option key={p.row.unitId} value={p.row.unitId}>{p.label}</option>)}
+              </select>
+              {pack.row.busy || waiting(pack.row.unitId) ? <Loader2 size={16} className="motion-safe:animate-spin" /> :
+                pack.row.selectedReleaseId === pack.row.releaseId && !pack.row.damaged ?
+                <span className="inline-flex items-center gap-1 text-xs"><Check size={14}/>{t("setup.installed")}</span> :
+                action && <button type="button" className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1.5 text-xs disabled:opacity-50"
+                  disabled={blocked || !!catalogueErr || !!catalogueBusy || (status.freeBytes != null && pack.row.downloadBytes > status.freeBytes)}
+                  onClick={installPack}>
+                  {action === "select" ? t("up08.select") : <><Download size={14}/>{addLabel} · {fmtBytes(pack.row.downloadBytes)}</>}
+                </button>}
+            </div>
           </div>}
           {visibleRows.map((row) => {
             if (row.kind === "group") {
@@ -428,7 +479,6 @@ export default function FirstRun() {
         </div>
 
 
-          <div className="mt-4 text-sm"><OpenRouterKey onSaved={resetSelection} /><Hint text={t("setup.cloudHint").replace(/<\/?b>/g, "")} /></div>
         </section>}
         <aside className="min-w-0 rounded-xl border border-border bg-surface p-4 min-[900px]:sticky min-[900px]:top-0">
         {status && !updating && <>

@@ -24,7 +24,7 @@ vi.mock("motion/react", () => ({
 vi.mock("../src/components/setup/HiggsModel", () => ({ default: () => null }));
 vi.mock("../src/components/LlmProviders", () => ({ default: () => null }));
 vi.mock("../src/components/setup/PresetsSection", () => ({ default: () => null }));
-vi.mock("../src/components/OpenRouterKey", () => ({ default: () => null }));
+vi.mock("../src/components/cloud/CloudKeyTabs", () => ({ default: () => null }));
 vi.mock("../src/components/ModelsFolder", () => ({ default: () => null }));
 vi.mock("../src/components/GpuNotice", () => ({ default: () => null }));
 vi.mock("../src/components/settings/PrivacySection", () => ({ HubPrivacyChoices: () => null }));

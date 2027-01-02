@@ -18,7 +18,7 @@ vi.mock("../src/components/settings/PrivacyRoutes", () => ({ default: () => null
 vi.mock("../src/components/GpuNotice", () => ({ default: () => null }));
 vi.mock("../src/components/DownloadProgress", () => ({ default: () => null }));
 vi.mock("../src/components/ModelsFolder", () => ({ default: () => null }));
-vi.mock("../src/components/OpenRouterKey", () => ({ default: () => null }));
+vi.mock("../src/components/cloud/CloudKeyTabs", () => ({ default: () => null }));
 vi.mock("../src/components/setup/PresetsSection", () => ({ default: () => null }));
 vi.mock("../src/lib/setupText", () => ({ useDownloadErrorText: () => String }));
 vi.mock("../src/lib/format", () => ({ fmtBytes: String }));
