@@ -10,7 +10,7 @@ export function MediaWarning({ hardware }: { hardware: HardwarePresets["hardware
   );
 }
 
-export default function PresetsSection({ onApplied }: { onApplied?: () => void }) {
+export default function PresetsSection({ onApplied }: { onApplied?: (id: string) => void }) {
   const { t, i18n } = useTranslation();
   const selectId = useId();
   const [draft, setDraft] = useState<{ from: string; id: string }>();
@@ -48,7 +48,7 @@ export default function PresetsSection({ onApplied }: { onApplied?: () => void }
       if (!next) return;
       if (mac && id !== "custom" && next.current !== id) throw new Error(t("appleSetup.mismatch"));
       setDraft(undefined);
-      onApplied?.();
+      onApplied?.(id);
     } catch (e) {
       setApplyError(String(e));
     } finally {

@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "motion/react";
 import { useEscapeLayer } from "../../lib/escape";
-import { ArrowDownWideNarrow, ChevronDown, Search, AudioLines, Captions, Radio, Type, Users, WandSparkles, Bot, Cpu, Check, Download, ExternalLink, FolderDown, Loader2, X } from "lucide-react";
+import { ArrowDownWideNarrow, ChevronDown, Search, Check, Download, ExternalLink, FolderDown, Loader2, X } from "lucide-react";
 import { api, postCoded, SetupError, type DownloadJob, type SetupComponent, type SetupStatus } from "../../lib/api";
 import { useStore } from "../../store";
 import { playSfx } from "../../lib/sfx";
@@ -155,8 +155,11 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
   const audio = inventory && audioSetup(inventory, t, statusErr);
   const status = audio ? audio.status : null;
   const [devices,setDevices]=useState<Record<string,string>>({});
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const [typesOpen, setTypesOpen] = useState(false);
-  const [category, setCategory] = useState("all");
+  const [category, changeCategory] = useState("all");
+  const [series, setSeries] = useState("");
+  const setCategory=(key:string)=>{changeCategory(key);setSeries("");};
   const [newest,setNewest]=useState(false);
   const [scope,setScope]=useState<"featured"|"all"|"set">("featured");
   const onlyPicked=scope==="set";
@@ -209,8 +212,9 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
     }
   }
 
-  function resetSelection() {
-    setCategory("all"); setScope("featured"); setQuery("");
+  function resetSelection(id: string) {
+    setDevices({}); setManualOpen(id === "custom"); setTypesOpen(false);
+    setCategory("all"); setScope(id === "custom" ? "all" : "featured"); setQuery("");
     setPicked(null);
     void syncStatus();
   }
@@ -297,12 +301,23 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
   }
   const toggle = (id: string) => setSel((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   // what Download fetches: the models chosen, what they run on and the service parts this computer needs anyway
-  function pairedService(id:string) {
+  function engineService(id:string) {
     const row=releases.get(id);
     if(row?.kind!=="engine"||row.actions.includes("update")||row.actions.includes("repair")) return;
     const unit=row.unitId;
-    const base=unit.startsWith("timoncool-audiocpp-")?"higgs-engine":unit.startsWith("bsroformer-engine")?unit:"";
-    return status?.components.find(c=>c.id===base && c.size===row.downloadBytes);
+    if(unit.startsWith("ggml-llama-")) return "llama";
+    if(unit.startsWith("qwen3-tts-")) return "qwen3-tts-engine";
+    if(unit.startsWith("bsroformer-engine")) return unit;
+    if(unit.startsWith("timoncool-audiocpp-")) {
+      const build="audiocpp-"+row.backend;
+      return status?.components.some(c=>c.id===build && c.size===row.downloadBytes) ? build : "higgs-engine";
+    }
+  }
+  // A runtime bundle can contain more than the standalone build (e.g. Qwen's codec).
+  function pairedService(id:string) {
+    const base=engineService(id);
+    if(!base) return;
+    return status?.components.find(c=>c.id===base && c.size===releases.get(id)?.downloadBytes);
   }
   const componentsFor = (sel: Set<string>) => {
     const fetchIds = new Set<string>(sel);
@@ -324,6 +339,8 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
       if (confirmed && ids.every(id=>status.components.some(c=>c.id===id && c.installed))) void finishUpgrade();
   },[status,pending,busy,live.length,statusErr,finishing]);
   const serviceComps = selectedComps.filter((c) => isService(c.id));
+  const serviceIds = new Set(serviceComps.map(c=>c.id));
+  const inSet = (id:string) => sel.has(id) || serviceIds.has(engineService(id) ?? "");
   const totalSize = (items: SetupComponent[]) => items.some(c => !(c.size > 0))
     ? t("uxstart.unknown")
     : fmtBytes(items.reduce((a, c) => a + Math.max(0, c.size - c.bytesOnDisk), 0));
@@ -389,6 +406,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
   const kinds = new Map([
     ["tts",t("startPlan.tts")],["asr",t("startPlan.asr")],["live",t("startPlan.live")],["text",t("startPlan.text")],
     ["diar",t("startPlan.diar")],["sep",t("startPlan.sep")],["mt",t("startPlan.assistant")],["engines",t("engineTable.engines")],["tools",t("startPlan.tools")],["generation",t("startPlan.generation")],
+    ["analysis",t("startPlan.analysis")],["alignment",t("startPlan.alignment")],["music",t("startPlan.music")],["notes",t("startPlan.notes")],["video",t("startPlan.video")],["conversion",t("startPlan.conversion")],
   ]);
   const scenario = (types: string[], ...helpers: string[]) => {
     const ids = new Set(essential);
@@ -406,6 +424,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
     ["live", scenario(["tts"], "silero-vad", "smart-turn")],
   ] as const;
   const selectedPlan = plans.find(([,ids])=>same(ids))?.[0];
+  const showManual = manualOpen ?? !selectedPlan;
   const search = query.trim().toLocaleLowerCase();
   const englishNames=new Intl.DisplayNames("en",{type:"language"});
   const langLabel=(code:string,locale=names)=>{try{return locale.of(code)??code;}catch{return code;}};
@@ -418,9 +437,10 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
     return c.requirement==="required" || (preference??picks.has(unit));
   }
   const visibleRows = rows.filter(row=>membersOf(row).some(c=>
-    featured(c) && (!onlyPicked || sel.has(c.id) || serviceComps.some(item=>pairedService(c.id)?.id===item.id)) && (!search || spoken.get(c.id)?.some(matchesLanguage) || [c.name,c.purpose,description(c),engineOf(c.id),family(c),kinds.get(kind(c))].join(" ").toLocaleLowerCase().includes(search))));
-  const showPack = pack && (!onlyPicked || pendingPacks.length>0) && (category==="all" || category==="asr") &&
+    featured(c) && (!onlyPicked || inSet(c.id)) && (!search || spoken.get(c.id)?.some(matchesLanguage) || [c.name,c.purpose,description(c),engineOf(c.id),family(c),kinds.get(kind(c))].join(" ").toLocaleLowerCase().includes(search))));
+  const packMatches = pack && (!onlyPicked || pendingPacks.length>0) &&
     (!search || languages.some(p => (p.label+" "+p.row.unitId).toLocaleLowerCase().includes(search)));
+  const showPack = packMatches && (category==="all" || category==="asr") && (!series || series==="TinyASR");
   function sections<T>(list:T[], first:(item:T)=>SetupComponent, includePack:boolean) {
     const sections=new Map<string,Map<string,T[]>>();
     for(const item of list) {
@@ -438,7 +458,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
       key,title,groups:[...sections.get(key)!].sort(([a,left],[b,right])=>(newest?recent(left[0],right[0]):0)||a.localeCompare(b,i18n.language,{numeric:true}))
     }));
   }
-  const byPurpose=sections(visibleRows,row=>membersOf(row)[0],!!showPack).filter(s=>category==="all" ? (s.key!=="engines" && s.key!=="tools" || onlyPicked || !!search) : category===s.key || (category==="engines" && s.key==="tools"));
+  const byPurpose=sections(visibleRows.filter(row=>!series || family(membersOf(row)[0])===series),row=>membersOf(row)[0],!!showPack).filter(s=>category==="all" ? ((s.key!=="engines" && s.key!=="tools") || scope==="all" || onlyPicked || !!series || !!search) : category===s.key);
   const badge = (level:string) => <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide ${level === "required" ? "bg-[color-mix(in_oklab,var(--color-accent)_16%,transparent)] text-[var(--color-accent)]" : "bg-[var(--color-surface-2)] text-[var(--color-muted)]"}`}>{reqLabel(level)}</span>;
   const languagePicker = status && showPack && <div className="space-y-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
@@ -565,27 +585,35 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
     const parts=bundle(c).filter(item=>item.id!==c.id && !serviceComps.some(service=>service.id===item.id));
     return <div className="mt-1 text-xs text-muted">{t("startPlan.engineFor",{name})}{!!parts.length && " · +"+totalSize(parts)}</div>;
   }
-  const modelCard = (c:SetupComponent,controls?:React.ReactNode,group?:string) => {
+  function variantMark(c: SetupComponent, best: SetupComponent) {
+    const included = sel.has(c.id);
+    const recommended = best.id === c.id && c.fitsVram !== false;
+    if (!included && !recommended) return null;
+    return <span data-variant-mark={c.id} className="inline-flex items-center gap-1 rounded bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent">
+      {included && <Check size={12}/>}
+      {recommended ? t("setup.recommended") : t("startPlan.included")}
+    </span>;
+  }
+  const modelCard = (c:SetupComponent,group?:string,best?:SetupComponent) => {
     const remote = releases.get(c.id);
     const label = remote?.actions.includes("update") ? t("up08.update") : remote?.actions.includes("select") ? t("up08.select") : addLabel;
     const pct = partPct(c.id);
-    const included=serviceComps.some(p=>p.id===pairedService(c.id)?.id);
-    const canPick = c.delivery === "download" && !c.installed && !included;
+    const canPick = c.delivery === "download" && !c.installed;
     return (
       <div key={c.id} data-setup-model="" className={group?"border-t border-border py-2":"rounded-xl border border-border bg-surface p-3"}>
-        <div className="grid grid-cols-[1rem_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1">
+        <div className="grid grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-3">
           {canPick ? (
             <input type={group?"radio":"checkbox"} name={group?"grp-"+group:undefined} checked={sel.has(c.id)} onChange={() => updating?toggleExtra(c.id):group?pickOne(c.id,group):toggle(c.id)} disabled={(updating && c.requirement==="required") || remote?.busy || blocked || waiting(c.id) || c.fitsVram === false} aria-label={c.name}
-              className="mt-0.5 w-4 h-4 accent-[var(--color-accent)] shrink-0" />
+              className="m-0 size-4 self-center accent-[var(--color-accent)] shrink-0" />
           ) : (
-            <span className={`w-4 h-4 shrink-0 grid place-items-center rounded ${c.installed || included ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"}`}>
-              {c.installed || included ? <Check size={16} strokeWidth={3} /> : <X size={14} />}
+            <span className={`w-4 h-4 shrink-0 grid place-items-center rounded ${c.installed ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"}`}>
+              {c.installed ? <Check size={16} strokeWidth={3} /> : <X size={14} />}
             </span>
           )}
           <div className="min-w-0">
             <div className="relative flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span className="font-semibold text-[13px] break-words">{c.name} {ASR_VARIANT_I18N[c.id] && <Hint text={t(ASR_VARIANT_I18N[c.id].hint)} />}</span>
-              {!group && modelDate(c)}{sourceLink(c)}{included?<span className="text-xs text-accent">{t("startPlan.included")}</span>:updating||c.requirement!=="optional"?badge(c.requirement):<span className="sr-only">{reqLabel(c.requirement)}</span>}
+              {!group && modelDate(c)}{sourceLink(c)}{best ? variantMark(c,best) : updating||c.requirement!=="optional"?badge(c.requirement):<span className="sr-only">{reqLabel(c.requirement)}</span>}
             </div>
             {!group && languageLine(c)}
             {!group && <div className="mt-1 text-xs leading-relaxed text-muted break-words">{descriptions.get(c.id) ?? (unitOf(c.id)==="voxcpm2-training-q8" ? t("startPlan.training"):c.id==="drama3"?t("startPlan.drama"):c.id==="fish-audio"?t("startPlan.fish"):description(c))}</div>}
@@ -619,7 +647,6 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
           </div>
         </div>
         {spaceDetails(c)}
-        {controls}
       </div>
     );
   };
@@ -627,27 +654,48 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
     const build=(c:SetupComponent)=>releases.get(c.id)!.backend;
     const order=["cpu","cuda12","cuda13","vulkan","metal"];
     items=[...items].sort((a,b)=>order.indexOf(build(a))-order.indexOf(build(b)));
-    const preferred=status?.gpu?.cuda13Ok?"cuda13":status?.gpu?.nvidia?"cpu":status?.gpu?.name && /AMD|Intel/i.test(status.gpu.name)?"vulkan":items.some(c=>build(c)==="metal")?"metal":"cpu";
-    const suggested=items.find(c=>build(c)===preferred)??items.find(c=>build(c)==="cpu");
-    const current=items.find(c=>sel.has(c.id))??items.find(c=>c.id===devices[name])??items.find(c=>serviceComps.some(item=>pairedService(c.id)?.id===item.id))??items.find(c=>c.installed)??suggested??items[0];
+    const gpu=status?.gpu;
+    const preferred=gpu?.cudaBuild ?? (gpu?.cuda13Ok?"cuda13":!gpu?.nvidia && gpu?.name && /AMD|Intel/i.test(gpu.name)?"vulkan":items.some(c=>build(c)==="metal")?"metal":"cpu");
+    const device=(backend:string)=>backend.toUpperCase().replace(/^CUDA(\d+)/,"CUDA $1").replace("VULKAN","Vulkan");
+    const choices=[...new Set(items.map(build))].map(key=>{
+      const builds=items.filter(c=>build(c)===key);
+      return builds.find(c=>releases.get(c.id)?.dependencies?.some(dep=>builds.some(base=>unitOf(base.id)===dep.unitId))) ?? builds[0];
+    });
+    const automatic=serviceComps.find(service=>items.some(item=>engineService(item.id)===service.id));
+    const paired=automatic && items.find(c=>pairedService(c.id)?.id===automatic.id);
+    const suggested=paired ?? choices.find(c=>build(c)===preferred) ?? choices.find(c=>build(c)==="cpu") ?? choices[0];
+    const manual=choices.find(c=>c.id===devices[name]);
+    const current=manual ?? suggested;
     const key=build(current);
     const row=releases.get(current.id)!;
+    const target=automatic && (!manual || current===paired) ? automatic : current;
     const explanation=descriptions.get(current.id) || (name==="llama.cpp"?t("startPlan.local"):row.unitId.startsWith("bsroformer-")?t("startPlan.sepEngine"):name==="Qwen3-TTS"?t("startPlan.qwenEngine"):name==="audio.cpp"?t("startPlan.audio"):current.purpose);
-    const hint=key==="cpu"?t("startPlan.cpu"):key==="cuda13"?t("startPlan.cuda13"):key==="cuda12"?t("startPlan.cuda12"):key==="vulkan"?"AMD · Intel · NVIDIA":key.toUpperCase();
-    const platform=[row.os==="windows"?"Windows":row.os==="macos"?"macOS":row.os,row.arch==="x86_64"?"x64":row.arch].join(" ");
-    return modelCard({...current,name,purpose:explanation},<div className="mt-2 border-t border-border pt-2">
+    const platform=[row.os==="windows"?"Windows":row.os==="macos"?"macOS":row.os,row.arch==="x86_64"?"x64":row.arch].filter(Boolean).join(" ");
+    const installed=choices.filter(c=>c.installed || pairedService(c.id)?.installed);
+    const installedHere=installed.some(c=>build(c)===key);
+    const pct=partPct(target.id);
+    const label=row.actions.includes("update")?t("up08.update"):row.actions.includes("select")?t("up08.select"):addLabel;
+    const buttonStyle="grow rounded-md border border-border px-2 py-1.5 text-xs setup-choice";
+    return <div key={name} data-setup-model="" data-engine={name} className="space-y-2 rounded-xl border border-border bg-surface p-3">
+      <div className="flex items-center gap-2 text-sm font-semibold">{name}{sourceLink(current)}</div>
+      <p className="text-xs leading-relaxed text-muted">{explanation}</p>
       <div role="group" aria-label={name} className="flex flex-wrap gap-1">
-        {items.map(item=><button key={item.id} type="button" aria-pressed={item.id===current.id} disabled={blocked}
-          className="grow rounded-md border border-border px-2 py-1.5 text-xs setup-choice"
-          onClick={()=>{
-            setDevices(prev=>({...prev,[name]:item.id}));
-            if(!sel.has(current.id)) return;
-            if(updating) setExtras(prev=>[...prev.filter(id=>id!==current.id),...item.installed?[]:[item.id]]);
-            else pickOne(item.installed?null:item.id,"build:"+name);
-          }}>{build(item).toUpperCase().replace(/^CUDA(\d+)/,"CUDA $1").replace("VULKAN","Vulkan")}</button>)}
+        <button type="button" aria-pressed={!manual} disabled={blocked} className={buttonStyle}
+          onClick={()=>setDevices(prev=>({...prev,[name]:""}))}>{t("startPlan.auto")}</button>
+        {choices.map(item=><button key={item.id} type="button" aria-pressed={item===manual} disabled={blocked}
+          className={buttonStyle} onClick={()=>setDevices(prev=>({...prev,[name]:item.id}))}>{device(build(item))}</button>)}
       </div>
-      <div className="mt-2 text-xs text-muted">{[platform,hint,current===suggested?t("setup.recommended"):""].filter(Boolean).join(" · ")}</div>
-    </div>);
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-xs">
+        <div aria-live="polite" className="space-y-1">
+          <div className="font-medium">{!manual && t("startPlan.auto")+" → "}{device(key)} · {platform}{!installedHere && " · "+totalSize([target])}</div>
+          {automatic && <div className="text-accent">{t("startPlan.included")} · {device(build(suggested))}</div>}
+          {!!installed.length && <div className="text-accent">{t("setup.installed")} · {installed.map(c=>device(build(c))).join(", ")}</div>}
+        </div>
+        {!installedHere && actionFor({...target,name:name+" · "+device(key)},label)}
+      </div>
+      {pct!=null && <progress className="w-full" value={pct} max={100}/>}
+      {spaceDetails(target)}
+    </div>;
   }
   function renderGroups(section:typeof byPurpose[number]) {
     return section.groups.map(([familyName,items])=><div key={familyName} className="space-y-2">
@@ -666,7 +714,11 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
               const first=active??(search?members.find(c=>c.name.toLocaleLowerCase().includes(search))??members.find(c=>spoken.get(c.id)?.some(matchesLanguage)):undefined)??members.find(c=>c.installed)??best;
               if(members.length===1 && status?.inventory?.[first.id]) return modelCard(first);
               return (
-                <div key={group} className="rounded-xl border border-border bg-surface p-3">
+                <div key={group} data-setup-family="" className="group/model grid grid-cols-[1rem_minmax(0,1fr)] gap-x-3 rounded-xl border border-border bg-surface p-3">
+                    <input type="checkbox" className="m-0 size-4 shrink-0 self-center row-span-2 group-has-[details[open]]/model:row-span-1 accent-[var(--color-accent)]" aria-label={GROUP_LABEL[group] || status?.inventory?.[first.id]?.title || familyName}
+                      disabled={blocked||first.installed||first.fitsVram===false||first.requirement==="required"}
+                      checked={!!active||first.installed} onChange={()=>updating?toggleExtra(first.id):pickOne(active?null:first.id,group)}/>
+                  <div className="col-start-2 min-w-0">
                   <div className="flex flex-wrap items-center justify-between gap-1 mb-2">
                     <span className="text-[13px] font-semibold">{GROUP_LABEL[group] || status?.inventory?.[first.id]?.title || familyName} {group!=="cohere" && group!=="parakeet" && <Hint text={t("setup.quantHint")} />}</span>
                     {modelDate(first)}
@@ -674,30 +726,21 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
                   {group==="cohere"?<p className="text-xs leading-5 text-accent">{t("startPlan.cohereLanguages",{list:transcribeLanguages})}</p>:languageLine(first)}
                   <div className="mb-2 text-xs leading-relaxed text-muted">{group==="cohere"?t("startPlan.cohere"):group==="drama"?t("startPlan.drama"):description(first)}{linkInfo(first)}</div>
                   <div className="flex items-center gap-2 border-t border-border pt-2">
-                    <input type="checkbox" className="size-4 shrink-0 accent-[var(--color-accent)]" aria-label={GROUP_LABEL[group] || familyName}
-                      disabled={blocked||first.installed||first.fitsVram===false||first.requirement==="required"}
-                      checked={!!active||first.installed} onChange={()=>updating?toggleExtra(first.id):pickOne(active?null:first.id,group)}/>
-                    <span className="min-w-0 flex-1 text-xs font-medium break-words">{first.name}
-                      <span className="block text-muted tabular-nums">{first.installed?t("setup.installed"):totalSize(bundle(first))}{!!first.vram && " · "+fmtBytes(first.vram)+" VRAM"}</span>
+                    <span className="min-w-0 flex-1 text-xs font-medium break-words"><span className="flex flex-wrap items-center gap-x-2 gap-y-1">{first.name}{variantMark(first,best)}</span>
+                      <span className="block text-muted tabular-nums">{first.installed?t("setup.installed"):totalSize([first])}{!!first.vram && " · "+fmtBytes(first.vram)+" VRAM"}</span>
                     </span>
                     {sourceLink(first)}
                     {!first.installed && actionFor(first)}
                   </div>
                   {spaceDetails(first)}
-                  <details className="mt-2"><summary className="cursor-pointer text-xs text-accent">{t("startPlan.variants")} · {members.length}</summary>
+                  </div>
+                  <details className="col-start-2 min-w-0 mt-2"><summary className="cursor-pointer text-xs text-accent">{t("startPlan.variants")} · {members.length}</summary>
                   <div className="space-y-0.5">
-                    {members.every((m) => m.requirement !== "required" && !m.installed) && (
-                      <label className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 cursor-pointer hover:bg-[var(--color-surface-2)]">
-                        <input type="radio" name={`grp-${group}`} checked={members.every((m) => !sel.has(m.id))} onChange={() => updating ? active&&toggleExtra(active.id):pickOne(null, group)} disabled={blocked}
-                          className="w-4 h-4 accent-[var(--color-accent)] shrink-0" />
-                        <span className="text-[13px] text-[var(--color-muted)]">{t("setup.notNeeded")}</span>
-                      </label>
-                    )}
                     {[...new Set(members.map(c=>engineOf(c.id)))].map(engine=><div key={engine}>
                       {engine && members.some(c=>engineOf(c.id)!==engine) && <h5 className="mt-2 mb-1 text-xs font-semibold text-accent">{engine}</h5>}
-                      {members.filter(c=>engineOf(c.id)===engine).map(c=>modelCard(c,undefined,group))}
+                      {members.filter(c=>engineOf(c.id)===engine).map(c=>modelCard(c,group,best))}
                     </div>)}</div></details>
-                  {members.every((m) => m.fitsVram === false) && <div className="mt-1 text-[11px] leading-snug text-[var(--color-warn)]">{t("setup.noVramGroup")}</div>}
+                  {members.every((m) => m.fitsVram === false) && <div className="col-start-2 mt-1 text-[11px] leading-snug text-[var(--color-warn)]">{t("setup.noVramGroup")}</div>}
                 </div>
               );
             }
@@ -705,16 +748,32 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
           })}
             </div>);
   }
-  const packageRows = (updates:boolean) => {
+  const packageSubset = (updates:boolean) => {
     const offers=new Set([...(updates?[]:newModels),...remoteModels.filter(c=>releases.get(c.id)?.actions.includes("update")===updates)]);
     const subset:SetupRow[]=rows.flatMap((row):SetupRow[]=>{
       if(row.kind==="one") return offers.has(row.c)?[row]:[];
       const members=row.members.filter(c=>offers.has(c));
       return members.length?[{...row,members}]:[];
     });
-    const shown=updates?subset:subset.filter(row=>membersOf(row).some(c=>featured(c) && (!onlyPicked || sel.has(c.id)) && (!search || spoken.get(c.id)?.some(matchesLanguage) || [c.name,description(c),family(c),engineOf(c.id)].join(" ").toLocaleLowerCase().includes(search))));
-    return sections(shown,row=>membersOf(row)[0],false).filter(s=>updates || category==="all" || category===s.key || (category==="engines" && s.key==="tools")).map(section=><section key={section.key} className="space-y-2"><h3 className="font-semibold">{section.title}</h3>{renderGroups(section)}</section>);
+    const shown=updates?subset:subset.filter(row=>membersOf(row).some(c=>featured(c) && (!onlyPicked || inSet(c.id)) && (!search || spoken.get(c.id)?.some(matchesLanguage) || [c.name,description(c),family(c),engineOf(c.id)].join(" ").toLocaleLowerCase().includes(search))));
+    return shown;
   };
+  const features=updating ? packageSubset(false) : visibleRows;
+  const packageRows=(updates:boolean)=>{
+    const shown=updates?packageSubset(true):features.filter(row=>!series||family(membersOf(row)[0])===series);
+    return sections(shown,row=>membersOf(row)[0],false).filter(s=>updates || category==="all" || category===s.key).map(section=><section key={section.key} className="space-y-2"><h3 className="font-semibold">{section.title}</h3>{renderGroups(section)}</section>);
+  };
+  const counts=new Map<string,number>(), familyCounts=new Map<string,number>();
+  function countCard(task:string,group:string){
+    counts.set(task,(counts.get(task)??0)+1);
+    if(category==="all" || category===task) familyCounts.set(group,(familyCounts.get(group)??0)+1);
+  }
+  if(packMatches) countCard("asr","TinyASR");
+  for(const row of features){
+    const first=membersOf(row)[0];
+    countCard(kind(first),family(first));
+  }
+  const filterStyle="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs font-medium text-muted hover:text-fg hover:bg-surface setup-choice";
   const catalogueFilters=<>
           <div className="@container space-y-2 mt-4 border-t border-border pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -728,7 +787,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
               <label className="flex min-w-0 flex-1 basis-40 items-center gap-2 rounded-lg border border-border bg-surface px-3 focus-within:border-accent">
                 <Search size={15} className="shrink-0 text-muted"/>
                 <input type="search" className="min-w-0 w-full bg-transparent py-1.5 text-sm outline-none" value={query}
-                  placeholder={t("startPlan.search")} aria-label={t("startPlan.search")} onChange={e=>setQuery(e.target.value)}/>
+                  placeholder={t("startPlan.search")} aria-label={t("startPlan.search")} onChange={e=>{setQuery(e.target.value);setSeries("");}}/>
               </label>
               <div className="inline-flex rounded-lg border border-border bg-surface p-1 text-xs" role="group" aria-label={t("startPlan.models")}>
                 {(["featured","all","set"] as const).map(value=><button key={value} aria-pressed={scope===value}
@@ -743,19 +802,29 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
                 <ChevronDown size={14} className={typesOpen?"rotate-180":""}/>
                 {t("startPlan.types")}{category!=="all" && <span className="text-accent">· {kinds.get(category)}</span>}
               </button>
-              {category!=="all" && <button type="button" aria-label={t("startPlan.purpose")} title={t("startPlan.purpose")} onClick={()=>setCategory("all")} className="rounded p-1 hover:bg-surface-2"><X size={14}/></button>}
+              {series && <span className="text-xs text-accent">· {series}</span>}
+              {(category!=="all" || series) && <button type="button" aria-label={t("startPlan.purpose")} title={t("startPlan.purpose")} onClick={()=>setCategory("all")} className="rounded p-1 hover:bg-surface-2"><X size={14}/></button>}
             </div>
-            {typesOpen && <div role="group" aria-label={t("startPlan.purpose")} className="grid grid-cols-2 @[365px]:grid-cols-3 gap-1 rounded-lg bg-surface-2 p-1">
-              {[...kinds].map(([key,label],index)=>{
-                const Icon=[AudioLines,Captions,Radio,Type,Users,WandSparkles,Bot,Cpu,Cpu,AudioLines][index];
-                if(key==="tools"||(!comps.some(c=>featured(c) && (kind(c)===key || (key==="engines"&&kind(c)==="tools")))&&!(key==="asr"&&pack))) return null;
-                return <button key={key} type="button" aria-label={label} title={label} aria-pressed={category===key} onClick={()=>setCategory(category===key?"all":key)}
-                  className="flex min-w-0 items-center justify-start gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-muted hover:text-fg hover:bg-surface setup-choice">
-                  <Icon size={14} className="shrink-0"/><span className="text-left [overflow-wrap:anywhere]">{i18n.language.startsWith("ru") && ["tts","asr","diar","sep","generation","live"].includes(key)?t(("startPlan.nav_"+key) as "startPlan.nav_tts"):label}</span></button>;
-              })}
-            </div>}
+            {typesOpen && <>
+              <div role="group" aria-label={t("startPlan.purpose")} className="flex min-w-0 gap-1.5 overflow-x-auto pb-1">
+                {[...kinds].map(([key,label])=>counts.has(key) && (
+                  <button key={key} type="button" aria-label={label} title={label} aria-pressed={category===key}
+                    onClick={()=>setCategory(category===key?"all":key)} className={filterStyle}>
+                    {i18n.language.startsWith("ru") && ["tts","asr","diar","sep","generation","live"].includes(key)?t(("startPlan.nav_"+key) as "startPlan.nav_tts"):label}
+                    <span className="tabular-nums opacity-80">{counts.get(key)}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="text-xs font-medium text-muted">{t("startPlan.families")}</div>
+              <div key={category} role="group" aria-label={t("startPlan.families")} className="flex min-w-0 gap-1.5 overflow-x-auto pb-1">
+                {[...familyCounts].sort(([a],[b])=>a.localeCompare(b,i18n.language,{numeric:true})).map(([name,count])=>(
+                  <button type="button" key={name} aria-pressed={series===name} className={filterStyle}
+                    onClick={()=>setSeries(series===name?"":name)}>{name}<span className="tabular-nums opacity-80">{count}</span></button>
+                ))}
+              </div>
+            </>}
           </div>
-          {!byPurpose.length && <p role="status" className="text-muted text-sm py-3">{t("startPlan.empty")}</p>}
+          {!(updating ? features.length || showPack : byPurpose.length) && <p role="status" className="text-muted text-sm py-3">{t("startPlan.empty")}</p>}
   </>;
   const catalogueView=status && <>
           {catalogueFilters}
@@ -794,7 +863,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
           {!!added.length && <section><h2 className="font-semibold">{t("upgrade.required")}</h2>
             {added.map(c=><div key={c.id} className="flex justify-between gap-3 py-1"><span>{c.name} {badge(c.requirement)}</span><span>{totalSize([c])}</span></div>)}
           </section>}
-          {(!!newModels.length || offers.some(row=>!row.actions.includes("update")) || !!languagePicker) && <section className="space-y-2">
+          {(!!newModels.length || offers.some(row=>!row.actions.includes("update")) || !!packMatches) && <section className="space-y-2">
             <h2 className="font-semibold">{t("upgrade.features")}</h2>
             {catalogueFilters}
             {packageRows(false)}
@@ -846,7 +915,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
             {plans.filter(([,ids],i)=>plans.findIndex(([,other])=>ids.size===other.size && [...ids].every(id=>other.has(id)))===i).map(([key,ids]) =>
               <button type="button" key={key} disabled={blocked || !ids.size}
                 aria-pressed={key === selectedPlan}
-                onClick={() => {setPicked(new Set(ids));setCategory("all");setScope("set");setTypesOpen(false);setQuery("");}}
+                onClick={() => {setManualOpen(false);setDevices({});setPicked(new Set(ids));setCategory("all");setScope("set");setTypesOpen(false);setQuery("");}}
                 title={t(`startPlan.${key}Hint`)} className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 text-left text-xs font-semibold aria-pressed:border-accent aria-pressed:bg-[color-mix(in_oklab,var(--color-accent)_12%,var(--color-surface))] disabled:opacity-50">
                 <span className="inline-flex items-center gap-2">
                   <span aria-hidden className={`grid size-4 shrink-0 place-items-center rounded-full border ${key===selectedPlan?"border-accent bg-accent text-[var(--color-on-accent)]":"border-muted"}`}>{key===selectedPlan && <Check size={12} strokeWidth={3}/>}</span>
@@ -860,11 +929,19 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
             <span>{t("startPlan.summary")}: {selectedModels.length}</span>
             <span className="tabular-nums">{t("setup.totalToDownload")}: {totalSize(selectedComps)}</span>
           </div>
+          <button type="button" aria-expanded={showManual} aria-controls="setup-manual-options"
+            onClick={()=>{setManualOpen(!showManual);}}
+            className="mt-3 flex w-full items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-left text-sm font-medium hover:border-accent focus-visible:outline-accent">
+            <ChevronDown size={16} className={showManual?"rotate-180 text-accent":"text-accent"}/>
+            {t("startPlan.manual")}
+          </button>
+          <div id="setup-manual-options" hidden={!showManual}>
           {catalogueView}
           <section className="mt-5">
             <h2 className="mb-2 text-sm font-semibold">{t("startPlan.keys")} · {t("setup.optional")}</h2>
             <CloudKeyTabs keysOnly onSaved={() => void syncStatus()} />
           </section>
+          </div>
         </section>}
         <aside className="min-w-0 rounded-xl border border-border bg-surface p-4 min-[900px]:sticky min-[900px]:top-0">
         {status && !updating && <>
@@ -918,11 +995,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
           )}
         </div>
         {status && !updating && <div className="mt-4 w-fit text-[13px] leading-5 text-[var(--color-muted)]">
-          <HubPrivacyChoices />
-          <button type="button" onClick={() => setTelemetryPreview(true)}
-            className="mt-1.5 ml-[26px] block text-xs text-[var(--color-accent)] underline decoration-current/40 underline-offset-3 hover:decoration-current">
-            {t("hub.what")}
-          </button>
+          <HubPrivacyChoices onPreview={() => setTelemetryPreview(true)} />
         </div>}
         {!updating && !pack && audio?.notice && <div className="mt-2 text-xs text-muted">{t("startPlan.asr")} <Hint text={audio.notice} /><span className="sr-only">{audio.notice}</span></div>}
         </aside></div>

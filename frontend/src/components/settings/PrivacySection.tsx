@@ -1,9 +1,11 @@
 import { useEffect, useId, useState } from "react";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { hubChanged, initializeHubDefaults, refreshHub, resetInstall, savePrivacy, useHubState } from "../../lib/studioHub";
+import Hint from "../Hint";
 import PrivacyRoutes from "./PrivacyRoutes";
 
-export function HubPrivacyChoices({ busy = false, networkOnly = false, firstRun = !networkOnly }: {
+export function HubPrivacyChoices({ busy = false, networkOnly = false, firstRun = !networkOnly, onPreview }: {
+  onPreview?: () => void;
   busy?: boolean; networkOnly?: boolean; firstRun?: boolean;
 }) {
   const { t, i18n } = useTranslation();
@@ -32,18 +34,29 @@ export function HubPrivacyChoices({ busy = false, networkOnly = false, firstRun 
   ];
   return (
     <div className="space-y-2">
-      {choices.map(({ key, label, checked, hint }) => (
+      {choices.filter(({ key }) => !onPreview || key !== "news").map(({ key, label, checked, hint }) => (
         <div key={key} className="[overflow-wrap:anywhere]">
-          <label className="flex items-start gap-2.5 cursor-pointer">
-            <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-accent)]" checked={checked}
+          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2.5">
+            <input id={id + key + "-box"} aria-labelledby={id + key + "-text"} type="checkbox" className="m-0 h-4 w-4 shrink-0 accent-[var(--color-accent)]" checked={checked}
               aria-describedby={id + key} disabled={disabled || (key === "telemetry" && hub?.telemetry.disabledByEnv)}
               onChange={(e) => {
                 if (networkOnly) setSavedLocalOnly(localOnly);
                 void savePrivacy({ telemetry, news, local_only: localOnly, [key]: e.target.checked });
               }} />
-            <span className="font-medium">{label}</span>
-          </label>
-          <p id={id + key} className="ms-6.5 text-[12px] text-[var(--color-muted)]">{status ?? hint}</p>
+            <span id={id + key + "-text"} className="font-medium">
+              {onPreview && key === "telemetry" ? (
+                <Trans i18nKey="startPlan.stats" components={{
+                  toggle: <label htmlFor={id + key + "-box"} className="cursor-pointer" />,
+                  preview: <button type="button" aria-haspopup="dialog" onClick={onPreview}
+                    className="text-accent underline decoration-current/50 underline-offset-2 hover:decoration-current" />,
+                }} />
+              ) : <label htmlFor={id + key + "-box"} className="cursor-pointer">{label}</label>}
+            </span>
+          </div>
+          {onPreview && <Hint text={hint} />}
+          </div>
+          <p id={id + key} className={onPreview && !status ? "sr-only" : "ms-6.5 text-[12px] text-[var(--color-muted)]"}>{status ?? hint}</p>
         </div>
       ))}
       {networkOnly && <p className="text-[12px] text-[var(--color-muted)]">{t("fk071.explanation")}</p>}

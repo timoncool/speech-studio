@@ -52,7 +52,7 @@ afterEach(async () => {
 });
 
 function button(label: string) {
-  return [...document.querySelectorAll("button")].find(node => node.textContent?.trim() === label)!;
+  return [...document.querySelectorAll("button")].find(node => node.textContent?.trim() === label || node.getAttribute("aria-label") === label)!;
 }
 
 it("shows an automatic inventory check, not a folder prompt, until the first result", async () => {
@@ -144,6 +144,12 @@ it("keeps the selection across category filters and submits only the chosen scen
   const plan = [...container.querySelectorAll("button")].find(b=>b.textContent?.startsWith(i18n.t("startPlan.interview")))!;
   await act(async()=>plan.click());
   expect(plan.getAttribute("aria-pressed")).toBe("true");
+  const manual=button(i18n.t("startPlan.manual"));
+  expect(manual.getAttribute("aria-expanded")).toBe("false");
+  expect(container.querySelector("#setup-manual-options")!.hasAttribute("hidden")).toBe(true);
+  expect(container.querySelector("aside")!.textContent).toContain("sortformer");
+  await act(async()=>manual.click());
+  expect(manual.getAttribute("aria-expanded")).toBe("true");
   expect(button(i18n.t("startPlan.set")).getAttribute("aria-pressed")).toBe("true");
   const types=button(i18n.t("startPlan.types"));
   expect(types.getAttribute("aria-expanded")).toBe("false");
@@ -359,11 +365,13 @@ it("keeps two variants in one family and changing device does not start a downlo
   await act(async()=>button(i18n.t("startPlan.types")).click());
   await act(async()=>button(i18n.t("engineTable.engines")).click());
   expect(container.querySelectorAll("[data-setup-model]")).toHaveLength(1);
-  expect(button("CUDA 13").getAttribute("aria-pressed")).toBe("true");
-  await act(async()=>container.querySelector<HTMLInputElement>('input[aria-label="Example"]')!.click());
+  expect(button(i18n.t("startPlan.auto")).getAttribute("aria-pressed")).toBe("true");
+  expect(container.querySelector("[data-engine]")!.textContent).toContain("→ CUDA 13");
+  expect(container.querySelector("[data-engine] input")).toBeNull();
   await act(async()=>button("CPU").click());
+  expect(button(i18n.t("engineTable.engines")).textContent).toContain("1");
   expect(button("CPU").getAttribute("aria-pressed")).toBe("true");
-  expect(container.querySelector("aside")!.textContent).toContain("Example · CPU");
+  expect(container.querySelector("[data-engine]")!.textContent).toContain("CPU · Windows x64");
   expect(container.querySelector("aside")!.textContent).not.toContain("Example · CUDA");
   expect(api.setupDownload).not.toHaveBeenCalled();
 });
@@ -384,8 +392,9 @@ it("counts a bundled plan runtime once while allowing an immediate download from
   await act(async()=>button(i18n.t("startPlan.types")).click());
   await act(async()=>button(i18n.t("engineTable.engines")).click());
   expect(container.textContent).toContain(i18n.t("startPlan.included"));
+  expect(container.querySelector("[data-engine] input")).toBeNull();
   expect(container.querySelector("aside")!.textContent).toContain(fmtBytes(1200));
-  const direct=container.querySelector<HTMLButtonElement>('button[aria-label="'+i18n.t("setup.downloadOne")+': audio.cpp"]')!;
+  const direct=container.querySelector<HTMLButtonElement>('button[aria-label="'+i18n.t("setup.downloadOne")+': audio.cpp · CUDA 13"]')!;
   await act(async()=>direct.click());
   expect(api.setupDownload).toHaveBeenCalledExactlyOnceWith([runtime.id]);
 });
@@ -419,6 +428,10 @@ it("starts with hardware and exposes both Drama engines in the editorial card",a
   expect(container.querySelector("aside select")).toBeNull();
   const variants=container.querySelector<HTMLInputElement>('input[type=radio][aria-label="drama3"]')!.closest("details")!;
   expect(variants.open).toBe(false);
+  const family = variants.closest("[data-setup-family]")!;
+  expect(family.querySelectorAll('[data-variant-mark="drama3"]')).toHaveLength(2);
+  expect(family.querySelector('input[type="checkbox"]')?.parentElement).toBe(family);
+  expect(variants.querySelector('input[type="radio"]:not([aria-label])')).toBeNull();
   expect(variants.querySelectorAll("input[type=radio][aria-label]")).toHaveLength(3);
   expect(variants.textContent).toContain("audio.cpp");
   expect(variants.textContent).toContain("drama-rs");
@@ -452,4 +465,73 @@ it("shows the combined download, peak, free space and deficit before installatio
   expect(details.open).toBe(true);
   const text=details.querySelector("dl")!.textContent!;
   for(const size of [62,124,121,3]) expect(text).toContain(fmtBytes(size*1e9));
+});
+
+it("opens the data preview from the linked words, without changing consent",async()=>{
+  const {container}=await mount(<FirstRun/>);
+  const link=container.querySelector<HTMLButtonElement>('aside button[aria-haspopup="dialog"]')!;
+  expect(container.querySelectorAll('aside input[type="checkbox"]')).toHaveLength(1);
+  expect(link.closest("label")).toBeNull();
+  const box=container.querySelector<HTMLInputElement>('aside input[type="checkbox"]')!;
+  const checked=box.checked;
+  await act(async()=>link.click());
+  expect(box.checked).toBe(checked);
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+});
+
+it("classifies the entire bundled inventory by task, not by distribution channel", async()=>{
+  const {setupCatalogue}=await import("../src/lib/setupCatalogue");
+  const {default:inventory}=await import("../../distribution/engine-inventory.json");
+  status.components=inventory.map((entry,i)=>({...model,id:"weight-"+i,name:entry.name}));
+  status.inventory=Object.fromEntries(inventory.map((row,i)=>["weight-"+i,{...row,languages:row.languages??[],source:""}]));
+  const catalog=setupCatalogue(status,null,"ru");
+  expect(catalog.components).toHaveLength(inventory.length);
+  const moss=new Set<string>();
+  for (const c of catalog.components) {
+    const {family}=status.inventory![c.id];
+    const task=catalog.category(c);
+    if(task==="tools") expect(family).toBe("miocodec");
+    if(family.startsWith("moss_")){
+      expect(catalog.family(c)).toBe("MOSS");
+      expect(task).toBe(family==="moss_soundeffect"?"generation":family==="moss_transcribe_diarize"?"asr":"tts");
+      if(task==="tts") moss.add(catalog.variants.get(c.id)!);
+    }
+    if(task==="diar") expect(family).toMatch(/diar/);
+    if(family.includes("forced_aligner")) expect(task).toBe("alignment");
+    if(family==="smart_turn") expect(task).toBe("live");
+  }
+  expect(moss.size).toBe(5);
+});
+
+it("counts model cards instead of quants and filters by family in settings",async()=>{
+  status.components=["higgs","higgs-q6_k","audio8"].map(id=>({...model,id,name:id==="audio8"?"Audio8":"Higgs Audio "+id}));
+  const {container}=await mount(<FirstRun embedded/>);
+  await act(async()=>button(i18n.t("startPlan.types")).click());
+  const tts=button(i18n.t("startPlan.tts"));
+  expect(tts.textContent).toContain("2");
+  await act(async()=>tts.click());
+  const family=button("Higgs Audio1");
+  await act(async()=>family.click());
+  expect(container.querySelectorAll("[data-setup-family]")).toHaveLength(1);
+  expect(container.querySelector('[data-setup-model] input[aria-label="Audio8"]')).toBeNull();
+  await act(async()=>family.click());
+  expect(container.querySelector('[data-setup-model] input[aria-label="Audio8"]')).not.toBeNull();
+});
+
+it("offers the accelerator with its matching runtime even when the base has a higher catalogue order",async()=>{
+  const digest="c".repeat(64);
+  const base={unitId:"qwen3-tts-engine",releaseId:"v1",kind:"engine",family:"audio",backend:"cuda13",variant:"bundle-cuda13",
+    os:"windows",arch:"x86_64",label:{en:"Qwen3-TTS · runtime"},digest,version:"1",selectedReleaseId:null,order:2,
+    installedReleaseId:null,previousReleaseId:null,runningReleaseId:null,held:false,busy:false,restartRequired:false,
+    reason:null,dependencies:[],downloadBytes:3565914,actions:["install"]};
+  Object.assign(status,{packages:[base,{...base,unitId:"qwen3-tts-cuda13",order:1,downloadBytes:145755482,
+    dependencies:[{unitId:base.unitId,releaseId:base.releaseId,variant:base.variant}]}]});
+  vi.stubGlobal("fetch",async(url:string,init?:RequestInit)=>url.endsWith("/setup/catalogue")?
+    Response.json({digest,revision:1,check_status:"current"}):transport(url,init));
+  const {container}=await mount(<FirstRun embedded/>);
+  await act(async()=>button(i18n.t("startPlan.types")).click());
+  await act(async()=>button(i18n.t("engineTable.engines")).click());
+  const engine=container.querySelector("[data-engine]")!;
+  expect(engine.textContent).toContain(fmtBytes(145755482));
+  expect(engine.querySelectorAll('[role="group"] button')).toHaveLength(2);
 });

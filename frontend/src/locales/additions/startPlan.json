@@ -75,7 +75,17 @@
       "spaceDetails": "Подробности",
       "presetGuide": "Выберите задачу — студия отметит нужные модели в списке ниже. Набор можно изменить до скачивания.",
       "types": "Виды моделей",
-      "customSet": "Свой набор"
+      "customSet": "Свой набор",
+      "stats": "<toggle>Отправлять</toggle> <preview>анонимную статистику</preview>",
+      "manual": "Настроить набор вручную",
+      "auto": "Авто",
+      "analysis": "Анализ звука",
+      "alignment": "Разметка слов",
+      "music": "Музыка и вокал",
+      "notes": "Ноты и MIDI",
+      "video": "Видео и синхронизация губ",
+      "families": "Семейства",
+      "conversion": "Преобразование голоса"
     },
     "upgrade": {
       "required": "Новые обязательные компоненты",
@@ -166,7 +176,17 @@
       "spaceDetails": "Details",
       "presetGuide": "Choose a task to select models in the list below. You can change the selection before downloading.",
       "types": "Model types",
-      "customSet": "Custom selection"
+      "customSet": "Custom selection",
+      "stats": "<toggle>Share</toggle> <preview>anonymous usage statistics</preview>",
+      "manual": "Customize the selection",
+      "auto": "Auto",
+      "analysis": "Audio analysis",
+      "alignment": "Word alignment",
+      "music": "Music and vocals",
+      "notes": "Sheet music and MIDI",
+      "video": "Video and lip sync",
+      "families": "Families",
+      "conversion": "Voice conversion"
     },
     "upgrade": {
       "required": "New required components",
@@ -257,7 +277,17 @@
       "spaceDetails": "Détails",
       "presetGuide": "Choisissez une tâche pour cocher les modèles ci-dessous. Ajustez la sélection avant le téléchargement.",
       "types": "Types de modèles",
-      "customSet": "Sélection personnalisée"
+      "customSet": "Sélection personnalisée",
+      "stats": "<toggle>Envoyer</toggle> <preview>des statistiques anonymes</preview>",
+      "manual": "Personnaliser la sélection",
+      "auto": "Automatique",
+      "analysis": "Analyse audio",
+      "alignment": "Alignement des mots",
+      "music": "Musique et chant",
+      "notes": "Partitions et MIDI",
+      "video": "Vidéo et synchronisation labiale",
+      "families": "Familles",
+      "conversion": "Conversion vocale"
     },
     "upgrade": {
       "required": "Nouveaux composants requis",
@@ -348,7 +378,17 @@
       "spaceDetails": "Detalles",
       "presetGuide": "Elige una tarea para marcar los modelos en la lista de abajo. Puedes ajustar la selección antes de descargar.",
       "types": "Tipos de modelos",
-      "customSet": "Selección personalizada"
+      "customSet": "Selección personalizada",
+      "stats": "<toggle>Enviar</toggle> <preview>estadísticas anónimas</preview>",
+      "manual": "Personalizar la selección",
+      "auto": "Automático",
+      "analysis": "Análisis de audio",
+      "alignment": "Alineación de palabras",
+      "music": "Música y canto",
+      "notes": "Partituras y MIDI",
+      "video": "Vídeo y sincronización labial",
+      "families": "Familias",
+      "conversion": "Conversión de voz"
     },
     "upgrade": {
       "required": "Nuevos componentes necesarios",
@@ -439,7 +479,17 @@
       "spaceDetails": "Detalhes",
       "presetGuide": "Escolha uma tarefa para marcar os modelos na lista abaixo. Ajuste a seleção antes de baixar.",
       "types": "Tipos de modelos",
-      "customSet": "Seleção personalizada"
+      "customSet": "Seleção personalizada",
+      "stats": "<toggle>Enviar</toggle> <preview>estatísticas anônimas</preview>",
+      "manual": "Personalizar a seleção",
+      "auto": "Automático",
+      "analysis": "Análise de áudio",
+      "alignment": "Alinhamento de palavras",
+      "music": "Música e canto",
+      "notes": "Partituras e MIDI",
+      "video": "Vídeo e sincronização labial",
+      "families": "Famílias",
+      "conversion": "Conversão de voz"
     },
     "upgrade": {
       "required": "Novos componentes necessários",
@@ -530,7 +580,17 @@
       "spaceDetails": "Ayrıntılar",
       "presetGuide": "Bir görev seçtiğinizde aşağıdaki modeller işaretlenir. İndirmeden önce seçimi değiştirebilirsiniz.",
       "types": "Model türleri",
-      "customSet": "Özel seçim"
+      "customSet": "Özel seçim",
+      "stats": "<preview>Anonim istatistikleri</preview> <toggle>gönder</toggle>",
+      "manual": "Seçimi özelleştir",
+      "auto": "Otomatik",
+      "analysis": "Ses analizi",
+      "alignment": "Sözcük hizalama",
+      "music": "Müzik ve vokal",
+      "notes": "Nota ve MIDI",
+      "video": "Video ve dudak eşleme",
+      "families": "Aileler",
+      "conversion": "Ses dönüştürme"
     },
     "upgrade": {
       "required": "Yeni zorunlu bileşenler",
@@ -621,7 +681,17 @@
       "spaceDetails": "详情",
       "presetGuide": "选择任务后，应用会在下方列表中勾选所需模型。下载前可以调整。",
       "types": "模型类型",
-      "customSet": "自定义组合"
+      "customSet": "自定义组合",
+      "stats": "<toggle>发送</toggle><preview>匿名使用统计</preview>",
+      "manual": "手动配置模型组合",
+      "auto": "自动",
+      "analysis": "音频分析",
+      "alignment": "词语对齐",
+      "music": "音乐与人声",
+      "notes": "乐谱和 MIDI",
+      "video": "视频与口型同步",
+      "families": "系列",
+      "conversion": "声音转换"
     },
     "upgrade": {
       "required": "新增必需组件",

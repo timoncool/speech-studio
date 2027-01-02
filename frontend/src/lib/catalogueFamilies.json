@@ -1,0 +1,168 @@
+{
+  "taskFamilies": {
+    "tts": [
+      "moss_tts_v15",
+      "moss_ttsd",
+      "moss_voicegen"
+    ],
+    "live": [
+      "smart_turn",
+      "micro_wake_word",
+      "open_wake_word",
+      "firered_vad",
+      "pulsevad",
+      "sherpa_kws",
+      "haru",
+      "personaplex"
+    ],
+    "analysis": [
+      "ast_audioset",
+      "ced",
+      "lfm_d1_omni",
+      "qwen_audio_jev",
+      "audio_flamingo",
+      "samsone",
+      "lfm2_audio",
+      "lfm3_audio",
+      "ming3_audio"
+    ],
+    "alignment": [
+      "mms_forced_aligner",
+      "qwen3_forced_aligner"
+    ],
+    "music": [
+      "ace_music",
+      "ace_step",
+      "heartmula",
+      "magenta_realtime_2",
+      "magenta_realtime_3",
+      "minimax_music3",
+      "mulacover",
+      "soulx_singer",
+      "yingmusic_singer_plus",
+      "yue2"
+    ],
+    "notes": [
+      "dettato",
+      "muscriptor",
+      "rosvot",
+      "sheetsage2"
+    ],
+    "video": [
+      "ditto",
+      "latentsync",
+      "liveavatar",
+      "soulx_flashhead",
+      "talkinghead"
+    ],
+    "generation": [
+      "controlfoley"
+    ],
+    "tools": [
+      "miocodec"
+    ]
+  },
+  "series": {
+    "MOSS": [
+      "moss_tts_local",
+      "moss_tts_nano",
+      "moss_tts_v15",
+      "moss_ttsd",
+      "moss_voicegen",
+      "moss_transcribe_diarize",
+      "moss_soundeffect"
+    ],
+    "Chatterbox": [
+      "chatterbox",
+      "chatterbox_turbo"
+    ],
+    "HTDemucs": [
+      "htdemucs",
+      "htdemucs_6stems"
+    ],
+    "Granite Speech": [
+      "granite5asr",
+      "granite_speech5"
+    ],
+    "Hviske": [
+      "hviske_asr",
+      "hviske_asr_v6"
+    ],
+    "Kitten TTS": [
+      "kitten_tts",
+      "kitten_tts2"
+    ],
+    "Pocket TTS": [
+      "pocket_tts",
+      "pocket_tts_small"
+    ],
+    "Magenta RealTime": [
+      "magenta_realtime_2",
+      "magenta_realtime_3"
+    ],
+    "RE-USE": [
+      "realtime_reuse",
+      "reuse"
+    ],
+    "VibeVoice": [
+      "vibevoice_asr",
+      "vibevoice_asr_streaming",
+      "vibeasr"
+    ],
+    "ZONOS": [
+      "zonos2",
+      "zonos3"
+    ],
+    "OWSM": [
+      "owsm",
+      "owsm_ctc"
+    ],
+    "VoxCPM": [
+      "voxcpm1",
+      "voxcpm2"
+    ],
+    "Nemotron": [
+      "nemotron_asr",
+      "nemotron_transcribe",
+      "nemotron_3_diar"
+    ],
+    "Audio8": [
+      "audio8_tts",
+      "audio8_asr"
+    ],
+    "GigaAM": [
+      "gigaam_asr"
+    ],
+    "Parakeet": [
+      "parakeet_tdt"
+    ],
+    "CrisperWhisper": [
+      "crisperwhisper"
+    ],
+    "Sortformer": [
+      "sortformer_diar"
+    ],
+    "Supertonic": [
+      "supertonic"
+    ],
+    "Mel-Band RoFormer": [
+      "mel_band_roformer"
+    ],
+    "Smart Turn": [
+      "smart_turn"
+    ]
+  },
+  "services": {
+    "sortformer": "Sortformer",
+    "wespeaker": "WeSpeaker",
+    "voice-gate": "ReDimNet",
+    "smart-turn": "Smart Turn",
+    "wake-word": "OpenWakeWord",
+    "dpdfnet": "DPDFNet",
+    "ytdlp": "yt-dlp",
+    "nvidia-driver": "NVIDIA",
+    "ruaccent-omograph-big": "RUAccent",
+    "voxcpm2": "VoxCPM",
+    "voxcpm2-training-q8": "VoxCPM"
+  }
+}

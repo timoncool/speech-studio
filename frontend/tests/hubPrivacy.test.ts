@@ -97,18 +97,19 @@ function writes() {
     .map(([url, init]) => [url, init?.body === undefined ? undefined : JSON.parse(String(init.body))]);
 }
 
-it.each([false, true])("starts with statistics and news checked unless statistics are disabled by environment (%s)", async disabled => {
+it.each([false, true])("shows only statistics on setup and keeps news in settings (%s)", async disabled => {
   server = response(false, false, disabled);
   server.telemetry.acknowledged = false;
   await render(FirstRun);
   expect(container.textContent).not.toContain("fk071.localOnly");
-  expect(boxes().slice(-2).map(box => box.checked)).toEqual([!disabled, true]);
+  expect(boxes().at(-1)?.checked).toBe(!disabled);
   expect(writes()).toEqual([["/v1/hub/privacy", { initial: true, telemetry: !disabled, news: true, local_only: false }]]);
-  if (!disabled) await act(async () => boxes().at(-2)!.click());
-  await act(async () => boxes().at(-1)!.click());
+  if (!disabled) await act(async () => boxes().at(-1)!.click());
   setup.language = "ru";
   await render(Settings);
   expect(request.mock.calls.at(-1)?.[0]).toBe("/v1/hub/state?lang=ru");
+  expect(boxes().map(box => box.checked)).toEqual([false, true]);
+  await act(async () => boxes()[1].click());
   expect(boxes().map(box => box.checked)).toEqual([false, false]);
   expect(writes()).toHaveLength(disabled ? 2 : 3);
 });
@@ -137,11 +138,13 @@ it("posts independent privacy choices only on explicit changes", async () => {
 it.each([false, true])("keeps saved opt-outs on download or continue (ready=%s)", async ready => {
   setup.ready = ready;
   await render(FirstRun);
-  expect(boxes().slice(-2).map(box => box.checked)).toEqual([false, false]);
+  expect(boxes().at(-1)?.checked).toBe(false);
   await act(async () => button(ready ? "setup.continue" : "setup.download").click());
   if (ready) expect(setup.stage).toHaveBeenCalledWith("ready");
   else expect(setup.download).toHaveBeenCalledWith(["demo"]);
   expect(writes()).toEqual([]);
+  await render(Settings);
+  expect(boxes().map(box => box.checked)).toEqual([false, false]);
   await act(async () => boxes().at(-1)!.click());
   expect(writes()).toEqual([["/v1/hub/privacy", { telemetry: false, news: true, local_only: true }]]);
 });
@@ -239,7 +242,7 @@ it("serializes rapid input and ignores an old GET across language and screen cha
   await act(async () => finishWrite(Response.json(server)));
   await act(async () => finishRead(Response.json(response(false, true))));
   expect(writes()).toHaveLength(1);
-  expect(boxes().map(box => box.checked)).toEqual([true, false]);
+  expect(boxes().map(box => box.checked)).toEqual([true]);
   expect(request.mock.calls.at(-1)?.[0]).toBe("/v1/hub/state?lang=fr");
 });
 

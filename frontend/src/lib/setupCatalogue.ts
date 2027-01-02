@@ -1,3 +1,4 @@
+import classification from "./catalogueFamilies.json";
 import audit from "../../../distribution/model-card-audit.json";
 import cards from "./modelLanguages.json";
 import type { SetupComponent, SetupStatus } from "./api";
@@ -6,8 +7,15 @@ import { sectionFor } from "./modelSections";
 import { modelRoutes } from "./modelRoutes";
 
 type Listing = NonNullable<SetupStatus["listing"]>["items"][string];
-const purposes = ["tts","asr","live","text","diar","sep","mt","engines","tools"];
-const tasks:Record<string,string> = {asr:"asr",vad:"live",live:"live",turn:"live",vc:"tts",diar:"diar",sep:"sep",llm:"mt",clon:"tts",tts:"tts",s2s:"live"};
+const purposes = ["tts","asr","live","text","diar","sep","mt","engines","tools","generation","analysis","alignment","music","notes","video","conversion"];
+// Upstream buckets such as "community" describe distribution, not user tasks.
+function indexFamilies(groups:Record<string,string[]>) {
+  return new Map(Object.entries(groups).flatMap(([name,ids])=>ids.map(id=>[id,name] as const)));
+}
+const taskByFamily=indexFamilies(classification.taskFamilies);
+const seriesByFamily=indexFamilies(classification.series);
+const builtInSeries=new Map(Object.entries(classification.services));
+const tasks:Record<string,string> = {asr:"asr",vad:"live",live:"live",turn:"live",vc:"conversion",diar:"diar",sep:"sep",llm:"mt",clon:"tts",tts:"tts",s2s:"live",classify:"analysis",align:"alignment",music:"music",sfx:"generation",midi:"notes",wake_word:"live",svc:"conversion",design:"tts"};
 const familyOf = (name:string) => name.match(/^(?:Fish Audio|Qwen3[- ]TTS|VoxCPM2|Cohere Transcribe|RUAccent 2|RUAccent|GigaAM|Parakeet|Gemma|Higgs Audio|Mel-Band Roformer|Nemotron|IndexTTS2|Supertonic|Drama|Mat-TTS|Haru|TinyASR)/i)?.[0] ?? name.split(/[ (]/)[0];
 
 export function setupCatalogue(status: SetupStatus | null, groups: Map<string,Release[]>|null|undefined, language:string,revision?:number){
@@ -70,7 +78,7 @@ export function setupCatalogue(status: SetupStatus | null, groups: Map<string,Re
     const purpose=translated(detail.purpose)||c.purpose;
     const category = release?.kind==="engine" ? "engines" :
       detail.section && purposes.includes(detail.section) ? detail.section :
-      extra ? ({tts:"tts",asr:"asr",speech_analysis:"diar",voice_conversion:"tts",audio_generation:"generation",audio_tools:"sep",community:"tools"} as Record<string,string>)[extra.category]??"tools" :
+      extra ? taskByFamily.get(extra.family) ?? ({tts:"tts",asr:"asr",speech_analysis:"diar",voice_conversion:"conversion",audio_generation:"generation",audio_tools:"sep"} as Record<string,string>)[extra.category]??byTask.get(unit)??"tools" :
       /^(wespeaker|nemotron_3_diar)/.test(unit) ? "diar" :
       /^(cohere-transcribe|nemotron-labs-unified-asr)/.test(unit) ? "asr":
       /^(haru|voice-gate|wake-word|smart-turn|tcpp_sava)/.test(unit) ? "live" :
@@ -78,7 +86,7 @@ export function setupCatalogue(status: SetupStatus | null, groups: Map<string,Re
     if(translated(detail.purpose)) descriptions.set(c.id,purpose);
     else if(record && language.startsWith("ru") && extra && !["fish_drama3","fish_audio","auk","cohere_asr2"].includes(extra.family) && record.purpose.ru) descriptions.set(c.id,record.purpose.ru);
     categories.set(c.id,category);
-    families.set(c.id, detail.family || (extra && (/^(fish_|higgs_|cohere_|qwen3_tts|voxcpm)/.test(extra.family)?familyOf(extra.title):extra.title)) || (unit.startsWith("qwen3-tts")?"Qwen3-TTS":unit.startsWith("voxcpm")?"VoxCPM2":unit.startsWith("ruaccent2")?"RUAccent 2":familyOf(name)));
+    families.set(c.id, detail.family || builtInSeries.get(unit) || (extra && seriesByFamily.get(extra.family)) || (extra && (/^(fish_|higgs_|cohere_|qwen3_tts|voxcpm)/.test(extra.family)?familyOf(extra.title):extra.title)) || (unit.startsWith("roformer")?seriesByFamily.get("mel_band_roformer")!:unit.startsWith("qwen3-tts")?"Qwen3-TTS":unit.startsWith("voxcpm")?"VoxCPM2":unit.startsWith("ruaccent2")?"RUAccent 2":familyOf(name)));
     items.set(c.id,{...c,name,purpose});
     if(release) releases.set(c.id,release);
   }
@@ -99,7 +107,7 @@ export function setupCatalogue(status: SetupStatus | null, groups: Map<string,Re
     // A separate acceleration add-on and a newer self-contained build are one device choice.
     if (row.kind==="engine" && !row.installedReleaseId && !row.actions.includes("update") &&
         row.dependencies?.some(dep=>[...newest.values()].some(base=>base.kind==="engine" &&
-          dep.unitId===base.unitId && base.backend===row.backend && (base.order??0)>(row.order??0)))) continue;
+          dep.unitId===base.unitId && dep.releaseId!==base.releaseId && base.backend===row.backend && (base.order??0)>(row.order??0)))) continue;
     const id=JSON.stringify([row.unitId,row.releaseId,row.variant]);
     const [label,...description]=(translated(row.label) || row.label.en).split(/\s+·\s+/);
     const engine=row.kind==="engine";
