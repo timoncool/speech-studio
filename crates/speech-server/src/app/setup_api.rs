@@ -13,6 +13,7 @@ use std::path::Path;
 use crate::speech::dictionary_download::{self, Consent};
 
 mod yo_backup_status;
+mod retired;
 
 #[derive(Clone)]
 struct DictionaryProjection;
@@ -173,6 +174,27 @@ pub(super) fn internal_error(detail: String) -> Response {
 pub(super) async fn setup_status(State(st): State<AppState>, uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
     // The startup gate reads only readiness. Do not plan every optional package
     // or enumerate per-engine device targets before displaying a project.
+    if uri.query() == Some("startup=2") {
+        let root = st.repo_root.clone();
+        let catalog = st.downloads.catalog;
+        return match tokio::task::spawn_blocking(move || {
+            let models = app::models_root(&root);
+            let manifest=catalog();
+            let status = app::engine_setup::status_for(&root, &models, &manifest, false);
+            let changed: Vec<_> = status.components.iter().filter(|c| !c.installed &&
+                c.delivery == setup::Delivery::Download && manifest.iter().find(|m| m.id == c.id)
+                    .is_some_and(|m| setup::has_earlier_version_at(&root,&models,m)))
+                .map(|c| &c.id).collect();
+            let packages = crate::model_storage::sessions(&root).catalogue();
+            let units: Vec<_> = packages.units().unwrap_or_default().iter().map(|u| &u.unit_id).collect();
+            json!({"ready":status.ready,"components":status.components, "units":units,
+                "changed":changed,"revision":crate::components::state(&root).revision,
+                "retired": retired::list(&models), "updating":!status.updates.is_empty()})
+        }).await {
+            Ok(plan) => Json(plan).into_response(),
+            Err(error) => internal_error(error.to_string()),
+        };
+    }
     if uri.query() == Some("startup=1") {
         let root = st.repo_root.clone();
         let catalog = st.downloads.catalog;
@@ -216,6 +238,7 @@ pub(super) async fn setup_status(State(st): State<AppState>, uri: axum::http::Ur
 pub(super) enum DownloadRequest {
     Package(packages::Target),
     Components(Vec<String>),
+    Retire(Vec<String>),
     Mode(String),
     Control { id: String, attempt: u64, action: String },
 }
@@ -239,6 +262,7 @@ impl<'de> serde::Deserialize<'de> for DownloadRequest {
                 while let Some(field) = map.next_key::<String>()? {
                     invalid |= target.is_some();
                     match field.as_str() {
+                        "retire" => target = Some(DownloadRequest::Retire(map.next_value()?)),
                         "package" => target = Some(DownloadRequest::Package(map.next_value()?)),
                         "ids" => target = Some(DownloadRequest::Components(map.next_value()?)),
                         "requirement" => target = Some(DownloadRequest::Mode(map.next_value()?)),
@@ -329,6 +353,14 @@ pub(super) async fn setup_download(
         return dl_error_response(setup::DlError::new("invalid_request", t!("setup-no-ids")));
     };
     let dl = st.downloads.clone();
+    if let DownloadRequest::Retire(paths) = request {
+        if let Err(e) = window(&headers) { return dl_error_response(e); }
+        return match tokio::task::spawn_blocking(move || retired::finish(&dl, &st.repo_root, &paths)).await {
+            Ok(Ok(bytes)) => Json(json!({"freedBytes":bytes})).into_response(),
+            Ok(Err(e)) => dl_error_response(e),
+            Err(e) => join_failure(e),
+        };
+    }
     if let DownloadRequest::Package(package) = request {
         return package_action(st, headers, package, None).await;
     }

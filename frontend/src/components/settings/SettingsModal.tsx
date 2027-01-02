@@ -176,7 +176,7 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
   const [label, hint] = LABEL[section];
   const navigation = (compact: boolean) => available.map(({ id, icon: Icon }) => (
     <button key={id} type="button" onClick={event => { if (!compact) event.currentTarget.focus(); choose(id, compact); }} aria-current={section === id ? "page" : undefined}
-      className={`relative isolate ${["models", "network", "privacy"].includes(id) ? "mt-3" : ""} flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] leading-5 font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--color-accent)] ${section === id ? "bg-[var(--color-surface-2)] text-[var(--color-text)]" : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]/60 hover:text-[var(--color-text)]"}`}>
+      className={`relative isolate flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] leading-5 font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--color-accent)] ${section === id ? "bg-[var(--color-surface-2)] text-[var(--color-text)]" : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]/60 hover:text-[var(--color-text)]"}`}>
       {section === id && <motion.span aria-hidden layoutId={reduceMotion ? undefined : navId + (compact ? "-compact" : "-wide")}
         transition={{ duration: 0.16, ease: "easeOut" }}
         className="pointer-events-none absolute left-0 top-2 bottom-2 w-0.5 rounded-full bg-[var(--color-accent)]" />}

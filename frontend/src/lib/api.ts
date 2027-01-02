@@ -1221,8 +1221,8 @@ export const api = {
     return window.__SPEECH_DICTIONARIES__(action);
   },
   capabilities: () => getJson<Capabilities>("/engine/capabilities"),
-  setupReadiness: () => fetch(`${BASE}/setup/status?startup=1`,
-    { headers: POLLED, signal: AbortSignal.timeout(100_000) }).then(j<Pick<SetupStatus, "ready">>),
+  setupReadiness: (inventory=false) => fetch(`${BASE}/setup/status?startup=${inventory ? 2 : 1}`,
+    { headers: POLLED, signal: AbortSignal.timeout(100_000) }).then(j<Pick<SetupStatus, "ready"> & {components?:SetupComponent[]; units?:string[]; changed?:string[]; revision?:number; updating?:boolean; retired?:{path:string;size:number}[]}>),
   setupStatus: async (poll?: SetupStatus) => {
     const active = poll?.active;
     if (poll?.queue && active && (active.status === "downloading" || active.status === "paused")) {
@@ -1244,6 +1244,7 @@ export const api = {
     return fetch(`${BASE}${detailedReaders ? "/setup/status" : "/setup/status?summary=1"}`,
       { headers: POLLED, signal: AbortSignal.timeout(100_000) }).then(j<SetupStatus>);
   },
+  retireVerified: (retire:string[]) => setupPost<{freedBytes:number}>("/setup/download",{retire}),
   setupDownload: (ids: string[]) => setupPost<{ download: DownloadJob }>("/setup/download", { ids }),
   setupRequirement: (requirement: string, target?: string) => setupPost<{ download: DownloadJob }>("/setup/download", { requirement }, target),
   resumeRequirement: (resume: string) => setupPost<{ download: DownloadJob }>("/setup/download", { resume }),

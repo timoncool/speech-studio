@@ -1,3 +1,4 @@
+import { rememberPlan, type Upgrade } from "../../lib/upgrade";
 import { sectionFor } from "../../lib/modelSections";
 import { packagesFor, submitPackage, updateCode } from "../../lib/componentUpdates";
 import packLanguages from "../../lib/tinyAsrPackLanguages.json";
@@ -98,7 +99,27 @@ function owedNames(s: SetupStatus): string {
   return s.components.filter((c) => !retiredEngine(c.id) && c.requirement === "required" && !c.installed && c.delivery !== "external").map((c) => c.name).join(", ");
 }
 
-export default function FirstRun() {
+export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?:()=>void} = {}) {
+  const [extras,setExtras] = useState<string[]>([]);
+  const [cleared,setCleared] = useState(false);
+  const retired = cleared ? [] : plan?.retired ?? [];
+  const batch = useRef<string[] | null>(null);
+  const [finishing,setFinishing]=useState(false);
+  function enter() {
+    rememberPlan(plan);
+    if (onFinished) onFinished(); else setStage("ready");
+  }
+  async function finishUpgrade() {
+    if (finishing) return;
+    batch.current=null;
+    setFinishing(true);
+    try {
+      if (retired.length) await api.retireVerified(retired.map(r=>r.path));
+      setCleared(true);
+      enter();
+    } catch { setErr(t("upgrade.cleanupFailed")); }
+    finally {setFinishing(false);}
+  }
   const { t, i18n } = useTranslation();
   const [telemetryPreview, setTelemetryPreview] = useState(false);
   const errText = useDownloadErrorText();
@@ -108,11 +129,13 @@ export default function FirstRun() {
   const [err, setErr] = useState<string | null>(null);
   // Закачка идёт фоном на сервере: прогресс — опросом статуса, переживает перезагрузку окна и приложения.
   const onSettled = (job: DownloadJob, s: SetupStatus) => {
+    if (job.status !== "completed" && job.ids.some(id=>batch.current?.includes(id))) batch.current=null;
+    if (job.status === "completed" && (plan?.show || batch.current)) return;
     if (job.status === "completed") useStore.getState().pushActivity(s.ready ? t("setup.ready") : t("setup.owed", { list: owedNames(s) }), "done");
-    if (job.status === "completed" && s.ready && !queueItems(s).some(item => item.status === "downloading" || item.status === "queued")) { setStage("ready"); playSfx("success"); }
+    if (job.status === "completed" && s.ready && !queueItems(s).some(item => item.status === "downloading" || item.status === "queued")) { enter(); playSfx("success"); }
     else if (job.status === "failed") useStore.getState().pushActivity(`${errText(job.errorCode)} · ${job.error ?? ""}`, "error");
   };
-  const { catalogue, catalogueErr, catalogueBusy, settlePackage, status: inventory, error: statusErr, refresh, adopt, downloading: busy } = useSetupStatus(onSettled);
+  const { catalogue, catalogueErr, catalogueBusy, settlePackage, status: inventory, error: statusErr, refresh, adopt, downloading: busy } = useSetupStatus(onSettled, undefined, !!plan?.show);
   const [retrying, setRetrying] = useState(false);
   const [unconfirmedDownload, setUnconfirmedDownload] = useState(false);
   async function retryInventory() {
@@ -126,16 +149,17 @@ export default function FirstRun() {
   const status = audio ? audio.status : null;
   const [category, setCategory] = useState("set");
   const [query, setQuery] = useState("");
-  const hasChanges = !!status?.updates?.length;
+  const hasChanges = !!status?.updates?.length || !!plan?.show;
   const [wasUpdating, setWasUpdating] = useState(false);
   if (hasChanges && !wasUpdating) setWasUpdating(true);
   const updating = hasChanges || (wasUpdating && (status?.ready || busy));
-  const sel = updating ? new Set(status?.updates.map(u => u.id)) : picked ?? (status ? preselect(status) : new Set<string>());
+  const mandatory = status?.components.filter(c=>c.delivery==="download" && !c.installed && c.requirement==="required") ?? [];
+  const sel = updating ? new Set([...mandatory.map(c=>c.id), ...extras, ...(status?.updates?.map(u=>u.id) ?? [])]) : picked ?? (status ? preselect(status) : new Set<string>());
   const setSel = (f: (prev: Set<string>) => Set<string>) => setPicked(f(sel));
   const active = status?.active ?? null;
   const starting = useRef(false);
   const [pending, setPending] = useState(false);
-  const blocked = !!statusErr || pending || (busy && !queueSupported(status));
+  const blocked = finishing || !!statusErr || pending || (busy && !queueSupported(status));
   const live = queueItems(status).filter(job => job.status === "queued" || job.status === "downloading");
   const waiting = (id: string) => live.some(job => !job.requirement && job.ids.includes(id));
   const addLabel = live.length ? t("queue84.add") : t("setup.downloadOne");
@@ -169,6 +193,7 @@ export default function FirstRun() {
     setErr(null);
     try {
       await api.setupDownload(ids);
+      if (updating && plan) batch.current=ids;
       setUnconfirmedDownload(true);
     } catch (e) {
       const msg = e instanceof SetupError ? `${errText(e.code)} · ${e.detail}` : String(e);
@@ -190,6 +215,11 @@ export default function FirstRun() {
     return status ? status.components.filter((c) => fetchIds.has(c.id) && c.delivery === "download" && !c.installed && !waiting(c.id)) : [];
   };
   const selectedComps = componentsFor(sel);
+  useEffect(()=>{
+    const ids=batch.current;
+    if (!ids || !status?.ready || pending || busy || live.length || statusErr || finishing) return;
+    if (ids.every(id=>status.components.some(c=>c.id===id && c.installed))) void finishUpgrade();
+  },[status,pending,busy,live.length,statusErr,finishing]);
   const serviceComps = selectedComps.filter((c) => isService(c.id));
   const totalSize = (items: SetupComponent[]) => items.some(c => !(c.size > 0))
     ? t("uxstart.unknown")
@@ -290,6 +320,52 @@ export default function FirstRun() {
   const showPack = pack && ["set","all","asr"].includes(current) && (!search || languages.some(p => (p.label+" "+p.row.unitId).toLocaleLowerCase().includes(search)));
 
 
+  const languagePicker = status && showPack && <div className="space-y-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold">{t("startPlan.pack")}</span>
+              <Hint text={t("startPlan.packHint")} />
+              {starter && pack !== starter && !starter.row.damaged && starter.row.selectedReleaseId === starter.row.releaseId &&
+                <span className="ml-auto inline-flex items-center gap-1 text-xs"><Check size={14}/> {starter.codes.join(" / ").toUpperCase()} · {t("setup.installed")}</span>}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select aria-label={t("tinyAsrLanguages.title")} className="min-w-0 basis-44 flex-1 rounded-md border border-border bg-surface px-2 py-1.5"
+                value={pack.row.unitId} onChange={e => choosePack(e.target.value)}>
+                {languages.map(p => <option key={p.row.unitId} value={p.row.unitId}>{p.label}</option>)}
+              </select>
+              {pack.row.busy || waiting(pack.row.unitId) ? <Loader2 size={16} className="motion-safe:animate-spin" /> :
+                pack.row.selectedReleaseId === pack.row.releaseId && !pack.row.damaged ?
+                <span className="inline-flex items-center gap-1 text-xs"><Check size={14}/>{t("setup.installed")}</span> :
+                action && <button type="button" className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1.5 text-xs disabled:opacity-50"
+                  disabled={blocked || !!catalogueErr || !!catalogueBusy || (status.freeBytes != null && pack.row.downloadBytes > status.freeBytes)}
+                  onClick={installPack}>
+                  {action === "select" ? t("up08.select") : <><Download size={14}/>{addLabel} · {fmtBytes(pack.row.downloadBytes)}</>}
+                </button>}
+            </div>
+          </div>;
+  const updated = new Set(status?.updates?.map(u=>u.id));
+  const added = mandatory.filter(c=>!updated.has(c.id));
+  const newModels = comps.filter(c=>!mandatory.some(m=>QUANT_GROUP[c.id] && QUANT_GROUP[m.id]===QUANT_GROUP[c.id]) && plan?.added.has(c.id) && c.delivery==="download" && c.requirement!=="required" && !c.installed && c.fitsVram!==false);
+  const offers = [...(groups?.values() ?? [])].flatMap(rows=>rows.filter(row=>
+    !row.held && (!row.unitId.startsWith("tinyasr-") || row.actions.includes("update")) && (
+      (row.actions.includes("update") && (!row.selected || row.selected.unitId===row.unitId)) ||
+      (plan?.added.has("pkg:"+row.unitId) && (row.actions.includes("install") || row.actions.includes("select")))
+    )));
+  async function getOffer(row: typeof offers[number]) {
+    if (!inventory || starting.current || blocked || catalogueBusy || catalogueErr) return;
+    starting.current=true;setPending(true);setErr(null);
+    try {
+      const action=row.actions.includes("update")?"update":row.actions.includes("select")?"select":"install";
+      const result=await submitPackage({row,action,local:false},false,()=>true);
+      if(result) await settlePackage(inventory,result);
+    } catch(error){setErr(errText(updateCode(error)));}
+    finally {starting.current=false;setPending(false);}
+  }
+  const packageRows = (updates:boolean) => offers.filter(row=>row.actions.includes("update")===updates).map(row=><div key={JSON.stringify([row.unitId,row.releaseId,row.variant])} className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface p-3">
+              <span className="flex-1">{row.label[i18n.language] || row.label.en} · {row.version} · {row.variant}</span>
+              <button className="text-accent underline" disabled={row.busy || blocked || busy || !!catalogueBusy || !!catalogueErr || (status?.freeBytes != null && row.downloadBytes > status.freeBytes)} onClick={()=>getOffer(row)}>
+                {row.actions.includes("update")?t("up08.update"):row.actions.includes("select")?t("up08.select"):addLabel} · {fmtBytes(row.downloadBytes)}
+              </button>
+            </div>);
   if (!status && (!statusErr || retrying)) return <InventoryCheck />;
 
   return (
@@ -297,13 +373,37 @@ export default function FirstRun() {
       <motion.div initial={false} animate={{ opacity: 1 }}
         className="mx-auto w-full max-w-[1100px] shrink-0 [overflow-wrap:anywhere]">
         <h1 className="text-2xl lg:text-[28px] leading-tight font-extrabold tracking-tight">{t(updating ? "setup.updateTitle" : "setup.title")}</h1>
-        {hasChanges && (
+        {updating && status && <div className="mt-4 max-w-2xl space-y-3 text-sm">
+          {!!status.updates?.length && <><h2 className="font-semibold">{t("setup.updateList")}</h2>
           <ul aria-label={t("setup.updateList")} className="mt-3 space-y-1.5 rounded-lg border border-[var(--color-border)] px-3 py-2.5 text-[13px]">
-            {status?.updates.map((u) => (
+            {status?.updates?.map((u) => (
               <li key={u.id}><span className="font-semibold">{u.name}</span><span className="text-[var(--color-muted)]"> — {u.reason}</span></li>
             ))}
-          </ul>
-        )}
+          </ul></>}
+          {offers.some(row=>row.actions.includes("update")) && <section className="space-y-2">
+            {!status.updates?.length && <h2 className="font-semibold">{t("setup.updateList")}</h2>}
+            {packageRows(true)}
+          </section>}
+          {!!added.length && <section><h2 className="font-semibold">{t("upgrade.required")}</h2>
+            {added.map(c=><div key={c.id} className="flex justify-between gap-3 py-1"><span>{c.name}</span><span>{totalSize([c])}</span></div>)}
+          </section>}
+          {(!!newModels.length || offers.some(row=>!row.actions.includes("update")) || !!languagePicker) && <section className="space-y-2">
+            <h2 className="font-semibold">{t("upgrade.features")}</h2>
+            {newModels.map(c=><label key={c.id} className="flex items-center gap-3 rounded-lg border border-border bg-surface p-3">
+              <input type="checkbox" checked={extras.includes(c.id)} disabled={blocked || busy} onChange={()=>setExtras(prev=>prev.includes(c.id)?prev.filter(id=>id!==c.id):
+                [...prev.filter(id=>!QUANT_GROUP[c.id] || QUANT_GROUP[c.id]!==QUANT_GROUP[id]),c.id])}/>
+              <span className="flex-1">{c.name}<span className="block text-xs text-muted">{c.purpose}</span></span>{totalSize([c])}
+            </label>)}
+            {packageRows(false)}
+            {languagePicker}
+          </section>}
+          {!!retired.length && <section className="rounded-xl border border-border p-3">
+            <h2 className="font-semibold">{t("upgrade.retired")} · {fmtBytes(retired.reduce((n,r)=>n+r.size,0))}</h2>
+            {[...new Set(retired.map(r=>r.path.slice(0,r.path.lastIndexOf("/"))))].map(path=>
+              <div key={path} className="flex justify-between gap-2 text-xs text-muted"><span>{path}</span>
+              {fmtBytes(retired.filter(r=>r.path.startsWith(path+"/")).reduce((n,r)=>n+r.size,0))}</div>)}
+          </section>}
+        </div>}
 
         {err && (
           <div className="mt-4 rounded-lg border border-[var(--color-warn)]/40 bg-[color-mix(in_oklab,var(--color-warn)_10%,transparent)] px-3 py-2 text-[13px] text-[var(--color-warn)]">
@@ -360,28 +460,7 @@ export default function FirstRun() {
             placeholder={t("startPlan.search")} aria-label={t("startPlan.search")} onChange={e=>setQuery(e.target.value)}/>}
           {!visibleRows.length && !showPack && <p role="status" className="text-muted text-sm py-3">{t("startPlan.empty")}</p>}
           <div className="mt-2 space-y-2">
-          {showPack && <div className="space-y-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold">{t("startPlan.pack")}</span>
-              <Hint text={t("startPlan.packHint")} />
-              {starter && pack !== starter && !starter.row.damaged && starter.row.selectedReleaseId === starter.row.releaseId &&
-                <span className="ml-auto inline-flex items-center gap-1 text-xs"><Check size={14}/> {starter.codes.join(" / ").toUpperCase()} · {t("setup.installed")}</span>}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <select aria-label={t("tinyAsrLanguages.title")} className="min-w-0 basis-44 flex-1 rounded-md border border-border bg-surface px-2 py-1.5"
-                value={pack.row.unitId} onChange={e => choosePack(e.target.value)}>
-                {languages.map(p => <option key={p.row.unitId} value={p.row.unitId}>{p.label}</option>)}
-              </select>
-              {pack.row.busy || waiting(pack.row.unitId) ? <Loader2 size={16} className="motion-safe:animate-spin" /> :
-                pack.row.selectedReleaseId === pack.row.releaseId && !pack.row.damaged ?
-                <span className="inline-flex items-center gap-1 text-xs"><Check size={14}/>{t("setup.installed")}</span> :
-                action && <button type="button" className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1.5 text-xs disabled:opacity-50"
-                  disabled={blocked || !!catalogueErr || !!catalogueBusy || (status.freeBytes != null && pack.row.downloadBytes > status.freeBytes)}
-                  onClick={installPack}>
-                  {action === "select" ? t("up08.select") : <><Download size={14}/>{addLabel} · {fmtBytes(pack.row.downloadBytes)}</>}
-                </button>}
-            </div>
-          </div>}
+          {languagePicker}
           {visibleRows.map((row) => {
             if (row.kind === "group") {
               const { group, members } = row;
@@ -487,7 +566,7 @@ export default function FirstRun() {
             {selectedModels.map(c=><li key={c.id} className="flex justify-between gap-2"><span>{c.name}</span><span className="shrink-0 tabular-nums text-muted">{totalSize([c])}</span></li>)}
           </ul>
         </>}
-        {serviceComps.length > 0 && (
+        {!updating && serviceComps.length > 0 && (
           <details className="mt-3 text-[12px] text-[var(--color-muted)]">
             <summary className="cursor-pointer">{t("startPlan.dependencies", { size: totalSize(serviceComps) })}</summary>
             <div className="mt-1 pl-4 leading-relaxed">{serviceComps.map((c) => c.name).join(", ")}</div>
@@ -502,14 +581,14 @@ export default function FirstRun() {
             <button className="underline" onClick={syncStatus}>{t("up08.retry")}</button>
           </p>}
         </div>}
-        {status?.ready && !statusErr && !busy && !live.length && <p role="status" className="mt-3">{t("setup.ready")}</p>}
+        {status?.ready && !updating && !statusErr && !busy && !live.length && <p role="status" className="mt-3">{t("setup.ready")}</p>}
         {status && <div className="mt-3 text-xs"><p className="mb-2 text-muted">{t("startPlan.space", {size:fmtBytes(selectedSpace)})}</p><ModelsFolder status={status} /></div>}
         <div className="mt-3 flex flex-wrap items-center gap-3">
           {status && (!status.ready || selectedComps.length > 0) && (
             <button onClick={() => download(selectedComps.map((c) => c.id))} disabled={blocked || selectedComps.length === 0 || deficit > 0 || selectedComps.some(c => c.fitsVram === false)}
               className="w-full inline-flex justify-center items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold disabled:opacity-40 hover:brightness-105">
               {pending ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
-              {live.length ? addLabel : t("setup.download")}
+              {live.length ? addLabel : updating && plan ? t("upgrade.apply") : t("setup.download")}
             </button>
           )}
           {!busy && !pending && !statusErr && (!updating || deficit > 0) && (
@@ -523,10 +602,12 @@ export default function FirstRun() {
               className="inline-flex w-full justify-center items-center gap-1.5 px-3 py-2.5 rounded-lg border border-dashed border-[var(--color-border)] text-sm text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] transition-colors">
               <FolderDown size={14} />{t("settings.browseFolder")}</button>
           )}
-          {status?.ready && !blocked && !busy && !live.length && (
-            <button onClick={() => setStage("ready")}
+          {!!retired.length && status?.ready && !selectedComps.length && !busy && !live.length &&
+            <button disabled={blocked} className="rounded-lg bg-accent px-4 py-2 text-[var(--color-on-accent)]" onClick={finishUpgrade}>{t("upgrade.clean")}</button>}
+          {(status?.ready || onFinished) && !blocked && !busy && !live.length && (
+            <button onClick={enter}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold hover:brightness-105">
-              <Check size={16} />{t("setup.continue")}</button>
+              <Check size={16} />{updating && (selectedComps.length || retired.length || offers.length) ? t("upgrade.later") : t("setup.continue")}</button>
           )}
         </div>
         {status && !updating && <div className="mt-4 w-fit text-[13px] leading-5 text-[var(--color-muted)]">

@@ -8,6 +8,9 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- Speech checks for signed model and engine catalogues in the background. Review compatible updates and new optional downloads without closing the editor. The upgrade screen separates required files, new features and verified legacy files, with download and cleanup sizes.
+- Settings navigation now uses even row spacing.
+
 - **First launch.** Choose a setup for narration, transcription, interviews, voice samples or Live. Add keys for OpenRouter, Gemini, fal.ai and Runware, or leave cloud services off. Download additional TinyASR languages directly from setup. Compare download sizes, filter models by task and review dependencies before downloading. Transcription no longer requires downloading synthesis weights with the bundled recognizer.
 - **TinyASR.** The English, Russian and Ukrainian pack ships with Speech. Other supported languages download on first use via the existing audio.cpp setup.
 

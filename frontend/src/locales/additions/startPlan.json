@@ -29,6 +29,18 @@
       "pack": "Языковой пакет TinyASR",
       "packHint": "Эти языки уже в комплекте. Для других языков студия загрузит нужный пакет при первом распознавании. Все пакеты работают через audio.cpp.",
       "keys": "Ключи облачных сервисов"
+    },
+    "upgrade": {
+      "required": "Новые обязательные компоненты",
+      "features": "Новые возможности",
+      "retired": "Освободится после проверки",
+      "apply": "Установить выбранное",
+      "clean": "Удалить устаревшие файлы",
+      "later": "Позже",
+      "notice": "Доступен новый каталог моделей и движков",
+      "review": "Применить каталог и посмотреть изменения",
+      "failed": "Не удалось применить каталог",
+      "cleanupFailed": "Не удалось завершить очистку. Повторите попытку."
     }
   },
   "en": {
@@ -61,6 +73,18 @@
       "pack": "TinyASR language pack",
       "packHint": "These languages are bundled. Other supported packs download on first use. All packs run through audio.cpp.",
       "keys": "Cloud API keys"
+    },
+    "upgrade": {
+      "required": "New required components",
+      "features": "New features",
+      "retired": "Space reclaimed after verification",
+      "apply": "Install selected items",
+      "clean": "Remove obsolete files",
+      "later": "Later",
+      "notice": "A new model and engine catalog is available",
+      "review": "Apply catalog and review changes",
+      "failed": "Could not apply catalog",
+      "cleanupFailed": "Cleanup did not finish. Try again."
     }
   },
   "fr": {
@@ -93,6 +117,18 @@
       "pack": "Pack linguistique TinyASR",
       "packHint": "Ces langues sont incluses. Les autres packs compatibles sont téléchargés au premier usage. Tous utilisent audio.cpp.",
       "keys": "Clés des services cloud"
+    },
+    "upgrade": {
+      "required": "Nouveaux composants requis",
+      "features": "Nouvelles fonctions",
+      "retired": "Espace libéré après vérification",
+      "apply": "Installer la sélection",
+      "clean": "Supprimer les fichiers obsolètes",
+      "later": "Plus tard",
+      "notice": "Nouveau catalogue de modèles et moteurs disponible",
+      "review": "Appliquer et voir les changements",
+      "failed": "Échec de la mise à jour du catalogue",
+      "cleanupFailed": "Nettoyage incomplet. Réessayez."
     }
   },
   "es": {
@@ -125,6 +161,18 @@
       "pack": "Paquete de idiomas TinyASR",
       "packHint": "Estos idiomas están incluidos. Los demás paquetes compatibles se descargan al primer uso. Todos usan audio.cpp.",
       "keys": "Claves de servicios en la nube"
+    },
+    "upgrade": {
+      "required": "Nuevos componentes necesarios",
+      "features": "Nuevas funciones",
+      "retired": "Espacio que se liberará al verificar",
+      "apply": "Instalar selección",
+      "clean": "Eliminar archivos obsoletos",
+      "later": "Más tarde",
+      "notice": "Nuevo catálogo de modelos y motores disponible",
+      "review": "Aplicar catálogo y revisar cambios",
+      "failed": "No se pudo aplicar el catálogo",
+      "cleanupFailed": "Limpieza incompleta. Inténtalo de nuevo."
     }
   },
   "pt": {
@@ -157,6 +205,18 @@
       "pack": "Pacote de idiomas TinyASR",
       "packHint": "Estes idiomas estão incluídos. Os outros pacotes compatíveis são baixados no primeiro uso. Todos usam audio.cpp.",
       "keys": "Chaves dos serviços na nuvem"
+    },
+    "upgrade": {
+      "required": "Novos componentes necessários",
+      "features": "Novos recursos",
+      "retired": "Espaço liberado após verificação",
+      "apply": "Instalar seleção",
+      "clean": "Remover arquivos obsoletos",
+      "later": "Mais tarde",
+      "notice": "Novo catálogo de modelos e mecanismos disponível",
+      "review": "Aplicar catálogo e revisar mudanças",
+      "failed": "Falha ao aplicar o catálogo",
+      "cleanupFailed": "Limpeza incompleta. Tente novamente."
     }
   },
   "tr": {
@@ -189,6 +249,18 @@
       "pack": "TinyASR dil paketi",
       "packHint": "Bu diller dahildir. Desteklenen diğer paketler ilk kullanımda indirilir. Tümü audio.cpp ile çalışır.",
       "keys": "Bulut hizmeti anahtarları"
+    },
+    "upgrade": {
+      "required": "Yeni zorunlu bileşenler",
+      "features": "Yeni özellikler",
+      "retired": "Doğrulama sonrası boşalacak alan",
+      "apply": "Seçilenleri yükle",
+      "clean": "Eski dosyaları sil",
+      "later": "Daha sonra",
+      "notice": "Yeni model ve motor kataloğu hazır",
+      "review": "Kataloğu uygula ve değişiklikleri incele",
+      "failed": "Katalog uygulanamadı",
+      "cleanupFailed": "Temizlik tamamlanamadı. Tekrar deneyin."
     }
   },
   "zh": {
@@ -221,6 +293,18 @@
       "pack": "TinyASR 语言包",
       "packHint": "已包含这些语言。首次识别时自动下载其他支持的语言包。所有语言包均通过 audio.cpp 运行。",
       "keys": "云服务密钥"
+    },
+    "upgrade": {
+      "required": "新增必需组件",
+      "features": "新功能",
+      "retired": "验证后释放的空间",
+      "apply": "安装所选项",
+      "clean": "清理过时文件",
+      "later": "稍后",
+      "notice": "模型和引擎目录有更新",
+      "review": "应用目录并查看更改",
+      "failed": "无法应用目录",
+      "cleanupFailed": "清理未完成，请重试。"
     }
   }
 }

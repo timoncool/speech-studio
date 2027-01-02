@@ -199,3 +199,43 @@ it("offers Chinese alongside bundled languages and uses the package API without 
   expect(requests).toEqual([{package:{unitId:"tinyasr-zh",releaseId:"r1",variant:"q4_0",digest,action:"install",offline:false}}]);
   expect(api.setupDownload).not.toHaveBeenCalled();
 });
+
+it("finishes a verified upgrade once, with the selected new feature and no unrelated weights", async()=>{
+  const done=vi.fn();
+  const retire=vi.spyOn(api,"retireVerified").mockResolvedValue({freedBytes:17});
+  const next={...model,id:"audio-new",name:"New narration",requirement:"optional" as const};
+  const extra={...next,id:"unrelated",name:"Not featured"};
+  status={...status,freeBytes:999999,components:[model,next,extra],updates:[{id:model.id,name:model.name,reason:"Updated"}]};
+  const plan={show:true,added:new Set([next.id]),retired:[{path:"tdt/vocab.txt",size:17}],current:[]};
+  const {container}=await mount(<FirstRun plan={plan} onFinished={done}/>);
+  expect(container.textContent).toContain(next.name);
+  expect(container.textContent).not.toContain(extra.name);
+  expect(retire).not.toHaveBeenCalled();
+  await act(async()=>container.querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+  status={...status,ready:true,updates:[],components:[{...model,installed:true},{...next,installed:true},extra]};
+  await act(async()=>button(i18n.t("upgrade.apply")).click());
+  expect(api.setupDownload).toHaveBeenCalledExactlyOnceWith([model.id,next.id]);
+  expect(retire).toHaveBeenCalledExactlyOnceWith(["tdt/vocab.txt"]);
+  expect(done).toHaveBeenCalledTimes(1);
+});
+
+it("does not remove anything after a refused update", async()=>{
+  const retire=vi.spyOn(api,"retireVerified");
+  vi.mocked(api.setupDownload).mockRejectedValueOnce(new Error("offline"));
+  status.updates=[{id:model.id,name:model.name,reason:"Updated"}];
+  await mount(<FirstRun plan={{show:true,added:new Set(),current:[],retired:[{path:"old",size:7}]}}/>);
+  await act(async()=>button(i18n.t("upgrade.apply")).click());
+  expect(retire).not.toHaveBeenCalled();
+});
+
+it("discovers new features on an existing install, not on a clean start or the next unchanged launch", async()=>{
+  const {detectUpgrade}=await import("../src/lib/upgrade");
+  const inventory={ready:true,revision:5,components:[model],units:["new-voice"]};
+  const fresh=detectUpgrade(inventory,null);
+  expect(fresh.show).toBe(false);
+  const changed=detectUpgrade(inventory,JSON.stringify(["base","rev:4"]));
+  expect(changed.show).toBe(true);
+  expect(changed.added.has("pkg:new-voice")).toBe(true);
+  expect(changed.added.has(model.id)).toBe(true);
+  expect(detectUpgrade(inventory,JSON.stringify(changed.current)).show).toBe(false);
+});

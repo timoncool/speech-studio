@@ -39,8 +39,8 @@ export type CatalogueError = { op: "load" | CatalogueAction; message: string };
 
 // Статус «Первого запуска» с фоновой закачкой: пока закачка идёт, опрашиваем /setup/status раз в секунду
 // (прогресс, скорость, ожидание сервера); onSettled — когда идущая закачка завершилась, встала на паузу или упала.
-export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatus) => void, seed?: SetupStatus | null) {
-  const [status, setStatus] = useState<SetupStatus | null>(() => seed ?? cachedStatus());
+export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatus) => void, seed?: SetupStatus | null, fresh=false) {
+  const [status, setStatus] = useState<SetupStatus | null>(() => fresh ? null : seed ?? cachedStatus());
   const [error, setError] = useState<string | null>(null);
   const [catalogue, setCatalogue] = useState<SetupCatalogue | null>(null);
   const [catalogueErr, setCatalogueErr] = useState<CatalogueError | null>(null);

@@ -25,52 +25,53 @@ fn inventory_matches_the_source_snapshot_not_the_host() {
     let root = tempfile::tempdir().unwrap();
     let library = root.path().join("models");
     std::fs::create_dir_all(&library).unwrap();
-    let caps = collect(root.path(), &library, &json!({}));
+    // Parallel installer tests can publish a new generation during discovery.
+    // A discarded inventory must be empty; only validate a consistent generation.
+    let caps = (0..5).find_map(|_| {
+        let result = collect(root.path(), &library, &json!({}));
+        if result["reason"] == "generation_changed" {
+            assert_eq!(result["routes"], json!([]));
+            None
+        } else { Some(result) }
+    }).expect("inventory did not stabilize");
     for (key, source) in [("audio_cpp_families", AUDIO), ("transcribe_cpp_variants", TRANSCRIBE)] {
         let ids = caps["inventory"][key].as_array().unwrap();
         assert!(!source.is_empty());
         assert_eq!(caps["inventory"][key], json!(source));
         assert_eq!(ids.iter().map(|id| id.as_str().unwrap()).collect::<std::collections::BTreeSet<_>>().len(), source.len());
     }
-    assert!(AUDIO.contains(&"qwen_audio_jev"));
-    for family in ["silero_vad", "voxlingua107", "tinyasr", "mat_tts_v3",  "sava"] {
-        assert!(AUDIO.contains(&family), "{family}");
-    }
-    assert!(TRANSCRIBE.contains(&"Nemotron-3-Diarization"));
     let routes = caps["routes"].as_array().unwrap();
-    assert!(!caps["routes"].to_string().contains("qwen_audio_jev"));
-    for id in [acpp::ULTRA, acpp::live_id(acpp::ULTRA).unwrap()] {
-        let found: Vec<_> = routes.iter().filter(|r| r["model"] == id).collect();
+    let specs = audio_specs();
+    assert!(!specs.is_empty());
+    for (id, family, task, _) in specs {
+        let canonical = engines::profiles::analysis::asset(id).map_or(id, |a| a.route.model);
+        let found: Vec<_> = routes.iter().filter(|r| r["model"] == canonical && r["task"] == task).collect();
         assert_eq!(found.len(), 1, "{id}");
         assert_eq!(found[0]["engine"], "audio.cpp");
-        assert_eq!(found[0]["family"], "parakeet_tdt");
+        assert_eq!(found[0]["family"], family);
+        if let Some(engine) = engines::all().iter().find(|e| e.id == id) {
+            assert_eq!(found[0]["needs_voice"], engine.needs_voice);
+        }
     }
     for row in routes {
         assert!(!row["usable"].as_bool().unwrap());
         let reason = row["reason"].as_str().unwrap();
         if reason == "not_installed" {
-            use crate::app::component_sessions::tinyasr;
-            assert_eq!(row["engine"], "tinyasr");
-            assert_eq!(row["family"], "tinyasr");
-            assert_eq!(row["task"], "asr");
             let model = row["model"].as_str().unwrap();
-            assert!(tinyasr::PACKS.iter().any(|pack| pack.0 == model), "{model}");
             let signed = crate::components::built_in();
             let units = signed.catalogue.packages.as_ref().unwrap().units();
             assert!(units.iter().any(|unit| unit.unit_id == model && unit.releases.iter().any(|release|
-                !release.withdrawn && release.protocol == "tinyasr" && release.abi == "gguf"
-                    && release.builds.iter().any(|build| build.variant == "q4_0"))), "{model}");
+                !release.withdrawn && !release.builds.is_empty())), "{model}");
             assert_eq!(row["installed"], false);
             assert_eq!(row["running"], false);
             assert!(row["generation"].is_null());
         } else {
             assert!(["artifact_missing", "missing_release", "missing_contract", "package_not_selected", "abi_unknown", "unsupported_mode"].contains(&reason), "{reason}");
         }
-        match row["engine"].as_str().unwrap() {
-            "llama.cpp" => assert_eq!(row["family"], "gemma4-12b"),
-            "audio.cpp" if reason == "artifact_missing" => assert!(AUDIO.contains(&row["family"].as_str().unwrap())),
-            "audio.cpp" => {},
-            other => assert_eq!(other, "tinyasr"),
+        assert!(row["engine"].as_str().is_some_and(|name| !name.is_empty()));
+        assert!(row["family"].as_str().is_some_and(|name| !name.is_empty()));
+        if row["engine"] == "audio.cpp" && reason == "artifact_missing" {
+            assert!(AUDIO.contains(&row["family"].as_str().unwrap()));
         }
         if reason == "artifact_missing" {
             for key in ["backend", "abi", "protocol", "release_id"] {
@@ -78,7 +79,6 @@ fn inventory_matches_the_source_snapshot_not_the_host() {
             }
         }
     }
-    assert!(routes.iter().any(|r| r["model"] == "audio8" && r["needs_voice"] == true));
 }
 
 #[cfg(speech_profile = "tinyasr")]

@@ -1,3 +1,5 @@
+import { inventoryPlan, rememberPlan, type Upgrade } from "./lib/upgrade";
+import CatalogueNotice from "./components/setup/CatalogueNotice";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
@@ -101,6 +103,7 @@ export default function App() {
       window.removeEventListener(SETTINGS_CHANGED, load);
     };
   }, [stage, loadCapabilities]);
+  const [plan,setPlan] = useState<Upgrade>();
   const tts = mode === "speech" && speechEngine ? speechEngine : cap?.tts;
   const capText = cap ? [cap.device, ...(tts ? [`TTS ${tts}`] : []), ...cap.rest].join(" · ") : "";
   // Сетевая ошибка (fetch отклонён TypeError) = сервиса нет на порту -> экран «сервер не отвечает»; HTTP-ошибка
@@ -108,8 +111,13 @@ export default function App() {
   useEffect(() => {
     if (stage !== "boot") return;
     let active = true;
-    api.setupReadiness()
-      .then((s) => { if (active) setStage(s.ready ? "ready" : "setup"); })
+    api.setupReadiness(true)
+      .then((s) => { if (active) {
+        const next = inventoryPlan(s);
+        setPlan(next);
+        if (s.ready && !next.show) rememberPlan(next);
+        setStage(s.ready && !next.show ? "ready" : "setup");
+      } })
       .catch((e: unknown) => {
         if (active) setStage(e instanceof TypeError ? "offline" :
           e instanceof Error && e.name === "TimeoutError" ? "setup" : "ready");
@@ -148,7 +156,8 @@ export default function App() {
       </div>}
       {stage === "offline" && <ServerOffline starting onReachable={restartBoot} />}
       {ready && capOffline === "network" && <ServerOffline starting={false} onReachable={loadCapabilities} />}
-      {stage === "setup" && <FirstRun />}
+      {stage === "setup" && <FirstRun plan={plan} />}
+      {ready && <CatalogueNotice />}
       {stage === "ready" && <div className="studio-view flex-1 min-h-0 flex flex-col [[data-assistant]_&]:pr-[var(--assistant-space)]">{mode === "speech" ? <SpeechPage /> : mode === "talk" ? <TalkPage /> : <ListeningPage />}</div>}
       <footer className="mono h-6 px-4 flex items-center gap-2 text-[10px] text-[var(--color-muted)] border-t border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden">
         <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-accent)] shrink-0" /><span className="truncate" title={capOffline ? t("status.backendOffline") : capText}>{capOffline ? t("status.backendOffline") : capText}</span>
