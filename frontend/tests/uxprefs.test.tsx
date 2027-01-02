@@ -28,10 +28,10 @@ it("refocuses a direct setting and keeps focus on desktop navigation when replac
   const onClose = vi.fn();
   const view = (request: number) => <SettingsModal panes={panes} target="interface:volume" request={request} onClose={onClose} />;
   const { container, rerender } = await mount(view(1));
-  const volume = container.querySelectorAll("input[type=range]")[1];
+  const volume = container.querySelector('[data-settings-part=volume] input[type=range]')!;
   expect(document.activeElement).toBe(volume);
   const dialog = container.querySelector('[role="dialog"]')!;
-  expect(document.getElementById(dialog.getAttribute("aria-describedby")!)?.textContent).toBe(i18n.t("prefs.sections.interfaceHint"));
+  expect(document.getElementById(dialog.getAttribute("aria-describedby")!)?.textContent).toBe(i18n.t("prefs.sections.soundHint"));
   const pane = volume.closest(".overflow-y-auto")!;
   pane.scrollTop = 120;
   const shortcuts = Array.from(container.querySelectorAll("nav button"))
@@ -43,7 +43,7 @@ it("refocuses a direct setting and keeps focus on desktop navigation when replac
   expect(pane.querySelector("li:last-child button")).not.toBeNull();
   expect(pane.nextElementSibling?.querySelector("button")?.textContent).toBe(i18n.t("r34prefs.close"));
   await rerender(view(2));
-  expect(document.activeElement).toBe(container.querySelectorAll("input[type=range]")[1]);
+  expect(document.activeElement).toBe(container.querySelector('[data-settings-part=volume] input[type=range]')!);
   await rerender(<SettingsModal panes={panes} target="shortcuts" request={3} onClose={onClose} />);
   expect(document.activeElement).toBe(dialog.querySelector("h3"));
   expect(document.activeElement?.textContent).toBe(i18n.t("prefs.sections.shortcuts"));

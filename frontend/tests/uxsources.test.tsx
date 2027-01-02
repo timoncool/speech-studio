@@ -139,3 +139,18 @@ it("groups exercises outside package import and links missing Drama to installat
   await click("uxsources.install");
   expect(openSettings).toHaveBeenCalledWith("models:drama3");
 });
+
+it("keeps text and keyboard focus through the whole source strip",async()=>{
+  const {container}=await mount(<ProjectsHome onOpen={vi.fn()} />);
+  enter("speech.text","Draft");
+  const tabs=Array.from(container.querySelectorAll<HTMLButtonElement>('[role=tab][data-source]'));
+  expect(tabs).toHaveLength(6);
+  tabs[0].focus();
+  for(const tab of [...tabs.slice(1),tabs[0]]) {
+    await act(async()=>{ document.activeElement!.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true})); });
+    expect(document.activeElement).toBe(tab);
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    expect(tabs.filter(t=>t.tabIndex===0)).toEqual([tab]);
+  }
+  expect(container.querySelector("textarea")!.value).toBe("Draft");
+});

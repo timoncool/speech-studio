@@ -1,3 +1,4 @@
+import StudioMark from "./StudioMark";
 import { appVersion } from "../../lib/appVersion";
 import { useTranslation } from "react-i18next";
 import { AtSign, CodeXml, ExternalLink, Send, Tag, type LucideIcon } from "lucide-react";
@@ -21,7 +22,7 @@ export default function AboutBlocks({ prefix = "" }: { prefix?: string } = {}) {
     <div className="min-w-0 space-y-4 wrap-anywhere">
       <section aria-labelledby={prefix + "about-studio"} className={block}>
         <h4 id={prefix + "about-studio"} className="flex flex-wrap items-center gap-2 text-[16px] font-semibold">
-          <img src="/favicon.svg" alt="" width={28} height={28} className="rounded-lg" />
+          <StudioMark size={28} className="rounded-lg" />
           {t("app.name")}
           <span className="mono text-[12px] font-normal text-[var(--color-muted)]">v{appVersion()}</span>
         </h4>

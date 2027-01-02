@@ -5,6 +5,7 @@
   "bundle": {
     "active": true,
     "resources": {
+      "staging/starter": "starter",
       "staging/frontend/dist": "frontend/dist",
       "staging/models/higgs-engine": "models/higgs-engine"
     }

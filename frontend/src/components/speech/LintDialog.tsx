@@ -60,7 +60,7 @@ export default function LintDialog({ pid, blocks, onJump, onClose }: { pid: stri
   const textStatus = categories.has("text") ? "review" : issues?.some(i => i.kind === "engine") ? "incomplete" : "clean";
   const order = blocks.filter((b) => issues?.some((i) => i.block === b.id));
   return (
-    <div className="fixed inset-0 z-[60] grid place-items-center bg-black/50 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[60] grid place-items-center bg-[var(--scrim)] p-4" onClick={onClose}>
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("lint.title")} onClick={(e) => e.stopPropagation()}
         className="w-[min(94vw,720px)] max-h-[86vh] flex flex-col rounded-xl glass-panel anim-pop overflow-hidden">
         <div className="flex items-center gap-2 px-4 py-3 border-b border-[var(--color-border)]">

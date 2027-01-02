@@ -759,13 +759,13 @@ export default function TalkControls({ talk, compact = false, children }: { talk
             onClose={() => { setTestProblem(null); setMenu(false); trigger.current?.focus(); }} />}
           {running && (
             <Tip text={t("talk.muteHint")}>
-              <button onClick={(e) => { if (muted && !byPerson(e)) return; void talk.toggleMute(); }} aria-pressed={muted} className={`${round_} ${size} ${muted ? "bg-[var(--color-warn)] text-[var(--color-bg)]" : quiet}`} {...personOnly(muted)} {...named(muted ? t("talk.unmute") : t("talk.mute"))}>
+              <button onClick={(e) => { if (muted && !byPerson(e)) return; void talk.toggleMute(); }} aria-pressed={muted} className={`${round_} ${size} ${muted ? "bg-[var(--color-warn)] text-[var(--color-on-warn)]" : quiet}`} {...personOnly(muted)} {...named(muted ? t("talk.unmute") : t("talk.mute"))}>
                 {muted ? <Play size={16} /> : <Pause size={16} />}
               </button>
             </Tip>
           )}
           <Tip text={running ? t("talk.micOffHint") : t("talk.micOnHint")}>
-            <button onClick={(e) => { if (!running && !byPerson(e)) return; void talk.toggleMic(); }} {...personOnly(!running)} className={`${round_} ${main} ${running ? "bg-[var(--color-bad)] text-white" : "bg-[var(--color-accent)] text-[var(--color-on-accent)]"}`} {...named(running ? t("talk.micOff") : t("talk.micOn"))}>
+            <button onClick={(e) => { if (!running && !byPerson(e)) return; void talk.toggleMic(); }} {...personOnly(!running)} className={`${round_} ${main} ${running ? "bg-[var(--color-bad)] text-[var(--color-on-bad)]" : "bg-[var(--color-accent)] text-[var(--color-on-accent)]"}`} {...named(running ? t("talk.micOff") : t("talk.micOn"))}>
               {running ? <X size={compact ? 18 : 22} /> : <AudioLines size={compact ? 18 : 22} />}
             </button>
           </Tip>

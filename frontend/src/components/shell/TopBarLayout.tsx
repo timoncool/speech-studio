@@ -1,3 +1,4 @@
+import { useCompactHeader } from "../../lib/compactHeader";
 import { useLayoutEffect, useRef, useState } from "react";
 import { UI_SCALE_EVENT } from "../../lib/uiScale";
 import type { Mode } from "../../store";
@@ -21,6 +22,7 @@ export function useCanStartFresh(mode: Mode, ready: boolean) {
 }
 
 export function useTopBarLayout(language: string, ready: boolean, assistant: boolean) {
+  const iconsOnly = useCompactHeader();
   const menu = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -68,9 +70,12 @@ export function useTopBarLayout(language: string, ready: boolean, assistant: boo
       const scroll = actions.scrollTop;
       const wasCompact = strip.dataset.fit === "compact";
       const focused = document.activeElement;
-      strip.dataset.fit = "full";
+      const space = strip.querySelector<HTMLElement>("[data-new-space]");
+      if (space) space.style.display = "inline-flex";
+      strip.dataset.fit = iconsOnly ? "icons" : "full";
       if (strip.offsetWidth > available) strip.dataset.fit = "icons";
       const narrow = strip.dataset.fit === "icons" && strip.offsetWidth > available;
+      if (space) space.style.removeProperty("display");
       if (narrow) {
         strip.dataset.fit = "compact";
         if (scroll) actions.scrollTop = scroll;
@@ -96,7 +101,7 @@ export function useTopBarLayout(language: string, ready: boolean, assistant: boo
       window.removeEventListener("resize", measure);
       window.removeEventListener(UI_SCALE_EVENT, measure);
     };
-  }, [language, ready, assistant]);
+  }, [language, ready, assistant, iconsOnly]);
 
   useLayoutEffect(() => {
     const actions = panel.current!;

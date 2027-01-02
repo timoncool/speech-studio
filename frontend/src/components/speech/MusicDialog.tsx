@@ -113,7 +113,7 @@ export default function MusicDialog({ pid, tracks, flush, onClose, onDone }: {
   };
   const box = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] focus:border-[var(--color-accent)] focus:outline-none";
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" role="dialog" aria-modal="true" aria-label={t("tracks.musicTitle")}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--scrim)]" role="dialog" aria-modal="true" aria-label={t("tracks.musicTitle")}>
       <div className="w-[440px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-48px)] overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 space-y-3">
         <div className="flex items-center gap-2">
           <Music size={15} className="text-[var(--color-accent)]" />

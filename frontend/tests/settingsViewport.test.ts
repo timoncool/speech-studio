@@ -188,7 +188,15 @@ describe("general settings in a zoomed window", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("gives controls a full row when narrow and reserves space for both percentages", expectControlLayout);
+  it("keeps appearance and playback controls on separate pages", async () => {
+    expectControlLayout();
+    expect(dialog.querySelector('[data-settings-part="volume"]')).toBeNull();
+    await render("interface:volume", 2);
+    expectControlLayout(1);
+    expect(dialog.querySelector('[data-settings-part="volume"] input')?.nextElementSibling?.textContent).toBe("75%");
+    await render("interface:skin", 3);
+    expect(dialog.querySelector('[data-settings-part="skin"]')).toBeTruthy();
+  });
 
   it.each(LANGS)("keeps labelled controls and both percentages at maximum scale in %s", async (language) => {
     const previous = i18n.language;
@@ -202,7 +210,7 @@ describe("general settings in a zoomed window", () => {
       expect(navigation.getAttribute("aria-label")).toBe(i18n.t("prefs.title"));
       expect(i18n.t("prefs.sections.shortcuts")).toBe(i18n.t("hotkeys.title"));
       expect(Array.from(navigation.querySelectorAll("button"), button => button.textContent)).toEqual(
-        (["interface", "shortcuts", "quality", "models", "voicegate", "cloud", "network", "api", "privacy", "about"] as const).map(id => i18n.t(id === "quality" ? "r34prefs.title" : `prefs.sections.${id}`)));
+        (["interface", "sound", "shortcuts", "models", "voicegate", "quality", "network", "cloud", "api", "privacy", "about"] as const).map(id => i18n.t(id === "quality" ? "r34prefs.title" : `prefs.sections.${id}`)));
       expect(document.activeElement?.textContent).toBe(i18n.t("prefs.sections.interface"));
       act(() => back.click());
       expect(document.activeElement).toBe(back);
@@ -225,9 +233,9 @@ describe("general settings in a zoomed window", () => {
     }
   });
 
-  function expectControlLayout() {
+  function expectControlLayout(count = 3) {
     const labels = Array.from(dialog.querySelectorAll<HTMLLabelElement>("label[for]"));
-    expect(labels).toHaveLength(4);
+    expect(labels).toHaveLength(count);
     for (const label of labels) {
       const row = label.parentElement!;
       expectClasses(row, "grid", "grid-cols-[auto_minmax(0,1fr)]", "@[420px]:grid-cols-[auto_minmax(0,1fr)_auto]");
@@ -279,7 +287,7 @@ describe("general settings in a zoomed window", () => {
     await act(async () => back.click());
     const list = dialog.querySelectorAll("nav")[1];
     expect(Array.from(list.querySelectorAll("button"), button => button.textContent)).toEqual(
-      (["interface", "shortcuts", "quality", "models", "voicegate", "cloud", "network", "api", "privacy", "about"] as const).map(id => i18n.t(id === "quality" ? "r34prefs.title" : `prefs.sections.${id}`)));
+      (["interface", "sound", "shortcuts", "models", "voicegate", "quality", "network", "cloud", "api", "privacy", "about"] as const).map(id => i18n.t(id === "quality" ? "r34prefs.title" : `prefs.sections.${id}`)));
     expect(document.activeElement?.textContent).toBe(i18n.t("prefs.sections.interface"));
     expect(slider.closest('[inert]')).toBeTruthy();
     expect(slider.closest('[aria-hidden="true"]')).toBeTruthy();

@@ -557,7 +557,7 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
         <div className="flex items-center gap-3">
           <button type="button" disabled={!!busy || !!sample} onClick={() => photoInput.current?.click()} className="relative group rounded-full" {...named(t("voices.photo"))}>
             <VoiceAvatar voice={voice} size={56} rev={photoRev} />
-            <span className="absolute inset-0 rounded-full grid place-items-center bg-black/50 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity">
+            <span className="absolute inset-0 rounded-full grid place-items-center bg-[var(--color-bg)]/80 text-[var(--color-text)] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity">
               {busy === "photo" ? <Loader2 size={16} className="animate-spin" /> : <Camera size={16} />}
             </span>
           </button>

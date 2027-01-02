@@ -609,8 +609,8 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
                         style={{ left, width, top, height, borderColor: tint, background: `color-mix(in oklab, ${tint} 22%, transparent)` }}>
                         {wave && <Waveform wave={wave} start={v.cut[0]} end={v.cut[1]} width={width} gain={v.mix.gain_db} tint={tint} />}
                         <svg aria-hidden className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 1000 100" preserveAspectRatio="none">
-                          {v.mix.fade_in > 0 && <path d={`M0 0 L${(v.mix.fade_in / length) * 1000} 0 L0 100 Z`} fill="rgba(0,0,0,0.5)" />}
-                          {v.mix.fade_out > 0 && <path d={`M${1000 - (v.mix.fade_out / length) * 1000} 0 L1000 0 L1000 100 Z`} fill="rgba(0,0,0,0.5)" />}
+                          {v.mix.fade_in > 0 && <path d={`M0 0 L${(v.mix.fade_in / length) * 1000} 0 L0 100 Z`} fill="var(--scrim)" />}
+                          {v.mix.fade_out > 0 && <path d={`M${1000 - (v.mix.fade_out / length) * 1000} 0 L1000 0 L1000 100 Z`} fill="var(--scrim)" />}
                         </svg>
                         <span aria-hidden className="absolute left-2.5 right-2.5 top-2 text-[10px] leading-[14px] text-[var(--color-text)] truncate pointer-events-none">{caption}</span>
                         <button onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); if (r.track && r.file) onPlayMedia(r.file, v.cut); else onPlay(r.block); }}
@@ -620,19 +620,19 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
                           role="slider" tabIndex={0} aria-label={t("timeline.gainHandle")} aria-valuemin={GAIN_MIN} aria-valuemax={GAIN_MAX} aria-valuenow={v.mix.gain_db} aria-valuetext={`${v.mix.gain_db} dB`}
                           title={t("timeline.gainHandleHint")} className="absolute left-3 right-3 h-[7px] -translate-y-1/2 cursor-ns-resize flex items-center focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--color-accent)]"
                           style={{ top: `${lineY(v.mix.gain_db, height)}%` }}>
-                          <span className="block w-full h-px" style={{ background: v.mix.gain_db === 0 ? "rgba(255,255,255,0.45)" : "var(--color-accent)" }} />
+                          <span className="block w-full h-px" style={{ background: v.mix.gain_db === 0 ? "color-mix(in srgb,var(--color-text) 45%,transparent)" : "var(--color-accent)" }} />
                         </div>
                         {(["fin", "fout"] as const).map((k) => (
                           <button key={k} onPointerDown={(e) => begin(e, r, k)} onPointerMove={(e) => move(e, r)} onPointerUp={(e) => end(e, r)}
                             onDoubleClick={(e) => { e.stopPropagation(); reset(r, k); }} onKeyDown={(e) => nudge(e, r, k)}
-                            className="absolute top-0 h-2.5 w-2.5 -translate-x-1/2 rounded-[2px] border border-slate-950/70 bg-white cursor-ew-resize touch-none"
+                            className="absolute top-0 h-2.5 w-2.5 -translate-x-1/2 rounded-[2px] border border-[var(--color-bg)]/70 bg-[var(--color-text)] cursor-ew-resize touch-none"
                             style={{ left: `${k === "fin" ? (v.mix.fade_in / length) * 100 : 100 - (v.mix.fade_out / length) * 100}%` }}
                             title={t(k === "fin" ? "timeline.fadeInHandleHint" : "timeline.fadeOutHandleHint")} aria-label={t(k === "fin" ? "timeline.fadeInHandle" : "timeline.fadeOutHandle")} />
                         ))}
                         {(["left", "right"] as const).map((k) => (
                           <button key={k} onPointerDown={(e) => begin(e, r, k)} onPointerMove={(e) => move(e, r)} onPointerUp={(e) => end(e, r)}
                             onDoubleClick={(e) => { e.stopPropagation(); reset(r, "trim"); }} onKeyDown={(e) => nudge(e, r, k)}
-                            className={`absolute top-3 bottom-0 w-1.5 cursor-col-resize bg-white/15 hover:bg-[var(--color-accent)] ${k === "left" ? "left-0" : "right-0"}`}
+                            className={`absolute top-3 bottom-0 w-1.5 cursor-col-resize bg-[var(--color-text)]/15 hover:bg-[var(--color-accent)] ${k === "left" ? "left-0" : "right-0"}`}
                             title={t("timeline.trimHint")} aria-label={t(k === "left" ? "timeline.trimStart" : "timeline.trimEnd")} />
                         ))}
                       </div>

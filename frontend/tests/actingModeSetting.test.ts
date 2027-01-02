@@ -9,7 +9,7 @@ const transport = vi.fn(async (url: string) => {
   throw new Error("Unexpected request");
 });
 vi.stubGlobal("fetch", transport);
-const { default: InterfaceSection } = await import("../src/components/settings/InterfaceSection");
+const { default: SoundSection } = await import("../src/components/settings/SoundSection");
 const { useStore } = await import("../src/store");
 const bridge = await import("../src/acting-editor");
 const { actingEditorUrl } = await import("../src/lib/performance/actingSettings");
@@ -41,7 +41,7 @@ beforeEach(() => {
 afterAll(() => { vi.unstubAllGlobals(); });
 
 async function open() {
-  const view = await mount(createElement(InterfaceSection));
+  const view = await mount(createElement(SoundSection));
   const panel = () => view.container.querySelector<HTMLElement>('[data-settings-part="acting"]');
   const switches = () => Array.from(panel()!.querySelectorAll<HTMLButtonElement>('[role="switch"]'));
   const retry = () => panel()!.querySelector<HTMLButtonElement>('[role=alert] button')!;

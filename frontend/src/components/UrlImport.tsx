@@ -263,7 +263,7 @@ export default function UrlImport({ onReady }: { onReady: (fetch: UrlFetch & { p
       {probe && !running && (
         <div className="mt-3">
           <div className="flex gap-3">
-            <div className="w-28 h-16 shrink-0 rounded-md overflow-hidden bg-black/40 grid place-items-center text-[var(--color-muted)]">
+            <div className="w-28 h-16 shrink-0 rounded-md overflow-hidden bg-[var(--color-surface-2)] grid place-items-center text-[var(--color-muted)]">
               {probe.thumbnail_data
                 ? <img src={probe.thumbnail_data} alt="" className="w-full h-full object-cover" />
                 : probe.has_video ? <Film size={18} /> : <AudioLines size={18} />}

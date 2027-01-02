@@ -15,7 +15,7 @@ use uuid::Uuid;
 const IDLE: Duration = Duration::from_secs(15);
 const LIMIT: Duration = Duration::from_secs(90);
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Action {
     Start {
@@ -134,12 +134,22 @@ pub(in crate::app) async fn handle(
         let workspace = state.workspace.clone();
         if let Action::Start { lang, .. } = &action { requested = Some(lang.clone()); }
         let start = requested.is_some();
+        let retry = start.then(|| (state.clone(), actor.clone(), action.clone()));
         let worker = sessions.clone();
-        let (result, effective) = tokio::task::spawn_blocking(move || {
+        let (mut result, effective) = tokio::task::spawn_blocking(move || {
             let mut effective = None;
             let result = worker.apply_with_language(&state, actor, action, &mut effective);
             (result, effective)
         }).await.map_err(|_| CAPTURE)?;
+        if matches!(&result, Err(e) if *e == PACK) {
+            if let (Some((state, actor, action)), Some(language)) = (retry, effective.as_deref()) {
+                if !language.is_empty() && state.downloads.prepare_language(language, "tinyasr").await.is_ok() {
+                    result = tokio::task::spawn_blocking(move ||
+                        sessions.apply_with_language(&state, actor, action, &mut None)
+                    ).await.map_err(|_| CAPTURE)?;
+                }
+            }
+        }
         if effective.is_some() { requested = effective; }
         let value = result?;
         if start {

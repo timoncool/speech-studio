@@ -90,6 +90,9 @@ impl AppState {
             .map(PathBuf::from)
             .unwrap_or_else(|_| repo_root.join("voices"));
         let downloads = Downloads::open(&repo_root);
+        if let Err(error) = downloads.seed_recognizer() {
+            tracing::warn!("TinyASR offline install: {}: {}", error.code, error.detail);
+        }
         let sessions = crate::model_storage::sessions(&repo_root);
         let fetches = Fetches::open(&repo_root, &workspace);
         let voxcpm_recovery = crate::voices::voxcpm_runs::recover_at(&repo_root);

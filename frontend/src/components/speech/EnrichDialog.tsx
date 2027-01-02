@@ -22,7 +22,7 @@ export default function EnrichDialog({ changes, refused, mode, onApply, onClose 
   useEscapeLayer(onClose);
   const toggle = (id: string) => setKept((all) => { const next = new Set(all); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   return (
-    <div className="fixed inset-0 z-[60] grid place-items-center bg-black/50 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[60] grid place-items-center bg-[var(--scrim)] p-4" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label={t(texts.title)} onClick={(e) => e.stopPropagation()}
         className="w-[min(94vw,760px)] max-h-[86vh] flex flex-col rounded-xl glass-panel anim-pop overflow-hidden">
         <div className="flex items-center gap-2 px-4 py-3 border-b border-[var(--color-border)]">

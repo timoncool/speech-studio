@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the Speech Studio .dmg for Apple silicon, signed ad hoc. Engines and models are downloaded in the app
-# ("First run"); the bundle carries only the frontend.
+# ("First run"); the bundle includes the frontend and the TinyASR EN/RU/UK pack.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,6 +17,7 @@ CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="bash $root/scripts/linux-test-runner.s
 rm -rf "$staging"
 mkdir -p "$staging/frontend"
 cp -r frontend/dist "$staging/frontend/dist"
+node scripts/stage-tinyasr.mjs "$staging"
 echo "[OK] bundle staged in $staging"
 
 npm --prefix desktop ci --no-audit --no-fund

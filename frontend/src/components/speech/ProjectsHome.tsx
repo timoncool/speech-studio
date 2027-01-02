@@ -1,3 +1,4 @@
+import { switchTab } from "../../lib/sourceTabs";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import FieldDictation from "../FieldDictation";
@@ -190,9 +191,9 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     paragraphs: t("speech.splitParagraphs"), blank: t("speech.splitBlank"),
     lines: t("speech.splitLines"), markers: t("speech.splitMarkers"),
   }[split];
-  const pickWay = (next: Way) => {
+  const pickWay = (next: Way, focusEditor = true) => {
     if (batchSavingRef.current) return;
-    if (next === "text") focusText.current = true;
+    focusText.current = next === "text" && focusEditor;
     if (way === "more" && next !== way) {
       if (corpus === "ru_drama_ipa") setCorpus("ru_hard");
       corpusRequest.current = null;
@@ -425,9 +426,11 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
         <fieldset disabled={batchSaving} className="contents">
         <section aria-labelledby="new-title" className="min-w-0 space-y-3">
           <h1 id="new-title" className="text-xl font-bold tracking-tight flex items-center gap-2"><AudioLines size={20} className="text-[var(--color-accent)]" />{t("uxhome.title")}</h1>
-          <div role="tablist" aria-label={t("speech.ways")} className="flex flex-wrap gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
+          <div role="tablist" aria-label={t("speech.ways")} className="studio-tabs flex flex-wrap gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-2)] p-1">
             {WAYS.map(({ id, icon: Icon }) => (
-              <button key={id} role="tab" id={`speech-way-${id}`} aria-selected={way === id} aria-controls="speech-way-panel" disabled={batchSaving || quickBusy || (way === "subs" && busy)} onClick={() => pickWay(id)}
+              <button key={id} role="tab" data-source={id} id={`speech-way-${id}`} aria-selected={way === id} aria-controls="speech-way-panel" disabled={batchSaving || quickBusy || (way === "subs" && busy)} onClick={() => pickWay(id)}
+                tabIndex={way === id ? 0 : -1}
+                onKeyDown={event => switchTab<Way>(event, next=>pickWay(next,false))}
                 className={`flex-1 min-w-[5.5rem] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)] ${way === id ? "bg-[var(--color-accent)] text-[var(--color-on-accent)] underline underline-offset-4" : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"}`}>
                 <Icon size={14} />{t(`speech.way_${id}`)}
               </button>

@@ -4,6 +4,16 @@ What changed, newest first. Dates are release dates; the app is versioned by its
 build. Every change a user can see is written here in the commit that makes it, and the
 release notes on GitHub are taken from the release's section.
 
+## Unreleased
+
+### Added
+
+- **First launch.** Choose a setup for narration, transcription, interviews, voice samples or Live. Compare download sizes, filter models by task and review dependencies before downloading. Transcription no longer requires downloading synthesis weights with the bundled recognizer.
+- **TinyASR.** The English, Russian and Ukrainian pack ships with Speech. Other supported languages download on first use via the existing audio.cpp setup.
+
+- **Interface skins.** Switch between Modern and Classic, customize colours, fonts, spacing and shadows, import tweakcn Community themes by link or CSS, and share themes as JSON. Choose a random skin on startup or keep your selection.
+- **Navigation.** Use the same source tabs in Speech and Listening and move between them with arrow keys, Home and End. Choose a compact header in Appearance without switching to Live. Sound now has its own settings page.
+
 ## 0.7.2 — 2027-01-01
 
 ### Changed

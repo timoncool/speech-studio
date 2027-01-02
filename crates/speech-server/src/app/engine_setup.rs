@@ -232,6 +232,9 @@ pub(super) fn status_for(repo_root: &Path, mroot: &Path, manifest: &[Component],
     let cloud_llm = !crate::engines::models::local_gemma_needed(&mroot);
     let cloud_tts = crate::engines::models::cloud_tts_on(&mroot);
     let cloud_asr = crate::engines::models::openrouter_asr_on(&mroot);
+    let tiny_default = !cloud_asr && super::asr::tinyasr_requested(&models::load_selection(mroot), "")
+        && crate::model_storage::sessions(repo_root)
+            .selected_release(super::component_sessions::tinyasr::FILE_MODEL, "q4_0").is_some();
     for c in comps.iter_mut() {
         if c.requirement != Requirement::Required {
             continue;
@@ -240,7 +243,7 @@ pub(super) fn status_for(repo_root: &Path, mroot: &Path, manifest: &[Component],
         let is_higgs = c.id.starts_with("higgs");
         let is_asr =
             c.id.starts_with("parakeet") || c.id.starts_with("crisperwhisper") || c.id == "langid";
-        if (cloud_llm && is_gemma) || (cloud_tts && is_higgs) || (cloud_asr && is_asr) {
+        if (cloud_llm && is_gemma) || (cloud_tts && is_higgs) || (cloud_asr && is_asr) || (tiny_default && c.id.starts_with("parakeet")) {
             c.requirement = Requirement::Optional;
         }
     }
@@ -276,6 +279,17 @@ pub(super) fn status_for(repo_root: &Path, mroot: &Path, manifest: &[Component],
         fit_to_vram(&mut comps, crate::engines::hw::total_vram());
     }
     installed_variant_covers_group(&mut comps);
+    // A recognizer-only setup needs audio.cpp, not the synthesis weights.
+    if tiny_default {
+        for c in &mut comps {
+            if c.requirement == Requirement::Required && (c.id == "higgs" || c.id.starts_with("higgs-q"))
+                && !c.installed && !manifest.iter().find(|m| m.id == c.id)
+                    .is_some_and(|m| setup::has_earlier_version_at(repo_root, mroot, m))
+            {
+                c.requirement = Requirement::Recommended;
+            }
+        }
+    }
     // ready = всё СКАЧИВАЕМОЕ/бандл-обязательное на месте. External (драйвер NVIDIA) НЕ гейтит: без NVIDIA
     // приложение работает на CPU/в облаке, а старый драйвер — предупреждение на экране, а не запертый вход.
     let ready = !matches!(asr_build, Some(Err(_))) && comps

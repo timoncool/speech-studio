@@ -7,7 +7,7 @@ export const ModelFocusContext = createContext<string | undefined>(undefined);
 export const OPEN_SETTINGS_EVENT = "speech:open-settings";
 export const OPEN_HELP_EVENT = "speech:open-help";
 
-export const SETTINGS_SECTIONS = ["models", "cloud", "quality", "network", "interface", "shortcuts", "voicegate", "agent", "api", "privacy", "about"] as const;
+export const SETTINGS_SECTIONS = ["models", "cloud", "quality", "network", "interface", "sound", "shortcuts", "voicegate", "agent", "api", "privacy", "about"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export type SettingsTarget = { section: SettingsSection; part: string | null };
@@ -19,6 +19,7 @@ export function openSettings(target: string): void {
 // Цель, которую окно настроек умеет открыть: раздел из `available`, иначе null (не молча первый раздел).
 export function parseSettingsTarget(target: string | null | undefined, available: readonly SettingsSection[]): SettingsTarget | null {
   const [page, part] = (target ?? "").split(":");
+  if (page === "interface" && (part === "volume" || part === "acting") && available.includes("sound")) return { section: "sound", part };
   const section = available.find((s) => s === page);
   return section ? { section, part: part || null } : null;
 }

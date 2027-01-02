@@ -171,7 +171,7 @@ What changed and when is in [CHANGELOG.md](CHANGELOG.md), and the sparkles butto
 ## Models and engines
 
 - **Speech from a voice sample** — VoxCPM2 generates 48 kHz speech. For Chinese or English, try IndexTTS2. For Russian, Mat-TTS v3 supports stress marks.
-- **Transcription and dictation** — TinyASR runs through audio.cpp. Pick one of 12 packs that covers your language. For Russian, choose EN-RU-UK.
+- **Transcription and dictation** — TinyASR runs through audio.cpp. The [TinyASR EN/RU/UK language pack](https://huggingface.co/amx-community/TinyASR-GGUF) ships with the app. On first use Speech fetches the pack for the requested language, using the interface language for Auto. Installed packs are reused.
 - **Voice conversations** — Haru 4B Q8 is an experimental streaming model. SAVA detects when you finish speaking.
 - **Training** — VoxCPM2 LoRA training uses separate Q8 weights and voxr on Windows x64 with CUDA 13 and an SM 89 GPU.
 
@@ -280,6 +280,8 @@ I build open-source software and do AI research — most of what I make is freel
 </a>
 
 ## License
+
+The bundled [tweakcn theme presets](https://github.com/jnsahaj/tweakcn/blob/a3b47b37cba97dd637de517aab52c45ec0f83456/utils/theme-presets.ts) are adapted for Speech Studio under [Apache 2.0](frontend/src/lib/tweakcn-LICENSE.txt).
 
 The application code is [MIT](LICENSE). Models and other components have their own [licences and terms](MODELS.md#models-en).
 

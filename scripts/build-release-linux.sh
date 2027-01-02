@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the experimental Linux x86-64 Speech Studio: a .deb and an AppImage. Engines, CUDA libraries and
-# models are downloaded in the app ("First run"); the bundle carries only the frontend.
+# models are downloaded in the app ("First run"); the bundle includes the frontend and the TinyASR EN/RU/UK pack.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,6 +14,7 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="bash $root/scripts/linux-test-runn
 rm -rf "$staging"
 mkdir -p "$staging/frontend"
 cp -r frontend/dist "$staging/frontend/dist"
+node scripts/stage-tinyasr.mjs "$staging"
 echo "[OK] bundle staged in $staging"
 
 npm --prefix desktop ci --no-audit --no-fund

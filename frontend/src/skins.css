@@ -1,0 +1,235 @@
+:root[data-skin] {
+  --color-sidebar: var(--s-sidebar, var(--color-surface-2));
+  --s-accent: var(--skin-dark-accent);
+  --s-background: var(--skin-dark-background);
+  --s-onAccent: var(--skin-dark-onAccent);
+  --s-text: var(--skin-dark-text);
+  --s-muted: var(--skin-dark-muted);
+  --s-card: var(--skin-dark-card);
+  --s-overlay: var(--skin-dark-overlay);
+  --s-secondary: var(--skin-dark-secondary);
+  --s-border: var(--skin-dark-border);
+  --s-ring: var(--skin-dark-ring);
+  --s-danger: var(--skin-dark-danger);
+  --s-onDanger: var(--skin-dark-onDanger);
+  --s-input: var(--skin-dark-input);
+  --s-sidebar: var(--skin-dark-sidebar);
+  --s-font: var(--skin-dark-font);
+  --s-mono: var(--skin-dark-mono);
+  --s-serif: var(--skin-dark-serif);
+  --s-radius: var(--skin-dark-radius);
+  --s-spacing: var(--skin-dark-spacing);
+  --s-tracking: var(--skin-dark-tracking);
+  --s-shadow: var(--skin-dark-shadow);
+  --role-card-foreground: var(--skin-dark-role-card-foreground);
+  --role-popover-foreground: var(--skin-dark-role-popover-foreground);
+  --role-secondary: var(--skin-dark-role-secondary);
+  --role-secondary-foreground: var(--skin-dark-role-secondary-foreground);
+  --role-accent: var(--skin-dark-role-accent);
+  --role-accent-foreground: var(--skin-dark-role-accent-foreground);
+  --role-destructive-foreground: var(--skin-dark-role-destructive-foreground);
+  --role-sidebar-foreground: var(--skin-dark-role-sidebar-foreground);
+  --role-sidebar-primary: var(--skin-dark-role-sidebar-primary);
+  --role-sidebar-primary-foreground: var(--skin-dark-role-sidebar-primary-foreground);
+  --role-sidebar-accent: var(--skin-dark-role-sidebar-accent);
+  --role-sidebar-accent-foreground: var(--skin-dark-role-sidebar-accent-foreground);
+  --role-sidebar-border: var(--skin-dark-role-sidebar-border);
+  --role-sidebar-ring: var(--skin-dark-role-sidebar-ring);
+  --role-chart-1: var(--skin-dark-role-chart-1);
+  --role-chart-2: var(--skin-dark-role-chart-2);
+  --role-chart-3: var(--skin-dark-role-chart-3);
+  --role-chart-4: var(--skin-dark-role-chart-4);
+  --role-chart-5: var(--skin-dark-role-chart-5);
+}
+:root[data-skin][data-theme="light"] {
+  --s-accent: var(--skin-light-accent);
+  --s-background: var(--skin-light-background);
+  --s-onAccent: var(--skin-light-onAccent);
+  --s-text: var(--skin-light-text);
+  --s-muted: var(--skin-light-muted);
+  --s-card: var(--skin-light-card);
+  --s-overlay: var(--skin-light-overlay);
+  --s-secondary: var(--skin-light-secondary);
+  --s-border: var(--skin-light-border);
+  --s-ring: var(--skin-light-ring);
+  --s-danger: var(--skin-light-danger);
+  --s-onDanger: var(--skin-light-onDanger);
+  --s-input: var(--skin-light-input);
+  --s-sidebar: var(--skin-light-sidebar);
+  --s-font: var(--skin-light-font);
+  --s-mono: var(--skin-light-mono);
+  --s-serif: var(--skin-light-serif);
+  --s-radius: var(--skin-light-radius);
+  --s-spacing: var(--skin-light-spacing);
+  --s-tracking: var(--skin-light-tracking);
+  --s-shadow: var(--skin-light-shadow);
+  --role-card-foreground: var(--skin-light-role-card-foreground);
+  --role-popover-foreground: var(--skin-light-role-popover-foreground);
+  --role-secondary: var(--skin-light-role-secondary);
+  --role-secondary-foreground: var(--skin-light-role-secondary-foreground);
+  --role-accent: var(--skin-light-role-accent);
+  --role-accent-foreground: var(--skin-light-role-accent-foreground);
+  --role-destructive-foreground: var(--skin-light-role-destructive-foreground);
+  --role-sidebar-foreground: var(--skin-light-role-sidebar-foreground);
+  --role-sidebar-primary: var(--skin-light-role-sidebar-primary);
+  --role-sidebar-primary-foreground: var(--skin-light-role-sidebar-primary-foreground);
+  --role-sidebar-accent: var(--skin-light-role-sidebar-accent);
+  --role-sidebar-accent-foreground: var(--skin-light-role-sidebar-accent-foreground);
+  --role-sidebar-border: var(--skin-light-role-sidebar-border);
+  --role-sidebar-ring: var(--skin-light-role-sidebar-ring);
+  --role-chart-1: var(--skin-light-role-chart-1);
+  --role-chart-2: var(--skin-light-role-chart-2);
+  --role-chart-3: var(--skin-light-role-chart-3);
+  --role-chart-4: var(--skin-light-role-chart-4);
+  --role-chart-5: var(--skin-light-role-chart-5);
+}
+@media (prefers-color-scheme: light) {
+  :root[data-skin][data-theme="system"] {
+  --s-accent: var(--skin-light-accent);
+  --s-background: var(--skin-light-background);
+  --s-onAccent: var(--skin-light-onAccent);
+  --s-text: var(--skin-light-text);
+  --s-muted: var(--skin-light-muted);
+  --s-card: var(--skin-light-card);
+  --s-overlay: var(--skin-light-overlay);
+  --s-secondary: var(--skin-light-secondary);
+  --s-border: var(--skin-light-border);
+  --s-ring: var(--skin-light-ring);
+  --s-danger: var(--skin-light-danger);
+  --s-onDanger: var(--skin-light-onDanger);
+  --s-input: var(--skin-light-input);
+  --s-sidebar: var(--skin-light-sidebar);
+  --s-font: var(--skin-light-font);
+  --s-mono: var(--skin-light-mono);
+  --s-serif: var(--skin-light-serif);
+  --s-radius: var(--skin-light-radius);
+  --s-spacing: var(--skin-light-spacing);
+  --s-tracking: var(--skin-light-tracking);
+  --s-shadow: var(--skin-light-shadow);
+  --role-card-foreground: var(--skin-light-role-card-foreground);
+  --role-popover-foreground: var(--skin-light-role-popover-foreground);
+  --role-secondary: var(--skin-light-role-secondary);
+  --role-secondary-foreground: var(--skin-light-role-secondary-foreground);
+  --role-accent: var(--skin-light-role-accent);
+  --role-accent-foreground: var(--skin-light-role-accent-foreground);
+  --role-destructive-foreground: var(--skin-light-role-destructive-foreground);
+  --role-sidebar-foreground: var(--skin-light-role-sidebar-foreground);
+  --role-sidebar-primary: var(--skin-light-role-sidebar-primary);
+  --role-sidebar-primary-foreground: var(--skin-light-role-sidebar-primary-foreground);
+  --role-sidebar-accent: var(--skin-light-role-sidebar-accent);
+  --role-sidebar-accent-foreground: var(--skin-light-role-sidebar-accent-foreground);
+  --role-sidebar-border: var(--skin-light-role-sidebar-border);
+  --role-sidebar-ring: var(--skin-light-role-sidebar-ring);
+  --role-chart-1: var(--skin-light-role-chart-1);
+  --role-chart-2: var(--skin-light-role-chart-2);
+  --role-chart-3: var(--skin-light-role-chart-3);
+  --role-chart-4: var(--skin-light-role-chart-4);
+  --role-chart-5: var(--skin-light-role-chart-5);
+  }
+}
+:root[data-skin]:not([data-skin="classic"]) {
+  --color-bg: var(--s-background);
+  --color-text: var(--s-text, light-dark(#151b23,#e6ebf2));
+  --color-accent: var(--s-accent);
+  --color-on-accent: var(--s-onAccent);
+  --color-accent-2: var(--s-ring,var(--s-accent));
+  --color-hairline: color-mix(in srgb,var(--color-text) 10%, transparent);
+  --scrim: color-mix(in srgb,var(--color-bg) 65%, transparent);
+  --shadow-sm: var(--s-shadow);
+  --radius-xs: calc(var(--s-radius) * .25);
+  --color-on-bad: var(--s-onDanger);
+  --color-good: color-mix(in oklab, light-dark(#14723b,#55da97) 78%,var(--color-text));
+  --color-warn: color-mix(in oklab, var(--color-accent) 55%,var(--color-text));
+  --color-cue-stress: var(--color-good);
+  --color-cue-rate: var(--color-warn);
+  --color-cue-pause: var(--color-bad);
+  --color-cue-pitch: color-mix(in oklab, light-dark(#7332ac,#c598ff) 74%,var(--color-text));
+  --color-bad: var(--s-danger,light-dark(#c8344a,#ff6b6b));
+  --color-muted: var(--s-muted,color-mix(in srgb,var(--color-text) 72%,var(--color-bg)));
+  --color-glow: color-mix(in srgb, var(--color-accent) 6%, var(--color-bg));
+  --color-surface: var(--s-card,light-dark(white,#161a25));
+  --color-surface-2: var(--s-secondary,light-dark(#eef1fb,#202534));
+  --color-overlay: var(--s-overlay,light-dark(white,#222938));
+  --color-border: var(--s-border,color-mix(in srgb, var(--color-text) 19%, var(--color-bg)));
+  --font-ui: var(--s-font,"Onest","Noto Sans SC",system-ui,sans-serif);
+  --font-sans: var(--font-ui);
+  --font-mono: var(--s-mono,"JetBrains Mono",monospace);
+  --font-serif: var(--s-serif,Georgia,serif);
+  --radius-sm: calc(var(--s-radius) * .5);
+  --radius-md: calc(var(--s-radius) * .75);
+  --radius-lg: var(--s-radius);
+  --radius-xl: calc(var(--s-radius) * 1.25);
+  --radius-2xl: calc(var(--s-radius) * 1.5);
+  --spacing: var(--s-spacing);
+  --panel-shadow: var(--s-shadow);
+  --shadow-lg: var(--s-shadow);
+  --shadow-xl: var(--s-shadow);
+  --shadow-2xl: var(--s-shadow);
+  letter-spacing: var(--s-tracking);
+}
+:root[data-skin] :where(button,input,textarea,select,a,summary,[tabindex]):focus-visible {
+  outline: 2px solid var(--s-ring,var(--color-accent));
+  outline-offset: 2px;
+}
+
+:root {
+
+  --color-on-warn: var(--color-bg);
+
+  accent-color: var(--color-accent);
+}
+@layer base {
+  :where(input:not([type=range],[type=checkbox],[type=radio],[type=file],[type=color]),textarea,select) {
+    color: var(--color-text);
+    border-color: var(--s-input,var(--color-border));
+    caret-color: var(--color-accent);
+  }
+  :where(input,textarea)::placeholder { color: var(--color-muted); }
+  :where(input,button,select,textarea)::selection { background: var(--color-accent); color: var(--color-on-accent); }
+  :where(button,select,summary,input[type=range],input[type=checkbox],input[type=radio]):not(:disabled) { cursor:pointer; }
+  :where(button,input,select,textarea):disabled { cursor:not-allowed; }
+  :where(input[type=range],input[type=checkbox],input[type=radio],progress) { accent-color: var(--color-accent); }
+  ::file-selector-button { background:var(--color-surface-2); color:var(--color-text); border-radius:var(--radius-md); }
+}
+@media (forced-colors:none) {
+  :root[data-skin] :is(input,textarea,select):not([type=range],[type=checkbox],[type=radio],[type=file],[type=color]).border:not(:focus):not(:hover):not([aria-invalid=true]):where([class*="border-[var(--color-border)]"]) { border-color:var(--s-input,var(--color-border)); }
+  :root[data-skin] :where(button:not(:disabled),select:not(:disabled),input:not(:disabled),textarea:not(:disabled)).border:where([class*="border-[var(--color-border)]"]):hover { border-color:var(--color-accent); }
+}
+
+:root[data-skin="custom"] .studio-sidebar {
+  --color-text:var(--role-sidebar-foreground,var(--s-text,light-dark(#151b23,#e6ebf2)));
+  --color-border:var(--role-sidebar-border,var(--s-border,var(--color-muted)));
+  --color-accent:var(--role-sidebar-primary,var(--s-accent));
+  --color-muted:color-mix(in srgb,var(--color-text) 80%,var(--color-sidebar));
+  color:var(--color-text);
+}
+:root[data-skin] .studio-sidebar button[aria-current=page] {
+  background:var(--role-sidebar-accent,var(--color-surface-2));
+  color:var(--role-sidebar-accent-foreground,var(--color-text));
+}
+:root[data-skin] .studio-sidebar button:focus-visible { outline-color:var(--role-sidebar-ring,var(--color-accent)); }
+:root[data-skin] .studio-sidebar button[aria-current=page] svg { color:inherit; }
+:root[data-skin] .studio-sidebar button[aria-current=page] > [aria-hidden=true]:not(svg) {
+  background:var(--role-sidebar-primary,var(--color-accent));
+  box-shadow:0 0 0 1px var(--role-sidebar-primary-foreground,transparent);
+}
+:root[data-skin] .studio-skins { color:var(--role-card-foreground,var(--color-text)); }
+:root[data-skin] .studio-skins button:not(.sk-primary,.sk-preview) {
+  background:var(--role-secondary,var(--color-surface-2));
+  color:var(--role-secondary-foreground,var(--color-text));
+}
+:root[data-skin] .studio-skins button:not(.sk-primary,.sk-preview):enabled:is(:hover,[aria-pressed=true]) {
+  background:var(--role-accent,var(--color-surface-2));
+  color:var(--role-accent-foreground,var(--color-text));
+}
+:root[data-skin] :where([role=menu],[role=tooltip],.glass-panel) { color:var(--role-popover-foreground,var(--color-text)); }
+
+.studio-tabs > [role=tab] { color:var(--color-muted); }
+.studio-tabs > [role=tab]:enabled:hover { background:var(--role-accent,var(--color-bg)); color:var(--role-accent-foreground,var(--color-text)); }
+.studio-tabs > [role=tab][aria-selected=true] {
+  background:var(--color-surface);
+  color:var(--role-card-foreground,var(--color-text));
+  box-shadow:inset 0 0 0 1px var(--color-border),0 1px 3px var(--color-hairline);
+}
+.studio-tabs > [role=tab]:focus-visible { outline:2px solid var(--color-accent); outline-offset:1px; }
+.studio-tabs > [role=tab] svg { flex-shrink:0; }

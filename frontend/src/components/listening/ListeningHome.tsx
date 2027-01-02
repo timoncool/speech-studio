@@ -1,3 +1,4 @@
+import { switchTab } from "../../lib/sourceTabs";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Ear, FileAudio, FolderOpen, Link2, Loader2, Mic, Sparkles, Square, Trash2 } from "lucide-react";
@@ -174,21 +175,12 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
               </button>
             </div>
           </div>
-          <div role="tablist" aria-label={t("listen.sources")} className="sticky top-0 z-10 flex gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
-            {SOURCES.map(({ id, icon: Icon }, index) => (
-              <button key={id} role="tab" id={`listen-source-${id}`} aria-selected={source === id} aria-controls="listen-source-panel" onClick={() => pickSource(id)}
+          <div role="tablist" aria-label={t("listen.sources")} className="studio-tabs sticky top-0 z-10 flex gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-2)] p-1">
+            {SOURCES.map(({ id, icon: Icon }) => (
+              <button key={id} role="tab" data-source={id} id={`listen-source-${id}`} aria-selected={source === id} aria-controls="listen-source-panel" onClick={() => pickSource(id)}
                 disabled={micActive && id !== source} tabIndex={source === id ? 0 : -1}
-                onKeyDown={event => {
-                  if (micActive) return;
-                  const next = event.key === "Home" ? 0 : event.key === "End" ? SOURCES.length - 1
-                    : event.key === "ArrowRight" ? (index + 1) % SOURCES.length
-                    : event.key === "ArrowLeft" ? (index + SOURCES.length - 1) % SOURCES.length : null;
-                  if (next === null) return;
-                  event.preventDefault();
-                  pickSource(SOURCES[next].id);
-                  document.getElementById(`listen-source-${SOURCES[next].id}`)?.focus();
-                }}
-                className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors ${source === id ? "bg-[var(--color-accent)] text-[var(--color-on-accent)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"}`}>
+                onKeyDown={event => { if (!micActive) switchTab(event, pickSource); }}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors">
                 <Icon size={14} />{t(`listen.source_${id}`)}
               </button>
             ))}
@@ -377,7 +369,7 @@ function MicRecorder({ lang, disabled, onActive, onDone, onError }: {
         </label>
         <span className="mono text-[12px] tabnum w-12 text-right text-[var(--color-muted)]">{clock(seconds)}</span>
         {recording ? (
-          <button disabled={pending} onClick={() => void stop()} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-warn)] text-[var(--color-on-accent)] text-[12px] font-semibold"><Square size={12} />{t("uxlisten.save")}</button>
+          <button disabled={pending} onClick={() => void stop()} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-warn)] text-[var(--color-on-warn)] text-[12px] font-semibold"><Square size={12} />{t("uxlisten.save")}</button>
         ) : (
           <button onClick={(e) => { if (byPerson(e)) void start(); }} {...PERSON_ONLY} disabled={disabled || pending || fetching !== null || !devices?.length} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Mic size={12} />{t("listen.micStart")}</button>
         )}

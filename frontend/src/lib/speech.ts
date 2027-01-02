@@ -563,7 +563,7 @@ export function reviewableTake(block: Block): Take | null {
 export const newId = () => crypto.randomUUID().replace(/-/g, "").slice(0, 10);
 
 // readable on both themes: each hue is mixed with the theme's text colour
-export const SPEAKER_TINTS = ["color-mix(in oklab, #4cc2ff 60%, var(--color-text))", "color-mix(in oklab, #f7a8c8 60%, var(--color-text))", "color-mix(in oklab, #7ee0c3 60%, var(--color-text))", "color-mix(in oklab, #ffc46b 60%, var(--color-text))", "color-mix(in oklab, #b8a4ff 60%, var(--color-text))", "color-mix(in oklab, #ff8b6b 60%, var(--color-text))", "color-mix(in oklab, #a5b8ff 60%, var(--color-text))", "color-mix(in oklab, #9be36e 60%, var(--color-text))"];
+export const SPEAKER_TINTS = ["color-mix(in oklab, var(--role-chart-1, #4cc2ff) 60%, var(--color-text))", "color-mix(in oklab, var(--role-chart-2, #f7a8c8) 60%, var(--color-text))", "color-mix(in oklab, var(--role-chart-3, #7ee0c3) 60%, var(--color-text))", "color-mix(in oklab, var(--role-chart-4, #ffc46b) 60%, var(--color-text))", "color-mix(in oklab, var(--role-chart-5, #b8a4ff) 60%, var(--color-text))", "color-mix(in oklab, #ff8b6b 60%, var(--color-text))", "color-mix(in oklab, #a5b8ff 60%, var(--color-text))", "color-mix(in oklab, #9be36e 60%, var(--color-text))"];
 
 export const stressDoubts = (words: StressWord[]) =>
   words.filter(w => w.source !== "manual" && w.source !== "custom" &&

@@ -111,6 +111,7 @@ export async function putListening<T extends object>(pid: string, project: T, ba
 }
 
 async function decodeJson<T>(response: Response): Promise<T> {
+  if (response.headers?.get("content-type")?.includes("text/html")) throw new TypeError(i18n.t("status.backendOffline"));
   const value: T = await response.json();
   const request = requests.get(response);
   if (!request) return value;

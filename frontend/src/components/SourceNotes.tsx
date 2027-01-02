@@ -165,7 +165,7 @@ function NotesDialog(props: Props & { answer?: string; target?: typeof destinati
 
   const number = (value: number) => value.toLocaleString(i18n.language, { maximumFractionDigits: 4 });
   const button = "rounded border border-[var(--color-border)] px-2 py-1 hover:border-[var(--color-accent)] disabled:opacity-40";
-  return <div className="fixed inset-0 z-[100] grid place-items-center bg-black/40 p-2" data-mcp-secret="">
+  return <div className="fixed inset-0 z-[100] grid place-items-center bg-[var(--scrim)] p-2" data-mcp-secret="">
     <div role="dialog" aria-modal="true" aria-labelledby="source-title" ref={dialog} tabIndex={-1}
       onKeyDown={e => e.stopPropagation()} className="glass-panel w-full max-w-xl max-h-full min-h-0 overflow-y-auto overscroll-contain wrap-anywhere rounded-xl p-4 text-[13px] space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">

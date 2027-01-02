@@ -8,10 +8,10 @@ import IpaReadingText from "./IpaReadingText";
 import DramaIpaNotes, { type DramaTrial } from "./DramaIpaNotes";
 
 const LAYER_TINT: Record<PrepLayer, string> = {
-  ssml: "text-[#8fc8ff] border-[#8fc8ff]/40",
-  dictionary: "text-[#b8a4ff] border-[#b8a4ff]/40",
-  normalizer: "text-[#7ee0c3] border-[#7ee0c3]/40",
-  stress: "text-[#ffc46b] border-[#ffc46b]/40",
+  ssml: "text-[var(--color-accent)] border-[var(--color-accent)]/40",
+  dictionary: "text-[var(--color-cue-pitch)] border-[var(--color-cue-pitch)]/40",
+  normalizer: "text-[var(--color-good)] border-[var(--color-good)]/40",
+  stress: "text-[var(--color-warn)] border-[var(--color-warn)]/40",
   engine: "text-[var(--color-muted)] border-[var(--color-border)]",
 };
 

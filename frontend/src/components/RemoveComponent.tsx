@@ -32,7 +32,7 @@ export default function RemoveComponent({ c, disabled, onDone, onError }: {
   return (
     <>
       <button onClick={() => setOpen(true)} disabled={disabled} title={t("downloads.remove")} aria-label={t("downloads.remove")}
-        className="shrink-0 inline-flex items-center px-1.5 py-1 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-danger,#ef4444)] hover:text-[var(--color-danger,#ef4444)] disabled:opacity-40">
+        className="shrink-0 inline-flex items-center px-1.5 py-1 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-bad)] hover:text-[var(--color-bad)] disabled:opacity-40">
         <Trash2 size={12} />
       </button>
       {open && (

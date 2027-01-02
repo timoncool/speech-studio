@@ -792,6 +792,11 @@ pub async fn listen_start(State(st): State<AppState>, headers: HeaderMap, body: 
         Ok(profile) if !(engine.is_some() && profile.as_ref().is_some_and(|p| p.asr.is_some())) => profile,
         _ => return refuse(StatusCode::BAD_REQUEST, "bad_live_profile", "bad_live_profile"),
     };
+    if joining.is_none() && profile.as_ref().is_none_or(|p| p.asr.is_none()) {
+        if let Err(e) = st.downloads.prepare_language(lang, engine.unwrap_or("")).await {
+            return refuse(StatusCode::CONFLICT, "live_failed", e);
+        }
+    }
     let mut routes = Vec::new();
     if let Some(p) = &profile {
         if p.asr.is_some() || p.cleanup.as_deref().is_some_and(|id| id != "default")

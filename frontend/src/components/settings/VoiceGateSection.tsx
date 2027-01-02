@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AudioLines, Fingerprint, KeyRound, Mic, Trash2, X } from "lucide-react";
+import { AudioLines, Fingerprint, KeyRound, Mic, Rocket, Trash2, X } from "lucide-react";
 import SettingSwitch from "./SettingSwitch";
 import LevelMeter from "../talk/LevelMeter";
 import { voiceGateApi, type VoiceGate } from "../../lib/voiceGate";
@@ -168,7 +168,7 @@ export default function VoiceGateSection() {
 
   // Merge the save's reply into the current state: the POST reply carries the saved fields but not `wake_words` /
   // `enrolled`, so replacing state outright would drop them and crash the render.
-  const patch = (p: Partial<Pick<VoiceGate, "enabled" | "threshold" | "wake_word" | "wake_lang" | "wake_threshold">>) => {
+  const patch = (p: Partial<Pick<VoiceGate, "enabled" | "threshold" | "wake_word" | "wake_lang" | "wake_threshold" | "autostart">>) => {
     setProblem(null);
     setSaving(true);
     voiceGateApi.set(p).then((r) => setState((s) => (s ? { ...s, ...r } : s)), (e: unknown) => {
@@ -475,6 +475,11 @@ export default function VoiceGateSection() {
             )}
           </div>
         )}
+      </div>
+
+      <div className={card} data-settings-part="autostart">
+        <SettingSwitch icon={Rocket} label={t("voiceGate.autostart")} hint={t("voiceGate.autostartHint")}
+          on={state.autostart} disabled={saving || recording || testing} onToggle={() => patch({ autostart: !state.autostart })} />
       </div>
 
       <p className="max-w-2xl text-[11px] leading-snug text-[var(--color-muted)]">{t("voiceGate.privacy")}</p>

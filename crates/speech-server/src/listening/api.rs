@@ -157,6 +157,7 @@ pub async fn record_stop(State(st): State<AppState>) -> Response {
 /// the background (the setup download, with its progress), and the request is refused with `asr_downloading` and the
 /// components until it is done.
 async fn live_parts(st: &AppState, engine: &str, lang: &str) -> Result<(), Response> {
+    st.downloads.prepare_language(lang, engine).await.map_err(|e| refuse(StatusCode::CONFLICT, "live_failed", e))?;
     let (root, models, engine) = (st.repo_root.clone(), st.models_root.clone(), engine.to_string());
     let lang = lang.to_owned();
     let ids = joined(tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
@@ -459,6 +460,11 @@ pub async fn transcribe(State(st): State<AppState>, AxPath(pid): AxPath<String>,
                 Ok(source) => source,
                 Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_request", e),
             };
+            if project.settings.profiles.as_ref().is_none_or(|p| p.asr.is_none()) {
+                if let Err(e) = st.downloads.prepare_language(&project.settings.lang, &project.settings.engine).await {
+                    return refuse(StatusCode::CONFLICT, "asr_failed", e);
+                }
+            }
             #[cfg(test)]
             let controlled = super::model_routes::BACKEND.try_with(|b| b.asr).ok().flatten();
             enqueue_job(&st, pid, jobs::JobKind::Analyze, move |p, pid, progress| {

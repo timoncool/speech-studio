@@ -1,3 +1,4 @@
+import { engineIds, runtimeIds, sectionFor } from "../../lib/modelSections";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ASR_VARIANT_I18N, GIGAAM_VARIANT_I18N, activeVariantId, audioSetup, retiredEngine, type VariantI18n } from "../../lib/modelVariants";
 import { useTranslation } from "react-i18next";
@@ -279,19 +280,6 @@ function VoiceRequirements() {
   return groups.map(({ label, items }) => items.length > 0 && <p className="text-xs wrap-anywhere" key={label}>
     <span className="text-muted">{label}: </span>{items.map(engine => engine.name).join(", ")}
   </p>);
-}
-
-const engineIds = ["higgs-engine", "audiocpp-cuda13", "audiocpp-cuda12", "audiocpp-vulkan", "audiocpp-cpu", "qwen3-tts-engine", "qwen3-tts-vulkan", "qwen3-tts-cuda", "bsroformer-engine", "bsroformer-engine-cpu", "bsroformer-engine-vulkan", "bsroformer-engine-cuda12", "llama"];
-const runtimeIds = ["onnxruntime", "onnxruntime-gpu", "cudnn", "ffmpeg", "cuda-runtime", "cuda12-runtime", "vcruntime"];
-
-function sectionFor(id: string) {
-  if (engineIds.includes(id) || runtimeIds.includes(id) || ["ytdlp", voxRunner, trainingModel].includes(id)) return "engines";
-  if (/^(tinyasr|parakeet|asr-|crisperwhisper|silero-vad|langid)/.test(id)) return "asr";
-  if (/^(ruaccent|ipa-)/.test(id)) return "text";
-  if (/^(roformer|dpdfnet)/.test(id)) return "sep";
-  if (id === "sortformer") return "diar";
-  if (id.startsWith("gemma")) return "mt";
-  return "tts";
 }
 
 export default function ModelsSection({ part = "models", focus: explicitFocus, keyRequest }: { part?: "models" | "cloud"; focus?: string; keyRequest?: number }) {
@@ -859,8 +847,8 @@ export default function ModelsSection({ part = "models", focus: explicitFocus, k
           adopt={adopt} onDone={() => { refreshStatus().catch(setupErr); }} />
       )}
       {err && (
-        <div className="mb-3 flex items-start gap-2 px-2.5 py-2 rounded-lg border border-[var(--color-danger,#ef4444)]/40 bg-[color-mix(in_oklab,#ef4444_10%,transparent)] text-[11px]">
-          <span className="mono text-[var(--color-danger,#ef4444)] break-words flex-1">{err}</span>
+        <div className="mb-3 flex items-start gap-2 px-2.5 py-2 rounded-lg border border-[var(--color-bad)]/40 bg-[color-mix(in_oklab,var(--color-bad)_10%,transparent)] text-[11px]">
+          <span className="mono text-[var(--color-bad)] break-words flex-1">{err}</span>
           <button onClick={() => setErr(null)} className="shrink-0 text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={12} /></button>
         </div>
       )}

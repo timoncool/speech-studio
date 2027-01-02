@@ -26,34 +26,34 @@ export default function TalkWidget() {
 
   return (
     <main data-tauri-drag-region title={t("talk.widgetMove")} className="flex h-full w-full items-center p-6 select-none">
-      <div data-tauri-drag-region className="flex h-full w-full items-center gap-2 rounded-full border border-white/10 bg-[#0d1117]/85 pl-1.5 pr-2 text-white shadow-[0_4px_16px_rgba(0,0,0,0.45)] backdrop-blur-xl">
+      <div data-tauri-drag-region className="flex h-full w-full items-center gap-2 rounded-full border border-[var(--color-border)] bg-[var(--color-overlay)]/95 pl-1.5 pr-2 text-[var(--color-text)] shadow-lg backdrop-blur-xl">
         <TalkVisual compact look={look} state={state} level={loudness} bands={talk.bands} token={state === "thinking" ? "--color-accent-2" : "--color-accent"} className={look === "wave" || look === "bars" || look === "matrix" ? "pointer-events-none h-10 w-16 shrink-0" : "pointer-events-none h-11 w-11 shrink-0"} />
         <div data-tauri-drag-region className="min-w-0 flex-1 leading-tight">
           <div role={error ? "alert" : "status"}>
-            <p title={status} className="truncate text-[11px] font-medium text-white/85">{status}</p>
+            <p title={status} className="truncate text-[11px] font-medium text-[var(--color-text)]/85">{status}</p>
             {error && <p className="truncate text-[13px]" title={error}>{error}</p>}
           </div>
           {!error && <p className="truncate text-[13px]" title={line}>{line}</p>}
         </div>
         {running && (
           <Tip text={t("talk.muteHint")}>
-            <button onClick={(e) => { if (muted && !byPerson(e)) return; void talk.toggleMute(); }} aria-pressed={muted} className={`${button} ${muted ? "bg-[var(--color-warn)] text-black" : "bg-white/10 hover:bg-white/20"}`} {...personOnly(muted)} {...named(muted ? t("talk.unmute") : t("talk.mute"))}>
+            <button onClick={(e) => { if (muted && !byPerson(e)) return; void talk.toggleMute(); }} aria-pressed={muted} className={`${button} ${muted ? "bg-[var(--color-warn)] text-[var(--color-on-warn)]" : "bg-[var(--color-text)]/10 hover:bg-[var(--color-text)]/20"}`} {...personOnly(muted)} {...named(muted ? t("talk.unmute") : t("talk.mute"))}>
               {muted ? <MicOff size={15} /> : <Mic size={15} />}
             </button>
           </Tip>
         )}
         <Tip text={running ? t("talk.micOffHint") : t("talk.micOnHint")}>
-          <button onClick={(e) => { if (!running && !byPerson(e)) return; void talk.toggleMic(); }} {...personOnly(!running)} className={`${button} ${running ? "bg-[var(--color-bad)]" : "bg-[var(--color-accent)] text-[var(--color-on-accent)]"}`} {...named(running ? t("talk.micOff") : t("talk.micOn"))}>
+          <button onClick={(e) => { if (!running && !byPerson(e)) return; void talk.toggleMic(); }} {...personOnly(!running)} className={`${button} ${running ? "bg-[var(--color-bad)] text-[var(--color-on-bad)]" : "bg-[var(--color-accent)] text-[var(--color-on-accent)]"}`} {...named(running ? t("talk.micOff") : t("talk.micOn"))}>
             {running ? <PhoneOff size={15} /> : <Mic size={15} />}
           </button>
         </Tip>
         <Tip text={t("talk.silenceHint")}>
-          <button onClick={talk.silence} disabled={!speaking} className={`${button} bg-white/10 hover:bg-white/20`} {...named(t("talk.silence"))}>
+          <button onClick={talk.silence} disabled={!speaking} className={`${button} bg-[var(--color-text)]/10 hover:bg-[var(--color-text)]/20`} {...named(t("talk.silence"))}>
             <Square size={13} />
           </button>
         </Tip>
         <Tip text={t("talk.close")}>
-          <button onClick={() => window.location.assign(CLOSE)} className={`${button} hover:bg-white/15`} {...named(t("talk.close"))}>
+          <button onClick={() => window.location.assign(CLOSE)} className={`${button} hover:bg-[var(--color-text)]/15`} {...named(t("talk.close"))}>
             <X size={15} />
           </button>
         </Tip>

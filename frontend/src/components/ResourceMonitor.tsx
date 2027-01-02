@@ -23,9 +23,9 @@ function moreTrigger(slot: HTMLElement) {
 const PANEL_WIDTH = 248;
 
 function heat(pct: number): string {
-  if (pct >= 90) return "var(--color-danger, #ef4444)";
-  if (pct >= 70) return "var(--color-warn, #f59e0b)";
-  return "var(--color-accent, #22d3ee)";
+  if (pct >= 90) return "var(--color-bad)";
+  if (pct >= 70) return "var(--color-warn)";
+  return "var(--color-accent)";
 }
 
 /// Светящаяся точка-индикатор (цвет по нагрузке). Общий элемент чипа и шапки float-панели.

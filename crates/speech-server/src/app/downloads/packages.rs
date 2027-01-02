@@ -15,7 +15,7 @@ struct Coordinates<'a> {
     variant: &'a str,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Target {
     unit_id: String,
@@ -51,7 +51,104 @@ fn failure(error: anyhow::Error) -> DlError {
     DlError::new(code, code)
 }
 
+fn language_unit<'a>(units: &'a [String], preferred: Option<&str>, active: impl Fn(&str) -> bool) -> Option<&'a str> {
+    if let Some(id) = units.iter().find(|id| Some(id.as_str()) == preferred) {
+        return (!active(id)).then_some(id);
+    }
+    if units.iter().any(|id| active(id)) { return None; }
+    units.iter().find(|id| id.as_str() == crate::app::component_sessions::tinyasr::FILE_MODEL)
+        .or_else(|| units.first()).map(String::as_str)
+}
+
+#[test]
+fn one_language_pack_per_request() {
+    let units = vec!["first".to_string(), "second".to_string()];
+    assert_eq!(language_unit(&units, None, |_| false), Some("first"));
+    assert_eq!(language_unit(&units, Some("second"), |_| false), Some("second"));
+    assert_eq!(language_unit(&units, Some("other"), |s| s == "second"), None);
+    assert_eq!(language_unit(&[], None, |_| false), None);
+}
+
+#[test]
+fn tinyasr_interface_language_on_first_use() {
+    let _guard = crate::i18n::test_language("zh");
+    let (_, units) = crate::app::tinyasr_options("auto");
+    assert_eq!(language_unit(&units, None, |_| false), Some("tinyasr-zh"));
+    assert_eq!(language_unit(&units, None, |id| id == "tinyasr-zh"), None);
+    assert_eq!(crate::app::tinyasr_options("zh-CN").1, units);
+    crate::i18n::set_language("fr").unwrap();
+    assert_eq!(language_unit(&crate::app::tinyasr_options("").1, None, |_| false), Some("tinyasr-fr-de"));
+    assert_eq!(language_unit(&crate::app::tinyasr_options("en").1, None, |_| false), Some("tinyasr-en-ru-uk"));
+    crate::i18n::set_language("en").unwrap();
+}
+
 impl Downloads {
+    /// Seed the same verified generation used by the catalogue. Never replace a selected update.
+    pub(crate) fn seed_recognizer(&self) -> Result<(), DlError> {
+        use crate::app::component_sessions::tinyasr::{FILE_MODEL, FIRST_REVISION};
+        let root = &self.inner.repo_root;
+        let starter = root.join("starter");
+        if !starter.is_dir() { return Ok(()); }
+        let sessions = model_storage::sessions(root);
+        if sessions.selected_release(FILE_MODEL, "q4_0").is_some() { return Ok(()); }
+        let target = Target {
+            unit_id: FILE_MODEL.into(), release_id: FIRST_REVISION.into(), variant: "q4_0".into(),
+            digest: hex(&sessions.catalogue()), action: Action::Install, offline: true,
+        };
+        self.package(target.clone(), Some(&starter))?;
+        self.package(Target { action: Action::Select, ..target }, None)?;
+        Ok(())
+    }
+
+    // Called only by an actual recognition request, never by catalogue or capability probes.
+    pub(crate) async fn prepare_language(&self, lang: &str, engine: &str) -> Result<(), String> {
+        let dl = self.clone();
+        let lang = lang.to_owned();
+        let engine = engine.to_owned();
+        let prepared = tokio::task::spawn_blocking(move || {
+            let selection = crate::engines::models::try_load_selection(&dl.inner.models_root)
+                .map_err(|e| e.to_string())?;
+            if !crate::app::recognition::tinyasr_requested(&selection, &engine) { return Ok(None); }
+            let (_, units) = crate::app::tinyasr_options(&lang);
+            let sessions = model_storage::sessions(&dl.inner.repo_root);
+            let preferred = selection["tinyasr_pack"].as_str();
+            let Some(unit) = language_unit(&units, preferred, |id| sessions.selected_release(id, "q4_0").is_some()) else {
+                return Ok(None);
+            };
+            let snapshot = sessions.catalogue();
+            let release = snapshot.units().and_then(|list| list.iter().find(|u| u.unit_id == unit))
+                .and_then(|u| u.releases.iter().filter(|r| !r.withdrawn && r.builds.iter().any(|b| b.variant == "q4_0"))
+                    .max_by_key(|r| r.order)).ok_or("missing_release")?;
+            let target = Target { unit_id: unit.to_owned(), release_id: release.release_id.clone(),
+                variant: "q4_0".into(), digest: hex(&snapshot), action: Action::Install, offline: false };
+            let job = dl.package(target.clone(), None).map_err(|e| e.code.to_string())?;
+            Ok::<_, String>(Some((target, job)))
+        }).await.map_err(|e| e.to_string())??;
+        let Some((target, job)) = prepared else { return Ok(()); };
+        if let Some(job) = job {
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let snapshot = self.snapshot().map_err(|e| e.code.to_string())?;
+                let item = snapshot.queue.items.iter().find(|j| j.id == job.id && j.attempt == job.attempt)
+                    .ok_or("download_interrupted")?;
+                match item.status {
+                    DownloadStatus::Queued | DownloadStatus::Downloading => continue,
+                    DownloadStatus::Completed => break,
+                    _ => return Err(format!("TinyASR: {:?}", item.status)),
+                }
+            }
+        }
+        let dl = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let sessions = model_storage::sessions(&dl.inner.repo_root);
+            if sessions.selected_release(&target.unit_id, "q4_0").is_none() {
+                dl.package(Target { action: Action::Select, offline: true, ..target }, None)
+                    .map_err(|e| e.code.to_string())?;
+            }
+            Ok(())
+        }).await.map_err(|e| e.to_string())?
+    }
+
     pub(crate) fn package_job(&self, id: &str) -> Result<bool, DlError> {
         Ok(self.snapshot()?.queue.items.iter().any(|job| job.id == id
             && job.resume_target.as_deref().is_some_and(|s| s.starts_with("generation:"))))

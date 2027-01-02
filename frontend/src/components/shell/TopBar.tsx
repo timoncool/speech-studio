@@ -1,6 +1,7 @@
+import StudioMark from "./StudioMark";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AudioLines, Bot, ChevronDown, Ear, HelpCircle, Loader2, MoreHorizontal, Plus, Radio, ScrollText, Search, Settings, Users, type LucideIcon } from "lucide-react";
+import { CircleAlert, AudioLines, Bot, ChevronDown, Ear, HelpCircle, Loader2, MoreHorizontal, Plus, Radio, ScrollText, Search, Settings, Users, type LucideIcon } from "lucide-react";
 import { interfaceLanguageName, LANGS, setLang, type Lang } from "../../lib/i18n";
 import { appVersion } from "../../lib/appVersion";
 import { OPEN_HELP_EVENT, OPEN_SETTINGS_EVENT, SETTINGS_SECTIONS } from "../../lib/settingsNav";
@@ -48,13 +49,13 @@ function ModeSwitcher() {
   const mode = useStore((s) => s.mode);
   const setMode = useStore((s) => s.setMode);
   return (
-    <div role="tablist" aria-label={t("modes.label")} className="flex shrink-0 items-center gap-0.5 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] p-0.5">
+    <div role="tablist" aria-label={t("modes.label")} className="studio-tabs flex shrink-0 items-center gap-0.5 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] p-0.5">
       {MODE_ITEMS.map(({ id, icon: Icon, label, hint }) => {
         const active = mode === id;
         return (
           <button key={id} type="button" role="tab" aria-selected={active} onClick={() => setMode(id)} title={t(hint, { keys: id === "speech" ? keys.modeSpeech : id === "listening" ? keys.modeListening : keys.modeLive })} aria-label={t(label)}
-            className={`flex h-7 items-center justify-center gap-1.5 rounded-md px-3 group-data-[fit=compact]:w-7 group-data-[fit=compact]:px-0 text-[12px] font-medium transition-colors ${active ? "bg-[var(--color-surface)] text-[var(--color-text)] shadow-sm" : "text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>
-            <Icon size={14} className={active ? "text-[var(--color-accent)]" : ""} />
+            className="flex h-7 items-center justify-center gap-1.5 rounded-md px-3 group-data-[fit=compact]:w-7 group-data-[fit=compact]:px-0 text-[12px] font-medium transition-colors">
+            <Icon size={14} />
             <span className="hidden group-data-[fit=full]:inline">{t(label)}</span>
           </button>
         );
@@ -180,7 +181,8 @@ function JournalRow({ group, position, focus, toggle }: {
       <time className="mono text-[10px] text-[var(--color-muted)]/70 tabnum shrink-0 mt-[3px]">{latest}</time>
       {event.kind === "agent"
         ? <Bot size={12} aria-label={t("bridge.agent")} className="shrink-0 mt-[3px] text-[var(--color-accent)]" />
-        : <span className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${event.kind === "error" ? "bg-[var(--color-warn)]" : event.kind === "done" ? "bg-[var(--color-accent)]" : "bg-[var(--color-muted)]"}`} />}
+        : event.kind === "error" ? <CircleAlert size={13} className="mt-0.5 shrink-0 text-[var(--color-warn)]" />
+        : <span className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${event.kind === "done" ? "bg-[var(--color-accent)]" : "bg-[var(--color-muted)]"}`} />}
       <div className="min-w-0">
         <span className={`leading-snug break-words ${event.kind === "error" ? "text-[var(--color-warn)]" : "text-[var(--color-text)]"}`}>{message}</span>
         {times.length > 1 && (
@@ -335,6 +337,7 @@ function MoreMenu({ ready, assistant, onVoices, onAssistant, onNew, onHelp, onSe
           <div id="dock-slot" className="flex shrink-0 items-center gap-2 empty:hidden group-data-[fit=compact]:flex-wrap group-data-[fit=compact]:[&>button]:max-w-full group-data-[fit=compact]:[&>button]:whitespace-normal" />
           {ready && item(Users, t("voices.open"), onVoices, { title: t("voices.title") })}
           {ready && item(Bot, t("chat.title"), onAssistant, { pressed: assistant })}
+          {!onNew && ready && <span aria-hidden="true" data-new-space="" className="hidden shrink-0 items-center gap-1.5 px-2 border text-[12px] font-medium"><Plus size={16}/><span className="group-data-[fit=icons]:hidden">{t("nav.new")}</span></span>}
           {onNew && item(Plus, t("nav.new"), onNew, { title: t("nav.newTitle", { keys: keys.new }) })}
           {item(Search, t("hotkeys.palette"), () => window.dispatchEvent(new Event(OPEN_PALETTE_EVENT)), { secondary: true, title: `${t("hotkeys.palette")} (${keys.palette})` })}
           {item(HelpCircle, t("help.title"), onHelp, { secondary: true, title: `${t("help.title")} (${keys.help})` })}
@@ -401,7 +404,7 @@ export default function TopBar() {
     <header className="w-full min-w-0 h-14 shrink-0 border-b border-[var(--color-border)] bg-[var(--color-surface)]">
       <div data-fit="compact" className="group flex items-center w-max min-w-full h-full gap-2 px-3 data-[fit=compact]:gap-0.5 data-[fit=compact]:px-1 [&_:focus-visible]:outline-2 [&_:focus-visible]:outline-[var(--color-accent)]">
         <span title={t("app.name") + " v" + version} className="flex items-center gap-2 font-bold tracking-tight shrink-0 group-data-[fit=compact]:hidden">
-          <img src="/favicon.svg" alt="" width={20} height={20} className="rounded-[5px] shadow-[0_0_10px_color-mix(in_oklab,var(--color-accent)_30%,transparent)]" />
+          <StudioMark size={20} className="rounded-[5px] shadow-[0_0_10px_color-mix(in_oklab,var(--color-accent)_30%,transparent)]" />
           <span className="hidden group-data-[fit=full]:inline">{t("app.name")}</span>
           <span className="hidden group-data-[fit=full]:inline font-normal text-[11px] text-[var(--color-muted)] tracking-normal">v{version}</span>
         </span>

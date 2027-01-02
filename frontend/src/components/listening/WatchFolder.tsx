@@ -150,7 +150,7 @@ export default function WatchFolder({ start, onOpen }: { start: Start; onOpen: (
       </p>
       <div className="flex items-center gap-2">
         {on ? (
-          <button onClick={() => void act(listenApi.watchStop)} disabled={busy} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-warn)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40"><Square size={12} />{t("listen.watchStop")}</button>
+          <button onClick={() => void act(listenApi.watchStop)} disabled={busy} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-warn)] text-[var(--color-on-warn)] text-[12px] font-semibold disabled:opacity-40"><Square size={12} />{t("listen.watchStop")}</button>
         ) : (
           <button aria-describedby={`${destinationId} ${summaryId}`} onClick={() => void act(() => listenApi.watchStart({ folder, out, formats, keep, ...config, rules: subtitles ? rules : "", digits }))} disabled={busy || !status || routes.invalid || routes.unsupportedLanguage || !folder || !formats.length}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40">

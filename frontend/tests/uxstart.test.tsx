@@ -78,7 +78,7 @@ it("keeps the current preset and exposes the net download and folder before adva
   expect(container.textContent).toContain(fmtBytes(5120));
   const preset = container.querySelector("select")!;
   expect(preset.value).toBe("custom");
-  expect(preset.closest("details")!.open).toBe(false);
+  expect(preset.closest("details")).toBeNull();
   expect(api.applyPreset).not.toHaveBeenCalled();
   expect(api.setupDownload).not.toHaveBeenCalled();
   expect(button(i18n.t("settings.browseFolder")).closest("details")).toBeNull();
@@ -134,4 +134,38 @@ it("refreshes lost status without resubmitting an accepted download", async () =
   expect(container.textContent).not.toContain(i18n.t("uxstart.stale"));
   expect(button(i18n.t("setup.download")).disabled).toBe(true);
   expect(api.setupDownload).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the selection across category filters and submits only the chosen scenario", async () => {
+  const optional = (id: string) => ({ ...model, id, name:id, requirement:"recommended" as const });
+  status.components = [{...model,id:"core",name:"Core"},optional("sortformer"),optional("ruaccent"),optional("dpdfnet")];
+  status.freeBytes = 1_000_000;
+  const {container}=await mount(<FirstRun/>);
+  const plan = [...container.querySelectorAll("button")].find(b=>b.textContent?.startsWith(i18n.t("startPlan.interview")))!;
+  await act(async()=>plan.click());
+  expect(plan.getAttribute("aria-pressed")).toBe("true");
+  await act(async()=>button(i18n.t("startPlan.text")).click());
+  expect(container.querySelector('input[aria-label="ruaccent"]')).not.toBeNull();
+  expect(container.querySelector('input[aria-label="sortformer"]')).toBeNull();
+  expect(api.setupDownload).not.toHaveBeenCalled();
+  await act(async()=>button(i18n.t("setup.download")).click());
+  expect(api.setupDownload).toHaveBeenCalledExactlyOnceWith(["core","sortformer"]);
+});
+
+it.each([
+  ["essential", ["silero-vad"]],
+  ["book", ["higgs", "ruaccent"]],
+  ["interview", ["silero-vad", "sortformer", "wespeaker"]],
+  ["voice", ["higgs", "wespeaker", "dpdfnet"]],
+  ["live", ["higgs", "silero-vad", "smart-turn"]],
+] as const)("downloads the actual %s plan plus the shared runtime", async (key, ids) => {
+  status.components = [{...model,id:"higgs-engine"}, ...["higgs","ruaccent","silero-vad","sortformer","wespeaker","dpdfnet","smart-turn"]
+    .map((id): SetupComponent => ({...model,id,name:id, requirement:id==="smart-turn" ? "optional" : "recommended"}))];
+  status.freeBytes = 1_000_000;
+  const {container}=await mount(<FirstRun/>);
+  const plan = [...container.querySelectorAll("button")].find(b=>b.textContent?.startsWith(i18n.t(`startPlan.${key}`)))!;
+  await act(async()=>plan.click());
+  expect(plan.getAttribute("aria-pressed")).toBe("true");
+  await act(async()=>button(i18n.t("setup.download")).click());
+  expect(api.setupDownload).toHaveBeenCalledExactlyOnceWith(["higgs-engine", ...ids]);
 });

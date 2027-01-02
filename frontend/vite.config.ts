@@ -46,6 +46,9 @@ export default defineConfig({
     },
   },
   base: "./", // portable: assets load from any path (FastAPI-served / file://)
+  preview: {
+    proxy: { "^/(?!$|[?]|index[.]html|assets/|favicon[.]svg)": "http://127.0.0.1:8797" },
+  },
   server: {
     port: 5173,
     // Locale initialization runs before the API module (which imports i18n).

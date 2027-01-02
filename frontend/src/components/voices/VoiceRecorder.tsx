@@ -170,7 +170,7 @@ export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: b
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] text-[var(--color-muted)]">{clean ? t("voices.willClean") : t("voices.willNotClean")}</span>
           {phase === "recording" ? (
-            <button onClick={stop} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-warn)] text-[var(--color-on-accent)] text-[13px] font-semibold"><Square size={13} />{t("voices.recordStop")}</button>
+            <button onClick={stop} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-warn)] text-[var(--color-on-warn)] text-[13px] font-semibold"><Square size={13} />{t("voices.recordStop")}</button>
           ) : (
             <button onClick={(e) => { if (byPerson(e)) void start(); }} {...PERSON_ONLY} disabled={phase !== "idle" || !devices?.length} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40"><Mic size={13} />{t("voices.recordStart")}</button>
           )}

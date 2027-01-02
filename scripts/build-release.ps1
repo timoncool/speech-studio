@@ -215,6 +215,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $frontendRoot 'dist') -Destination (Join-Path $stagingRoot 'frontend\dist') -Recurse
     foreach ($file in $bundledRuntime.Keys) { Copy-Required (Join-Path $sourceHiggs $file) $stagedHiggs }
     & $setupGate -Directory $stagedHiggs -Expected $bundledRuntime
+    Invoke-Step 'stage TinyASR' { node (Join-Path $PSScriptRoot 'stage-tinyasr.mjs') $stagingRoot }
     & $setupGate -Gate Release -StagingRoot $stagingRoot
     Write-Host "[OK] bundle staged in $stagingRoot"
 

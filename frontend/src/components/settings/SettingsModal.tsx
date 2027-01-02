@@ -1,10 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { motion, useReducedMotion } from "motion/react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, Boxes, Cloud, Gauge, Globe, Info, Keyboard, Languages, Plug, Terminal, X, type LucideIcon, BarChart3, Fingerprint } from "lucide-react";
+import { ArrowLeft, Boxes, Cloud, Gauge, Globe, Info, Keyboard, Monitor, Volume2, Plug, Terminal, X, type LucideIcon, ShieldCheck, Fingerprint } from "lucide-react";
 import { ModelFocusContext, parseSettingsTarget, type SettingsSection } from "../../lib/settingsNav";
 import { topDialog, useEscapeLayer } from "../../lib/escape";
 import { pageZoom, UI_SCALE_EVENT } from "../../lib/uiScale";
 import QualitySection from "./QualitySection";
+import SoundSection from "./SoundSection";
 import InterfaceSection from "./InterfaceSection";
 import ShortcutsSection from "./ShortcutsSection";
 import VoiceGateSection from "./VoiceGateSection";
@@ -17,16 +19,17 @@ import ApiSection from "./ApiSection";
 export type SettingsPanes = { models: ReactNode; cloud: ReactNode | ((keyRequest?: number) => ReactNode); network: ReactNode; agent?: ReactNode };
 
 const SECTIONS: { id: SettingsSection; icon: LucideIcon }[] = [
-  { id: "interface", icon: Languages },
+  { id: "interface", icon: Monitor },
+  { id: "sound", icon: Volume2 },
   { id: "shortcuts", icon: Keyboard },
-  { id: "quality", icon: Gauge },
   { id: "models", icon: Boxes },
   { id: "voicegate", icon: Fingerprint },
-  { id: "cloud", icon: Cloud },
+  { id: "quality", icon: Gauge },
   { id: "network", icon: Globe },
+  { id: "cloud", icon: Cloud },
   { id: "agent", icon: Plug },
   { id: "api", icon: Terminal },
-  { id: "privacy", icon: BarChart3 },
+  { id: "privacy", icon: ShieldCheck },
   { id: "about", icon: Info },
 ];
 
@@ -36,6 +39,7 @@ const LABEL = {
   shortcuts: ["prefs.sections.shortcuts", "hotkeys.setHint"],
   quality: ["r34prefs.title", "r34prefs.hint"],
   network: ["prefs.sections.network", "prefs.sections.networkHint"],
+  sound: ["prefs.sections.sound", "prefs.sections.soundHint"],
   interface: ["prefs.sections.interface", "prefs.sections.interfaceHint"],
   voicegate: ["prefs.sections.voicegate", "prefs.sections.voicegateHint"],
   agent: ["prefs.sections.agent", "prefs.sections.agentHint"],
@@ -167,10 +171,15 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
   }, [focus, section]);
 
   const choose = (id: SettingsSection, fromList = false) => { setSection(id); setFocus(null); if (fromList) closeList(); };
+  const reduceMotion = useReducedMotion();
+  const navId = useId();
   const [label, hint] = LABEL[section];
   const navigation = (compact: boolean) => available.map(({ id, icon: Icon }) => (
     <button key={id} type="button" onClick={event => { if (!compact) event.currentTarget.focus(); choose(id, compact); }} aria-current={section === id ? "page" : undefined}
-      className={`${["models", "network", "about"].includes(id) ? "mt-3" : ""} flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] leading-5 font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--color-accent)] ${section === id ? "bg-[var(--color-surface-2)] text-[var(--color-text)] shadow-[inset_2px_0_0_var(--color-accent)]" : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]/60 hover:text-[var(--color-text)]"}`}>
+      className={`relative isolate ${["models", "network", "privacy"].includes(id) ? "mt-3" : ""} flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] leading-5 font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--color-accent)] ${section === id ? "bg-[var(--color-surface-2)] text-[var(--color-text)]" : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]/60 hover:text-[var(--color-text)]"}`}>
+      {section === id && <motion.span aria-hidden layoutId={reduceMotion ? undefined : navId + (compact ? "-compact" : "-wide")}
+        transition={{ duration: 0.16, ease: "easeOut" }}
+        className="pointer-events-none absolute left-0 top-2 bottom-2 w-0.5 rounded-full bg-[var(--color-accent)]" />}
       <Icon size={15} className={`shrink-0 ${section === id ? "text-[var(--color-accent)]" : ""}`} />
       <span className="min-w-0 wrap-anywhere">{t(LABEL[id][0])}</span>
     </button>
@@ -180,7 +189,7 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
     <div className="fixed inset-0 z-[68] flex items-center justify-center glass-scrim anim-fade" onClick={onClose}>
       <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={listOpen ? undefined : hintId}
         className="[container-type:size] min-w-0 min-h-0 w-[94%] max-w-[900px] h-[88%] max-h-[760px] flex rounded-xl glass-panel anim-pop overflow-hidden" onClick={(e) => e.stopPropagation()}>
-        <nav aria-label={t("prefs.title")} className="hidden @[680px]:flex w-56 shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface-2)]/40 p-3 wrap-anywhere">
+        <nav aria-label={t("prefs.title")} className="studio-sidebar hidden @[680px]:flex w-56 shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-sidebar)] p-3 wrap-anywhere">
           <h2 className="shrink-0 px-2 pt-1 pb-3 font-semibold">{t("prefs.title")}</h2>
           <div ref={sidebar} className={`${scrollStyle} min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain`}>
             {navigation(false)}
@@ -204,7 +213,7 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
           {listOpen && <nav ref={compactList} aria-label={t("prefs.title")} className={`${scrollStyle} @[680px]:hidden min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain px-3 py-2`}>
             {navigation(true)}
           </nav>}
-          <div ref={body} inert={listOpen || undefined} aria-hidden={listOpen || undefined} className={`${scrollStyle} ${listOpen ? "hidden @[680px]:block" : ""} min-h-0 min-w-0 flex-1 overflow-y-auto scroll-py-3 [@container(max-height:250px)]:flex-none px-2 pt-3 pb-5 @[420px]:px-5 @[420px]:pt-4`}>
+          <div ref={body} inert={listOpen || undefined} aria-hidden={listOpen || undefined} className={`studio-view ${scrollStyle} ${listOpen ? "hidden @[680px]:block" : ""} min-h-0 min-w-0 flex-1 overflow-y-auto scroll-py-3 [@container(max-height:250px)]:flex-none px-2 pt-3 pb-5 @[420px]:px-5 @[420px]:pt-4`}>
             {section === "models" && <ModelFocusContext.Provider value={focus?.part}>{panes.models}</ModelFocusContext.Provider>}
             {section === "cloud" && (typeof panes.cloud === "function" ? panes.cloud(focus?.part === "key" ? request : undefined) : panes.cloud)}
             {section === "quality" && <QualitySection />}
@@ -213,6 +222,7 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
               {panes.network}
             </div>}
             {section === "interface" && <InterfaceSection />}
+            {section === "sound" && <SoundSection />}
             {section === "shortcuts" && <ShortcutsSection />}
             {section === "voicegate" && <VoiceGateSection />}
             {section === "agent" && panes.agent}

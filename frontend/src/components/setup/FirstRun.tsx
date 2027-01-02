@@ -1,3 +1,6 @@
+import { sectionFor } from "../../lib/modelSections";
+import { packagesFor } from "../../lib/componentUpdates";
+import packLanguages from "../../lib/tinyAsrPackLanguages.json";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "motion/react";
@@ -64,7 +67,7 @@ const SERVICE_IDS = new Set([
   "ffmpeg", "cuda-runtime", "cuda12-runtime", "cudnn", "vcruntime",
 ]);
 // the other builds of the audio.cpp server and of Qwen3-TTS, fetched when a stage is set to their device
-const isService = (id: string) => SERVICE_IDS.has(id) || /^(audiocpp|qwen3-tts)-(cuda13|cuda12|vulkan|cpu)$/.test(id);
+const isService = (id: string) => SERVICE_IDS.has(id) || /^(bsroformer-engine-(vulkan|cuda12)|qwen3-tts-cuda)$/.test(id) || /^(audiocpp|qwen3-tts)-(cuda13|cuda12|vulkan|cpu)$/.test(id);
 
 /** The service parts a chosen model runs on; of two builds of one engine, the one the server asks for on this computer. */
 function needs(id: string, s: SetupStatus): string[] {
@@ -91,8 +94,6 @@ function needs(id: string, s: SetupStatus): string[] {
 const preselect = (s: SetupStatus) =>
   new Set(s.components.filter((c) => c.delivery === "download" && !c.installed && c.fitsVram !== false && c.requirement !== "optional").map((c) => c.id));
 
-/** Обязательные компоненты, без которых «Первый запуск» не пускает дальше, — по именам, для подсказки. */
-
 function owedNames(s: SetupStatus): string {
   return s.components.filter((c) => !retiredEngine(c.id) && c.requirement === "required" && !c.installed && c.delivery !== "external").map((c) => c.name).join(", ");
 }
@@ -111,7 +112,7 @@ export default function FirstRun() {
     if (job.status === "completed" && s.ready && !queueItems(s).some(item => item.status === "downloading" || item.status === "queued")) { setStage("ready"); playSfx("success"); }
     else if (job.status === "failed") useStore.getState().pushActivity(`${errText(job.errorCode)} · ${job.error ?? ""}`, "error");
   };
-  const { status: inventory, error: statusErr, refresh, adopt, downloading: busy } = useSetupStatus(onSettled);
+  const { catalogue, status: inventory, error: statusErr, refresh, adopt, downloading: busy } = useSetupStatus(onSettled);
   const [retrying, setRetrying] = useState(false);
   const [unconfirmedDownload, setUnconfirmedDownload] = useState(false);
   async function retryInventory() {
@@ -123,7 +124,8 @@ export default function FirstRun() {
   }
   const audio = inventory && audioSetup(inventory, t, statusErr);
   const status = audio ? audio.status : null;
-  const owed = status && !status.ready ? owedNames(status) : "";
+  const [category, setCategory] = useState("set");
+  const [query, setQuery] = useState("");
   const hasChanges = !!status?.updates?.length;
   const [wasUpdating, setWasUpdating] = useState(false);
   if (hasChanges && !wasUpdating) setWasUpdating(true);
@@ -154,6 +156,7 @@ export default function FirstRun() {
   }
 
   function resetSelection() {
+    setCategory("set"); setQuery("");
     setPicked(null);
     void syncStatus();
   }
@@ -179,18 +182,20 @@ export default function FirstRun() {
 
   const toggle = (id: string) => setSel((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   // what Download fetches: the models chosen, what they run on and the service parts this computer needs anyway
-  const fetchIds = new Set<string>(sel);
-  if (status) for (const id of sel) {
-    if (!waiting(id)) needs(id, status).forEach((x) => fetchIds.add(x));
-  }
-  const selectedComps = status ? status.components.filter((c) => fetchIds.has(c.id) && c.delivery === "download" && !c.installed && !waiting(c.id)) : [];
+  const componentsFor = (sel: Set<string>) => {
+    const fetchIds = new Set<string>(sel);
+    if (status) for (const id of sel) {
+      if (!waiting(id)) needs(id, status).forEach((x) => fetchIds.add(x));
+    }
+    return status ? status.components.filter((c) => fetchIds.has(c.id) && c.delivery === "download" && !c.installed && !waiting(c.id)) : [];
+  };
+  const selectedComps = componentsFor(sel);
   const serviceComps = selectedComps.filter((c) => isService(c.id));
   const totalSize = (items: SetupComponent[]) => items.some(c => !(c.size > 0))
     ? t("uxstart.unknown")
     : fmtBytes(items.reduce((a, c) => a + Math.max(0, c.size - c.bytesOnDisk), 0));
   const selectedSpace = selectedComps.reduce((a, c) => a + (c.spaceNeeded > 0 ? c.spaceNeeded : 0), 0);
   const deficit = status?.freeBytes != null ? Math.max(0, selectedSpace - status.freeBytes) : 0;
-  const tasks = [...new Set(selectedComps.filter(c => !isService(c.id)).map(c => c.purpose))].join(", ");
 
   const reqLabel = (r: string) => t(r === "required" ? "setup.required" : r === "recommended" ? "setup.recommended" : "setup.optional");
   const deliveryNote = (c: SetupComponent) =>
@@ -216,17 +221,52 @@ export default function FirstRun() {
     return [{ kind: "group", group: g, members: comps.filter((x) => QUANT_GROUP[x.id] === g) }];
   });
 
+  const selectedModels = selectedComps.filter(c => !isService(c.id));
+  const recommended = status ? preselect(status) : new Set<string>();
+  const essential = new Set(status?.components.filter(c => recommended.has(c.id) && c.requirement === "required").map(c => c.id));
+  const same = (ids: Set<string>) => ids.size === sel.size && [...ids].every(id => sel.has(id));
+  const membersOf = (row: SetupRow) => row.kind === "one" ? [row.c] : row.members;
+  const baseRow = (row: SetupRow) => membersOf(row).some(c => c.requirement !== "optional" || sel.has(c.id) || c.delivery === "external");
+  const pack = status && packagesFor(status, catalogue?.digest)?.get("tinyasr-en-ru-uk")?.find(row =>
+    row.installedReleaseId === row.releaseId && row.selectedReleaseId === row.releaseId && !row.damaged);
+  const kinds = new Map([
+    ["tts",t("startPlan.tts")],["asr",t("startPlan.asr")],["text",t("startPlan.text")],
+    ["diar",t("startPlan.diar")],["sep",t("startPlan.sep")],["mt",t("settings.roleMt")],["engines",t("engineTable.engines")],
+  ]);
+  const kind = (c: SetupComponent) => /^(wespeaker|voice-gate|wake-word|smart-turn)/.test(c.id) ? "diar" : sectionFor(c.id);
+  const scenario = (types: string[], ...helpers: string[]) => {
+    const ids = new Set(essential);
+    for (const c of status?.components ?? []) {
+      if (c.installed || c.delivery !== "download" || c.fitsVram === false) continue;
+      if (helpers.includes(c.id) || (recommended.has(c.id) && types.includes(kind(c)))) ids.add(c.id);
+    }
+    return ids;
+  };
+  const plans = [
+    ["recommended", recommended], ["book", scenario(["tts","text"])],
+    ["essential", scenario([], "silero-vad")],
+    ["interview", scenario([], "sortformer", "wespeaker", "silero-vad")],
+    ["voice", scenario(["sep","tts"], "wespeaker")],
+    ["live", scenario(["tts"], "silero-vad", "smart-turn")],
+  ] as const;
+  const selectedPlan = plans.find(([,ids])=>same(ids))?.[0];
+  const categories = new Map([["set",t("startPlan.set")],["all",t("startPlan.all")],
+    ...[...kinds].filter(([id])=>comps.some(c=>kind(c)===id) || (id==="asr" && pack))]);
+  const current = category === "set" && !comps.some(c=>c.requirement !== "optional") ? "all" : category;
+  const showAll = current !== "set";
+  const search = query.trim().toLocaleLowerCase();
+  const visibleRows = rows.filter(row => !showAll ? baseRow(row) : membersOf(row).some(c =>
+    (current === "all" || current === kind(c)) && (!search || (c.name+" "+c.purpose).toLocaleLowerCase().includes(search))));
+  const showPack = pack && ["set","all","asr"].includes(current) && (!search || "tinyasr ru en uk".includes(search));
+
+
   if (!status && (!statusErr || retrying)) return <InventoryCheck />;
 
   return (
-    <div className="flex min-w-0 min-h-0 flex-1 flex-col overflow-y-auto px-3 sm:px-6 py-10">
+    <div className="flex min-w-0 min-h-0 flex-1 flex-col overflow-y-auto px-3 sm:px-6 py-5">
       <motion.div initial={false} animate={{ opacity: 1 }}
-        className="m-auto w-full max-w-2xl shrink-0 [overflow-wrap:anywhere]">
+        className="mx-auto w-full max-w-[1100px] shrink-0 [overflow-wrap:anywhere]">
         <h1 className="text-2xl lg:text-[28px] leading-tight font-extrabold tracking-tight">{t(updating ? "setup.updateTitle" : "setup.title")}</h1>
-        {status && !updating && !status.ready && <div className="mt-3 text-sm">
-          <p>{t(picked ? "uxstart.selected" : "uxstart.recommend")} {status.gpu?.name}</p>
-          {tasks && <p className="text-xs text-muted">{tasks}</p>}
-        </div>}
         {hasChanges && (
           <ul aria-label={t("setup.updateList")} className="mt-3 space-y-1.5 rounded-lg border border-[var(--color-border)] px-3 py-2.5 text-[13px]">
             {status?.updates.map((u) => (
@@ -252,73 +292,55 @@ export default function FirstRun() {
           </div>
         )}
 
-        {!updating && audio?.notice && <p role="status" className="mt-3 text-xs text-muted">{audio.notice}</p>}
         {status && (
           <div className="mt-4 space-y-2">
             {!updating && status.gpu?.reason && <GpuNotice gpu={status.gpu} driverUrl={status.components.find((c) => c.delivery === "external")?.externalUrl} />}
             <fieldset disabled={!!statusErr} className="min-w-0">
               <DownloadQueuePanel status={status} refresh={refresh} onResume={download} />
             </fieldset>
-            <ModelsFolder status={status} need={selectedSpace} />
           </div>
         )}
-
-        {selectedComps.length > 0 && <div role="status" className="mt-3 text-sm">
-          {t("setup.totalToDownload")}: {totalSize(selectedComps)}
-          {selectedComps.some(c => c.fitsVram === false) && <p className="text-warn">{t("setup.noVram")}</p>}
-          {deficit > 0 && <p className="text-warn">
-            {t("uxcomponents.space", { size: fmtBytes(deficit) })}{" "}
-            <button className="underline" onClick={syncStatus}>{t("up08.retry")}</button>
-          </p>}
-        </div>}
-        {status?.ready && !statusErr && !busy && !live.length && <p role="status" className="mt-3">{t("setup.ready")}</p>}
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          {status && (!status.ready || selectedComps.length > 0) && (
-            <button onClick={() => download(selectedComps.map((c) => c.id))} disabled={blocked || selectedComps.length === 0 || deficit > 0 || selectedComps.some(c => c.fitsVram === false)}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold disabled:opacity-40 hover:brightness-105">
-              {pending ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
-              {live.length ? addLabel : t("setup.download")}
-            </button>
-          )}
-          {!busy && !pending && !statusErr && (!updating || deficit > 0) && (
-            <button onClick={async () => {
-                try {
-                  const r = await api.setupBrowse();
-                  if (r.picked) { adopt(r.status); setPicked(null); }
-                  if (r.errors.length > 0) setErr(`${t("downloads.importErrors")} · ${r.errors.join("; ")}`);
-                } catch (e) { setErr(e instanceof SetupError ? `${errText(e.code)} · ${e.detail}` : String(e)); }
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg border border-dashed border-[var(--color-border)] text-sm text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] transition-colors">
-              <FolderDown size={14} />{t("settings.browseFolder")}</button>
-          )}
-          {status?.ready && !blocked && !busy && !live.length && (
-            <button onClick={() => setStage("ready")}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold hover:brightness-105">
-              <Check size={16} />{t("setup.continue")}</button>
-          )}
-        </div>
-        {owed && !updating && !busy && <div className="mt-3 text-[13px] leading-snug text-[var(--color-text)]">{t("setup.owed", { list: owed })}</div>}
-
-        {status && !updating && <details className="mt-4">
-        <summary className="cursor-pointer text-sm text-accent-2 focus-visible:outline-2">{t("uxstart.customize")}</summary>
-        <div className="mt-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-3 space-y-2">
+        <div className={status && !updating ? "grid items-start gap-5 min-[900px]:grid-cols-[minmax(0,1fr)_340px]" : "max-w-2xl"}>
+        {status && !updating && <section className="min-w-0">
           <PresetsSection onApplied={resetSelection} />
-          <OpenRouterKey onSaved={resetSelection} />
-          <Hint text={t("setup.cloudHint").replace(/<\/?b>/g, "")} />
-        </div>
-
-        <div className="mt-4 space-y-2">
-          {rows.map((row) => {
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-4">
+            {plans.filter(([,ids],i)=>plans.findIndex(([,other])=>ids.size===other.size && [...ids].every(id=>other.has(id)))===i).map(([key,ids]) =>
+              <button type="button" key={key} disabled={blocked || !ids.size}
+                aria-pressed={key === selectedPlan}
+                onClick={() => {setPicked(new Set(ids));setCategory("set");setQuery("");}}
+                className="rounded-lg border border-border bg-surface p-2.5 text-left text-sm font-semibold aria-pressed:border-accent aria-pressed:bg-[color-mix(in_oklab,var(--color-accent)_12%,var(--color-surface))] disabled:opacity-50">
+                {t(`startPlan.${key}`)}
+                <span className="block text-xs font-normal text-muted mt-1">{t(`startPlan.${key}Hint`)}</span>
+                <span className="block mt-1 text-xs tabular-nums">{totalSize(componentsFor(ids))}</span>
+              </button>)}
+          </div>
+          <div className="flex items-center justify-between gap-2 flex-wrap text-sm">
+            <h2 className="font-semibold">{t("startPlan.models")}</h2>
+            <div className="flex flex-wrap gap-1" role="group" aria-label={t("startPlan.models")}>
+              {[...categories].map(([id,label])=><button type="button" key={id} aria-pressed={current===id}
+                onClick={()=>{setCategory(id);setQuery("");}}
+                className="rounded-md border border-border px-2 py-1.5 text-xs text-muted hover:text-text aria-pressed:border-accent aria-pressed:bg-accent/10 aria-pressed:text-text">{label}</button>)}
+            </div>
+          </div>
+          {showAll && <input type="search" className="w-full mt-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm" value={query}
+            placeholder={t("startPlan.search")} aria-label={t("startPlan.search")} onChange={e=>setQuery(e.target.value)}/>}
+          {!visibleRows.length && !showPack && <p role="status" className="text-muted text-sm py-3">{t("startPlan.empty")}</p>}
+          <div className="mt-2 space-y-2">
+          {showPack && <div className="flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm">
+            <Check size={16} className="text-accent" /> {t("startPlan.pack")} · {packLanguages["tinyasr-en-ru-uk"].join(" / ").toUpperCase()}
+            <span className="ml-auto text-xs text-muted">{t("setup.installed")}</span>
+            <Hint text={t("startPlan.packHint")} />
+          </div>}
+          {visibleRows.map((row) => {
             if (row.kind === "group") {
               const { group, members } = row;
               return (
-                <div key={group} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-3">
+                <div key={group} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2">
                   <div className="flex flex-wrap items-center justify-between gap-1 mb-2">
                     <span className="text-[13px] font-semibold">{GROUP_LABEL[group]} <Hint text={t("setup.quantHint")} /></span>
-                    <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-[color-mix(in_oklab,var(--color-accent)_16%,transparent)] text-[var(--color-accent)]">{t("setup.pickOneQuant")}</span>
                   </div>
                   <div className="space-y-0.5">
-                    {members.every((m) => m.requirement === "optional" && !m.installed) && (
+                    {members.every((m) => m.requirement !== "required" && !m.installed) && (
                       <label className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 cursor-pointer hover:bg-[var(--color-surface-2)]">
                         <input type="radio" name={`grp-${group}`} checked={members.every((m) => !sel.has(m.id))} onChange={() => pickOne(null, group)} disabled={blocked}
                           className="w-4 h-4 accent-[var(--color-accent)] shrink-0" />
@@ -337,16 +359,14 @@ export default function FirstRun() {
                           <div className="min-w-0 grow basis-44">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-[13px]">{c.name}</span>
-                              {isDefault
-                                ? <span className="text-[9px] px-1.5 py-0.5 rounded bg-[color-mix(in_oklab,var(--color-accent)_16%,transparent)] text-[var(--color-accent)] uppercase tracking-wide shrink-0">{t("setup.default")}</span>
-                                : <span className="text-[9px] px-1.5 py-0.5 rounded bg-[var(--color-surface-2)] text-[var(--color-muted)] uppercase tracking-wide shrink-0">{t("setup.alt")}</span>}
+                              {isDefault && <span className="text-xs text-muted">{t("setup.default")}</span>}
                               {c.installed && <span className="min-w-0 max-w-full text-[10px] text-[var(--color-accent)]">{c.takenFrom ? takenFromLabel(t, c.takenFrom) : t("setup.installed")}</span>}
                             </div>
-                            {ASR_VARIANT_I18N[c.id] && <div className="text-[11px] leading-snug text-[var(--color-muted)]">{t(ASR_VARIANT_I18N[c.id].hint)}</div>}
+                            {ASR_VARIANT_I18N[c.id] && <Hint text={t(ASR_VARIANT_I18N[c.id].hint)} />}
                             {c.fitsVram === false && !c.installed && <div className="text-[11px] leading-snug text-[var(--color-warn)]">{t("setup.noVram")}</div>}
                             {pct != null && <div className="mt-1 h-1 rounded-full bg-[var(--color-surface-2)] overflow-hidden"><div className="h-full bg-[var(--color-accent)]" style={{ width: `${pct}%` }} /></div>}
                           </div>
-                          <span className="ml-auto mono text-[11px] text-[var(--color-muted)]">{fmtBytes(c.size)}{c.vram ? ` · ${fmtBytes(c.vram)} VRAM` : ""}</span>
+                          <span className="ml-auto mono text-[11px] text-[var(--color-muted)]">{totalSize([c])}{c.vram ? ` · ${fmtBytes(c.vram)} VRAM` : ""}</span>
                         </label>
                       );
                     })}
@@ -359,7 +379,7 @@ export default function FirstRun() {
             const pct = partPct(c.id);
             const canPick = c.delivery === "download" && !c.installed;
             return (
-              <div key={c.id} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-3">
+              <div key={c.id} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2">
                 <div className="flex flex-wrap items-center gap-3">
                   {canPick ? (
                     <input type="checkbox" checked={sel.has(c.id)} onChange={() => toggle(c.id)} disabled={blocked || waiting(c.id) || c.fitsVram === false} aria-label={c.name}
@@ -394,7 +414,7 @@ export default function FirstRun() {
                       <span className="text-[11px] text-[var(--color-muted)] max-w-[120px] inline-block leading-tight">{deliveryNote(c)}</span>
                     ) : (
                       <div className="flex flex-col items-end gap-1">
-                        <span className="mono text-[11px] text-[var(--color-muted)]">{fmtBytes(c.size)}</span>
+                        <span className="mono text-[11px] text-[var(--color-muted)]">{totalSize([c])}</span>
                         <button onClick={() => download([c.id])} disabled={blocked || waiting(c.id) || c.fitsVram === false || (status?.freeBytes != null && c.spaceNeeded > status.freeBytes)} aria-label={`${addLabel}: ${c.name}`}
                           className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)] disabled:opacity-40">
                           <Download size={12} />{addLabel}</button>
@@ -407,14 +427,58 @@ export default function FirstRun() {
           })}
         </div>
 
-        </details>}
+
+          <div className="mt-4 text-sm"><OpenRouterKey onSaved={resetSelection} /><Hint text={t("setup.cloudHint").replace(/<\/?b>/g, "")} /></div>
+        </section>}
+        <aside className="min-w-0 rounded-xl border border-border bg-surface p-4 min-[900px]:sticky min-[900px]:top-0">
+        {status && !updating && <>
+          <h2 className="font-semibold">{t("startPlan.summary")} · {selectedModels.length}</h2>
+          <ul className="my-3 space-y-1.5 text-xs">
+            {selectedModels.map(c=><li key={c.id} className="flex justify-between gap-2"><span>{c.name}</span><span className="shrink-0 tabular-nums text-muted">{totalSize([c])}</span></li>)}
+          </ul>
+        </>}
         {serviceComps.length > 0 && (
           <details className="mt-3 text-[12px] text-[var(--color-muted)]">
-            <summary className="cursor-pointer">{t("setup.serviceNote", { size: totalSize(serviceComps) })}</summary>
+            <summary className="cursor-pointer">{t("startPlan.dependencies", { size: totalSize(serviceComps) })}</summary>
             <div className="mt-1 pl-4 leading-relaxed">{serviceComps.map((c) => c.name).join(", ")}</div>
           </details>
         )}
 
+        {selectedComps.length > 0 && <div role="status" className="mt-3 text-base font-semibold">
+          {t("setup.totalToDownload")}: {totalSize(selectedComps)}
+          {selectedComps.some(c => c.fitsVram === false) && <p className="text-warn">{t("setup.noVram")}</p>}
+          {deficit > 0 && <p className="text-warn">
+            {t("uxcomponents.space", { size: fmtBytes(deficit) })}{" "}
+            <button className="underline" onClick={syncStatus}>{t("up08.retry")}</button>
+          </p>}
+        </div>}
+        {status?.ready && !statusErr && !busy && !live.length && <p role="status" className="mt-3">{t("setup.ready")}</p>}
+        {status && <div className="mt-3 text-xs"><p className="mb-2 text-muted">{t("startPlan.space", {size:fmtBytes(selectedSpace)})}</p><ModelsFolder status={status} /></div>}
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          {status && (!status.ready || selectedComps.length > 0) && (
+            <button onClick={() => download(selectedComps.map((c) => c.id))} disabled={blocked || selectedComps.length === 0 || deficit > 0 || selectedComps.some(c => c.fitsVram === false)}
+              className="w-full inline-flex justify-center items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold disabled:opacity-40 hover:brightness-105">
+              {pending ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+              {live.length ? addLabel : t("setup.download")}
+            </button>
+          )}
+          {!busy && !pending && !statusErr && (!updating || deficit > 0) && (
+            <button onClick={async () => {
+                try {
+                  const r = await api.setupBrowse();
+                  if (r.picked) { adopt(r.status); setPicked(null); }
+                  if (r.errors.length > 0) setErr(`${t("downloads.importErrors")} · ${r.errors.join("; ")}`);
+                } catch (e) { setErr(e instanceof SetupError ? `${errText(e.code)} · ${e.detail}` : String(e)); }
+              }}
+              className="inline-flex w-full justify-center items-center gap-1.5 px-3 py-2.5 rounded-lg border border-dashed border-[var(--color-border)] text-sm text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] transition-colors">
+              <FolderDown size={14} />{t("settings.browseFolder")}</button>
+          )}
+          {status?.ready && !blocked && !busy && !live.length && (
+            <button onClick={() => setStage("ready")}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold hover:brightness-105">
+              <Check size={16} />{t("setup.continue")}</button>
+          )}
+        </div>
         {status && !updating && <div className="mt-4 w-fit text-[13px] leading-5 text-[var(--color-muted)]">
           <HubPrivacyChoices />
           <button type="button" onClick={() => setTelemetryPreview(true)}
@@ -422,6 +486,8 @@ export default function FirstRun() {
             {t("hub.what")}
           </button>
         </div>}
+        {!updating && !pack && audio?.notice && <div className="mt-2 text-xs text-muted">{t("startPlan.asr")} <Hint text={audio.notice} /><span className="sr-only">{audio.notice}</span></div>}
+        </aside></div>
         {!updating && telemetryPreview && <HubTelemetryPreview onClose={() => setTelemetryPreview(false)} />}
       </motion.div>
     </div>
