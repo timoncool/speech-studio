@@ -126,6 +126,14 @@ fn owner(headers: &HeaderMap) -> Result<String, Failure> {
 pub(in crate::app) async fn handle(
     State(state): State<AppState>, Extension(sessions): Extension<Sessions>, request: Request,
 ) -> Response {
+    handle_with(state, sessions, request, |state, language| async move {
+        state.downloads.prepare_language(&language, "tinyasr").await.is_ok()
+    }).await
+}
+
+async fn handle_with<F: std::future::Future<Output = bool>>(
+    state: AppState, sessions: Sessions, request: Request, prepare: impl FnOnce(AppState, String) -> F,
+) -> Response {
     let mut requested = None;
     let result = async {
         let actor = owner(request.headers())?;
@@ -143,7 +151,7 @@ pub(in crate::app) async fn handle(
         }).await.map_err(|_| CAPTURE)?;
         if matches!(&result, Err(e) if *e == PACK) {
             if let (Some((state, actor, action)), Some(language)) = (retry, effective.as_deref()) {
-                if !language.is_empty() && state.downloads.prepare_language(language, "tinyasr").await.is_ok() {
+                if !language.is_empty() && prepare(state.clone(), language.to_owned()).await {
                     result = tokio::task::spawn_blocking(move ||
                         sessions.apply_with_language(&state, actor, action, &mut None)
                     ).await.map_err(|_| CAPTURE)?;
@@ -458,7 +466,11 @@ mod tests {
         let _serial = record::CAPTURE_TEST.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let sessions = Sessions::default();
-        let api = Router::new().route("/record/dictation", post(handle))
+        // Simulate an unavailable language download; never fetch weights or open the mic.
+        async fn offline(State(state): State<AppState>, Extension(sessions): Extension<Sessions>, request: axum::extract::Request) -> Response {
+            handle_with(state, sessions, request, |_, _| std::future::ready(false)).await
+        }
+        let api = Router::new().route("/record/dictation", post(offline))
             .layer(Extension(sessions.clone()))
             .layer(from_fn(tools::track))
             .layer(from_fn(app::guard::origin_guard))

@@ -603,6 +603,7 @@ async fn acting_window(mut request: axum::extract::Request, next: axum::middlewa
 }
 
 pub fn build_router(state: AppState) -> Router {
+    speech_setup::set_hf_credentials(crate::platform::credentials::hf_download_key);
     let stress_plans = speech_api::Plans::default();
     let requests = crate::speech::pronunciation::Requests::install(&state, stress_plans.clone());
     crate::components::load_downloaded(&state.repo_root);
@@ -660,6 +661,12 @@ pub fn build_router(state: AppState) -> Router {
             get(secrets_api::openrouter_settings)
                 .put(secrets_api::update_openrouter_settings)
                 .delete(secrets_api::delete_openrouter_settings),
+        )
+        .route(
+            "/engine/huggingface/settings",
+            get(secrets_api::hf_settings)
+                .put(secrets_api::update_hf_settings)
+                .delete(secrets_api::delete_hf_settings),
         )
         .route(
             "/engine/google/settings",

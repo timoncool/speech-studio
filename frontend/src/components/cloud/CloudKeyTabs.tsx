@@ -1,13 +1,13 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, TriangleAlert } from "lucide-react";
-import { api, ApiError, postCoded } from "../../lib/api";
+import { api, ApiError, postCoded, type HfSettings } from "../../lib/api";
 import { cloudApi, type KeyState } from "../../lib/cloud";
 import { GoogleKey } from "../GoogleTts";
 import Hint from "../Hint";
 import CloudProviders, { KeyEditor, type EditorProps } from "./CloudProviders";
 
-const providers = ["openrouter", "google", "fal", "runware"] as const;
+const providers = ["openrouter", "google", "fal", "runware", "huggingface"] as const;
 type Provider = typeof providers[number];
 type KeyCheck = "valid" | "rejected" | "unknown" | "missing";
 type Entry = {
@@ -34,15 +34,25 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children, keysOnly =
     if (keyRequest !== undefined) setActive("openrouter");
   }
   const [entries, setEntries] = useState<Partial<Record<Provider, Entry>>>({});
+  const [changing, setChanging] = useState(false);
+  const adjust = async (change: () => Promise<HfSettings>) => {
+    setChanging(true);
+    try {
+      const state = await change();
+      setEntries(current => ({ ...current, huggingface: { ...current.huggingface, phase: "ready", state, errorKey: undefined } }));
+    } catch {
+      setEntries(current => ({ ...current, huggingface: { ...current.huggingface, phase: "ready", errorKey: "saveError" } }));
+    } finally { setChanging(false); }
+  };
   const pending = useRef(new Set<Provider>());
   useEffect(() => {
     let live = true;
     const loaded = (id: Provider, state?: KeyState) => {
       if (!live) return;
-      const entry: Entry = state ? { state, phase: "ready", check: state.configured && !keysOnly ? "pending" : undefined }
+      const entry: Entry = state ? { state, phase: "ready", check: state.configured && id !== "huggingface" && !keysOnly ? "pending" : undefined }
         : { phase: "ready", errorKey: "loadError" };
       setEntries(current => ({ ...current, [id]: entry }));
-      if (!state?.configured || keysOnly) return;
+      if (!state?.configured || keysOnly || id === "huggingface") return;
       const finish = (check: KeyCheck) => {
         if (!live) return;
         setEntries(current => {
@@ -57,6 +67,7 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children, keysOnly =
       );
     };
     api.openrouterSettings().then(state => loaded("openrouter", state), () => loaded("openrouter"));
+    api.hfSettings().then(state => loaded("huggingface", state), () => loaded("huggingface"));
     api.googleSettings().then(state => loaded("google", state), () => loaded("google"));
     cloudApi.keys().then(keys => {
       loaded("fal", keys.fal);
@@ -99,7 +110,7 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children, keysOnly =
         edit("ready", removing ? "removeError" : "saveError");
         return false;
       } else {
-        update({ ...result, phase: removing ? "removed" : "ready", check: removing ? undefined : "valid" });
+        update({ ...result, phase: removing ? "removed" : "ready", check: removing || active === "huggingface" ? undefined : "valid" });
       }
       if (active === "openrouter" || active === "google") onSaved();
       return true;
@@ -131,10 +142,11 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children, keysOnly =
       } };
     }),
   };
-  const hint = active === "openrouter" ? t("secrets.orHint") : active === "google" ? t("google.keyHint") : t("cloud2.providersHint");
+  const hf = active === "huggingface" ? state as HfSettings | undefined : undefined;
+  const hint = active === "huggingface" ? t("cloudTabs.hfHint") : active === "openrouter" ? t("secrets.orHint") : active === "google" ? t("google.keyHint") : t("cloud2.providersHint");
   return (
     <div className="space-y-3 wrap-anywhere">
-      <div role="tablist" aria-label={t(keysOnly ? "startPlan.keys" : "cloud2.providersTitle")} className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,6rem),1fr))] gap-1.5">
+      <div role="tablist" aria-label={t(keysOnly ? "startPlan.keys" : "cloud2.providersTitle")} className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,5.75rem),1fr))] gap-1.5">
         {providers.map((id, index) => {
           const selected = id === active;
           const label = t(`cloudTabs.${id}`);
@@ -173,12 +185,29 @@ export default function CloudKeyTabs({ onSaved, keyRequest, children, keysOnly =
             <span role="status" className={`text-xs ${entry?.check === "rejected" ? "text-[var(--color-bad)]" : "text-[var(--color-muted)]"}`}>{t(`cloudTabs.${actionPhase ?? status(active)}`)}</span>
           </div>
           {state && <div key={state.source} className="col-span-2" data-settings-part={active === "openrouter" ? "key" : undefined}>
-            {active === "google" ? <GoogleKey {...editor} state={state} /> : active === "openrouter"
+            {active === "huggingface" && hf ? <div className="space-y-3 text-xs">
+              <p>{t("cloudTabs.hfHint")}</p>
+              <KeyEditor {...editor} busy={changing || !!actionPhase} state={hf} saveLabel={t("cloudTabs.hfSave")}
+                save={async value => ({ state: await api.saveHfKey(value) })} remove={api.deleteHfKey} />
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={hf.mirror_active} disabled={changing || !!actionPhase}
+                  onChange={e => { const source = e.target.checked ? "mirror" : "official"; void adjust(async () => {
+                    await api.setHfMirror(source);
+                    return api.hfSettings();
+                  }); }} />
+                {t("cloudTabs.hfMirror")}
+              </label>
+              {(hf.mirror_active || hf.mirror_allowed) && <label className="flex items-center gap-2">
+                <input type="checkbox" checked={hf.mirror_allowed} disabled={!hf.configured || changing || !!actionPhase}
+                  onChange={e => { const allow = e.target.checked; void adjust(() => api.allowHfMirror(allow)); }} />
+                {t("cloudTabs.hfAllow")}
+              </label>}
+            </div> : active === "google" ? <GoogleKey {...editor} state={state} /> : active === "openrouter"
               ? <KeyEditor {...editor} state={state} save={async value => ({ state: await api.saveOpenrouterKey(value) })} remove={api.deleteOpenrouterKey} />
-              : <KeyEditor {...editor} state={state} save={value => cloudApi.setKey(active, value)} remove={() => cloudApi.deleteKey(active)} />}
+              : active === "huggingface" ? null : <KeyEditor {...editor} state={state} save={value => cloudApi.setKey(active, value)} remove={() => cloudApi.deleteKey(active)} />}
           </div>}
           {entry?.errorKey && <p role="alert" className="col-span-2 text-xs text-[var(--color-bad)]">
-            {entry.errorKey === "environment" ? t("secrets.orEnvLocked", { name: state?.environment_variable }) : t(`cloudTabs.${entry.errorKey}`)}
+            {active === "huggingface" && entry.errorKey === "rejected" ? t("cloudTabs.hfInvalid") : entry.errorKey === "environment" ? t("secrets.orEnvLocked", { name: state?.environment_variable }) : t(`cloudTabs.${entry.errorKey}`)}
           </p>}
           {entry?.phase === "removed" && <p role="status" className="text-xs">{t("cloudTabs.removed")}</p>}
           {entry?.balance != null && <p role="status" className="text-xs">{t("cloud2.keyOkBalance", {

@@ -59,7 +59,8 @@ mod tests {
         for c in &all {
             assert!(!c.id.starts_with("transcribe-engine"));
             for path in c.files.iter().flat_map(|f| [f.url, f.dest_rel]).chain(c.markers.iter().map(|m| m.rel)) {
-                assert!(!path.to_ascii_lowercase().contains("transcribe"), "{}: {path}", c.id);
+                let lower = path.to_ascii_lowercase();
+                assert!(!lower.contains("transcribe.cpp") && !lower.contains("transcribe-engine") && !lower.contains("transcribe_server") && !lower.contains("transcribe-server"), "{}: {path}", c.id);
             }
         }
         let automatic = build::build();

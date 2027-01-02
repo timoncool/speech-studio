@@ -1,3 +1,5 @@
+mod hf_transfer;
+pub use hf_transfer::set_hf_credentials;
 mod transaction;
 mod installation;
 mod transfer_plan;
@@ -1225,6 +1227,7 @@ type PackageMirrors = std::collections::BTreeMap<&'static str, Vec<String>>;
 /// One cursor per pinned file, shared by the probe and all its chunk workers.
 /// A late failure must not skip a healthy source selected by another worker.
 struct DownloadSources {
+    xet: Option<hf_transfer::Transfer>,
     urls: Vec<String>,
     active: AtomicUsize,
 }
@@ -1236,7 +1239,7 @@ impl DownloadSources {
         for url in std::iter::once(pin.url).chain(mirrors.iter().map(String::as_str)) {
             if !urls.iter().any(|s| s == url) { urls.push(url.to_owned()); }
         }
-        Self { urls, active: AtomicUsize::new(0) }
+        Self { xet: None, urls, active: AtomicUsize::new(0) }
     }
 
     fn current(&self) -> (usize, &str) {
@@ -1245,7 +1248,7 @@ impl DownloadSources {
     }
 
     fn advance(&self, index: usize, error: &DlError) -> bool {
-        if index + 1 == self.urls.len() || !matches!(error.code, "network" | "http_status") {
+        if self.xet.is_some() || index + 1 == self.urls.len() || !matches!(error.code, "network" | "http_status") {
             return false;
         }
         if self.active.compare_exchange(index, index + 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
@@ -1278,6 +1281,7 @@ fn send(agent: &ureq::Agent, url: &str, range: Option<(u64, u64)>, stop: &dyn Fn
         let slot = acquire_slot(stop)?;
         if stop() { return Err(cancelled()); }
         let mut req = agent.get(url);
+        if let Some(key) = hf_transfer::key(url) { req = req.header("Authorization", format!("Bearer {key}")); }
         if let Some((a, b)) = range {
             // Заглохшее соединение (Xet под нагрузкой) иначе висит вечно: кусок — не дольше 10 минут, потом повтор.
             req = req
@@ -1475,7 +1479,20 @@ fn download_range(
         }
         let mut got = 0u64;
         let (index, source) = sources.current();
-        let res = download_range_once(agent, source, file, pin.size, start, end, downloaded, &stop, &mut got);
+        let res = if let Some(xet) = &sources.xet {
+            let _slot = acquire_slot(&stop)?;
+            xet.read(start..end+1, &stop, |bytes| {
+                let mut rest = bytes;
+                while !rest.is_empty() {
+                    let n = write_at(file, rest, start + got).map_err(installation::io_error)?;
+                    if n == 0 { return Err(DlError::new("io", "short write")); }
+                    got += n as u64;
+                    downloaded.fetch_add(n as u64, Ordering::Relaxed);
+                    rest = &rest[n..];
+                }
+                Ok(())
+            })
+        } else { download_range_once(agent, source, file, pin.size, start, end, downloaded, &stop, &mut got) };
         match res {
             Ok(hash) if got == want => {
                 // Сначала данные чанка на диск, потом отметка в манифесте: иначе при потере питания манифест
@@ -1797,8 +1814,10 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
         if let Some(parent) = p.part.parent() {
             std::fs::create_dir_all(parent).map_err(|e| DlError::new("io", t!("setup-create", path = parent.display().to_string(), error = e.to_string())))?;
         }
-        let sources = Arc::new(DownloadSources::new(p.f, mirrors.get(p.f.dest_rel).map(Vec::as_slice).unwrap_or_default()));
-        let (total, ranged) = probe(&agent, &sources, cancel).map_err(|e| e.at_download(p.f))?;
+        let mut sources = DownloadSources::new(p.f, mirrors.get(p.f.dest_rel).map(Vec::as_slice).unwrap_or_default());
+        sources.xet = hf_transfer::connect(sources.current().1, p.f.size).map_err(|e| e.at_download(p.f))?;
+        let sources = Arc::new(sources);
+        let (total, ranged) = if sources.xet.is_some() { (p.f.size, true) } else { probe(&agent, &sources, cancel).map_err(|e| e.at_download(p.f))? };
         if total != 0 && total != p.f.size {
             return Err(DlError::new(
                 "size_mismatch",

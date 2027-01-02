@@ -20,7 +20,13 @@
       "verifyError": "Could not verify the key.",
       "saveError": "Could not save the key.",
       "removeError": "Could not remove the key.",
-      "spendError": "Could not update spending or the daily limit."
+      "spendError": "Could not update spending or the daily limit.",
+      "huggingface": "Hugging Face",
+      "hfHint": "Restricted models require a read token and access to the model. Accept any required terms on its page.",
+      "hfSave": "Save token",
+      "hfMirror": "Download via hf-mirror.com",
+      "hfAllow": "Allow sharing the token with the third-party mirror hf-mirror.com",
+      "hfInvalid": "Enter a Hugging Face token starting with hf_."
     }
   },
   "ru": {
@@ -44,7 +50,13 @@
       "verifyError": "Не удалось проверить ключ.",
       "saveError": "Не удалось сохранить ключ.",
       "removeError": "Не удалось удалить ключ.",
-      "spendError": "Не удалось обновить расходы или дневной лимит."
+      "spendError": "Не удалось обновить расходы или дневной лимит.",
+      "huggingface": "Hugging Face",
+      "hfHint": "Для закрытых моделей нужен токен с правом чтения и доступ к модели. Если автор требует согласия, примите условия на странице модели.",
+      "hfSave": "Сохранить токен",
+      "hfMirror": "Скачивать через hf-mirror.com",
+      "hfAllow": "Разрешить передачу токена стороннему зеркалу hf-mirror.com",
+      "hfInvalid": "Введите токен Hugging Face, начинающийся с hf_."
     }
   },
   "zh": {
@@ -68,7 +80,13 @@
       "verifyError": "无法验证密钥。",
       "saveError": "无法保存密钥。",
       "removeError": "无法删除密钥。",
-      "spendError": "无法更新费用或每日限额。"
+      "spendError": "无法更新费用或每日限额。",
+      "huggingface": "Hugging Face",
+      "hfHint": "受限模型需要读取令牌和模型访问权限。请在模型页面接受必要条款。",
+      "hfSave": "保存令牌",
+      "hfMirror": "通过 hf-mirror.com 下载",
+      "hfAllow": "允许将令牌发送给第三方镜像 hf-mirror.com",
+      "hfInvalid": "请输入以 hf_ 开头的 Hugging Face 令牌。"
     }
   },
   "es": {
@@ -92,7 +110,13 @@
       "verifyError": "No se pudo verificar la clave.",
       "saveError": "No se pudo guardar la clave.",
       "removeError": "No se pudo eliminar la clave.",
-      "spendError": "No se pudieron actualizar los gastos o el límite diario."
+      "spendError": "No se pudieron actualizar los gastos o el límite diario.",
+      "huggingface": "Hugging Face",
+      "hfHint": "Los modelos restringidos requieren un token de lectura y acceso al modelo. Acepta las condiciones en su página.",
+      "hfSave": "Guardar token",
+      "hfMirror": "Descargar mediante hf-mirror.com",
+      "hfAllow": "Permitir enviar el token al sitio externo hf-mirror.com",
+      "hfInvalid": "Introduce un token de Hugging Face que empiece por hf_."
     }
   },
   "pt": {
@@ -116,7 +140,13 @@
       "verifyError": "Não foi possível verificar a chave.",
       "saveError": "Não foi possível salvar a chave.",
       "removeError": "Não foi possível remover a chave.",
-      "spendError": "Não foi possível atualizar os gastos ou o limite diário."
+      "spendError": "Não foi possível atualizar os gastos ou o limite diário.",
+      "huggingface": "Hugging Face",
+      "hfHint": "Modelos restritos exigem um token de leitura e acesso ao modelo. Aceite os termos na página do modelo.",
+      "hfSave": "Salvar token",
+      "hfMirror": "Baixar via hf-mirror.com",
+      "hfAllow": "Permitir o envio do token ao espelho externo hf-mirror.com",
+      "hfInvalid": "Insira um token Hugging Face que comece com hf_."
     }
   },
   "fr": {
@@ -140,7 +170,13 @@
       "verifyError": "Impossible de vérifier la clé.",
       "saveError": "Impossible d’enregistrer la clé.",
       "removeError": "Impossible de supprimer la clé.",
-      "spendError": "Impossible de mettre à jour les dépenses ou le plafond quotidien."
+      "spendError": "Impossible de mettre à jour les dépenses ou le plafond quotidien.",
+      "huggingface": "Hugging Face",
+      "hfHint": "Les modèles restreints nécessitent un jeton de lecture et une autorisation. Acceptez les conditions sur leur page.",
+      "hfSave": "Enregistrer le jeton",
+      "hfMirror": "Télécharger via hf-mirror.com",
+      "hfAllow": "Autoriser le partage du jeton avec le miroir tiers hf-mirror.com",
+      "hfInvalid": "Saisissez un jeton Hugging Face commençant par hf_."
     }
   },
   "tr": {
@@ -164,7 +200,13 @@
       "verifyError": "Anahtar doğrulanamadı.",
       "saveError": "Anahtar kaydedilemedi.",
       "removeError": "Anahtar silinemedi.",
-      "spendError": "Harcamalar veya günlük sınır güncellenemedi."
+      "spendError": "Harcamalar veya günlük sınır güncellenemedi.",
+      "huggingface": "Hugging Face",
+      "hfHint": "Kısıtlı modeller için okuma belirteci ve erişim izni gerekir. Model sayfasındaki koşulları kabul edin.",
+      "hfSave": "Belirteci kaydet",
+      "hfMirror": "hf-mirror.com üzerinden indir",
+      "hfAllow": "Belirteci üçüncü taraf hf-mirror.com ile paylaşmaya izin ver",
+      "hfInvalid": "hf_ ile başlayan bir Hugging Face belirteci girin."
     }
   }
 }

@@ -17,7 +17,8 @@ export type EditorProps = {
   run: (action: () => Promise<{ state: KeyState; balance?: number | null }>, removing: boolean) => Promise<boolean>;
 };
 
-export function KeyEditor({ name, state, busy, draft, setDraft, run, save, remove }: EditorProps & {
+export function KeyEditor({ name, state, busy, draft, setDraft, run, save, remove, saveLabel }: EditorProps & {
+  saveLabel?: string;
   save: (value: string) => Promise<{ state: KeyState; balance?: number | null }>;
   remove: () => Promise<KeyState>;
 }) {
@@ -50,7 +51,7 @@ export function KeyEditor({ name, state, busy, draft, setDraft, run, save, remov
       </div>
       <button type="button" disabled={locked || busy || !draft.trim()} onClick={() => void submit(false)}
         className={`rounded-md bg-[var(--color-accent)] px-3 py-2 font-medium text-[var(--color-on-accent)] disabled:opacity-40 ${focus}`}>
-        {t("cloud2.keyCheck")}
+        {saveLabel ?? t("cloud2.keyCheck")}
       </button>
       {state.configured && state.source === "local_store" &&
         <button type="button" disabled={busy} onClick={() => void submit(true)} className={secondary}

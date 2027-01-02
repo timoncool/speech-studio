@@ -11,7 +11,7 @@
       "empty": "Ничего не найдено",
       "summary": "Выбрано моделей",
       "dependencies": "Движки и библиотеки · {{size}}",
-      "space": "Для установки нужно {{size}} на диске",
+      "space": "Временно нужно на диске: {{size}}",
       "book": "Озвучка и книги",
       "bookHint": "Чтение текста с ударениями",
       "interview": "Интервью и подкасты",
@@ -54,7 +54,7 @@
       "original": "Оригинальные эксперты FP8 для Drama 3. Нужен также базовый комплект Q4. Загружайте только для повышенного качества.",
       "languages": "Языки",
       "sourceLink": "Открыть страницу источника",
-      "scenarios": "Что хотите делать?",
+      "scenarios": "Пресеты моделей",
       "nav_tts": "Синтез речи",
       "nav_asr": "Распознавание",
       "nav_diar": "Спикеры",
@@ -67,10 +67,15 @@
       "newest": "Сначала новые",
       "released": "Вышла",
       "published": "На Hugging Face с",
-      "installSpace": "Для установки",
+      "installSpace": "Пик на диске",
       "availableSpace": "Свободно",
       "missingSpace": "Не хватает",
-      "staging": "Временно нужны и загрузка, и проверенная копия. После установки временные файлы удалятся."
+      "staging": "Загрузчик временно хранит скачанные файлы и их проверенную копию.",
+      "need": "Нужно",
+      "spaceDetails": "Подробности",
+      "presetGuide": "Выберите задачу — студия отметит нужные модели в списке ниже. Набор можно изменить до скачивания.",
+      "types": "Виды моделей",
+      "customSet": "Свой набор"
     },
     "upgrade": {
       "required": "Новые обязательные компоненты",
@@ -140,7 +145,7 @@
       "original": "Original Drama 3 FP8 experts. Also requires the base Q4 package. Optional for higher quality.",
       "languages": "Languages",
       "sourceLink": "Open source page",
-      "scenarios": "What do you want to do?",
+      "scenarios": "Model presets",
       "nav_tts": "Speech synthesis and voice cloning",
       "nav_asr": "Speech recognition",
       "nav_diar": "Speaker separation",
@@ -156,7 +161,12 @@
       "installSpace": "Installation space",
       "availableSpace": "Free",
       "missingSpace": "Short by",
-      "staging": "The download and its verified copy coexist until installation finishes. Temporary files are then removed."
+      "staging": "The download and its verified copy coexist until installation finishes. Temporary files are then removed.",
+      "need": "Needed",
+      "spaceDetails": "Details",
+      "presetGuide": "Choose a task to select models in the list below. You can change the selection before downloading.",
+      "types": "Model types",
+      "customSet": "Custom selection"
     },
     "upgrade": {
       "required": "New required components",
@@ -226,7 +236,7 @@
       "original": "Experts FP8 de Drama 3 pour une qualité supérieure. Le pack Q4 reste nécessaire.",
       "languages": "Langues",
       "sourceLink": "Ouvrir la page source",
-      "scenarios": "Que souhaitez-vous faire ?",
+      "scenarios": "Préréglages de modèles",
       "nav_tts": "Synthèse et clonage vocal",
       "nav_asr": "Reconnaissance vocale",
       "nav_diar": "Identification des locuteurs",
@@ -242,7 +252,12 @@
       "installSpace": "Installation",
       "availableSpace": "Libre",
       "missingSpace": "Il manque",
-      "staging": "Le téléchargement et la copie vérifiée coexistent pendant l’installation. Les fichiers temporaires sont ensuite supprimés."
+      "staging": "Le téléchargement et la copie vérifiée coexistent pendant l’installation. Les fichiers temporaires sont ensuite supprimés.",
+      "need": "Requis",
+      "spaceDetails": "Détails",
+      "presetGuide": "Choisissez une tâche pour cocher les modèles ci-dessous. Ajustez la sélection avant le téléchargement.",
+      "types": "Types de modèles",
+      "customSet": "Sélection personnalisée"
     },
     "upgrade": {
       "required": "Nouveaux composants requis",
@@ -312,7 +327,7 @@
       "original": "Expertos FP8 originales de Drama 3 para mayor calidad. También requiere Q4.",
       "languages": "Idiomas",
       "sourceLink": "Abrir página de origen",
-      "scenarios": "¿Qué quieres hacer?",
+      "scenarios": "Preajustes de modelos",
       "nav_tts": "Síntesis y clonación de voz",
       "nav_asr": "Reconocimiento de voz",
       "nav_diar": "Separación de hablantes",
@@ -328,7 +343,12 @@
       "installSpace": "Instalación",
       "availableSpace": "Libre",
       "missingSpace": "Faltan",
-      "staging": "La descarga y su copia verificada se conservan durante la instalación. Después se eliminan los archivos temporales."
+      "staging": "La descarga y su copia verificada se conservan durante la instalación. Después se eliminan los archivos temporales.",
+      "need": "Se necesitan",
+      "spaceDetails": "Detalles",
+      "presetGuide": "Elige una tarea para marcar los modelos en la lista de abajo. Puedes ajustar la selección antes de descargar.",
+      "types": "Tipos de modelos",
+      "customSet": "Selección personalizada"
     },
     "upgrade": {
       "required": "Nuevos componentes necesarios",
@@ -398,7 +418,7 @@
       "original": "Especialistas FP8 originais do Drama 3 para maior qualidade. Também requer Q4.",
       "languages": "Idiomas",
       "sourceLink": "Abrir página de origem",
-      "scenarios": "O que deseja fazer?",
+      "scenarios": "Predefinições de modelos",
       "nav_tts": "Síntese e clonagem de voz",
       "nav_asr": "Reconhecimento de fala",
       "nav_diar": "Separação de falantes",
@@ -414,7 +434,12 @@
       "installSpace": "Instalação",
       "availableSpace": "Livre",
       "missingSpace": "Faltam",
-      "staging": "A transferência e a cópia verificada coexistem durante a instalação. Os ficheiros temporários são depois removidos."
+      "staging": "A transferência e a cópia verificada coexistem durante a instalação. Os ficheiros temporários são depois removidos.",
+      "need": "Necessário",
+      "spaceDetails": "Detalhes",
+      "presetGuide": "Escolha uma tarefa para marcar os modelos na lista abaixo. Ajuste a seleção antes de baixar.",
+      "types": "Tipos de modelos",
+      "customSet": "Seleção personalizada"
     },
     "upgrade": {
       "required": "Novos componentes necessários",
@@ -484,7 +509,7 @@
       "original": "Daha yüksek kalite için Drama 3 FP8 uzmanları. Q4 paketi de gerekir.",
       "languages": "Diller",
       "sourceLink": "Kaynak sayfasını aç",
-      "scenarios": "Ne yapmak istiyorsunuz?",
+      "scenarios": "Model ön ayarları",
       "nav_tts": "Konuşma sentezi ve ses klonlama",
       "nav_asr": "Konuşma tanıma",
       "nav_diar": "Konuşmacı ayırma",
@@ -500,7 +525,12 @@
       "installSpace": "Kurulum alanı",
       "availableSpace": "Boş",
       "missingSpace": "Eksik",
-      "staging": "Kurulum bitene kadar indirme ve doğrulanmış kopya birlikte tutulur. Geçici dosyalar daha sonra silinir."
+      "staging": "Kurulum bitene kadar indirme ve doğrulanmış kopya birlikte tutulur. Geçici dosyalar daha sonra silinir.",
+      "need": "Gerekli",
+      "spaceDetails": "Ayrıntılar",
+      "presetGuide": "Bir görev seçtiğinizde aşağıdaki modeller işaretlenir. İndirmeden önce seçimi değiştirebilirsiniz.",
+      "types": "Model türleri",
+      "customSet": "Özel seçim"
     },
     "upgrade": {
       "required": "Yeni zorunlu bileşenler",
@@ -570,7 +600,7 @@
       "original": "Drama 3 原始 FP8 专家权重可提升质量，仍需 Q4 基础包。",
       "languages": "语言",
       "sourceLink": "打开来源页面",
-      "scenarios": "你想做什么？",
+      "scenarios": "模型预设",
       "nav_tts": "语音合成与声音克隆",
       "nav_asr": "语音识别",
       "nav_diar": "说话人分离",
@@ -586,7 +616,12 @@
       "installSpace": "安装需要",
       "availableSpace": "可用",
       "missingSpace": "还需",
-      "staging": "安装期间需同时保留下载文件及其验证副本。安装完成后将删除临时文件。"
+      "staging": "安装期间需同时保留下载文件及其验证副本。安装完成后将删除临时文件。",
+      "need": "需要",
+      "spaceDetails": "详情",
+      "presetGuide": "选择任务后，应用会在下方列表中勾选所需模型。下载前可以调整。",
+      "types": "模型类型",
+      "customSet": "自定义组合"
     },
     "upgrade": {
       "required": "新增必需组件",

@@ -144,6 +144,12 @@ it("keeps the selection across category filters and submits only the chosen scen
   const plan = [...container.querySelectorAll("button")].find(b=>b.textContent?.startsWith(i18n.t("startPlan.interview")))!;
   await act(async()=>plan.click());
   expect(plan.getAttribute("aria-pressed")).toBe("true");
+  expect(button(i18n.t("startPlan.set")).getAttribute("aria-pressed")).toBe("true");
+  const types=button(i18n.t("startPlan.types"));
+  expect(types.getAttribute("aria-expanded")).toBe("false");
+  await act(async()=>button(i18n.t("startPlan.all")).click());
+  await act(async()=>types.click());
+  expect(types.getAttribute("aria-expanded")).toBe("true");
   await act(async()=>button(i18n.t("startPlan.text")).click());
   expect(container.querySelector('input[aria-label="ruaccent"]')).not.toBeNull();
   expect(container.querySelector('input[aria-label="sortformer"]')).toBeNull();
@@ -328,6 +334,7 @@ it("downloads one chosen local assistant variant with its runner and never inclu
   status.freeBytes=999_999;
   const {container}=await mount(<FirstRun/>);
   expect(container.querySelector("aside")!.textContent).not.toContain("llama");
+  await act(async()=>button(i18n.t("startPlan.types")).click());
   await act(async()=>button(i18n.t("startPlan.assistant")).click());
   expect(container.textContent).toContain("OpenRouter");
   expect(container.textContent).toContain("llama.cpp");
@@ -349,6 +356,7 @@ it("keeps two variants in one family and changing device does not start a downlo
   vi.stubGlobal("fetch",async(url:string,init?:RequestInit)=>url.endsWith("/setup/catalogue")?
     Response.json({digest,revision:1,check_status:"current"}):transport(url,init));
   const {container}=await mount(<FirstRun/>);
+  await act(async()=>button(i18n.t("startPlan.types")).click());
   await act(async()=>button(i18n.t("engineTable.engines")).click());
   expect(container.querySelectorAll("[data-setup-model]")).toHaveLength(1);
   expect(button("CUDA 13").getAttribute("aria-pressed")).toBe("true");
@@ -373,6 +381,7 @@ it("counts a bundled plan runtime once while allowing an immediate download from
   vi.stubGlobal("fetch",async(url:string,init?:RequestInit)=>url.endsWith("/setup/catalogue")?
     Response.json({digest,revision:1,check_status:"current"}):transport(url,init));
   const {container}=await mount(<FirstRun/>);
+  await act(async()=>button(i18n.t("startPlan.types")).click());
   await act(async()=>button(i18n.t("engineTable.engines")).click());
   expect(container.textContent).toContain(i18n.t("startPlan.included"));
   expect(container.querySelector("aside")!.textContent).toContain(fmtBytes(1200));
@@ -435,6 +444,12 @@ it("shows the combined download, peak, free space and deficit before installatio
   const {container}=await mount(<FirstRun/>);
   const row=container.querySelector<HTMLButtonElement>('button[aria-label$=": FP8"]')!;
   expect(row.disabled).toBe(true);
-  const text=row.closest("[data-setup-model]")!.querySelector("dl")!.textContent!;
+  const details=row.closest("[data-setup-model]")!.querySelector("details")!;
+  expect(details.open).toBe(false);
+  const summary=details.querySelector("summary")!;
+  for(const size of [124,3]) expect(summary.textContent).toContain(fmtBytes(size*1e9));
+  await act(async()=>summary.click());
+  expect(details.open).toBe(true);
+  const text=details.querySelector("dl")!.textContent!;
   for(const size of [62,124,121,3]) expect(text).toContain(fmtBytes(size*1e9));
 });

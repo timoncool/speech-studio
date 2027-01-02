@@ -766,6 +766,7 @@ export type ProxyKind = "http" | "https" | "socks5" | "socks4";
 export type ProxySettings = { mode: ProxyMode; kind: ProxyKind; on: boolean; url: string; password_set: boolean; problem: string | null };
 export type ProxyProbe = { ok: boolean; hf?: boolean; openrouter?: boolean; hf_error?: string | null; openrouter_error?: string | null; error?: string };
 // Источник загрузки huggingface.co: official (huggingface.co) или mirror (hf-mirror.com, без VPN из Китая).
+export type HfSettings = OpenRouterSettings & { mirror_active: boolean; mirror_allowed: boolean };
 export type HfMirror = "official" | "mirror";
 export type HfMirrorState = { hf_mirror: HfMirror; applied: boolean };
 // Модель каталога OpenRouter: цены — строки USD за единицу (токен), как у OpenRouter.
@@ -1271,6 +1272,10 @@ export const api = {
   openrouterVerify: (key: string) => postJson<{ ok: boolean; data?: { label?: string; limit?: number; usage?: number }; error?: unknown }>("/engine/openrouter/verify", { key }),
   // Ключ OpenRouter: сервер отдаёт только «задан ли» и источник; PUT сначала проверяет ключ в OpenRouter.
   openrouterSettings: () => getJson<OpenRouterSettings>("/engine/openrouter/settings"),
+  hfSettings: () => getJson<HfSettings>("/engine/huggingface/settings"),
+  saveHfKey: (api_key: string) => sendCoded<HfSettings>("PUT", "/engine/huggingface/settings", { api_key }),
+  allowHfMirror: (mirror_allowed: boolean) => sendCoded<HfSettings>("PUT", "/engine/huggingface/settings", { mirror_allowed }),
+  deleteHfKey: () => sendCoded<HfSettings>("DELETE", "/engine/huggingface/settings"),
   googleSettings: () => getJson<OpenRouterSettings>("/engine/google/settings"),
   saveGoogleKey: (apiKey: string) => sendCoded<OpenRouterSettings>("PUT", "/engine/google/settings", { api_key: apiKey }),
   deleteGoogleKey: () => sendCoded<OpenRouterSettings>("DELETE", "/engine/google/settings"),

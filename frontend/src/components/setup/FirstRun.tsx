@@ -155,6 +155,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
   const audio = inventory && audioSetup(inventory, t, statusErr);
   const status = audio ? audio.status : null;
   const [devices,setDevices]=useState<Record<string,string>>({});
+  const [typesOpen, setTypesOpen] = useState(false);
   const [category, setCategory] = useState("all");
   const [newest,setNewest]=useState(false);
   const [scope,setScope]=useState<"featured"|"all"|"set">("featured");
@@ -488,7 +489,13 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
   function spaceDetails(c:SetupComponent) {
     const {parts,required,shortage}=actionPlan(c);
     if(!shortage || status?.freeBytes==null || c.installed || c.delivery!=="download") return null;
-    return <div className="mt-2 rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs">
+    return <details className="group/space mt-1 text-xs">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 py-1 tabular-nums">
+        <span className="text-warn">{t("startPlan.missingSpace")} {fmtBytes(shortage)}</span>
+        <span className="text-muted">{t("startPlan.need")} {fmtBytes(required)}</span>
+        <span className="ml-auto inline-flex items-center gap-1 text-accent">{t("startPlan.spaceDetails")}<ChevronDown size={13} className="group-open/space:rotate-180"/></span>
+      </summary>
+      <div className="mt-1 rounded-lg border border-border bg-surface-2 px-3 py-2">
       <dl className="flex flex-wrap justify-between gap-x-4 gap-y-2">
         {[[t("setup.totalToDownload"),totalSize(parts)],[t("startPlan.installSpace"),fmtBytes(required)],
           [t("startPlan.availableSpace"),fmtBytes(status.freeBytes)],[t("startPlan.missingSpace"),fmtBytes(shortage)]].map(([label,value],i)=>
@@ -499,7 +506,8 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
         <span className="text-muted leading-relaxed">{required>parts.reduce((n,p)=>n+p.size,0)?t("startPlan.staging"):t("uxcomponents.space",{size:fmtBytes(shortage)})}</span>
         <button type="button" className="shrink-0 text-accent underline" onClick={syncStatus}>{t("up08.retry")}</button>
       </div>
-    </div>;
+      </div>
+    </details>;
   }
   function actionFor(c:SetupComponent,label=addLabel){
     const {parts,shortage}=actionPlan(c);
@@ -729,7 +737,15 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
                   {t(`startPlan.${value}`)}</button>)}
               </div>
             </div>
-            <div role="group" aria-label={t("startPlan.purpose")} className="grid grid-cols-2 @[365px]:grid-cols-3 gap-1 rounded-lg bg-surface-2 p-1">
+            <div className="flex items-center gap-2 text-xs">
+              <button type="button" aria-expanded={typesOpen} onClick={()=>setTypesOpen(!typesOpen)}
+                className="inline-flex items-center gap-2 rounded-md py-1 font-medium text-muted hover:text-fg">
+                <ChevronDown size={14} className={typesOpen?"rotate-180":""}/>
+                {t("startPlan.types")}{category!=="all" && <span className="text-accent">· {kinds.get(category)}</span>}
+              </button>
+              {category!=="all" && <button type="button" aria-label={t("startPlan.purpose")} title={t("startPlan.purpose")} onClick={()=>setCategory("all")} className="rounded p-1 hover:bg-surface-2"><X size={14}/></button>}
+            </div>
+            {typesOpen && <div role="group" aria-label={t("startPlan.purpose")} className="grid grid-cols-2 @[365px]:grid-cols-3 gap-1 rounded-lg bg-surface-2 p-1">
               {[...kinds].map(([key,label],index)=>{
                 const Icon=[AudioLines,Captions,Radio,Type,Users,WandSparkles,Bot,Cpu,Cpu,AudioLines][index];
                 if(key==="tools"||(!comps.some(c=>featured(c) && (kind(c)===key || (key==="engines"&&kind(c)==="tools")))&&!(key==="asr"&&pack))) return null;
@@ -737,7 +753,7 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
                   className="flex min-w-0 items-center justify-start gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-muted hover:text-fg hover:bg-surface setup-choice">
                   <Icon size={14} className="shrink-0"/><span className="text-left [overflow-wrap:anywhere]">{i18n.language.startsWith("ru") && ["tts","asr","diar","sep","generation","live"].includes(key)?t(("startPlan.nav_"+key) as "startPlan.nav_tts"):label}</span></button>;
               })}
-            </div>
+            </div>}
           </div>
           {!byPurpose.length && <p role="status" className="text-muted text-sm py-3">{t("startPlan.empty")}</p>}
   </>;
@@ -824,18 +840,26 @@ export default function FirstRun({plan,onFinished,embedded=false}: {plan?: Upgra
         <div className={status && !updating ? "grid items-start gap-5 min-[900px]:grid-cols-[minmax(0,1fr)_340px]" : "max-w-2xl"}>
         {status && !updating && <section className="min-w-0">
           <PresetsSection onApplied={resetSelection} />
-          <h2 className="text-sm font-semibold mb-2">{t("startPlan.scenarios")}</h2>
+          <h2 className="text-sm font-semibold">{t("startPlan.scenarios")}</h2>
+          <p className="mb-3 mt-1 text-xs leading-5 text-muted">{t("startPlan.presetGuide")}</p>
           <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,205px),1fr))] gap-1.5 mb-2">
             {plans.filter(([,ids],i)=>plans.findIndex(([,other])=>ids.size===other.size && [...ids].every(id=>other.has(id)))===i).map(([key,ids]) =>
               <button type="button" key={key} disabled={blocked || !ids.size}
                 aria-pressed={key === selectedPlan}
-                onClick={() => {setPicked(new Set(ids));setCategory("all");setScope("featured");setQuery("");}}
+                onClick={() => {setPicked(new Set(ids));setCategory("all");setScope("set");setTypesOpen(false);setQuery("");}}
                 title={t(`startPlan.${key}Hint`)} className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 text-left text-xs font-semibold aria-pressed:border-accent aria-pressed:bg-[color-mix(in_oklab,var(--color-accent)_12%,var(--color-surface))] disabled:opacity-50">
-                {t(`startPlan.${key}`)}
+                <span className="inline-flex items-center gap-2">
+                  <span aria-hidden className={`grid size-4 shrink-0 place-items-center rounded-full border ${key===selectedPlan?"border-accent bg-accent text-[var(--color-on-accent)]":"border-muted"}`}>{key===selectedPlan && <Check size={12} strokeWidth={3}/>}</span>
+                  {t(`startPlan.${key}`)}
+                </span>
                 <span className="shrink-0 text-xs tabular-nums font-normal text-muted">{totalSize(componentsFor(ids))}</span>
               </button>)}
           </div>
-          {selectedPlan && <p className="text-xs text-muted leading-5">{t(`startPlan.${selectedPlan}Hint`)}</p>}
+          <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5">
+            <span className="font-semibold text-accent">{selectedPlan ? t(`startPlan.${selectedPlan}`) : t("startPlan.customSet")}</span>
+            <span>{t("startPlan.summary")}: {selectedModels.length}</span>
+            <span className="tabular-nums">{t("setup.totalToDownload")}: {totalSize(selectedComps)}</span>
+          </div>
           {catalogueView}
           <section className="mt-5">
             <h2 className="mb-2 text-sm font-semibold">{t("startPlan.keys")} · {t("setup.optional")}</h2>

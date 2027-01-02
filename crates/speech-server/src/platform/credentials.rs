@@ -78,6 +78,50 @@ pub fn store_google_api_key(api_key: Option<&str>) -> Result<Option<CredentialSo
     .then_some(CredentialSource::LocalStore))
 }
 
+const HF_FILE: &str = "huggingface-token";
+const HF_MIRROR_GRANT: &str = "huggingface-mirror-grant";
+
+pub fn hf_key() -> Option<(String, CredentialSource)> {
+    if let Some(key) = env::var("HF_TOKEN").ok().filter(|v| !v.trim().is_empty()) {
+        return Some((key.trim().to_owned(), CredentialSource::Environment));
+    }
+    Some((read_secret(&secrets_dir()?, HF_FILE)?, CredentialSource::LocalStore))
+}
+
+// Permission is scoped to this exact token, including when HF_TOKEN changes.
+fn grant(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(key.as_bytes()).iter().map(|n| format!("{n:02x}")).collect()
+}
+
+pub fn hf_download_key(mirror: bool) -> Option<String> {
+    let (key, _) = hf_key()?;
+    if mirror && !mirror_granted(&secrets_dir()?, &key) {
+        return None;
+    }
+    Some(key)
+}
+
+pub fn store_hf_key(key: Option<&str>) -> Result<()> {
+    if hf_key().is_some_and(|(_, source)| source == CredentialSource::Environment) {
+        bail!("HF_TOKEN");
+    }
+    let dir = secrets_dir().context("no secrets directory")?;
+    write_secret(&dir, HF_MIRROR_GRANT, None, "invalid grant")?;
+    write_secret(&dir, HF_FILE, key, "invalid token")?;
+    Ok(())
+}
+
+fn mirror_granted(dir: &Path, key: &str) -> bool {
+    read_secret(dir, HF_MIRROR_GRANT).is_some_and(|value| value == grant(key))
+}
+
+pub fn allow_hf_mirror(allow: bool) -> Result<()> {
+    let permission = if allow { Some(grant(&hf_key().context("missing token")?.0)) } else { None };
+    write_secret(&secrets_dir().context("no secrets directory")?, HF_MIRROR_GRANT, permission.as_deref(), "invalid grant")?;
+    Ok(())
+}
+
 pub const API_TOKEN_ENV_VAR: &str = "SPEECH_STUDIO_API_TOKEN";
 const API_TOKEN_FILE: &str = "api-token";
 
@@ -290,6 +334,18 @@ fn write_secret(dir: &Path, name: &str, value: Option<&str>, multiline_error: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hf_mirror_requires_explicit_permission_per_token() {
+        let dir = scratch("hf");
+        assert!(!mirror_granted(&dir, "hf_fake"));
+        write_secret(&dir, HF_MIRROR_GRANT, Some(&grant("hf_fake")), "invalid").unwrap();
+        assert!(mirror_granted(&dir, "hf_fake"));
+        assert!(!mirror_granted(&dir, "hf_other"));
+        write_secret(&dir, HF_MIRROR_GRANT, None, "invalid").unwrap();
+        assert!(!mirror_granted(&dir, "hf_fake"));
+        fs::remove_dir(dir).unwrap();
+    }
 
     fn scratch(tag: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!("dub-credentials-{tag}-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));

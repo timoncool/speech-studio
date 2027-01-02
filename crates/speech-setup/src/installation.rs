@@ -277,12 +277,28 @@ pub(super) fn admission_space(roots: &Roots, f: &FileSpec, budget: &mut storage:
         && super::cached_digest(part.clone(), f.sha256, &|| false, || {
             super::opened_identity(&std::fs::File::open(&part)?)
         })?;
-    let ready = ready || parakeet_reuse::candidate(roots, f, &|| false, None)?.is_some();
+    if !ready && parakeet_reuse::candidate(roots, f, &|| false, None)?.is_some() {
+        return neighbor_space(roots, f, budget);
+    }
     pending_file_space(roots, f, ready, budget)
 }
 
-/// The part survives until commit. Staging is a private copy or extraction;
-/// backups and publication are same-volume renames.
+// A plain weight is downloaded next to its destination, on the transaction volume.
+fn move_weight(f: &FileSpec) -> bool {
+    f.extract == Extract::None && f.dest_rel.starts_with("models/") && !is_program(f)
+        && matches!(Path::new(f.dest_rel).extension().and_then(|x| x.to_str()),
+            Some("gguf" | "safetensors" | "bin" | "onnx" | "pth" | "pt" | "ckpt" | "onnx_data" | "data" | "npz"))
+}
+
+fn neighbor_space(roots: &Roots, f: &FileSpec, budget: &mut storage::Budget) -> Result<(u64, u64), DlError> {
+    if move_weight(f) {
+        budget.add(roots, &roots.base(f.dest_rel), f.size);
+        Ok((f.size, f.size))
+    } else {
+        pending_file_space(roots, f, true, budget)
+    }
+}
+
 pub(super) fn pending_file_space(
     roots: &Roots, f: &FileSpec, verified_source: bool, budget: &mut storage::Budget,
 ) -> Result<(u64, u64), DlError> {
@@ -312,7 +328,7 @@ pub(super) fn pending_file_space(
         }
     };
     let rest = f.size.saturating_sub(resumed);
-    let stage = if f.extract == Extract::None { f.size } else { f.size.saturating_mul(2) };
+    let stage = if move_weight(f) { 0 } else if f.extract == Extract::None { f.size } else { f.size.saturating_mul(2) };
     budget.add(roots, &cache, rest);
     budget.add(roots, &roots.base(f.dest_rel), stage);
     Ok((resumed, rest.saturating_add(stage)))
@@ -722,9 +738,17 @@ fn prepare_direct(
         Source::Part => Some(&p.part),
     };
     if let Some(input) = input {
-        // Cache and neighbour inodes must remain independent of the published file, even on the same volume.
+        // Never publish a link to a neighbour or a shared cache file.
         let stage = tx.stage_path(&dest)?;
-        if let Source::Neighbor { local: Some(file), .. } = source {
+        if matches!(source, Source::Part) && move_weight(f) {
+            if !single_link(input)? {
+                return Err(invalid("shared model download"));
+            }
+            tx.stage_download(&dest, input, &stage)?;
+            if !single_link(&stage)? {
+                return Err(invalid("shared staged model"));
+            }
+        } else if let Source::Neighbor { local: Some(file), .. } = source {
             parakeet_reuse::check_source(roots, file, f.size)?;
             io::copy(&mut file.take(f.size), &mut File::create_new(&stage)?)?;
             parakeet_reuse::check_source(roots, file, f.size)?;
@@ -1028,7 +1052,7 @@ pub(super) fn execute<'a, T, G>(
         if !ready {
             if f.extract == Extract::None {
                 if let Some(source) = parakeet_reuse::candidate(roots, f, cancel, Some(progress))? {
-                    pending_file_space(roots, f, true, &mut budget)?;
+                    neighbor_space(roots, f, &mut budget)?;
                     sources.push(source);
                     continue;
                 }
@@ -1038,7 +1062,7 @@ pub(super) fn execute<'a, T, G>(
                     checkpoint(cancel)?;
                     match candidate {
                         Ok(()) => {
-                            pending_file_space(roots, f, true, &mut budget)?;
+                            neighbor_space(roots, f, &mut budget)?;
                             sources.push(Source::Neighbor { path, app, local: None });
                             continue;
                         }

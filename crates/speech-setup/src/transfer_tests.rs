@@ -1171,7 +1171,7 @@ fn mixed_profile_uses_one_snapshot_for_cache_programs_receipts_and_removal() {
     }
     let status = installed::status_in(&roots, &all[0], None);
     assert_eq!(status.bytes_on_disk, all[0].size - codec.size);
-    assert_eq!(status.space_needed, 2 * (codec.size + bundle.size + native.size + extra.size) + dll.size);
+    assert_eq!(status.space_needed, codec.size + 2 * (bundle.size + native.size + extra.size) + dll.size);
     let lookups = Cell::new(0);
     for _ in 0..2 {
         installation::check_space_in(&roots, &all, &ids).unwrap();
@@ -1338,15 +1338,15 @@ fn sparse_cache_credits_only_distinct_completed_offsets_and_rejects_bad_paths() 
     write(&part, b"");
     File::options().write(true).open(&part).unwrap().set_len(f.size).unwrap();
     let pending = || installation::pending_file_space(&roots, &f, false, &mut storage::Budget::default()).unwrap();
-    assert_eq!(pending(), (0, f.size * 2));
+    assert_eq!(pending(), (0, f.size));
     let done = done_manifest_path(&part);
     write(&done, &[CHUNK, CHUNK, 1, 2 * CHUNK].map(u64::to_le_bytes).concat());
-    assert_eq!(pending(), (0, f.size * 2), "bare offsets cannot authenticate a chunk");
+    assert_eq!(pending(), (0, f.size), "bare offsets cannot authenticate a chunk");
     let hash = Sha256::digest([0u8; 5]).into();
     verified_parts::append(&mut File::create(&done).unwrap(), &f, CHUNK, &hash).unwrap();
-    assert_eq!(pending(), (5, f.size * 2 - 5));
+    assert_eq!(pending(), (5, f.size - 5));
     verified_parts::append(&mut File::options().append(true).open(&done).unwrap(), &f, CHUNK, &hash).unwrap();
-    assert_eq!(pending(), (0, f.size * 2), "duplicate journal entries are not resumable");
+    assert_eq!(pending(), (0, f.size), "duplicate journal entries are not resumable");
     fs::remove_file(&done).unwrap();
     fs::create_dir(&done).unwrap();
     let all = [component("bad-cache-path", vec![f], &[])];
@@ -1913,4 +1913,32 @@ fn unrelated_receipt_and_foreign_tree_do_not_authorize_removal() {
         assert_eq!(fs::read(root.join("models/app").join(new_app)).unwrap(), b"new");
         assert_eq!(fs::read(root.join("models/app").join(library)).unwrap(), b"user");
     }
+}
+
+#[test]
+#[ignore = "network: run alone; public test image, no model or credentials"]
+fn xet_fixture() {
+    assert!(std::env::var("HF_TOKEN").unwrap_or_default().is_empty());
+    let url = "https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/cats.png";
+    let sha256 = "33e53e0656ed8336c87a0e6f6441e3d75c4d64c3af225b11fca44fe95a8bc487";
+    let size = 677543;
+    let c = component("fixture", vec![FileSpec {
+        url, dest_rel: "models/fixture.png", size, sha256, extract: Extract::None,
+    }], &[]);
+    let f = &c.files[0];
+    for mirror in [false, true] {
+        set_hf_mirror(mirror);
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = Roots::new(tmp.path(), &tmp.path().join("models"));
+        let p = Planned { ci: 0, f, part: roots.part(f) };
+        let source = DownloadSources::new(f, &[]);
+        let transfer = hf_transfer::connect(source.current().1, size).unwrap().expect("Xet handshake");
+        let slice = transfer.read(1024..4096, &|| false, |_| Ok(())).unwrap();
+        download_parts(&roots, &[&c], &[&p], &Default::default(), &|| false, &|_| {}).unwrap();
+        let bytes = fs::read(&p.part).unwrap();
+        assert_eq!(slice, <[u8; 32]>::from(Sha256::digest(&bytes[1024..4096])));
+        assert_eq!(spec("unused", &bytes, Extract::None).sha256, sha256);
+        println!("mirror={mirror} Xet range and full file verified: {size} bytes");
+    }
+    set_hf_mirror(false);
 }

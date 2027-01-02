@@ -722,3 +722,32 @@ mod tests {
         }
     }
 }
+
+pub async fn hf_settings() -> Json<Value> {
+    let source = credentials::hf_key().map(|(_, s)| s);
+    Json(json!({"configured":source.is_some(),"source":source,"environment_variable":"HF_TOKEN",
+        "mirror_allowed":credentials::hf_download_key(true).is_some(),"mirror_active":speech_setup::hf_mirror_on()}))
+}
+
+pub async fn update_hf_settings(Json(body): Json<Value>) -> Response {
+    let result = if let Some(allow) = body["mirror_allowed"].as_bool() {
+        credentials::allow_hf_mirror(allow)
+    } else {
+        let key = body["api_key"].as_str().unwrap_or("").trim();
+        if !key.starts_with("hf_") || key.len() <= 3 || !key[3..].bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return failure(StatusCode::BAD_REQUEST, "key_rejected", "Invalid HF token format");
+        }
+        credentials::store_hf_key(Some(key))
+    };
+    if result.is_err() {
+        return failure(StatusCode::CONFLICT, "store_failed", "Cannot save HF settings");
+    }
+    hf_settings().await.into_response()
+}
+
+pub async fn delete_hf_settings() -> Response {
+    if credentials::store_hf_key(None).is_err() {
+        return failure(StatusCode::CONFLICT, "store_failed", "Cannot remove HF token");
+    }
+    hf_settings().await.into_response()
+}

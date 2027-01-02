@@ -6,6 +6,7 @@ license.workspace = true
 description = "Component catalogue and downloader of Speech Studio: pinned models, engines and runtimes, the audio.cpp server build choice, installation records, import and removal"
 
 [dependencies]
+hf-xet = "1.8.2"
 speech-i18n = { path = "../speech-i18n" }
 speech-sys = { path = "../speech-sys" }
 dub-llm = { workspace = true }

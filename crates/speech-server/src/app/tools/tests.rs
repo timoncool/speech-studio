@@ -999,6 +999,9 @@ fn route_of(pattern: &str, path: &str) -> bool {
 
 /// Routes an agent is not given, and why.
 const NOT_TOOLS: &[(&str, &str, &str)] = &[
+    ("GET", "/engine/huggingface/settings", "private download credentials and third-party sharing status"),
+    ("PUT", "/engine/huggingface/settings", "only the user may store a token or consent to sharing with a mirror"),
+    ("DELETE", "/engine/huggingface/settings", "only the user may revoke local download credentials"),
     ("POST", "/projects/{pid}/blocks/{bid}/pronunciation-requests/pending", "only the leased editor may inspect pending intents"),
     ("POST", "/projects/{pid}/blocks/{bid}/pronunciation-requests/allow", "only the author can approve the exact occurrence"),
     ("POST", "/projects/{pid}/blocks/{bid}/pronunciation-requests/reject", "declining a proposal is a private author decision"),

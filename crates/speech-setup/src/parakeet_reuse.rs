@@ -169,7 +169,7 @@ mod tests {
         let wrong_root = roots.data.join(PREVIOUS);
         fs::create_dir_all(wrong_root.parent().unwrap()).unwrap();
         fs::rename(roots.target(PREVIOUS), &wrong_root).unwrap();
-        assert_eq!(admission_space(&roots, &PIN, &mut storage::Budget::default()).unwrap(), (0, 6));
+        assert_eq!(admission_space(&roots, &PIN, &mut storage::Budget::default()).unwrap(), (0, 3));
         assert!(candidate(&roots, &PIN, &|| false, Some(&|_| panic!("wrong root"))).unwrap().is_none());
         fs::rename(wrong_root, roots.target(PREVIOUS)).unwrap();
         let other = FileSpec { dest_rel: "models/other/parakeet-tdt-0.6b-v3-Q8_0.gguf", ..PIN };

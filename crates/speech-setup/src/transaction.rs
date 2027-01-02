@@ -448,6 +448,10 @@ fn remove_private_tree(path: &Path) -> io::Result<()> {
 }
 
 fn recover_locked(roots: &Roots) -> io::Result<()> {
+    recover_with_parts(roots, &[])
+}
+
+fn recover_with_parts(roots: &Roots, parts: &[(PathBuf, PathBuf, PathBuf)]) -> io::Result<()> {
     let dir = &roots.control;
     if !directory(dir, false)? {
         return Err(invalid("missing component control directory"));
@@ -469,6 +473,14 @@ fn recover_locked(roots: &Roots) -> io::Result<()> {
         journal.phase = Phase::Staging;
         journal.changes.clear();
         journal.publish(roots)?;
+    }
+    if journal.phase == Phase::Staging {
+        for (part, stage, pending) in parts {
+            let from = if regular(stage)? { stage } else { pending };
+            if regular(from)? && metadata(part)?.is_none() {
+                move_file(from, part)?;
+            }
+        }
     }
     for area in 0..roots.areas.len() {
         remove_private_tree(&roots.workspace(area, &journal.id, false)?)?;
@@ -692,6 +704,7 @@ pub(crate) struct Transaction {
     journal: Journal,
     previous: HashMap<Target, Option<State>>,
     sources: Vec<Option<String>>,
+    parts: Vec<(PathBuf, PathBuf, PathBuf)>,
     next: usize,
     armed: bool,
 }
@@ -704,7 +717,7 @@ impl Transaction {
         let id = format!("{:016x}{:016x}", random(), random());
         let journal = Journal { id, roots: roots.fingerprint, phase: Phase::Staging, changes: Vec::new() };
         journal.publish(&roots)?;
-        let tx = Self { roots, journal, previous: HashMap::new(), sources: Vec::new(), next: 0, armed: true };
+        let tx = Self { roots, journal, previous: HashMap::new(), sources: Vec::new(), parts: Vec::new(), next: 0, armed: true };
         for area in 0..tx.roots.areas.len() {
             tx.roots.workspace(area, &tx.journal.id, true)?;
         }
@@ -728,6 +741,14 @@ impl Transaction {
         self.next += 1;
         fs::create_dir(&slot)?;
         Ok(slot.join(target.file_name().unwrap()))
+    }
+
+    pub(crate) fn stage_download(&mut self, target: &Path, part: &Path, stage: &Path) -> io::Result<()> {
+        let dest = self.roots.target(target)?;
+        let work = self.roots.workspace(dest.area, &self.journal.id, false)?;
+        let pending = work.join(format!("new-{}", self.journal.changes.len()));
+        self.parts.push((part.to_owned(), stage.to_owned(), pending));
+        move_file(part, stage)
     }
 
     pub(crate) fn replace(&mut self, target: &Path, staged: &Path) -> io::Result<()> {
@@ -813,7 +834,7 @@ impl Transaction {
     pub(crate) fn commit(mut self, cancel: &dyn Fn() -> bool, verify: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         let result = self.apply(cancel, verify);
         self.armed = false;
-        match (result, recover_locked(&self.roots)) {
+        match (result, recover_with_parts(&self.roots, &self.parts)) {
             (Err(cause), Err(recovery)) => Err(Error::new(cause.kind(), format!("{cause}; recovery failed: {recovery}"))),
             (Ok(()), Err(e)) => Err(Error::new(e.kind(), format!("committed; cleanup failed: {e}"))),
             (result, Ok(())) => result,
@@ -824,7 +845,7 @@ impl Transaction {
 impl Drop for Transaction {
     fn drop(&mut self) {
         if self.armed {
-            if let Err(e) = recover_locked(&self.roots) {
+            if let Err(e) = recover_with_parts(&self.roots, &self.parts) {
                 tracing::error!("component transaction recovery failed: {e}");
             }
         }
