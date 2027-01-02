@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- First run checks the remote catalogue, shows all available models by default and places cloud keys below the model list.
+
 - Speech checks for signed model and engine catalogues in the background. Review compatible updates and new optional downloads without closing the editor. The upgrade screen separates required files, new features and verified legacy files, with download and cleanup sizes.
 - Settings navigation now uses even row spacing.
 

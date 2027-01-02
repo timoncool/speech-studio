@@ -239,3 +239,30 @@ it("discovers new features on an existing install, not on a clean start or the n
   expect(changed.added.has(model.id)).toBe(true);
   expect(detectUpgrade(inventory,JSON.stringify(changed.current)).show).toBe(false);
 });
+
+it("loads the remote catalogue on setup and lists a new package before cloud keys without fetching weights", async()=>{
+  const digest="a".repeat(64), next="c".repeat(64);
+  const candidate={digest:next,revision:2,updated_at:"2026-12-01",overrides_count:1};
+  const calls:string[]=[];
+  vi.stubGlobal("fetch",async (url:string,init?:RequestInit)=>{
+    if(url.endsWith("/setup/catalogue")) return Response.json({digest,revision:1});
+    if(url.endsWith("/setup/catalogue/check")) {calls.push("check");return Response.json({revision:1,candidate});}
+    if(url.endsWith("/setup/catalogue/accept")){
+      calls.push("accept");
+      Object.assign(status,{packages:[{unitId:"new-unit",releaseId:"r1",variant:"test",kind:"model",family:"audio",backend:"any",
+        label:{en:"Remote example"},digest:next,version:"1",selectedReleaseId:null,installedReleaseId:null,
+        previousReleaseId:null,runningReleaseId:null,held:false,busy:false,restartRequired:false,
+        reason:null,dependencies:[],downloadBytes:100,actions:["install"]}]});
+      return Response.json(candidate);
+    }
+    if(url.includes("startup=2"))return Response.json({ready:false,revision:2});
+    return transport(url,init);
+  });
+  const {container}=await mount(<FirstRun/>);
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,25))});
+  expect(calls).toEqual(["check","accept"]);
+  const view=container.textContent!;
+  expect(view).toContain("Remote example");
+  expect(view.indexOf(i18n.t("startPlan.keys"))).toBeGreaterThan(view.indexOf("Remote example"));
+  expect(api.setupDownload).not.toHaveBeenCalled();
+});

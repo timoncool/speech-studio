@@ -1,15 +1,16 @@
-import { rememberPlan, type Upgrade } from "../../lib/upgrade";
+import { inventoryPlan, rememberPlan, type Upgrade } from "../../lib/upgrade";
+import { modelRoutes } from "../../lib/modelRoutes";
 import { sectionFor } from "../../lib/modelSections";
-import { packagesFor, submitPackage, updateCode } from "../../lib/componentUpdates";
+import { validCandidate, packagesFor, submitPackage, updateCode } from "../../lib/componentUpdates";
 import packLanguages from "../../lib/tinyAsrPackLanguages.json";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "motion/react";
 import { Check, Download, ExternalLink, FolderDown, Loader2, X } from "lucide-react";
-import { api, SetupError, type DownloadJob, type SetupComponent, type SetupStatus } from "../../lib/api";
+import { api, postCoded, SetupError, type DownloadJob, type SetupComponent, type SetupStatus } from "../../lib/api";
 import { useStore } from "../../store";
 import { playSfx } from "../../lib/sfx";
-import { useSetupStatus } from "../../lib/useSetupStatus";
+import { useSetupStatus, type SetupCatalogue } from "../../lib/useSetupStatus";
 import { useDownloadErrorText } from "../../lib/setupText";
 import { fmtBytes } from "../../lib/format";
 import { HubPrivacyChoices } from "../settings/PrivacySection";
@@ -105,8 +106,9 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
   const retired = cleared ? [] : plan?.retired ?? [];
   const batch = useRef<string[] | null>(null);
   const [finishing,setFinishing]=useState(false);
+  const refreshedPlan = useRef<Upgrade | undefined>(undefined);
   function enter() {
-    rememberPlan(plan);
+    rememberPlan(refreshedPlan.current ?? plan);
     if (onFinished) onFinished(); else setStage("ready");
   }
   async function finishUpgrade() {
@@ -135,7 +137,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
     if (job.status === "completed" && s.ready && !queueItems(s).some(item => item.status === "downloading" || item.status === "queued")) { enter(); playSfx("success"); }
     else if (job.status === "failed") useStore.getState().pushActivity(`${errText(job.errorCode)} · ${job.error ?? ""}`, "error");
   };
-  const { catalogue, catalogueErr, catalogueBusy, settlePackage, status: inventory, error: statusErr, refresh, adopt, downloading: busy } = useSetupStatus(onSettled, undefined, !!plan?.show);
+  const { catalogue, catalogueErr, catalogueBusy, runCatalogue, settlePackage, status: inventory, error: statusErr, refresh, adopt, downloading: busy } = useSetupStatus(onSettled, undefined, !!plan?.show);
   const [retrying, setRetrying] = useState(false);
   const [unconfirmedDownload, setUnconfirmedDownload] = useState(false);
   async function retryInventory() {
@@ -147,12 +149,30 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
   }
   const audio = inventory && audioSetup(inventory, t, statusErr);
   const status = audio ? audio.status : null;
-  const [category, setCategory] = useState("set");
+  const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
   const hasChanges = !!status?.updates?.length || !!plan?.show;
   const [wasUpdating, setWasUpdating] = useState(false);
   if (hasChanges && !wasUpdating) setWasUpdating(true);
   const updating = hasChanges || (wasUpdating && (status?.ready || busy));
+  const checked = useRef(false);
+  useEffect(()=>{
+    if (!catalogue?.digest || !status || updating || busy || checked.current) return;
+    let active=true;
+    const timer=setTimeout(()=>{
+      checked.current=true;
+      void postCoded<SetupCatalogue>("/setup/catalogue/check",{offline:false}).then(result=>{
+        const next=result.candidate;
+        if (active && next && validCandidate(next) && next.revision>result.revision && !starting.current) {
+          return runCatalogue("accept",{revision:next.revision,digest:next.digest}).then(async()=>{
+            const state=await api.setupReadiness(true);
+            if (state.revision===next.revision) refreshedPlan.current=inventoryPlan(state);
+          });
+        }
+      }).catch(()=>{ /* Keep the installed catalogue available offline. */ });
+    },0);
+    return ()=>{active=false;clearTimeout(timer)};
+  },[catalogue?.digest,!!status,updating,busy,runCatalogue]);
   const mandatory = status?.components.filter(c=>c.delivery==="download" && !c.installed && c.requirement==="required") ?? [];
   const sel = updating ? new Set([...mandatory.map(c=>c.id), ...extras, ...(status?.updates?.map(u=>u.id) ?? [])]) : picked ?? (status ? preselect(status) : new Set<string>());
   const setSel = (f: (prev: Set<string>) => Set<string>) => setPicked(f(sel));
@@ -180,7 +200,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
   }
 
   function resetSelection() {
-    setCategory("set"); setQuery("");
+    setCategory("all"); setQuery("");
     setPicked(null);
     void syncStatus();
   }
@@ -310,11 +330,29 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
     ["live", scenario(["tts"], "silero-vad", "smart-turn")],
   ] as const;
   const selectedPlan = plans.find(([,ids])=>same(ids))?.[0];
+  const tasks = new Map<string,string>();
+  for (const route of inventory && modelRoutes(inventory) || []) {
+    for (const p of route.packages) tasks.set(p.unitId,route.task);
+  }
+  const packageCategory = (id:string) => {
+    const task=tasks.get(id);
+    if(task==="asr" || /^(cohere-transcribe|nemotron-labs-unified-asr)/.test(id)) return "asr";
+    if(task==="diar" || task==="vad" || /^(nemotron_3_diar|tcpp_sava)/.test(id)) return "diar";
+    if(task==="sep") return "sep";
+    return sectionFor(id);
+  };
+  const units = new Set(inventory?.components.map(c=>c.id));
+  const additional = [...(groups?.values() ?? [])].flat().filter(row=>
+    row.kind==="model" && !units.has(row.unitId) && !languages.some(p=>p.row.unitId===row.unitId)
+    && !/(-mmproj$|-codec$|^ruaccent2-(small|medium|large|stress-big|stress-small)-)/.test(row.unitId)
+    && (row.installedReleaseId===row.releaseId || row.actions.some(a=>["install","update","repair","select"].includes(a))));
   const categories = new Map([["set",t("startPlan.set")],["all",t("startPlan.all")],
-    ...[...kinds].filter(([id])=>comps.some(c=>kind(c)===id) || (id==="asr" && pack))]);
+    ...[...kinds].filter(([id])=>comps.some(c=>kind(c)===id) || additional.some(r=>packageCategory(r.unitId)===id) || (id==="asr" && pack))]);
   const current = category === "set" && !comps.some(c=>c.requirement !== "optional") ? "all" : category;
   const showAll = current !== "set";
   const search = query.trim().toLocaleLowerCase();
+  const catalogRows=additional.filter(row=>showAll && (current==="all" || current===packageCategory(row.unitId))
+    && (!search || Object.values(row.label).some(label=>label.toLocaleLowerCase().includes(search))));
   const visibleRows = rows.filter(row => !showAll ? baseRow(row) : membersOf(row).some(c =>
     (current === "all" || current === kind(c)) && (!search || (c.name+" "+c.purpose).toLocaleLowerCase().includes(search))));
   const showPack = pack && ["set","all","asr"].includes(current) && (!search || languages.some(p => (p.label+" "+p.row.unitId).toLocaleLowerCase().includes(search)));
@@ -354,18 +392,19 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
     if (!inventory || starting.current || blocked || catalogueBusy || catalogueErr) return;
     starting.current=true;setPending(true);setErr(null);
     try {
-      const action=row.actions.includes("update")?"update":row.actions.includes("select")?"select":"install";
+      const action=row.actions.includes("repair")?"repair":row.actions.includes("update")?"update":row.actions.includes("select")?"select":"install";
       const result=await submitPackage({row,action,local:false},false,()=>true);
       if(result) await settlePackage(inventory,result);
     } catch(error){setErr(errText(updateCode(error)));}
     finally {starting.current=false;setPending(false);}
   }
-  const packageRows = (updates:boolean) => offers.filter(row=>row.actions.includes("update")===updates).map(row=><div key={JSON.stringify([row.unitId,row.releaseId,row.variant])} className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface p-3">
+  const packageCard = (row:typeof offers[number]) => <div key={JSON.stringify([row.unitId,row.releaseId,row.variant])} className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface p-3">
               <span className="flex-1">{row.label[i18n.language] || row.label.en} · {row.version} · {row.variant}</span>
-              <button className="text-accent underline" disabled={row.busy || blocked || busy || !!catalogueBusy || !!catalogueErr || (status?.freeBytes != null && row.downloadBytes > status.freeBytes)} onClick={()=>getOffer(row)}>
+              {row.installedReleaseId===row.releaseId && !row.actions.includes("select") ? <span>{t("setup.installed")}</span> : <button className="text-accent underline" disabled={row.busy || blocked || busy || !!catalogueBusy || !!catalogueErr || (status?.freeBytes != null && row.downloadBytes > status.freeBytes)} onClick={()=>getOffer(row)}>
                 {row.actions.includes("update")?t("up08.update"):row.actions.includes("select")?t("up08.select"):addLabel} · {fmtBytes(row.downloadBytes)}
-              </button>
-            </div>);
+              </button>}
+            </div>;
+  const packageRows = (updates:boolean) => offers.filter(row=>row.actions.includes("update")===updates).map(packageCard);
   if (!status && (!statusErr || retrying)) return <InventoryCheck />;
 
   return (
@@ -437,17 +476,13 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
             {plans.filter(([,ids],i)=>plans.findIndex(([,other])=>ids.size===other.size && [...ids].every(id=>other.has(id)))===i).map(([key,ids]) =>
               <button type="button" key={key} disabled={blocked || !ids.size}
                 aria-pressed={key === selectedPlan}
-                onClick={() => {setPicked(new Set(ids));setCategory("set");setQuery("");}}
+                onClick={() => {setPicked(new Set(ids));setCategory("all");setQuery("");}}
                 className="rounded-lg border border-border bg-surface p-2.5 text-left text-sm font-semibold aria-pressed:border-accent aria-pressed:bg-[color-mix(in_oklab,var(--color-accent)_12%,var(--color-surface))] disabled:opacity-50">
                 {t(`startPlan.${key}`)}
                 <span className="block text-xs font-normal text-muted mt-1">{t(`startPlan.${key}Hint`)}</span>
                 <span className="block mt-1 text-xs tabular-nums">{totalSize(componentsFor(ids))}</span>
               </button>)}
           </div>
-          <section className="mb-4">
-            <h2 className="mb-2 text-sm font-semibold">{t("startPlan.keys")} · {t("setup.optional")}</h2>
-            <CloudKeyTabs keysOnly onSaved={() => void syncStatus()} />
-          </section>
           <div className="flex items-center justify-between gap-2 flex-wrap text-sm">
             <h2 className="font-semibold">{t("startPlan.models")}</h2>
             <div className="flex flex-wrap gap-1" role="group" aria-label={t("startPlan.models")}>
@@ -458,7 +493,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
           </div>
           {showAll && <input type="search" className="w-full mt-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm" value={query}
             placeholder={t("startPlan.search")} aria-label={t("startPlan.search")} onChange={e=>setQuery(e.target.value)}/>}
-          {!visibleRows.length && !showPack && <p role="status" className="text-muted text-sm py-3">{t("startPlan.empty")}</p>}
+          {!visibleRows.length && !catalogRows.length && !showPack && <p role="status" className="text-muted text-sm py-3">{t("startPlan.empty")}</p>}
           <div className="mt-2 space-y-2">
           {languagePicker}
           {visibleRows.map((row) => {
@@ -555,9 +590,12 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
               </div>
             );
           })}
+          {catalogRows.map(packageCard)}
         </div>
-
-
+          <section className="mt-5">
+            <h2 className="mb-2 text-sm font-semibold">{t("startPlan.keys")} · {t("setup.optional")}</h2>
+            <CloudKeyTabs keysOnly onSaved={() => void syncStatus()} />
+          </section>
         </section>}
         <aside className="min-w-0 rounded-xl border border-border bg-surface p-4 min-[900px]:sticky min-[900px]:top-0">
         {status && !updating && <>
