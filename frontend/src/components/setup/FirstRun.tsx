@@ -103,12 +103,16 @@ function owedNames(s: SetupStatus): string {
 export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?:()=>void} = {}) {
   const [extras,setExtras] = useState<string[]>([]);
   const [cleared,setCleared] = useState(false);
-  const retired = cleared ? [] : plan?.retired ?? [];
+  const [keepOld,setKeepOld]=useState(false);
+  const sendingPackages=useRef(false);
+  const batchPackages=useRef<import("../../lib/componentUpdates").Release[]>([]);
   const batch = useRef<string[] | null>(null);
   const [finishing,setFinishing]=useState(false);
-  const refreshedPlan = useRef<Upgrade | undefined>(undefined);
+  const [refreshedPlan,setRefreshedPlan]=useState<Upgrade>();
+  plan=refreshedPlan ?? plan;
+  const retired = cleared ? [] : plan?.retired ?? [];
   function enter() {
-    rememberPlan(refreshedPlan.current ?? plan);
+    rememberPlan(plan);
     if (onFinished) onFinished(); else setStage("ready");
   }
   async function finishUpgrade() {
@@ -116,7 +120,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
     batch.current=null;
     setFinishing(true);
     try {
-      if (retired.length) await api.retireVerified(retired.map(r=>r.path));
+      if (retired.length && !keepOld) await api.retireVerified(retired.map(r=>r.path));
       setCleared(true);
       enter();
     } catch { setErr(t("upgrade.cleanupFailed")); }
@@ -132,7 +136,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
   // Закачка идёт фоном на сервере: прогресс — опросом статуса, переживает перезагрузку окна и приложения.
   const onSettled = (job: DownloadJob, s: SetupStatus) => {
     if (job.status !== "completed" && job.ids.some(id=>batch.current?.includes(id))) batch.current=null;
-    if (job.status === "completed" && (plan?.show || batch.current)) return;
+    if (job.status === "completed" && (plan?.show || batch.current || starting.current && sendingPackages.current)) return;
     if (job.status === "completed") useStore.getState().pushActivity(s.ready ? t("setup.ready") : t("setup.owed", { list: owedNames(s) }), "done");
     if (job.status === "completed" && s.ready && !queueItems(s).some(item => item.status === "downloading" || item.status === "queued")) { enter(); playSfx("success"); }
     else if (job.status === "failed") useStore.getState().pushActivity(`${errText(job.errorCode)} · ${job.error ?? ""}`, "error");
@@ -157,7 +161,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
   const updating = hasChanges || (wasUpdating && (status?.ready || busy));
   const checked = useRef(false);
   useEffect(()=>{
-    if (!catalogue?.digest || !status || updating || busy || checked.current) return;
+    if (!catalogue?.digest || !status || onFinished || busy || checked.current) return;
     let active=true;
     const timer=setTimeout(()=>{
       checked.current=true;
@@ -166,13 +170,13 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
         if (active && next && validCandidate(next) && next.revision>result.revision && !starting.current) {
           return runCatalogue("accept",{revision:next.revision,digest:next.digest}).then(async()=>{
             const state=await api.setupReadiness(true);
-            if (state.revision===next.revision) refreshedPlan.current=inventoryPlan(state);
+            if (state.revision===next.revision) setRefreshedPlan(inventoryPlan(state));
           });
         }
       }).catch(()=>{ /* Keep the installed catalogue available offline. */ });
     },0);
     return ()=>{active=false;clearTimeout(timer)};
-  },[catalogue?.digest,!!status,updating,busy,runCatalogue]);
+  },[catalogue?.digest,!!status,onFinished,busy,runCatalogue]);
   const mandatory = status?.components.filter(c=>c.delivery==="download" && !c.installed && c.requirement==="required") ?? [];
   const sel = updating ? new Set([...mandatory.map(c=>c.id), ...extras, ...(status?.updates?.map(u=>u.id) ?? [])]) : picked ?? (status ? preselect(status) : new Set<string>());
   const setSel = (f: (prev: Set<string>) => Set<string>) => setPicked(f(sel));
@@ -205,26 +209,82 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
     void syncStatus();
   }
 
-  async function download(ids: string[]) {
+  async function download(ids: string[], wholePlan=false) {
     if (ids.some(retiredEngine)) return setErr(t("audioMigration.retired"));
     if (!ids.length || starting.current || blocked || ids.some(waiting)) return;
     starting.current = true;
     setPending(true);
     setErr(null);
     try {
-      await api.setupDownload(ids);
-      if (updating && plan) batch.current=ids;
+      const local=ids.filter(id=>!releases.has(id));
+      const chosen=ids.flatMap(id=>releases.get(id) ?? []);
+      sendingPackages.current=!!chosen.length;
+      if (chosen.length && (!inventory || catalogueBusy || catalogueErr)) throw Error(t("upgrade.failed"));
+      if (local.length) await api.setupDownload(local);
+      for (const row of chosen) {
+        const action=row.actions.includes("repair")?"repair":row.actions.includes("update")?"update":row.actions.includes("select")?"select":"install";
+        const result=await submitPackage({row,action,local:false},false,()=>true);
+        if(result && inventory) await settlePackage(inventory,result);
+      }
+      if (updating && plan && wholePlan) {
+        batch.current=local;
+        batchPackages.current=chosen;
+      }
       setUnconfirmedDownload(true);
     } catch (e) {
       const msg = e instanceof SetupError ? `${errText(e.code)} · ${e.detail}` : String(e);
       setErr(msg); useStore.getState().pushActivity(msg, "error");
     } finally {
       await syncStatus();
+      sendingPackages.current=false;
       starting.current = false;
       setPending(false);
     }
   }
 
+  const names = new Intl.DisplayNames(i18n.language, { type: "language" });
+  const groups = status && packagesFor(status, catalogue?.digest);
+  const languages = Object.entries(packLanguages).flatMap(([unit, codes]) => {
+    const rows = groups?.get(unit)?.filter(r => r.kind === "model" && r.family === "audio"
+      && r.backend === "any" && r.variant === "q4_0" && !r.dependencies.length);
+    const row = rows?.find(r => r.selectedReleaseId === r.releaseId)
+      ?? rows?.find(r => r.installedReleaseId === r.releaseId) ?? rows?.find(r => r.actions.includes("install") || r.actions.includes("repair"));
+    if (!row) return [];
+    const label = codes.filter(code => !code.includes("-")).map(code => names.of(code)).join(" · ");
+    return [{ row, label, codes }];
+  }).sort((a,b) => a.label.localeCompare(b.label, i18n.language));
+  const tasks = new Map<string,string>();
+  for (const route of inventory && modelRoutes(inventory) || []) {
+    for (const p of route.packages) tasks.set(p.unitId,route.task);
+  }
+  const packageCategory = (id:string) => {
+    const task=tasks.get(id);
+    if(task==="asr" || /^(cohere-transcribe|nemotron-labs-unified-asr)/.test(id)) return "asr";
+    if(task==="diar" || task==="vad" || /^(nemotron_3_diar|tcpp_sava)/.test(id)) return "diar";
+    if(task==="sep") return "sep";
+    return sectionFor(id);
+  };
+  const units = new Set(inventory?.components.map(c=>c.id));
+  const isPart = (id:string) => /(-mmproj$|-codec$|^ruaccent2-(small|medium|large|stress-big|stress-small)-)/.test(id);
+  const additional = [...(groups?.values() ?? [])].flat().filter(row=>
+    row.kind==="model" && !units.has(row.unitId) && !languages.some(p=>p.row.unitId===row.unitId)
+    && !isPart(row.unitId)
+    && (row.installedReleaseId===row.releaseId || row.actions.some(a=>["install","update","repair","select"].includes(a))));
+  const candidates = [...(groups?.values() ?? [])].flatMap(rows=>rows.filter(row=>
+    !row.held && (!row.unitId.startsWith("tinyasr-") || row.actions.includes("update")) && (
+      (row.actions.includes("update") && (!row.selected || row.selected.unitId===row.unitId)) ||
+      (plan?.added.has("pkg:"+row.unitId) && (row.actions.includes("install") || row.actions.includes("select")))
+    )));
+  const offers = candidates.filter(r=>r.actions.includes("update") || (!units.has(r.unitId) && !isPart(r.unitId)));
+  const packages = updating ? offers : additional;
+  const releases = new Map(packages.map(r=>[JSON.stringify([r.unitId,r.releaseId,r.variant]),r]));
+  const remoteModels:SetupComponent[] = Array.from(releases,([id,row])=>{
+    const [name,...description]=(row.label[i18n.language] || row.label.en).split(/\s+·\s+/);
+    const installed=row.installedReleaseId===row.releaseId && !row.actions.includes("select");
+    return {id,name,purpose:description.join(" · "),requirement:"optional",delivery:"download",
+      size:row.downloadBytes,spaceNeeded:row.downloadBytes,bytesOnDisk:0,missing:[],installed};
+  });
+  const allComponents=[...(status?.components ?? []),...remoteModels];
   const toggle = (id: string) => setSel((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   // what Download fetches: the models chosen, what they run on and the service parts this computer needs anyway
   const componentsFor = (sel: Set<string>) => {
@@ -232,13 +292,15 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
     if (status) for (const id of sel) {
       if (!waiting(id)) needs(id, status).forEach((x) => fetchIds.add(x));
     }
-    return status ? status.components.filter((c) => fetchIds.has(c.id) && c.delivery === "download" && !c.installed && !waiting(c.id)) : [];
+    return status ? allComponents.filter((c) => fetchIds.has(c.id) && c.delivery === "download" && !c.installed && !waiting(c.id)) : [];
   };
   const selectedComps = componentsFor(sel);
   useEffect(()=>{
     const ids=batch.current;
     if (!ids || !status?.ready || pending || busy || live.length || statusErr || finishing) return;
-    if (ids.every(id=>status.components.some(c=>c.id===id && c.installed))) void finishUpgrade();
+    const confirmed=batchPackages.current.every(row=>groups?.get(row.unitId)?.some(r=>
+        r.releaseId===row.releaseId && r.variant===row.variant && r.installedReleaseId===row.releaseId && !r.damaged));
+      if (confirmed && ids.every(id=>status.components.some(c=>c.id===id && c.installed))) void finishUpgrade();
   },[status,pending,busy,live.length,statusErr,finishing]);
   const serviceComps = selectedComps.filter((c) => isService(c.id));
   const totalSize = (items: SetupComponent[]) => items.some(c => !(c.size > 0))
@@ -260,7 +322,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
     if (id) n.add(id);
     return n;
   });
-  const comps = (status?.components ?? []).filter((c) => !isService(c.id) && !(c.delivery === "external" && c.installed));
+  const comps = allComponents.filter((c) => !isService(c.id) && !(c.delivery === "external" && c.installed));
   const gseen = new Set<string>();
   type SetupRow = { kind: "one"; c: SetupComponent } | { kind: "group"; group: string; members: SetupComponent[] };
   const rows: SetupRow[] = comps.flatMap((c): SetupRow[] => {   // одиночные компоненты + по одной группе квантов (на первом её члене)
@@ -278,17 +340,6 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
   const membersOf = (row: SetupRow) => row.kind === "one" ? [row.c] : row.members;
   const baseRow = (row: SetupRow) => membersOf(row).some(c => c.requirement !== "optional" || sel.has(c.id) || c.delivery === "external");
   const [chosenPack, choosePack] = useState("");
-  const names = new Intl.DisplayNames(i18n.language, { type: "language" });
-  const groups = status && packagesFor(status, catalogue?.digest);
-  const languages = Object.entries(packLanguages).flatMap(([unit, codes]) => {
-    const rows = groups?.get(unit)?.filter(r => r.kind === "model" && r.family === "audio"
-      && r.backend === "any" && r.variant === "q4_0" && !r.dependencies.length);
-    const row = rows?.find(r => r.selectedReleaseId === r.releaseId)
-      ?? rows?.find(r => r.installedReleaseId === r.releaseId) ?? rows?.find(r => r.actions.includes("install") || r.actions.includes("repair"));
-    if (!row) return [];
-    const label = codes.filter(code => !code.includes("-")).map(code => names.of(code)).join(" · ");
-    return [{ row, label, codes }];
-  }).sort((a,b) => a.label.localeCompare(b.label, i18n.language));
   const starter = languages.find(p => p.row.unitId === "tinyasr-en-ru-uk");
   const pack = languages.find(p => p.row.unitId === chosenPack)
     ?? (starter?.codes.includes(i18n.language) ? starter : languages.find(p => p.codes.includes(i18n.language)))
@@ -313,7 +364,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
     ["tts",t("startPlan.tts")],["asr",t("startPlan.asr")],["text",t("startPlan.text")],
     ["diar",t("startPlan.diar")],["sep",t("startPlan.sep")],["mt",t("settings.roleMt")],["engines",t("engineTable.engines")],
   ]);
-  const kind = (c: SetupComponent) => /^(wespeaker|voice-gate|wake-word|smart-turn)/.test(c.id) ? "diar" : sectionFor(c.id);
+  const kind = (c: SetupComponent) => releases.has(c.id) ? packageCategory(releases.get(c.id)!.unitId) : /^(wespeaker|voice-gate|wake-word|smart-turn)/.test(c.id) ? "diar" : sectionFor(c.id);
   const scenario = (types: string[], ...helpers: string[]) => {
     const ids = new Set(essential);
     for (const c of status?.components ?? []) {
@@ -330,38 +381,21 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
     ["live", scenario(["tts"], "silero-vad", "smart-turn")],
   ] as const;
   const selectedPlan = plans.find(([,ids])=>same(ids))?.[0];
-  const tasks = new Map<string,string>();
-  for (const route of inventory && modelRoutes(inventory) || []) {
-    for (const p of route.packages) tasks.set(p.unitId,route.task);
-  }
-  const packageCategory = (id:string) => {
-    const task=tasks.get(id);
-    if(task==="asr" || /^(cohere-transcribe|nemotron-labs-unified-asr)/.test(id)) return "asr";
-    if(task==="diar" || task==="vad" || /^(nemotron_3_diar|tcpp_sava)/.test(id)) return "diar";
-    if(task==="sep") return "sep";
-    return sectionFor(id);
-  };
-  const units = new Set(inventory?.components.map(c=>c.id));
-  const additional = [...(groups?.values() ?? [])].flat().filter(row=>
-    row.kind==="model" && !units.has(row.unitId) && !languages.some(p=>p.row.unitId===row.unitId)
-    && !/(-mmproj$|-codec$|^ruaccent2-(small|medium|large|stress-big|stress-small)-)/.test(row.unitId)
-    && (row.installedReleaseId===row.releaseId || row.actions.some(a=>["install","update","repair","select"].includes(a))));
   const categories = new Map([["set",t("startPlan.set")],["all",t("startPlan.all")],
-    ...[...kinds].filter(([id])=>comps.some(c=>kind(c)===id) || additional.some(r=>packageCategory(r.unitId)===id) || (id==="asr" && pack))]);
+    ...[...kinds].filter(([id])=>comps.some(c=>kind(c)===id) || (id==="asr" && pack))]);
   const current = category === "set" && !comps.some(c=>c.requirement !== "optional") ? "all" : category;
   const showAll = current !== "set";
   const search = query.trim().toLocaleLowerCase();
-  const catalogRows=additional.filter(row=>showAll && (current==="all" || current===packageCategory(row.unitId))
-    && (!search || Object.values(row.label).some(label=>label.toLocaleLowerCase().includes(search))));
   const visibleRows = rows.filter(row => !showAll ? baseRow(row) : membersOf(row).some(c =>
     (current === "all" || current === kind(c)) && (!search || (c.name+" "+c.purpose).toLocaleLowerCase().includes(search))));
   const showPack = pack && ["set","all","asr"].includes(current) && (!search || languages.some(p => (p.label+" "+p.row.unitId).toLocaleLowerCase().includes(search)));
 
 
+  const badge = (level:string) => <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide ${level === "required" ? "bg-[color-mix(in_oklab,var(--color-accent)_16%,transparent)] text-[var(--color-accent)]" : "bg-[var(--color-surface-2)] text-[var(--color-muted)]"}`}>{reqLabel(level)}</span>;
   const languagePicker = status && showPack && <div className="space-y-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold">{t("startPlan.pack")}</span>
-              <Hint text={t("startPlan.packHint")} />
+              {badge("optional")} <Hint text={t("startPlan.packHint")} />
               {starter && pack !== starter && !starter.row.damaged && starter.row.selectedReleaseId === starter.row.releaseId &&
                 <span className="ml-auto inline-flex items-center gap-1 text-xs"><Check size={14}/> {starter.codes.join(" / ").toUpperCase()} · {t("setup.installed")}</span>}
             </div>
@@ -383,28 +417,63 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
   const updated = new Set(status?.updates?.map(u=>u.id));
   const added = mandatory.filter(c=>!updated.has(c.id));
   const newModels = comps.filter(c=>!mandatory.some(m=>QUANT_GROUP[c.id] && QUANT_GROUP[m.id]===QUANT_GROUP[c.id]) && plan?.added.has(c.id) && c.delivery==="download" && c.requirement!=="required" && !c.installed && c.fitsVram!==false);
-  const offers = [...(groups?.values() ?? [])].flatMap(rows=>rows.filter(row=>
-    !row.held && (!row.unitId.startsWith("tinyasr-") || row.actions.includes("update")) && (
-      (row.actions.includes("update") && (!row.selected || row.selected.unitId===row.unitId)) ||
-      (plan?.added.has("pkg:"+row.unitId) && (row.actions.includes("install") || row.actions.includes("select")))
-    )));
-  async function getOffer(row: typeof offers[number]) {
-    if (!inventory || starting.current || blocked || catalogueBusy || catalogueErr) return;
-    starting.current=true;setPending(true);setErr(null);
-    try {
-      const action=row.actions.includes("repair")?"repair":row.actions.includes("update")?"update":row.actions.includes("select")?"select":"install";
-      const result=await submitPackage({row,action,local:false},false,()=>true);
-      if(result) await settlePackage(inventory,result);
-    } catch(error){setErr(errText(updateCode(error)));}
-    finally {starting.current=false;setPending(false);}
+  function toggleExtra(id:string) {
+    setExtras(prev=>prev.includes(id)?prev.filter(item=>item!==id):
+      [...prev.filter(item=>!QUANT_GROUP[id] || QUANT_GROUP[item]!==QUANT_GROUP[id]),id]);
   }
-  const packageCard = (row:typeof offers[number]) => <div key={JSON.stringify([row.unitId,row.releaseId,row.variant])} className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface p-3">
-              <span className="flex-1">{row.label[i18n.language] || row.label.en} · {row.version} · {row.variant}</span>
-              {row.installedReleaseId===row.releaseId && !row.actions.includes("select") ? <span>{t("setup.installed")}</span> : <button className="text-accent underline" disabled={row.busy || blocked || busy || !!catalogueBusy || !!catalogueErr || (status?.freeBytes != null && row.downloadBytes > status.freeBytes)} onClick={()=>getOffer(row)}>
-                {row.actions.includes("update")?t("up08.update"):row.actions.includes("select")?t("up08.select"):addLabel} · {fmtBytes(row.downloadBytes)}
-              </button>}
-            </div>;
-  const packageRows = (updates:boolean) => offers.filter(row=>row.actions.includes("update")===updates).map(packageCard);
+  const modelCard = (c:SetupComponent) => {
+    const remote = releases.get(c.id);
+    const label = remote?.actions.includes("update") ? t("up08.update") : remote?.actions.includes("select") ? t("up08.select") : addLabel;
+    const pct = partPct(c.id);
+    const canPick = c.delivery === "download" && !c.installed;
+    return (
+      <div key={c.id} data-setup-model="" className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2">
+        <div className="flex flex-wrap items-center gap-3">
+          {canPick ? (
+            <input type="checkbox" checked={sel.has(c.id)} onChange={() => updating ? toggleExtra(c.id) : toggle(c.id)} disabled={(updating && c.requirement==="required") || remote?.busy || blocked || waiting(c.id) || c.fitsVram === false} aria-label={c.name}
+              className="w-4 h-4 accent-[var(--color-accent)] shrink-0" />
+          ) : (
+            <span className={`w-4 h-4 shrink-0 grid place-items-center rounded ${c.installed ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"}`}>
+              {c.installed ? <Check size={16} strokeWidth={3} /> : <X size={14} />}
+            </span>
+          )}
+          <div className="min-w-0 grow basis-44">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-[14px]">{c.name}</span>
+              {badge(c.requirement)}
+            </div>
+            <div className="text-[12px] text-[var(--color-muted)] break-words">{c.purpose}</div>
+            {canPick && c.fitsVram === false && <div className="text-[11px] text-[var(--color-warn)]">{t("setup.noVram")}</div>}
+            {c.delivery === "external" && c.detail && <div className="mono text-[10.5px] text-[var(--color-muted)] break-words">{c.detail}</div>}
+            {pct != null && (
+              <div className="mt-1.5 h-1.5 rounded-full bg-[var(--color-surface-2)] overflow-hidden">
+                <div className="h-full bg-[var(--color-accent)] transition-[width] duration-200" style={{ width: `${pct}%` }} />
+              </div>
+            )}
+          </div>
+          <div className="ml-auto max-w-full text-right">
+            {c.delivery === "external" ? (
+              c.installed ? <span className="text-[12px] text-[var(--color-accent)]">{t("setup.installed")}</span>
+                : <button onClick={() => c.externalUrl && window.open(c.externalUrl, "_blank")}
+                    className="inline-flex items-center gap-1 text-[12px] text-[var(--color-accent-2)] hover:underline"><ExternalLink size={13} />{t("setup.openDriver")}</button>
+            ) : c.installed ? (
+              <span className="text-[12px] text-[var(--color-accent)]">{c.takenFrom ? takenFromLabel(t, c.takenFrom) : t("setup.installed")}</span>
+            ) : c.delivery === "bundled" ? (
+              <span className="text-[11px] text-[var(--color-muted)] max-w-[120px] inline-block leading-tight">{deliveryNote(c)}</span>
+            ) : (
+              <div className="flex flex-col items-end gap-1">
+                <span className="mono text-[11px] text-[var(--color-muted)]">{totalSize([c])}</span>
+                <button onClick={() => download([c.id])} disabled={remote?.busy || blocked || waiting(c.id) || c.fitsVram === false || (status?.freeBytes != null && c.spaceNeeded > status.freeBytes)} aria-label={`${label}: ${c.name}`}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)] disabled:opacity-40">
+                  <Download size={12} />{label}</button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+  const packageRows = (updates:boolean) => remoteModels.filter(c=>releases.get(c.id)?.actions.includes("update")===updates).map(modelCard);
   if (!status && (!statusErr || retrying)) return <InventoryCheck />;
 
   return (
@@ -416,7 +485,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
           {!!status.updates?.length && <><h2 className="font-semibold">{t("setup.updateList")}</h2>
           <ul aria-label={t("setup.updateList")} className="mt-3 space-y-1.5 rounded-lg border border-[var(--color-border)] px-3 py-2.5 text-[13px]">
             {status?.updates?.map((u) => (
-              <li key={u.id}><span className="font-semibold">{u.name}</span><span className="text-[var(--color-muted)]"> — {u.reason}</span></li>
+              <li key={u.id}><span className="font-semibold">{u.name}</span> {badge("required")}<span className="text-[var(--color-muted)]"> — {u.reason}</span></li>
             ))}
           </ul></>}
           {offers.some(row=>row.actions.includes("update")) && <section className="space-y-2">
@@ -424,23 +493,23 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
             {packageRows(true)}
           </section>}
           {!!added.length && <section><h2 className="font-semibold">{t("upgrade.required")}</h2>
-            {added.map(c=><div key={c.id} className="flex justify-between gap-3 py-1"><span>{c.name}</span><span>{totalSize([c])}</span></div>)}
+            {added.map(c=><div key={c.id} className="flex justify-between gap-3 py-1"><span>{c.name} {badge(c.requirement)}</span><span>{totalSize([c])}</span></div>)}
           </section>}
           {(!!newModels.length || offers.some(row=>!row.actions.includes("update")) || !!languagePicker) && <section className="space-y-2">
             <h2 className="font-semibold">{t("upgrade.features")}</h2>
-            {newModels.map(c=><label key={c.id} className="flex items-center gap-3 rounded-lg border border-border bg-surface p-3">
-              <input type="checkbox" checked={extras.includes(c.id)} disabled={blocked || busy} onChange={()=>setExtras(prev=>prev.includes(c.id)?prev.filter(id=>id!==c.id):
-                [...prev.filter(id=>!QUANT_GROUP[c.id] || QUANT_GROUP[c.id]!==QUANT_GROUP[id]),c.id])}/>
-              <span className="flex-1">{c.name}<span className="block text-xs text-muted">{c.purpose}</span></span>{totalSize([c])}
-            </label>)}
+            {newModels.map(modelCard)}
             {packageRows(false)}
             {languagePicker}
           </section>}
           {!!retired.length && <section className="rounded-xl border border-border p-3">
-            <h2 className="font-semibold">{t("upgrade.retired")} · {fmtBytes(retired.reduce((n,r)=>n+r.size,0))}</h2>
-            {[...new Set(retired.map(r=>r.path.slice(0,r.path.lastIndexOf("/"))))].map(path=>
+            <label className="flex items-center gap-2 font-semibold">
+              <input type="checkbox" checked={!keepOld} disabled={blocked || busy || !!live.length} onChange={e=>setKeepOld(!e.target.checked)}/>
+              {t("upgrade.clean")} {badge("optional")}
+            </label>
+            <p className="my-2 text-xs">{t("upgrade.retired")} · {fmtBytes(keepOld ? 0 : retired.reduce((n,r)=>n+r.size,0))}</p>
+            {[...new Set(retired.map(r=>r.path.includes("/")?r.path.slice(0,r.path.lastIndexOf("/")):r.path))].map(path=>
               <div key={path} className="flex justify-between gap-2 text-xs text-muted"><span>{path}</span>
-              {fmtBytes(retired.filter(r=>r.path.startsWith(path+"/")).reduce((n,r)=>n+r.size,0))}</div>)}
+              {fmtBytes(retired.filter(r=>r.path===path || r.path.startsWith(path+"/")).reduce((n,r)=>n+r.size,0))}</div>)}
           </section>}
         </div>}
 
@@ -493,7 +562,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
           </div>
           {showAll && <input type="search" className="w-full mt-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm" value={query}
             placeholder={t("startPlan.search")} aria-label={t("startPlan.search")} onChange={e=>setQuery(e.target.value)}/>}
-          {!visibleRows.length && !catalogRows.length && !showPack && <p role="status" className="text-muted text-sm py-3">{t("startPlan.empty")}</p>}
+          {!visibleRows.length && !showPack && <p role="status" className="text-muted text-sm py-3">{t("startPlan.empty")}</p>}
           <div className="mt-2 space-y-2">
           {languagePicker}
           {visibleRows.map((row) => {
@@ -524,6 +593,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
                           <div className="min-w-0 grow basis-44">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-[13px]">{c.name}</span>
+                              {badge(c.requirement)}
                               {isDefault && <span className="text-xs text-muted">{t("setup.default")}</span>}
                               {c.installed && <span className="min-w-0 max-w-full text-[10px] text-[var(--color-accent)]">{c.takenFrom ? takenFromLabel(t, c.takenFrom) : t("setup.installed")}</span>}
                             </div>
@@ -540,57 +610,8 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
                 </div>
               );
             }
-            const c = row.c;
-            const pct = partPct(c.id);
-            const canPick = c.delivery === "download" && !c.installed;
-            return (
-              <div key={c.id} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2">
-                <div className="flex flex-wrap items-center gap-3">
-                  {canPick ? (
-                    <input type="checkbox" checked={sel.has(c.id)} onChange={() => toggle(c.id)} disabled={blocked || waiting(c.id) || c.fitsVram === false} aria-label={c.name}
-                      className="w-4 h-4 accent-[var(--color-accent)] shrink-0" />
-                  ) : (
-                    <span className={`w-4 h-4 shrink-0 grid place-items-center rounded ${c.installed ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"}`}>
-                      {c.installed ? <Check size={16} strokeWidth={3} /> : <X size={14} />}
-                    </span>
-                  )}
-                  <div className="min-w-0 grow basis-44">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-[14px]">{c.name}</span>
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide ${c.requirement === "required" ? "bg-[color-mix(in_oklab,var(--color-accent)_16%,transparent)] text-[var(--color-accent)]" : "bg-[var(--color-surface-2)] text-[var(--color-muted)]"}`}>{reqLabel(c.requirement)}</span>
-                    </div>
-                    <div className="text-[12px] text-[var(--color-muted)] break-words">{c.purpose}</div>
-                    {canPick && c.fitsVram === false && <div className="text-[11px] text-[var(--color-warn)]">{t("setup.noVram")}</div>}
-                    {c.delivery === "external" && c.detail && <div className="mono text-[10.5px] text-[var(--color-muted)] break-words">{c.detail}</div>}
-                    {pct != null && (
-                      <div className="mt-1.5 h-1.5 rounded-full bg-[var(--color-surface-2)] overflow-hidden">
-                        <div className="h-full bg-[var(--color-accent)] transition-[width] duration-200" style={{ width: `${pct}%` }} />
-                      </div>
-                    )}
-                  </div>
-                  <div className="ml-auto max-w-full text-right">
-                    {c.delivery === "external" ? (
-                      c.installed ? <span className="text-[12px] text-[var(--color-accent)]">{t("setup.installed")}</span>
-                        : <button onClick={() => c.externalUrl && window.open(c.externalUrl, "_blank")}
-                            className="inline-flex items-center gap-1 text-[12px] text-[var(--color-accent-2)] hover:underline"><ExternalLink size={13} />{t("setup.openDriver")}</button>
-                    ) : c.installed ? (
-                      <span className="text-[12px] text-[var(--color-accent)]">{c.takenFrom ? takenFromLabel(t, c.takenFrom) : t("setup.installed")}</span>
-                    ) : c.delivery === "bundled" ? (
-                      <span className="text-[11px] text-[var(--color-muted)] max-w-[120px] inline-block leading-tight">{deliveryNote(c)}</span>
-                    ) : (
-                      <div className="flex flex-col items-end gap-1">
-                        <span className="mono text-[11px] text-[var(--color-muted)]">{totalSize([c])}</span>
-                        <button onClick={() => download([c.id])} disabled={blocked || waiting(c.id) || c.fitsVram === false || (status?.freeBytes != null && c.spaceNeeded > status.freeBytes)} aria-label={`${addLabel}: ${c.name}`}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)] disabled:opacity-40">
-                          <Download size={12} />{addLabel}</button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
+            return modelCard(row.c);
           })}
-          {catalogRows.map(packageCard)}
         </div>
           <section className="mt-5">
             <h2 className="mb-2 text-sm font-semibold">{t("startPlan.keys")} · {t("setup.optional")}</h2>
@@ -623,7 +644,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
         {status && <div className="mt-3 text-xs"><p className="mb-2 text-muted">{t("startPlan.space", {size:fmtBytes(selectedSpace)})}</p><ModelsFolder status={status} /></div>}
         <div className="mt-3 flex flex-wrap items-center gap-3">
           {status && (!status.ready || selectedComps.length > 0) && (
-            <button onClick={() => download(selectedComps.map((c) => c.id))} disabled={blocked || selectedComps.length === 0 || deficit > 0 || selectedComps.some(c => c.fitsVram === false)}
+            <button onClick={() => download(selectedComps.map((c) => c.id), true)} disabled={blocked || selectedComps.length === 0 || deficit > 0 || selectedComps.some(c => c.fitsVram === false)}
               className="w-full inline-flex justify-center items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold disabled:opacity-40 hover:brightness-105">
               {pending ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
               {live.length ? addLabel : updating && plan ? t("upgrade.apply") : t("setup.download")}
@@ -640,7 +661,7 @@ export default function FirstRun({plan,onFinished}: {plan?: Upgrade; onFinished?
               className="inline-flex w-full justify-center items-center gap-1.5 px-3 py-2.5 rounded-lg border border-dashed border-[var(--color-border)] text-sm text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] transition-colors">
               <FolderDown size={14} />{t("settings.browseFolder")}</button>
           )}
-          {!!retired.length && status?.ready && !selectedComps.length && !busy && !live.length &&
+          {!!retired.length && !keepOld && status?.ready && !selectedComps.length && !busy && !live.length &&
             <button disabled={blocked} className="rounded-lg bg-accent px-4 py-2 text-[var(--color-on-accent)]" onClick={finishUpgrade}>{t("upgrade.clean")}</button>}
           {(status?.ready || onFinished) && !blocked && !busy && !live.length && (
             <button onClick={enter}

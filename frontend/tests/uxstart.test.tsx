@@ -244,6 +244,7 @@ it("loads the remote catalogue on setup and lists a new package before cloud key
   const digest="a".repeat(64), next="c".repeat(64);
   const candidate={digest:next,revision:2,updated_at:"2026-12-01",overrides_count:1};
   const calls:string[]=[];
+  const submitted:unknown[]=[];
   vi.stubGlobal("fetch",async (url:string,init?:RequestInit)=>{
     if(url.endsWith("/setup/catalogue")) return Response.json({digest,revision:1});
     if(url.endsWith("/setup/catalogue/check")) {calls.push("check");return Response.json({revision:1,candidate});}
@@ -255,6 +256,10 @@ it("loads the remote catalogue on setup and lists a new package before cloud key
         reason:null,dependencies:[],downloadBytes:100,actions:["install"]}]});
       return Response.json(candidate);
     }
+    if(url.endsWith("/setup/download")){
+      submitted.push(JSON.parse(String(init?.body)));
+      return Response.json({status});
+    }
     if(url.includes("startup=2"))return Response.json({ready:false,revision:2});
     return transport(url,init);
   });
@@ -263,6 +268,33 @@ it("loads the remote catalogue on setup and lists a new package before cloud key
   expect(calls).toEqual(["check","accept"]);
   const view=container.textContent!;
   expect(view).toContain("Remote example");
+  const remote = container.querySelector<HTMLInputElement>('input[aria-label="Remote example"]')!;
+  const local = container.querySelector<HTMLInputElement>('input[aria-label="'+model.name+'"]')!;
+  const card = (input: HTMLInputElement)=>input.closest("[data-setup-model]")!;
+  expect(card(remote).className).toBe(card(local).className);
+  expect(card(remote).querySelector("button")!.className).toBe(card(local).querySelector("button")!.className);
+  expect(card(remote).textContent).toContain(i18n.t("setup.optional"));
+  expect(card(local).textContent).toContain(i18n.t("setup.required"));
+  await act(async()=>remote.click());
+  expect(remote.checked).toBe(true);
+  expect(container.querySelector("aside")!.textContent).toContain("Remote example");
   expect(view.indexOf(i18n.t("startPlan.keys"))).toBeGreaterThan(view.indexOf("Remote example"));
   expect(api.setupDownload).not.toHaveBeenCalled();
+  await act(async()=>button(i18n.t("setup.download")).click());
+  expect(api.setupDownload).toHaveBeenCalledExactlyOnceWith([model.id]);
+  expect(submitted).toEqual([{package:{unitId:"new-unit",releaseId:"r1",variant:"test",digest:next,action:"install",offline:false}}]);
+});
+
+it("can keep verified legacy files during a required update",async()=>{
+  const retire=vi.spyOn(api,"retireVerified");
+  const done=vi.fn();
+  status.updates=[{id:model.id,name:model.name,reason:"Updated"}];
+  const {container}=await mount(<FirstRun onFinished={done} plan={{show:true,current:[],added:new Set(),retired:[{path:"old/file",size:7}]}}/>);
+  const cleanup=container.querySelector<HTMLInputElement>("label input[type=checkbox]")!;
+  expect(cleanup.checked).toBe(true);
+  await act(async()=>cleanup.click());
+  status={...status,ready:true,updates:[],components:[{...model,installed:true}]};
+  await act(async()=>button(i18n.t("upgrade.apply")).click());
+  expect(retire).not.toHaveBeenCalled();
+  expect(done).toHaveBeenCalledTimes(1);
 });
